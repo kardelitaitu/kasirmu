@@ -20,8 +20,8 @@ pub use kasirmu_bridge::health::VersionInfo;
 
 /// Env var names as consts: DeepSource RS-W1015 flags string literals
 /// passed directly to `env` functions.
-const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
-const HOSTNAME_ENV: &str = "HOSTNAME";
+pub(crate) const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
+pub(crate) const HOSTNAME_ENV: &str = "HOSTNAME";
 
 /// Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 #[command]
@@ -112,9 +112,15 @@ pub(crate) fn resolve_persistent_device_id(
     conn: &rusqlite::Connection,
     is_android: bool,
 ) -> Result<String, AppError> {
+    // Each env candidate is classified in turn: a blank or garbled
+    // COMPUTERNAME must not shadow HOSTNAME (classifying only the
+    // first present value fell through to minting a fresh random id
+    // while HOSTNAME named the bound terminal).
     if !is_android
-        && let Ok(id) = std::env::var(COMPUTERNAME_ENV).or_else(|_| std::env::var(HOSTNAME_ENV))
-        && let Some(id) = trimmed_identity_strict_control(Some(id))
+        && let Some(id) = foundation::identity::first_trimmed_identity_strict_control([
+            std::env::var(COMPUTERNAME_ENV).ok(),
+            std::env::var(HOSTNAME_ENV).ok(),
+        ])
     {
         return Ok(id);
     }

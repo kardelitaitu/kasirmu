@@ -70,6 +70,25 @@ pub fn trimmed_identity_strict_control(value: Option<String>) -> Option<String> 
     trimmed_identity(value).filter(|v| !v.chars().any(char::is_control))
 }
 
+/// The first candidate that names an identity under
+/// [`trimmed_identity_strict_control`], in precedence order.
+///
+/// For doors with a fallback chain (a caller-supplied id, then
+/// `COMPUTERNAME`, then `HOSTNAME`): classifying only the first
+/// PRESENT candidate lets a blank or garbled value shadow every
+/// later name — an environment exporting `COMPUTERNAME=` read as
+/// "no device id" while `HOSTNAME` named the bound terminal, and
+/// the tablet health door fell through to minting a fresh random
+/// id. Each candidate is classified in turn, so refusal reads as
+/// absent and the next candidate takes over.
+pub fn first_trimmed_identity_strict_control(
+    candidates: impl IntoIterator<Item = Option<String>>,
+) -> Option<String> {
+    candidates
+        .into_iter()
+        .find_map(trimmed_identity_strict_control)
+}
+
 /// Classify a producer-minted identity a consumer stores or matches
 /// verbatim: it must be non-empty and free of whitespace and control
 /// characters, and is never trimmed into an identity the payload did

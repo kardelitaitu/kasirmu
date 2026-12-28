@@ -154,14 +154,17 @@ pub async fn resolve_boot_store(
     state: State<'_, AppState>,
     device_id: Option<String>,
 ) -> Result<BootResolution, AppError> {
-    let device_id = device_id
-        .filter(|d| !d.is_empty())
-        .or_else(|| {
-            ["COMPUTERNAME", "HOSTNAME"]
-                .iter()
-                .find_map(|name| std::env::var(name).ok())
-        })
-        .unwrap_or_default(); // A keyring failure must never break boot: without a keyring there is
+    // Caller id, then COMPUTERNAME, then HOSTNAME, each classified
+    // in turn (bridge parity): a blank or garbled candidate must not
+    // shadow the next name, and a padded one looks up the trimmed
+    // terminal it names instead of missing the exact-match row and
+    // re-pinning a bound tablet to the primary store.
+    let device_id = foundation::identity::first_trimmed_identity_strict_control([
+        device_id,
+        std::env::var(super::health::COMPUTERNAME_ENV).ok(),
+        std::env::var(super::health::HOSTNAME_ENV).ok(),
+    ])
+    .unwrap_or_default(); // A keyring failure must never break boot: without a keyring there is
     // no way to verify a binding, so resolution degrades to primary store.
     // The (non-Send) keyring is acquired only after the lock so no `.await`
     // point holds it — Tauri requires command futures to be Send.

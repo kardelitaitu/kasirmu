@@ -69,6 +69,55 @@ fn strict_control_identity_trims_padding_but_refuses_control() {
 }
 
 #[test]
+fn first_strict_control_identity_skips_blank_and_garbled_candidates() {
+    // Precedence over candidate identities (the tablet's
+    // COMPUTERNAME/HOSTNAME env pair, boot resolution's caller id
+    // then env): a present-but-blank first candidate must not shadow
+    // the next name. The mobile health door read the pair with
+    // `env::var(COMPUTERNAME).or_else(HOSTNAME)` and classified only
+    // the winner, so an environment exporting `COMPUTERNAME=` fell
+    // through to minting a fresh random device id instead of using
+    // the HOSTNAME identity the terminal row names.
+    assert_eq!(
+        first_trimmed_identity_strict_control([Some(String::new()), Some("pos-host".into())]),
+        Some("pos-host".to_string())
+    );
+    // Whitespace-only is blank too, and padding on the winning
+    // candidate is trimmed so the exact-match row is found.
+    assert_eq!(
+        first_trimmed_identity_strict_control([Some("   ".into()), Some("  pos-host\n".into())]),
+        Some("pos-host".to_string())
+    );
+    // A control-carrying candidate is garbled material, not an
+    // identity: it falls through instead of missing every row.
+    assert_eq!(
+        first_trimmed_identity_strict_control([
+            Some("pos\u{7}host".into()),
+            Some("pos-host".into())
+        ]),
+        Some("pos-host".to_string())
+    );
+    // The first candidate still wins when it actually names one.
+    assert_eq!(
+        first_trimmed_identity_strict_control([
+            Some("  pos-computer ".into()),
+            Some("pos-host".into())
+        ]),
+        Some("pos-computer".to_string())
+    );
+    // No candidate naming an identity is no identity, never a
+    // shared blank one; absent candidates are skipped the same way.
+    assert_eq!(
+        first_trimmed_identity_strict_control([None, Some("  ".into())]),
+        None
+    );
+    assert_eq!(
+        first_trimmed_identity_strict_control([Some("\u{7}".into()), None]),
+        None
+    );
+}
+
+#[test]
 fn classify_identity_accepts_a_minted_identity_verbatim() {
     assert_eq!(classify_identity("sale-1"), Ok(()));
     assert_eq!(classify_identity("tenant-a"), Ok(()));
