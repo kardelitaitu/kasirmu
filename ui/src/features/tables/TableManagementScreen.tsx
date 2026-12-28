@@ -1739,10 +1739,16 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // immediately before calling this handler, so the fiber has pending lanes and
       // a functional updater's result would still be unreadable. MEASURED
       // 2026-12-26: the functional form wrote `[]` and wiped every section.
+      const removedIndex = sectionsRef.current.indexOf(secName);
       const updated = sectionsRef.current.filter((s) => s !== secName);
       setSections(updated);
+      // Only a refused SETTING write earns the rollback below: once it
+      // lands the deletion is persisted, and a later `loadTables` failure
+      // must not resurrect the section locally.
+      let persisted = false;
       try {
         await setSettingScoped(sessionToken, 'restaurant.table_sections', JSON.stringify(updated));
+        persisted = true;
         if (section === secName) setSection(null);
         await loadTables();
         addToast({
@@ -1750,6 +1756,21 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           type: 'success',
         });
       } catch (err) {
+        // PUT THE SECTION BACK. It was removed optimistically above, so a
+        // refused write left it deleted only on this screen while this
+        // handler never persisted the deletion: absent an intervening
+        // section-list write it resurrects empty on reload (its tables
+        // already moved to Main), and with the row gone there was no retry
+        // the toast could invite to make the deletion converge. Restore functionally at its old position
+        // — and only if it is still absent — so a section added (or this
+        // name re-added) while the write was in flight is not clobbered or
+        // duplicated by the rollback. Same guard shape as the arrange
+        // geometry rollback and `handleAddSection` above.
+        if (!persisted) setSections((prev) => {
+          if (prev.includes(secName)) return prev;
+          const at = Math.min(Math.max(removedIndex, 0), prev.length);
+          return [...prev.slice(0, at), secName, ...prev.slice(at)];
+        });
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
