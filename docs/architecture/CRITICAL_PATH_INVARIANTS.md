@@ -85,9 +85,12 @@ derives the header from the lines, so the two cannot disagree unless a caller
 mutates a `Sale` directly — which the negative-value guards then catch.
 
 **Enforced by:**
-- `foundation/src/cart_tests.rs:748` — `cart_with_multiple_lines_total`
-- `foundation/src/cart_tests.rs:322` — `cart_line_total_calculated`
-- `foundation/src/cart_tests.rs:93` — `total_overflow_returns_none` (the sum is checked, not wrapping)
+- `foundation/src/cart_tests.rs:828` — `cart_with_multiple_lines_total`
+- `foundation/src/cart_tests.rs:326` — `cart_line_total_calculated`
+- `foundation/src/cart_tests.rs:97` — `total_overflow_returns_none` (the sum is checked, not wrapping)
+- `foundation/src/cart_tests.rs:389` — `cart_line_total_fails_closed_on_negative_price_from_serde`
+- `foundation/src/cart_tests.rs:421` — `cart_total_and_discount_fail_closed_on_negative_price_line`
+- `foundation/src/cart_tests.rs:432` — `zero_price_is_a_legitimate_comped_line`
 - `crates/kasirmu-core/src/db/sales_tests.rs:340` — `create_sale_rejects_negative_line_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:351` — `create_sale_rejects_negative_total`
 

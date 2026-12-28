@@ -193,6 +193,7 @@ Lua scripts run in a hardened sandbox:
   the outermost invocation unwinds and each subsequent instruction
   errors again. Nested invocations share the outermost counter and the
   tightest deadline.
+- **C-call work budgets**: stdlib calls that execute no Lua instructions are budgeted before they start, because neither the instruction hook nor the deadline can interrupt them mid-call. Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) refuses estimated matcher work over 4,000,000 steps; `table.sort` refuses estimated comparison work over 512,000,000 (and refuses an array metatable or a non-Lua comparator/element `__lt` outright); `table.move` refuses ranges over 1,000,000 elements. These refusals are ordinary catchable Lua errors — a plugin may `pcall` and fall back. `string.format`, `string.rep`, and `table.concat` carry no work budget (their output is memory-bounded) but check the invocation deadline before running, as do all the guarded doors; a deadline breach remains uncatchable in effect, poisoning the invocation until it unwinds.
 - **Memory limit**: the Lua VM is capped at 10 MiB (prevents memory exhaustion)
 - **Hook caps**: one plugin may register at most 128 hooks via
   `oz.register_hook` (across all events) and 128 callbacks via `oz.on`;
