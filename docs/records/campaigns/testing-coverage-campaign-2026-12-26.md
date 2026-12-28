@@ -15415,3 +15415,45 @@ deliberately NOT in this round because it validates a signed `default` tenant
 subscription and enforces the product quota, which is its own fixture; and the
 deprecated `list_products` / `adjust_stock` doors are `#[deprecated]`, so a test that
 calls them carries `#[allow(deprecated)]`.
+## Round 266 — the tablet twin of a module that already had a suite (2026-12-28, generated shims)
+
+apps/mobile-tauri/src/commands/inventory.rs measured **0 / 356 lines**. It is the same
+GENERATED module as the desktop twin (scripts/dev/gen-shell-shims.py from
+scripts/shell-shims/manifest.json), and the desktop one gained a 451-line suite in round
+258 — but the manifest `test_modules` entry for the inventory domain named only
+`desktop`, so the tablet copy was emitted with no `#[cfg(test)]` block at all. Two
+shells, one generator, one covered and one invisible.
+
+`diff -u apps/desktop-tauri/src/commands/inventory.rs apps/mobile-tauri/src/commands/inventory.rs`
+showed the only differences were doc-comment wording and the trailing test declaration:
+every door signature and body is identical, because both delegate to
+`kasirmu_bridge::inventory`. So the round is a PORT, not a rewrite — the desktop suite
+copied to apps/mobile-tauri/src/commands/inventory_tests.rs with its header retitled,
+and wired the way the generator expects:
+
+```
+"test_modules": {"desktop": "inventory_tests", "mobile": "inventory_tests"},
+```
+
+followed by `python3.12 scripts/dev/gen-shell-shims.py`, whose diff was exactly the
+four-line `#[cfg(test)] #[path = "inventory_tests.rs"] mod tests;` block. The four cases
+(locations + workspace bindings, the shift lifecycle, the transaction log, and
+thresholds/alerts plus the two sale doors) run unchanged against the tablet
+`AppState`, and the bridge stays the only place behaviour is decided.
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-mobile --all-features -E
+"test(commands::inventory::tests)"`, report /Volumes/External/kasirmu-tmp/minv265.json):
+mobile inventory.rs **0 / 356 (0.0 %) -> 322 / 356 (90.4 %)**, dark 229 -> 54. The 54
+are the `#[tauri::command]` / `#[specta::specta]` attribute lines, the `.await`
+continuation lines and the `#[allow(dead_code)] require_inventory_permission` helper
+(the bodies gate through the bridge now, so only a test could call it). Four tests
+pass; the desktop suite is untouched.
+
+Process note that cost a round-trip: rewriting the manifest through
+`json.dumps(..., indent=2)` reflowed the WHOLE file (5,673 lines of churn on a
+one-value change). The manifest is hand-formatted, one domain per compact block — make
+the edit as a TEXT replacement ("test_modules": {"desktop": "inventory_tests"} ->
+"test_modules": {"desktop": "inventory_tests", "mobile": "inventory_tests"}) and re-run
+the generator to prove the intended four-line diff. Also: an UNQUOTED bash heredoc
+(`<<PY`) expands backticks, so a doc comment that mentions inventory.rs inside it is
+executed as a command instead of reaching Python; use `<<'PY'`.
