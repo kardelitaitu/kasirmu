@@ -640,6 +640,7 @@
       "doc": ["Staff authentication commands \u2014 login, logout, session verification.", "Bodies live in kasirmu_bridge::auth; generated shims delegate verbatim.", "Pre-auth and session-only doors are deliberately ungated (permission null);", "impersonate_user_scoped requires operator:impersonate in the bridge."],
       "reexports": ["CheckUsernameArgs", "CheckUsernameResult", "CreateSessionArgs", "CreateSessionResult", "HasUsersResult", "IMPERSONATION_SESSION_TTL_SECONDS", "OrganizationSummary", "RefreshPickerTicketResult", "SessionContextDto", "SessionKeepaliveResult", "StaffLoginArgs", "StaffLoginResult"],
       "test_modules": {
+        "desktop": "auth_tests",
         "mobile": "auth_tests"
       },
       "commands": [

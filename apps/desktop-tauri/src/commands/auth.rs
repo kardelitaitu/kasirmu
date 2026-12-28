@@ -153,3 +153,7 @@ pub async fn refresh_picker_ticket(
     let ctx = state.bridge_ctx();
     kasirmu_bridge::auth::refresh_picker_ticket(&ctx, &session_token).map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "auth_tests.rs"]
+mod tests;

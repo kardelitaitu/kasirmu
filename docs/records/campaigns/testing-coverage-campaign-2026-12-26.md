@@ -16590,3 +16590,43 @@ Lessons:
 - A regex-driven reorder is a bad tool for multi-line calls: three of them survived the first pass
   and the redeem call came out as `(sale, card, amount, …)`, which failed with `invalidsession`
   because the sale id was read as a token.
+
+## Round 294 — the desktop auth doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/auth.rs` measured **0/117** — twelve generated doors over
+`kasirmu_bridge::auth`, with no desktop suite at all (the auth domain in
+`scripts/shell-shims/manifest.json` listed only `mobile: auth_tests`). The tablet suite had long
+pinned the same bodies through its own doors; the desktop surface had never resolved a context.
+
+Wiring is generator-owned: `"test_modules": {"desktop": "auth_tests", "mobile": "auth_tests"}`
+then `python3.12 scripts/dev/gen-shell-shims.py` produced exactly the four-line
+`#[cfg(test)] #[path = "auth_tests.rs"] mod tests;` block, and `verify-shell-shims` stayed OK.
+
+Four door cases on a provisioned identity db (one `auth-owner` account):
+
+1. **pre-login reads** — `staff_check_username` answers `proceed: true` for an existing account AND
+   for a ghost (STAFF-06: the door enumerates nothing), a blank username refuses as `Invalid`, and
+   `has_users` reports the seeded account.
+2. **login refusals** — a ghost username and a wrong PIN both refuse (the fixture hash is not a
+   real PIN verifier).
+3. **session doors** — unknown token: `verify_pin`, `session_keepalive`, `refresh_picker_ticket` are
+   `InvalidSession`, `create_session` refuses a forged picker ticket before touching the db, and
+   `destroy_session` answers Ok (a replayed logout is a deliberate no-op).
+4. **org doors** — `list_organizations` enumerates the baseline legal entity
+   (`default:default-legal-entity`, "Default Legal Entity" — the tenant-qualified id, not `default`),
+   while `switch_organization` and `impersonate_user_scoped` refuse an unknown token.
+
+| Before | After |
+|---|---|
+| 0/117 lines (0.0%) | **106/117 (90.6%)** |
+| no suite | 4 door cases |
+
+The eleven dark lines left are the eleven `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A pre-auth door is testable without credentials at all: `check_username` and `has_users` answer
+  from the identity db, and the "always proceeds" contract is an assertion worth pinning because it
+  is the account-enumeration defence.
+- The org id is TENANT-QUALIFIED (`default:<entity>`): the bare `default` id belongs to the local
+  store, not the legal entity.
