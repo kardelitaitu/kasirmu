@@ -618,6 +618,75 @@ async fn create_session_allows_real_owner() {
     assert_eq!(app.sessions().read().unwrap().len(), 1);
 }
 
+/// Mint attempt for the seeded owner after one roster mutation.
+async fn create_session_after_owner_update(
+    update: &str,
+) -> (TestBridge, Result<CreateSessionResult, BridgeError>) {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(update, []).unwrap();
+    let app = test_app(conn);
+    let result = create_session(
+        &app.ctx(),
+        &CreateSessionArgs {
+            user_id: "user-owner".into(),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            picker_ticket: test_picker_ticket("user-owner"),
+            org_id: None,
+        },
+    )
+    .await;
+    (app, result)
+}
+
+#[tokio::test]
+async fn create_session_refuses_trashed_but_active_ticket_holder() {
+    // Trashing sets deleted_at but leaves is_active = 1, and get_user
+    // never selects deleted_at, so verify_instance_access passed and a
+    // still-valid picker ticket minted a usable session (replication
+    // copied the row into the store DB first). The mint door itself
+    // must judge the live roster row.
+    let (app, result) = create_session_after_owner_update(
+        "UPDATE users SET deleted_at = '2026-07-31T01:00:00.000Z' WHERE id = 'user-owner'",
+    )
+    .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "trashed-but-active ticket holder must not mint, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+    let ctx = app.ctx();
+    let conn_arc = ctx
+        .db_manager
+        .open_store("default")
+        .expect("store db opens");
+    let guard = conn_arc.lock().expect("store db lock");
+    let replicated: i64 = guard
+        .query_row(
+            "SELECT COUNT(*) FROM users WHERE id = 'user-owner'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(replicated, 0, "no replication row may land in the store DB");
+}
+
+#[tokio::test]
+async fn create_session_refuses_deactivated_ticket_holder() {
+    let (app, result) =
+        create_session_after_owner_update("UPDATE users SET is_active = 0 WHERE id = 'user-owner'")
+            .await;
+    assert!(
+        matches!(result, Err(BridgeError::Invalid(_))),
+        "deactivated ticket holder must not mint, got {result:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+}
+
 // ── Session scope derivation (Wave5 IPC residuals) ──────────────────
 //
 // type_key and terminal_id arrive as caller arguments, but neither is

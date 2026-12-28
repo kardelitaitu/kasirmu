@@ -958,12 +958,26 @@ pub async fn create_session(
     let (derived_type_key, derived_terminal_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
-        if !store.verify_instance_access(
-            &args.role_id,
-            &args.user_id,
-            &args.instance_id,
-            &args.store_id,
-        )? {
+        // Live roster row: trashing sets deleted_at but leaves
+        // is_active = 1, and get_user never selects deleted_at, so
+        // instance access alone let a trashed ticket holder mint a
+        // session. Folded into the same uniform denial below, so a
+        // dead account reads identically to no access.
+        let live: bool = db
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
+                rusqlite::params![verified_user_id],
+                |row| row.get(0),
+            )
+            .map_err(kasirmu_core::CoreError::from)?;
+        if !live
+            || !store.verify_instance_access(
+                &args.role_id,
+                &args.user_id,
+                &args.instance_id,
+                &args.store_id,
+            )?
+        {
             tracing::warn!(
                 user_id = %args.user_id,
                 role_id = %args.role_id,
