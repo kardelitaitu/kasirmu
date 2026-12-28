@@ -1150,3 +1150,27 @@ fn media_cache_dir_absolute_path_is_kept() {
         Some(dir)
     );
 }
+
+#[test]
+fn resolve_session_locked_honours_refreshed_live_entry() {
+    // The refresh race: the fast path saw an expired entry, another
+    // thread replaced it with a live one before the write lock. The
+    // locked decision must return the live session, not reject it.
+    let mut store: HashMap<String, SessionContext> = HashMap::new();
+    store.insert("tok".into(), ctx_for("u1", None));
+    let resolved = resolve_session_locked(&mut store, "tok").unwrap();
+    assert_eq!(resolved.user_id, "u1");
+    assert!(store.contains_key("tok"), "live entry must not be removed");
+
+    store.insert("old".into(), ctx_for("u1", Some(1)));
+    assert!(matches!(
+        resolve_session_locked(&mut store, "old"),
+        Err(AppError::InvalidSession)
+    ));
+    assert!(!store.contains_key("old"), "expired entry is removed");
+
+    assert!(matches!(
+        resolve_session_locked(&mut store, "missing"),
+        Err(AppError::InvalidSession)
+    ));
+}

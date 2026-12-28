@@ -223,6 +223,33 @@ fn data_dir(db_path: &std::path::Path) -> Result<PathBuf, AppError> {
     }
 }
 
+/// Decide a session lookup under the write lock (the slow path of
+/// [`AppState::resolve_session`]).
+///
+/// Three outcomes, re-checked against the map as it is NOW, not as the
+/// read-lock fast path saw it: a live entry is returned (another thread
+/// may have refreshed/replaced the token between the two locks), an
+/// expired entry is removed and rejected, and a missing entry is
+/// rejected. Extracted so the refresh race is testable deterministically.
+/// Desktop twin: `resolve_session_locked` in desktop `state.rs`.
+fn resolve_session_locked(
+    store: &mut HashMap<String, SessionContext>,
+    token: &str,
+) -> Result<SessionContext, AppError> {
+    match store.get(token) {
+        Some(ctx) if !ctx.is_expired() => Ok(ctx.clone()),
+        Some(_) => {
+            store.remove(token);
+            // On Android this reaches logcat, which is a broader audience
+            // than a desktop console: any adb shell or a bug-report dump
+            // picks it up.
+            tracing::info!(token = %mask_token(token), "session expired — removed from store");
+            Err(AppError::InvalidSession)
+        }
+        None => Err(AppError::InvalidSession),
+    }
+}
+
 impl AppState {
     /// Open the DB at `<app_data_dir>/kasir.db`, run migrations, and
     /// create the empty driver registry.
@@ -304,18 +331,7 @@ impl AppState {
             .write()
             .map_err(|e| AppError::Internal(format!("session store lock poisoned: {e}")))?;
 
-        // Double-check: another thread may have already removed or refreshed it.
-        if let Some(ctx) = store.get(token)
-            && ctx.is_expired()
-        {
-            store.remove(token);
-            // On Android this reaches logcat, which is a broader audience
-            // than a desktop console: any adb shell or a bug-report dump
-            // picks it up.
-            tracing::info!(token = %mask_token(token), "session expired — removed from store");
-        }
-
-        Err(AppError::InvalidSession)
+        resolve_session_locked(&mut store, token)
     }
 
     /// Resolve a session token and return its context and store-scoped database.
