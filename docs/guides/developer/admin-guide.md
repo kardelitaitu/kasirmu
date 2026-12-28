@@ -67,6 +67,8 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 3. At end of day: **Close Shift** → review sales summary → confirm
 4. Cash payouts (e.g., for supplies): **Cash Payout** in shift screen
 
+While a shift is opening, repeated Enter presses do not submit another open request.
+
 ## Reporting
 
 Navigate to **Admin → Reports** for:

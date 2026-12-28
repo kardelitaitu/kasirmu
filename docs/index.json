@@ -2761,7 +2761,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 129,
+   "lines": 131,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2776,7 +2776,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "api app auditor auth automatically cadangan cash cashier check core day dmg end error feature features inventory karyawan latency opname owner pengguna pin pos preset product produk report sales server settings sinkronisasi src staff stock stok store tenant toko tsx types v0 v1 wizard",
+   "keywords": "api auditor auth automatically cadangan cash cashier check core day dmg end error feature features inventory karyawan latency open opname owner pengguna pin pos preset product produk report sales server settings sinkronisasi src staff stock stok store tenant toko tsx types v0 v1 wizard",
    "audited": "2026-10-19"
   },
   {
@@ -3547,7 +3547,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 82,
+   "lines": 94,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3558,10 +3558,12 @@
     "Voiding a Sale",
     "Product Lookup",
     "KDS (Kitchen Display)",
+    "Tables and reservations",
     "Tablet Usage",
+    "Language",
     "Session Lock"
    ],
-   "keywords": "backoff barcode buttons card cart cashier confirm discount diskon enter item lanjutkan left min name number order pay pembayaran pengguna penjualan pin print printer printing produk receipt red refund resume retur scan screen search select shows skip struk swipe tap threshold ticket urgent workspace",
+   "keywords": "again applies available backoff barcode buttons cannot card cart cashier change confirm discount diskon enter item lanjutkan left mark min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retur saved screen select struk swipe tab tap ticket urgent workspace",
    "audited": "2026-10-11"
   },
   {
