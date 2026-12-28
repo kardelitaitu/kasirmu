@@ -2276,7 +2276,7 @@
    "path": "docs/decisions/2026-10-23-bridge7-hardware-permission-gap.md",
    "class": "claims",
    "title": "BRIDGE-7: device commands are open to any authenticated operator",
-   "lines": 159,
+   "lines": 177,
    "headings": [
     "BRIDGE-7: device commands are open to any authenticated operator",
     "The finding",
@@ -2289,9 +2289,10 @@
     "Recommendation",
     "What this document does not do",
     "How to close it",
-    "Closure — 2026-11-10"
+    "Closure — 2026-11-10",
+    "Superseding closure — 2026-12-28"
    ],
-   "keywords": "authorization balance call carry change ctx customer disclosure every gated landed marker pelanggan print product produk rather read receipt receivables records resolve role sales scope scoped session src status stays struk ten tests ungated view",
+   "keywords": "audit authorization balance call carries change crates ctx customer disclosure edc every gated kasirmu landed marker pelanggan print process rather read receipt receivables records sales scoped session settings src status struk ten ungated view",
    "audited": "2026-12-08"
   },
   {
