@@ -3238,3 +3238,284 @@ fn customer_split_first_sale_on_range_start_is_new() {
         "only the customer with a completed sale before the range returns"
     );
 }
+
+/// Mutation pins (weekly ORDER BY / FULL OUTER / refund-join currency /
+/// COUNT(*)): weeks ascend, a refund-only week still produces a row, a USD
+/// refund never nets the IDR row of the same week, and two sales in one
+/// week count as two. Each clause survived the prior suite alone: the
+/// multi-week fixture had equal totals and no week_start assertion, and
+/// every refund fixture shared its bucket with a same-currency sale.
+#[test]
+fn weekly_revenue_refund_only_week_per_currency_order_and_count() {
+    let conn = fresh();
+    seed_completed_sale_at(&conn, "wm-w1", 1000, "USD", "2026-07-06");
+    seed_completed_sale_at(&conn, "wm-w2", 2000, "USD", "2026-07-07");
+    seed_completed_sale_at(&conn, "wm-w3", 5000, "IDR", "2026-07-07");
+    seed_completed_sale_at(&conn, "wm-w4", 700, "USD", "2026-07-13");
+    seed_refund_at(&conn, "wm-wrf", "wm-w1", 300, "USD", "2026-07-08");
+    seed_refund_at(&conn, "wm-wrf2", "wm-w1", 400, "USD", "2026-07-21");
+    let rows = store(&conn)
+        .weekly_revenue("2026-07-01", "2026-07-31")
+        .unwrap();
+    assert_eq!(rows.len(), 4, "refund-only week must produce a row");
+    assert_eq!(rows[0].week_start, "2026-07-06", "weeks ascend");
+    assert_eq!(rows[3].week_start, "2026-07-20");
+    let usd = rows
+        .iter()
+        .find(|r| r.week_start == "2026-07-06" && r.currency == "USD")
+        .unwrap();
+    assert_eq!((usd.total_minor, usd.sale_count), (3000, 2));
+    assert_eq!((usd.refund_minor, usd.net_revenue_minor), (300, 2700));
+    let idr = rows.iter().find(|r| r.currency == "IDR").unwrap();
+    assert_eq!((idr.refund_minor, idr.net_revenue_minor), (0, 5000));
+    let refund_only = &rows[3];
+    assert_eq!(
+        (
+            refund_only.total_minor,
+            refund_only.sale_count,
+            refund_only.refund_minor,
+            refund_only.net_revenue_minor
+        ),
+        (0, 0, 400, -400)
+    );
+}
+
+/// Mutation pins (monthly FULL OUTER / refund-join currency / status /
+/// COUNT(*)): the monthly twins of the weekly clauses above, plus a
+/// voided sale that must not become a month of revenue.
+#[test]
+fn monthly_revenue_refund_only_month_per_currency_status_and_count() {
+    let conn = fresh();
+    seed_completed_sale_at(&conn, "wm-m1", 1000, "USD", "2026-01-05");
+    seed_completed_sale_at(&conn, "wm-m2", 2000, "USD", "2026-01-20");
+    seed_completed_sale_at(&conn, "wm-m3", 5000, "IDR", "2026-01-20");
+    seed_refund_at(&conn, "wm-mrf", "wm-m1", 300, "USD", "2026-01-21");
+    seed_refund_at(&conn, "wm-mrf2", "wm-m1", 400, "USD", "2026-02-10");
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at)
+         VALUES ('wm-void', 9999, 'USD', 1, 'voided', '2026-03-05T09:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let rows = store(&conn)
+        .monthly_revenue("2026-01-01", "2026-03-31")
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        3,
+        "refund-only month rows; voided month does not"
+    );
+    assert_eq!(rows[2].month, "2026-02");
+    let usd = rows
+        .iter()
+        .find(|r| r.month == "2026-01" && r.currency == "USD")
+        .unwrap();
+    assert_eq!((usd.total_minor, usd.sale_count), (3000, 2));
+    assert_eq!((usd.refund_minor, usd.net_revenue_minor), (300, 2700));
+    let idr = rows.iter().find(|r| r.currency == "IDR").unwrap();
+    assert_eq!((idr.refund_minor, idr.net_revenue_minor), (0, 5000));
+    assert_eq!(
+        (
+            rows[2].total_minor,
+            rows[2].sale_count,
+            rows[2].net_revenue_minor
+        ),
+        (0, 0, -400)
+    );
+}
+
+/// Mutation pins (weekly+monthly COGS currency, monthly refunded-cost):
+/// COGS is summed per currency — dropping the currency correlation counts
+/// both currencies' cost in each row — and a refunded unit's cost leaves
+/// monthly COGS exactly as it leaves daily/weekly COGS.
+#[test]
+fn weekly_and_monthly_cogs_are_per_currency_net_of_refunded_cost() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at) VALUES
+            ('cg-usd', 4000, 'USD', 1, 'completed', '2026-07-10T09:00:00Z'),
+            ('cg-idr', 9000, 'IDR', 1, 'completed', '2026-07-10T09:00:00Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, cost_minor) VALUES
+            ('cg-sl-usd', 'cg-usd', 'CG-A', 4, 1000, 4000, 'USD', 0, 400),
+            ('cg-sl-idr', 'cg-idr', 'CG-B', 3, 3000, 9000, 'IDR', 0, 1000);
+         INSERT INTO refunds (id, sale_id, total_minor, currency, processed_by, created_at)
+            VALUES ('cg-rf', 'cg-usd', 1000, 'USD', 'user-1', '2026-07-11T12:00:00Z');
+         INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+            VALUES ('cg-rl', 'cg-rf', 'cg-sl-usd', 'CG-A', 1, 1000, 1000, 'USD');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let weekly = s.weekly_revenue("2026-07-01", "2026-07-31").unwrap();
+    let monthly = s.monthly_revenue("2026-07-01", "2026-07-31").unwrap();
+    for (label, usd_cogs, idr_cogs) in [
+        (
+            "weekly",
+            weekly
+                .iter()
+                .find(|r| r.currency == "USD")
+                .unwrap()
+                .cogs_minor,
+            weekly
+                .iter()
+                .find(|r| r.currency == "IDR")
+                .unwrap()
+                .cogs_minor,
+        ),
+        (
+            "monthly",
+            monthly
+                .iter()
+                .find(|r| r.currency == "USD")
+                .unwrap()
+                .cogs_minor,
+            monthly
+                .iter()
+                .find(|r| r.currency == "IDR")
+                .unwrap()
+                .cogs_minor,
+        ),
+    ] {
+        assert_eq!(usd_cogs, 1200, "{label}: 3 unrefunded USD units at 400");
+        assert_eq!(idr_cogs, 3000, "{label}: IDR cost only, no USD cost");
+    }
+}
+
+/// Mutation pins (top-products sku tiebreak / limit clamp / margin guard /
+/// status): equal-revenue products order by sku ascending, a zero limit
+/// clamps to one row rather than none, a fully refunded product shows a
+/// 0.0% margin (never NaN), and a voided sale's line is not a top product.
+#[test]
+fn top_products_tiebreak_limit_clamp_zero_margin_and_status() {
+    let conn = fresh();
+    seed_sale_with_line(
+        &conn,
+        "tp-b",
+        "BBB",
+        "USD",
+        500,
+        "cash",
+        "completed",
+        "2026-07-10",
+    );
+    seed_sale_with_line(
+        &conn,
+        "tp-a",
+        "AAA",
+        "USD",
+        500,
+        "cash",
+        "completed",
+        "2026-07-10",
+    );
+    seed_sale_with_line(
+        &conn,
+        "tp-v",
+        "CCC",
+        "USD",
+        9999,
+        "cash",
+        "voided",
+        "2026-07-10",
+    );
+    seed_sale_with_line(
+        &conn,
+        "tp-z",
+        "DDD",
+        "USD",
+        1000,
+        "cash",
+        "completed",
+        "2026-07-10",
+    );
+    conn.execute_batch(
+        "INSERT INTO refunds (id, sale_id, total_minor, currency, processed_by, created_at)
+            VALUES ('tp-rf', 'tp-z', 1000, 'USD', 'user-1', '2026-07-11T12:00:00Z');
+         INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+            VALUES ('tp-rl', 'tp-rf', 'sl-tp-z', 'DDD', 1, 1000, 1000, 'USD');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    let rows = s
+        .top_products("2026-07-01", "2026-07-31", 10, "revenue")
+        .unwrap();
+    let skus: Vec<&str> = rows.iter().map(|r| r.sku.as_str()).collect();
+    assert_eq!(skus, ["AAA", "BBB", "DDD"], "tie by sku asc; voided absent");
+    let zero = &rows[2];
+    assert_eq!((zero.total_qty, zero.total_minor), (0, 0));
+    assert_eq!(zero.gross_margin_percent, 0.0, "zero total, zero margin");
+    let clamped = s
+        .top_products("2026-07-01", "2026-07-31", 0, "revenue")
+        .unwrap();
+    assert_eq!(clamped.len(), 1, "limit 0 clamps to 1");
+    assert_eq!(clamped[0].sku, "AAA");
+}
+
+/// Mutation pins (category COUNT(DISTINCT sale) / refund netting / status /
+/// percentage guard): two lines of one sale in one category are one sale,
+/// category revenue is net of refunds, a voided line contributes nothing,
+/// and a currency whose categories net to zero shows 0.0%, never NaN.
+#[test]
+fn category_breakdown_distinct_sales_refund_net_status_zero_percentage() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO categories (id, name, colour) VALUES
+            ('cat-x', 'X', '#fff'), ('cat-zero', 'Zero', '#000');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at) VALUES
+            ('cb-s1', 3000, 'USD', 2, 'completed', '2026-07-10T09:00:00Z'),
+            ('cb-void', 9999, 'USD', 1, 'voided', '2026-07-10T09:00:00Z'),
+            ('cb-idr', 1000, 'IDR', 1, 'completed', '2026-07-10T09:00:00Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, category_id) VALUES
+            ('cb-l1', 'cb-s1', 'CB-A', 1, 1000, 1000, 'USD', 0, 'cat-x'),
+            ('cb-l2', 'cb-s1', 'CB-B', 1, 2000, 2000, 'USD', 1, 'cat-x'),
+            ('cb-lv', 'cb-void', 'CB-V', 1, 9999, 9999, 'USD', 0, 'cat-x'),
+            ('cb-lz', 'cb-idr', 'CB-Z', 1, 1000, 1000, 'IDR', 0, 'cat-zero');
+         INSERT INTO refunds (id, sale_id, total_minor, currency, processed_by, created_at) VALUES
+            ('cb-rf', 'cb-s1', 500, 'USD', 'user-1', '2026-07-11T12:00:00Z'),
+            ('cb-rfz', 'cb-idr', 1000, 'IDR', 'user-1', '2026-07-11T12:00:00Z');
+         INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) VALUES
+            ('cb-rl', 'cb-rf', 'cb-l1', 'CB-A', 1, 500, 500, 'USD'),
+            ('cb-rlz', 'cb-rfz', 'cb-lz', 'CB-Z', 1, 1000, 1000, 'IDR');",
+    )
+    .unwrap();
+    let rows = store(&conn)
+        .category_breakdown("2026-07-01", "2026-07-31")
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    let x = rows.iter().find(|r| r.currency == "USD").unwrap();
+    assert_eq!(
+        x.total_minor, 2500,
+        "3000 gross - 500 refund; voided absent"
+    );
+    assert_eq!(x.sale_count, 1, "two lines, one sale");
+    assert_eq!(x.percentage, 100.0);
+    let zero = rows.iter().find(|r| r.currency == "IDR").unwrap();
+    assert_eq!(zero.total_minor, 0);
+    assert_eq!(zero.percentage, 0.0, "zero grand total, zero percentage");
+}
+
+/// Mutation pin (inventory-trend refund netting): a returned unit went
+/// back on the shelf, so the trend counts units that stayed sold; a
+/// voided sale's units were never sold at all.
+#[test]
+fn inventory_trend_nets_refunded_units_and_excludes_voided() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at) VALUES
+            ('it-s1', 5000, 'USD', 1, 'completed', '2026-07-10T09:00:00Z'),
+            ('it-void', 9900, 'USD', 1, 'voided', '2026-07-10T09:00:00Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('it-l1', 'it-s1', 'IT-A', 5, 1000, 5000, 'USD', 0),
+            ('it-lv', 'it-void', 'IT-V', 99, 100, 9900, 'USD', 0);
+         INSERT INTO refunds (id, sale_id, total_minor, currency, processed_by, created_at)
+            VALUES ('it-rf', 'it-s1', 2000, 'USD', 'user-1', '2026-07-11T12:00:00Z');
+         INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency)
+            VALUES ('it-rl', 'it-rf', 'it-l1', 'IT-A', 2, 1000, 2000, 'USD');",
+    )
+    .unwrap();
+    let rows = store(&conn)
+        .inventory_trend("2026-07-01", "2026-07-31")
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].date, "2026-07-10");
+    assert_eq!(rows[0].units_sold, 3, "5 sold - 2 returned; voided absent");
+}
