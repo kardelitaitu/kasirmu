@@ -1636,7 +1636,7 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     ),
     (
         "own_session",
-        "session identity is the authorization: the door acts only on the caller's own session, avatar, preferences, terminal memos, cart or shift, or re-authenticates the caller (PIN / assignment-checked org switch)",
+        "session identity is the authorization: the door acts only on the caller's own session, avatar, preferences, terminal memos, cart or shift, or re-authenticates the caller (PIN / assignment-checked org switch). Destroy/keepalive/switch audited 2026-12-29: all three are keyed only by the caller's own token with no renderer-supplied user id to spoof (destroy is idempotent on unknown tokens and leaves peer sessions live; keepalive refuses unknown/expired tokens and extends only the named session; switch additionally requires an enumerated org, assignment coverage and PIN re-authentication, and now refuses a deactivated account instead of minting it a fresh session); cross-session isolation pinned at the tablet doors",
         &[
             "auth::destroy_session",
             "auth::refresh_picker_ticket",

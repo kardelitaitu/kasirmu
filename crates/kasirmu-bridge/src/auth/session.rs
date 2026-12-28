@@ -534,8 +534,11 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
         }
 
         // 4. FULL re-authentication — no credential carryover.
+        // Deactivated = missing (staff_login posture): else a live token
+        // plus PIN mints a fresh session past account revalidation.
         let user = store
             .get_user(&user_id)?
+            .filter(|user| user.is_active)
             .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
         let valid = verifier.verify(pin, &user.pin_hash)?;
         if !valid {

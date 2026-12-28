@@ -1405,3 +1405,122 @@ async fn pin_impersonate_fail_closed_doors() {
         "refused impersonation mints nothing"
     );
 }
+
+// ── Own-session remainder audit (2026-12-29): destroy / keepalive / switch ──
+//
+// All three doors are keyed only by the caller's own token (switch adds the
+// target org + PIN re-authentication, assignment-checked in the bridge), so
+// no renderer-supplied user id can aim them at another session. The pins
+// below prove the isolation half at the tablet door; the deactivated-switch
+// pin is the bug this audit found: switch_organization re-authenticated the
+// PIN but never re-checked is_active, so a deactivated account holding a
+// live token could mint a fresh session (resetting the resolve-time
+// account-revalidation window) instead of being refused like staff_login.
+
+#[tokio::test]
+async fn switch_organization_refuses_a_deactivated_account() {
+    let conn = migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+
+    let login = create_session(
+        CreateSessionArgs {
+            user_id: uid.clone(),
+            picker_ticket: test_ticket(uid.as_str()),
+            role_id: "role-owner".into(),
+            store_id: "default".into(),
+            instance_id: "default-restaurant-pos".into(),
+            type_key: "restaurant-pos".into(),
+            terminal_id: "terminal-1".into(),
+            org_id: None,
+        },
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let old_token = login.session_token;
+
+    // Deactivate AFTER the session was minted: the token is still in the
+    // store, the PIN is still correct, the assignment still covers org-a.
+    {
+        let state = app.state::<AppState>();
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE users SET is_active = 0 WHERE id = ?1",
+            rusqlite::params![uid],
+        )
+        .unwrap();
+    }
+
+    let result = switch_organization(
+        old_token.clone(),
+        "org-a".into(),
+        "1234".into(),
+        app.state(),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(AppError::Invalid(_))),
+        "a deactivated account must not mint a switched session, got {result:?}"
+    );
+    let state = app.state::<AppState>();
+    let store = state.session_store.read().unwrap();
+    assert_eq!(store.len(), 1, "refused switch mints nothing");
+    assert!(
+        store.contains_key(&old_token),
+        "refused switch keeps the old token for resolve-time revalidation to evict"
+    );
+}
+
+#[tokio::test]
+async fn destroy_and_keepalive_touch_only_the_named_session() {
+    let app = login_app(None);
+    {
+        let state = app.state::<AppState>();
+        let mut store = state.session_store.write().unwrap();
+        for (token, user) in [("tok-a", "user-a"), ("tok-b", "user-b")] {
+            store.insert(
+                token.into(),
+                SessionContext::new(
+                    user.into(),
+                    "role-owner".into(),
+                    "tablet-1".into(),
+                    "default".into(),
+                    "instance-1".into(),
+                    "pos".into(),
+                    Some(4_102_444_800),
+                    0,
+                ),
+            );
+        }
+    }
+
+    // Keepalive on tok-a refreshes tok-a only: tok-b's expiry is untouched.
+    session_keepalive(app.state(), "tok-a".into())
+        .await
+        .unwrap();
+    {
+        let state = app.state::<AppState>();
+        let store = state.session_store.read().unwrap();
+        assert_eq!(
+            store["tok-b"].expires_at,
+            Some(4_102_444_800),
+            "keepalive must not extend a peer session"
+        );
+        assert_ne!(
+            store["tok-a"].expires_at,
+            Some(4_102_444_800),
+            "keepalive refreshed the named session"
+        );
+    }
+
+    // Destroying tok-a (twice: replay is idempotent) leaves tok-b live.
+    destroy_session(app.state(), "tok-a".into()).await.unwrap();
+    destroy_session(app.state(), "tok-a".into()).await.unwrap();
+    let state = app.state::<AppState>();
+    let store = state.session_store.read().unwrap();
+    assert!(!store.contains_key("tok-a"), "named session destroyed");
+    assert!(store.contains_key("tok-b"), "peer session survives destroy");
+}
