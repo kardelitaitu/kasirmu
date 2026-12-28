@@ -153,15 +153,25 @@ impl CartLine {
     ///
     /// # Errors
     ///
-    /// Returns `None` on `i64` overflow **or** when `qty <= 0`. `qty <= 0`
-    /// cannot occur through [`CartLine::new`] (which asserts `qty > 0`), but
-    /// it CAN occur through `serde` deserialization of a persisted cart (the
-    /// fields are public and `Deserialize` does not run the constructor
-    /// assert). Returning `None` makes a corrupt persisted line fail closed
-    /// instead of silently computing a zero or negative total.
+    /// Returns `None` on `i64` overflow, when `qty <= 0`, or when the
+    /// unit or overridden price is negative. Neither can occur through
+    /// the doors (the constructor asserts `qty > 0`; add-line and
+    /// price-override refuse a negative price, zero staying a
+    /// legitimate comped line), but both CAN occur through `serde`
+    /// deserialization of a persisted cart (the fields are public and
+    /// `Deserialize` runs no door). Returning `None` makes a corrupt
+    /// persisted line fail closed instead of silently computing a
+    /// zero or negative total -- a negative price under a percentage
+    /// discount would otherwise raise the payable toward zero and
+    /// report a negative discount amount.
     #[must_use]
     pub fn total(&self) -> Option<Money> {
-        if self.qty <= 0 {
+        if self.qty <= 0
+            || self.unit_price.minor_units < 0
+            || self
+                .overridden_price
+                .is_some_and(|price| price.minor_units < 0)
+        {
             return None;
         }
         let price = self.overridden_price.unwrap_or(self.unit_price);
