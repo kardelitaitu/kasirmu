@@ -41,7 +41,7 @@ SRC="crates/kasirmu-bridge/src"
 
 # A permission helper. The bridge spells authorization several ways: a shared
 # helper, a module-local one, or the scope-aware session gate.
-PERM="require_session_permission|require_permission|require_tax_permission|require_inventory_permission|require_report_scope|resolve_report_scope|require_audit_permission|require_customer_permission|require_loyalty_permission|require_avatar_write|require_category_permission|require_inventory_count_permission|session_config"
+PERM="require_queue_status_read|require_session_permission|require_permission|require_tax_permission|require_inventory_permission|require_report_scope|resolve_report_scope|require_audit_permission|require_customer_permission|require_loyalty_permission|require_avatar_write|require_category_permission|require_inventory_count_permission|session_config"
 
 # Reaching the store or the hardware layer is what makes authorization
 # necessary at all. A fn touching neither is out of scope for this check.
@@ -191,6 +191,16 @@ self_test() {
     'pub async fn good_scoped(session: &Session) -> Result<()> {
        require_session_permission(&session, Sales, Write)?;
        let store = resolve_store(&session);
+       Ok(())
+     }'
+
+  # 2b. A module-local any-of gate helper counts too: the offline count/summary
+  # reads gate through require_queue_status_read (SALES_PROCESS |
+  # SETTINGS_READ | SYNC_MANAGE), which names no single permission.
+  run_case "store + any-of queue-status gate helper is fine" 0 \
+    'pub async fn counted_scoped(session: &Session) -> Result<()> {
+       require_queue_status_read(&ctx, &session).await?;
+       let store = resolve_scope(&session);
        Ok(())
      }'
 

@@ -5,7 +5,7 @@
 //!
 //! # ADR #49 status — re-measured 2026-12-28
 //!
-//! Only [`list_all_offline_scoped`] delegates to `kasirmu_bridge::offline`;
+//! Only `list_all_offline_scoped` delegates to `kasirmu_bridge::offline`;
 //! the other eight doors are tablet-native bodies. Every door is gated:
 //! enqueue, list-pending, retry, delete, requeue and list-remote-failures
 //! require `SYNC_MANAGE`; the count and summary reads accept any of

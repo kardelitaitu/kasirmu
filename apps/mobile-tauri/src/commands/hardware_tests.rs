@@ -721,12 +721,11 @@ mod doors {
         // Ok with an empty list; Android without OTG answers Err instead. Both
         // mean "no devices", and neither may invent one.
         let discovered = discover_hardware_scoped(token, state.clone()).await;
-        match discovered {
-            Ok(devices) => assert!(
+        if let Ok(devices) = discovered {
+            assert!(
                 devices.is_empty(),
                 "the runner has no attached USB hardware: {devices:?}"
-            ),
-            Err(_) => {}
+            );
         }
     }
 

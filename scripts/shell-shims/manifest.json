@@ -4,6 +4,7 @@
   "domains": [
     {
       "module": "receivables",
+      "test_modules": {"desktop": "receivables_tests"},
       "doc": ["Tauri commands for Accounts Receivable (Piutang / Jual Tempo / Kasbon).", "Bodies live in kasirmu_bridge::receivables; generated shims delegate verbatim."],
       "reexports": ["CreateReceivableArgs", "CustomerReceivablesSummaryDto", "MoneyDto", "ReceivableDto", "RecordReceivablePaymentArgs"],
       "commands": [
