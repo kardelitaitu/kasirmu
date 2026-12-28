@@ -317,3 +317,15 @@ fn placed_ticket_with_no_items_is_refused() {
     assert!(order_from_placed(&placed(vec![])).is_none());
     assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
 }
+
+#[test]
+fn placed_ticket_with_duplicate_line_ids_is_refused() {
+    // Ingest upserts lines by id, so two lines sharing one id collapse
+    // to a single stored row (the second overwriting the first) while
+    // the header count and summary derived here still count both --
+    // the queue would promise dishes no stored line can be bumped for,
+    // and a bump/recall naming that id is ambiguous. A producer mints
+    // one id per line; a repeat is wire drift, refused whole.
+    assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-1", 3)])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-2", 3)])).is_some());
+}

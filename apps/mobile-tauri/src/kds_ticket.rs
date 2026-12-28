@@ -20,15 +20,19 @@ use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled};
 /// summary are derived from the lines, so an empty event would build a
 /// phantom pending ticket with `item_count` 0 — and on re-place,
 /// ingest would overwrite a real ticket's summary/count with those
-/// empties), impossible quantities, or a line naming another ticket
+/// empties), impossible quantities, a line naming another ticket
 /// (ingest upserts lines by id and rewrites `kds_order_id` from the
 /// payload, so a foreign line would be moved off its real ticket
-/// here).
+/// here), or two lines sharing one id (the upsert would collapse
+/// them to a single stored row while the count and summary derived
+/// here still counted both, and a bump naming that id would be
+/// ambiguous).
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
+    let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
     if placed
         .items
         .iter()
-        .any(|i| i.kds_order_id != placed.kds_order_id)
+        .any(|i| i.kds_order_id != placed.kds_order_id || !line_ids.insert(i.id.as_str()))
     {
         return None;
     }
