@@ -1493,6 +1493,183 @@ fn apply_push_conflict_far_future_server_stamp_preserves_and_quarantines() {
     );
 }
 
+/// SYNC-CONFLICT-TENANT-GATE-01: a push-conflict server item naming a
+/// DIFFERENT tenant than the local item it conflicts with must never
+/// resolve. The pull lanes quarantine tenant mismatches, but the
+/// conflict lane had no gate: a foreign completed sale won the status
+/// DAG and its line items deducted THIS store's stock, and a foreign
+/// stock delta CRDT-merged into a winner re-enqueued under the local
+/// tenant. Preserve-and-quarantine, mirroring the unknown-action,
+/// mismatched-action and far-future gates: the local item stays
+/// pending, the server item dead-letters on first failure with its
+/// payload retained. A same-tenant server item still resolves.
+#[test]
+fn apply_push_conflict_foreign_tenant_preserves_and_quarantines() {
+    // Foreign completed sale: would win the DAG and deduct stock.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue_for_tenant(
+            &store,
+            "complete_sale",
+            r#"{"status":"pending","sale_id":"sale-local","line_items":[]}"#,
+            "store-a",
+        )
+        .unwrap();
+    let mut server_item = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"status":"completed","sale_id":"sale-foreign","line_items":[{"sku":"COFFEE","qty":2}]}"#,
+    );
+    server_item.id = "server-foreign-sale".into();
+    server_item.tenant_id = "store-b".into();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "a foreign tenant's sale must not deduct this store's stock"
+    );
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(all.len(), 1, "no winner may be enqueued");
+    assert_eq!(
+        all[0].status,
+        OfflineQueueStatus::Pending,
+        "the local item must stay pending behind a foreign conflict"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("server-foreign-sale")
+            .unwrap(),
+        "the foreign server item must dead-letter on first failure"
+    );
+    let failures = store.list_remote_failures().unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].payload, server_item.payload);
+    assert!(
+        failures[0].last_error.contains("tenant"),
+        "the quarantine reason must name the tenant mismatch, got: {}",
+        failures[0].last_error
+    );
+
+    // Foreign stock delta: would CRDT-merge into a winner carrying
+    // the foreign delta under the local tenant.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue_for_tenant(
+            &store,
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":5}"#,
+            "store-a",
+        )
+        .unwrap();
+    let mut server_item =
+        OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE","delta":-40}"#);
+    server_item.id = "server-foreign-stock".into();
+    server_item.tenant_id = "store-b".into();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(
+        all.len(),
+        1,
+        "a foreign stock delta must not merge into a re-enqueued winner"
+    );
+    assert_eq!(all[0].status, OfflineQueueStatus::Pending);
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("server-foreign-stock")
+            .unwrap(),
+        "the foreign stock item must dead-letter on first failure"
+    );
+
+    // Same tenant: resolution proceeds exactly as before the gate.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue_for_tenant(
+            &store,
+            "complete_sale",
+            r#"{"status":"pending","sale_id":"sale-local","line_items":[]}"#,
+            "store-a",
+        )
+        .unwrap();
+    let mut server_item = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"status":"completed","sale_id":"sale-local","line_items":[{"sku":"COFFEE","qty":2}]}"#,
+    );
+    server_item.id = "server-same-tenant-sale".into();
+    server_item.tenant_id = "store-a".into();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        48,
+        "a same-tenant winning sale still applies"
+    );
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(all[0].status, OfflineQueueStatus::Synced);
+    assert!(
+        !store
+            .is_remote_failure_dead_lettered("server-same-tenant-sale")
+            .unwrap(),
+        "a same-tenant server item must not quarantine"
+    );
+
+    // Malformed server tenant quarantines even when the local row is
+    // equally malformed: blank names no store, so equality of two
+    // blanks is not sameness of tenant.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let mut local = OfflineQueueItem::new("product.update", r#"{"version":1}"#);
+    local.tenant_id = String::new();
+    let mut server_item = OfflineQueueItem::new("product.update", r#"{"version":99}"#);
+    server_item.id = "server-blank-tenant".into();
+    server_item.tenant_id = String::new();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    assert!(
+        store.list_all_offline().unwrap().is_empty(),
+        "a blank-tenant conflict must not resolve or enqueue a winner"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("server-blank-tenant")
+            .unwrap(),
+        "a blank-tenant server item must dead-letter on first failure"
+    );
+
+    // The pure resolver refuses on its own too: a foreign remote
+    // with the higher version is not the winner.
+    let mut local = OfflineQueueItem::new("product.update", r#"{"version":1}"#);
+    local.tenant_id = "store-a".into();
+    let mut remote = OfflineQueueItem::new("product.update", r#"{"version":99}"#);
+    remote.tenant_id = "store-b".into();
+    assert_eq!(
+        crate::conflict::resolve_conflict(&local, &remote).winner.id,
+        local.id,
+        "resolve_conflict must not let a foreign tenant win"
+    );
+}
+
 // ── C3 S3a: the receipt is keyed on the EFFECT, not the item ────
 
 /// The receipt must record the effect the item had, not only that the item

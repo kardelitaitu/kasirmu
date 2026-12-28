@@ -374,7 +374,11 @@ fn crdt_merge_reenqueue_preserves_retry_count_and_tenant() {
         local.tenant_id, "store-a",
         "precondition: a real scoped row"
     );
-    let remote = server_item(&CASES[0]);
+    // The server echo of a store-a push carries store-a; a different
+    // tenant would now quarantine at the conflict tenant gate
+    // (SYNC-CONFLICT-TENANT-GATE-01) instead of merging.
+    let mut remote = server_item(&CASES[0]);
+    remote.tenant_id = "store-a".into();
 
     // The resolver does compute the ceiling and does keep the tenant...
     let winner = crate::conflict::resolve_conflict(&local, &remote).winner;

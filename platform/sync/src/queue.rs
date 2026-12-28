@@ -410,6 +410,47 @@ impl SyncQueue {
         local: &OfflineQueueItem,
         server_item: &OfflineQueueItem,
     ) -> Result<(), CoreError> {
+        // Tenant preserve-and-quarantine (SYNC-CONFLICT-TENANT-GATE-01):
+        // the server item must belong to the same tenant as the local
+        // item it conflicts with. The pull lanes already quarantine a
+        // tenant mismatch (`expected_tenant` in both daemons), but this
+        // lane resolved whatever it was handed: a foreign completed
+        // sale won the status DAG and its line items deducted this
+        // store's stock, and a foreign stock delta CRDT-merged into a
+        // winner re-enqueued under the local tenant. The appliers write
+        // with the local tenant, so nothing downstream re-checks the
+        // envelope. A malformed server tenant (blank/padded/control)
+        // names no store either and quarantines the same way, even
+        // against an equally malformed local row. Same shape as the
+        // gates below: the local item stays pending, the server item
+        // dead-letters on first failure, payload retained.
+        let tenant_refusal = match refuse_malformed_envelope_identity(
+            "tenant_id",
+            &server_item.tenant_id,
+        ) {
+            Err(error) => Some(error.to_string()),
+            Ok(()) if server_item.tenant_id != local.tenant_id => Some(format!(
+                "tenant mismatch: the local item belongs to {:?} but the server item claims {:?}",
+                local.tenant_id, server_item.tenant_id
+            )),
+            Ok(()) => None,
+        };
+        if let Some(reason) = tenant_refusal {
+            tracing::warn!(
+                local_tenant = %local.tenant_id,
+                server_tenant = %server_item.tenant_id,
+                action = %server_item.action,
+                "push conflict server item is not this tenant; preserving the local item pending and quarantining the server item"
+            );
+            store.record_remote_failure(
+                &server_item.id,
+                &server_item.action,
+                &server_item.payload,
+                &reason,
+                1,
+            )?;
+            return Ok(());
+        }
         // G3.2 preserve-and-quarantine: a conflict involving an action
         // this build does not know is not resolved at all. The local
         // item stays pending (its effect is neither applied over nor

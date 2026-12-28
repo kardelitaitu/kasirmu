@@ -445,7 +445,14 @@ pub fn resolve_conflict(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> 
     // keys on the local action, so a stock local would merge a sale
     // payload as a delta. `apply_push_conflict` quarantines this
     // before resolving; the resolver refuses on its own too.
-    if conflict_entity(&local.action) != conflict_entity(&remote.action)
+    // A tenant mismatch likewise never resolves (SYNC-CONFLICT-
+    // TENANT-GATE-01): the two items name different stores, so no
+    // strategy may let the remote win or merge its delta into a
+    // winner stamped with the local tenant. `apply_push_conflict`
+    // quarantines this before resolving; the resolver refuses on
+    // its own too.
+    if local.tenant_id != remote.tenant_id
+        || conflict_entity(&local.action) != conflict_entity(&remote.action)
         || !is_known_sync_action(&local.action)
         || !is_known_sync_action(&remote.action)
     {
