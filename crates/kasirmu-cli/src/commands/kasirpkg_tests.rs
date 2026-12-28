@@ -357,6 +357,97 @@ fn kasirpkg_import_refuses_a_sale_with_a_zero_quantity_line() {
     assert_eq!(imported, 0, "the refused sale must not be half-written");
 }
 
+/// CLI-IMPORT-SALE-NEGATIVE-UNIT-PRICE-01: `validate_sale_money` refuses a
+/// negative line total / tax / header total by name, and every checkout door
+/// refuses a negative unit price (zero stays a legitimate comped line), but
+/// the shared import door never sign-checked `unit_price` itself -- only the
+/// +/- ceiling in `validate_sale_charges`. A hand-edited package carrying
+/// `unit_price = -100` under a positive `line_total` therefore imported
+/// verbatim: the receipt and history show a negative unit price, menu
+/// engineering sums `(unit_minor - cost) * qty` off the poisoned column, and
+/// the sync enqueue propagates it. The CLI arm must refuse it by name,
+/// naming the sale, before anything is written.
+#[test]
+fn kasirpkg_import_refuses_a_sale_line_with_a_negative_unit_price() {
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale_with_unit_price = |id: &str, unit_minor: i64, line_minor: i64| kasirmu_core::Sale {
+        id: id.to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(line_minor),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(line_minor),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: format!("{id}-line"),
+            sale_id: id.to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(unit_minor),
+            line_total: money(line_minor),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(line_minor),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload_for = |sale: &kasirmu_core::Sale| KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+
+    let conn = import_target_db();
+    let sale = sale_with_unit_price("sale-negative-unit", -100, 100);
+    let (path, _dir) = package_for(&payload_for(&sale));
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a negative unit price must refuse the import");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("sale-negative-unit") && message.contains("negative unit price"),
+        "the refusal must name the sale and the field: got {message}"
+    );
+    let imported: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(imported, 0, "the refused sale must not be half-written");
+    let lines: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sale_lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(lines, 0, "the refused line must not be written");
+
+    // Zero is a legitimate comped line at every other door; it stays legal.
+    let conn = import_target_db();
+    let sale = sale_with_unit_price("sale-comped-unit", 0, 0);
+    let (path, _dir) = package_for(&payload_for(&sale));
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a zero unit price (comped line) must still import");
+}
+
 /// F10 (round 113): the package header's `line_count` is not authoritative --
 /// the rows are. Before this reconciliation a package whose header claimed 5
 /// lines while carrying 1 imported a sale whose history row said 5 and whose

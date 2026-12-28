@@ -691,6 +691,28 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
                 // store's base-currency reports. Name the sale: a bare field name
                 // would not tell the operator which row of a multi-thousand-sale
                 // package to repair.
+                // CLI-IMPORT-SALE-NEGATIVE-UNIT-PRICE-01: the shared
+                // `validate_sale_money` behind `create_sale_in_tx` refuses a
+                // negative line total/tax/header total by name, but never
+                // sign-checks `unit_price` (only the +/- ceiling), and
+                // `sale_lines.unit_minor` has no CHECK -- so a hand-edited
+                // package planted a negative unit price under a positive
+                // line total, poisoning the receipt, margin reporting
+                // (`(unit_minor - cost) * qty`) and the sync payload. Every
+                // checkout door refuses a negative unit price (zero is a
+                // legitimate comped line); refuse by name here too. The
+                // bridge twin shares the core door and still accepts it --
+                // the durable fix belongs in `validate_sale_money`.
+                for line in &sale.lines {
+                    if line.unit_price.minor_units < 0 {
+                        anyhow::bail!(
+                            "importing sale {}: package sale line {} carries negative unit price ({}); a unit price cannot be negative. Nothing was imported.",
+                            sale.id,
+                            line.sku,
+                            line.unit_price.minor_units
+                        );
+                    }
+                }
                 let carried_lines = sale.lines.len() as i64;
                 if sale.line_count != carried_lines {
                     sales_with_line_count_drift += 1;
