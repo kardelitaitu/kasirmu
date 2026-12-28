@@ -820,6 +820,30 @@ fn read_session_ttl_negative_falls_back_to_default() {
 }
 
 #[test]
+fn read_session_ttl_absurd_value_clamps_instead_of_overflowing_mint() {
+    let conn = migrated_conn();
+    // The mint sites stamp expires_at = now + ttl. An unbounded
+    // setting near i64::MAX (typo, bad sync payload) overflows that
+    // addition: panic in debug, wrap to a born-expired session in
+    // release. Desktop clamps at 366 days; the tablet must fail
+    // closed the same way -- sooner than asked, never immortal.
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", &i64::MAX.to_string()).unwrap();
+    assert_eq!(super::read_session_ttl_seconds(&conn), 366 * 86_400);
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "31622401").unwrap();
+    assert_eq!(
+        super::read_session_ttl_seconds(&conn),
+        366 * 86_400,
+        "one second past the ceiling clamps to it"
+    );
+    kasirmu_core::Settings::set(&conn, "session.ttl_seconds", "31622400").unwrap();
+    assert_eq!(
+        super::read_session_ttl_seconds(&conn),
+        31_622_400,
+        "a TTL at the ceiling passes through unclamped"
+    );
+}
+
+#[test]
 fn read_terminal_id_reads_persisted_identity_and_rejects_blank() {
     let conn = migrated_conn();
     assert_eq!(super::read_terminal_id(&conn), None, "unprovisioned");

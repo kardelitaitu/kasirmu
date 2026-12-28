@@ -564,7 +564,11 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
 /// sites as `<= 0` ("no expiry"), so it must NOT pass through: only the
 /// deliberate `0` may disable expiry, and a typo'd or badly-synced
 /// negative falls back to the 24h default instead of silently making
-/// every session immortal.
+/// every session immortal. An absurd positive value is clamped to 366
+/// days, the desktop ceiling: the mint sites stamp `now + ttl`, and an
+/// unbounded setting near `i64::MAX` overflows that addition (panic in
+/// debug, wrap to a born-expired session in release). Clamping fails
+/// closed: sooner than the absurd value asked for, never later.
 fn read_session_ttl_seconds(conn: &Connection) -> i64 {
     kasirmu_core::Settings::get(conn, "session.ttl_seconds")
         .ok()
@@ -572,6 +576,7 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|ttl| *ttl >= 0)
         .unwrap_or(86400)
+        .min(366 * 86_400)
 }
 
 /// The one terminal-identity classifier: surrounding whitespace is
