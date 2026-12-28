@@ -59,10 +59,31 @@ RULE_RE = re.compile(r"react-hooks/exhaustive-deps")
 
 
 def load_baseline(state=None) -> int:
-    """r194: the ratchet file follows the contract root."""
+    """r194: the ratchet file follows the contract root.
+
+    The cap must be a non-negative integer, refused otherwise. The old
+    int(...) coercion read a malformed manifest as a wider ratchet:
+    {"max_exhaustive_deps": "999"} and 999.9 both became cap 999, and
+    true became cap 1 -- each PASSing counts the real cap of 0 refuses,
+    with nothing naming the malformation. A typo-d key or a non-object
+    manifest died as a bare KeyError/TypeError traceback instead of a
+    refusal. type(...) is int, not isinstance: bool is an int subclass.
+    """
     path = STATE if state is None else state
-    with open(path, encoding="utf-8") as fh:
-        return int(json.load(fh)["max_exhaustive_deps"])
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit(
+            f"exhaustive-deps baseline {path} is unreadable or malformed "
+            f"({exc}); refusing to grade against an unknown cap.")
+    cap = data.get("max_exhaustive_deps") if isinstance(data, dict) else None
+    if type(cap) is not int or cap < 0:
+        raise SystemExit(
+            f"exhaustive-deps baseline {path}: 'max_exhaustive_deps' must "
+            f"be a non-negative integer (got {cap!r}); refusing to grade "
+            "against a malformed cap.")
+    return cap
 
 
 def run_eslint(ui=None) -> tuple[int, str]:
@@ -209,6 +230,37 @@ def self_test() -> int:
     except SystemExit:
         pass
 
+    # load_baseline() -- the ratchet cap itself had no negative case: the
+    # old int(...) coercion read "999" and 999.9 as cap 999 and true as
+    # cap 1, PASSing counts the real cap of 0 refuses. Every malformed
+    # shape must refuse naming the field; a valid cap still loads.
+    def baseline_case(name, raw, expect):
+        fd, name_path = tempfile.mkstemp(suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(raw)
+            try:
+                got = load_baseline(name_path)
+            except SystemExit as se:
+                got = str(se.code)
+            if expect is None:
+                if ("must be a non-negative integer" not in str(got)
+                        and "unreadable or malformed" not in str(got)):
+                    bad.append(f"{name}: expected refusal naming the cap, got {got!r}")
+            elif got != expect:
+                bad.append(f"{name}: expected {expect!r}, got {got!r}")
+        finally:
+            os.unlink(name_path)
+
+    baseline_case("valid cap loads", '{"max_exhaustive_deps": 0}', 0)
+    for raw in ('{"max_exhaustive_deps": "999"}',
+                '{"max_exhaustive_deps": 999.9}',
+                '{"max_exhaustive_deps": true}',
+                '{"max_exhaustive_deps": -1}',
+                '{"max_exhaustive_dep": 0}',
+                '[0]', '"x"', '{not json'):
+        baseline_case(f"malformed baseline refused: {raw}", raw, None)
+
     # run_eslint() -- the only leg that touches the real world, and no case reached it:
     # everything above feeds measure() strings directly, so the sweep blanked the runner
     # invisibly (2026-11-06). A blanked stub crashes main() on the tuple unpack, but the
@@ -278,7 +330,7 @@ def self_test() -> int:
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (10 cases: 6 pure + 4 through a fake eslint, one scratch tree removed)")
+    print("SELF-TEST OK (19 cases: 15 pure + 4 through a fake eslint, one scratch tree removed)")
     return shell_ladder()
 
 
@@ -337,12 +389,14 @@ def _shell_ladder_body() -> int:
             except OSError:
                 pass
             cap = 0 if "cap0" in argv else 2
+            baseline_text = ('{"max_exhaustive_deps": "999"}' if "badcap" in argv
+                             else '{"max_exhaustive_deps": ' + str(cap) + '}')
             (base / "scripts" / "exhaustive-deps-baseline.json").write_text(
-                '{"max_exhaustive_deps": ' + str(cap) + '}', encoding="utf-8")
+                baseline_text, encoding="utf-8")
             out, err = _io.StringIO(), _io.StringIO()
             try:
                 with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
-                    rc = main(argv=list(argv and [a for a in argv if not a.startswith(("cap0", "usage"))]), root=base)
+                    rc = main(argv=list(argv and [a for a in argv if not a.startswith(("cap0", "usage", "badcap"))]), root=base)
             except SystemExit as se:
                 return se.code, out.getvalue() + err.getvalue()
             return rc, out.getvalue() + err.getvalue()
@@ -437,7 +491,16 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-    print("LADDER OK (%d rungs: over-cap, below-cap, set-baseline, file-written, config-error, missing-bin, nested-selftest)" % shell)
+    # rung 8 -- a malformed cap must refuse through main(), not widen the
+    # ratchet: the stub reports 1 warning, which cap "999" used to PASS.
+    shell += 1
+    rc, text = _shell({"ui/src/c.tsx": "// linted\n"}, argv=("badcap",))
+    if not (isinstance(rc, str) and "must be a non-negative integer" in rc):
+        print("  x rung 8: a string cap must refuse naming the field (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return 1
+
+    print("LADDER OK (%d rungs: over-cap, below-cap, set-baseline, file-written, config-error, missing-bin, nested-selftest, malformed-cap)" % shell)
     return 0
 
 
