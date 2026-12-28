@@ -16532,3 +16532,36 @@ Lessons:
   whole domain of doors, and each one is worth its weight in a crate the floor was ignoring.
 - The ratchet needs a CONFIRMING pair — this one denied nothing because both runs agreed to the
   digit, which is what a quiet tree buys.
+
+## Round 292 — the desktop gift-card doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/gift_cards.rs` measured **0/118** — eight doors, no sibling suite,
+while the bridge carried the full lifecycle suite (`crates/kasirmu-bridge/src/gift_cards_tests.rs`).
+The shell surface had never resolved a session.
+
+Four door cases on a provisioned store (owner `staff-gift` + one completed `sale-gift` row):
+
+1. **read doors** — empty list; issue `GC-DOOR-1` (10,000 IDR, active, one transaction); get by
+   number AND by id; an unknown number answers `None` (not an error); status-filtered list has one;
+   balance reports 10,000 / IDR / active.
+2. **value doors** — top-up 2,000 → 7,000; freeze makes status `frozen` and a redeem refuses;
+   unfreeze returns `active`; the balance is still 7,000, so a refused redemption moved no money.
+3. **redeem refusals** — a redemption outside settlement refuses and the message names
+   "settlement"; a negative top-up, a zero-value issue, a duplicate number and a ghost freeze all
+   refuse.
+4. **unknown session** — five doors return `AppError::InvalidSession`.
+
+| Before | After |
+|---|---|
+| 0/118 lines (0.0%) | **110/118 (93.2%)** |
+| no suite | 4 door cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Verification note: this round ran against a `git archive HEAD` snapshot with only the two gift-card
+files overlaid, because another lane had left `crates/kasirmu-lua/src/lib.rs` dirty mid-edit
+(`mlua::Variadic::from(results)` cannot initialize a tuple struct with private fields), which fails
+`--all-features` for the whole workspace. The gift-card suite itself is green 4/4 on that snapshot.
+
+Lesson: `created_by` on a gift card is a STORE-side FK — the user has to exist in the store db, not
+only the global identity db, or the issue door answers `FOREIGN KEY constraint failed`.
