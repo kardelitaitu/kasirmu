@@ -130,9 +130,9 @@ pub fn temp_conn() -> Connection {
 /// writes can produce the RSA-2048 PKCS1v15/SHA-256 signature the embedded key
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
-/// directly: `crates/kasirmu-core/src/subscription.rs:370` (`TenantSubscription::verify_signature`),
-/// `license.rs:866` (the stored settings pair), and
-/// `crates/kasirmu-license/src/lib.rs:562` and `:615` — the two server-response
+/// directly: `crates/kasirmu-core/src/subscription.rs:361` (`TenantSubscription::verify_signature`),
+/// `license.rs:899` (the stored settings pair), and
+/// `crates/kasirmu-license/src/lib.rs:581` and `:636` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
 /// re-opens the very seam the paragraph exists to close.
@@ -369,7 +369,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// `free`-stamped row.
 ///
 /// A command that propagates the seeded subscription row (`sub.verify_signature()?` -
-/// `staff.rs:803`, `auth.rs:1251`, `terminals.rs:519`, `workspaces.rs:412`,
+/// `staff.rs:804`, `auth.rs:1251`, `terminals.rs:528`, `workspaces.rs:412`,
 /// `inventory` create-location and the profile-scoped location commands) returns an
 /// ERROR when the row it reads does not verify. Since 19-09-26 that is NOT the release
 /// profile: `verify_signature` honours the bootstrap sentinel whenever `tier_key()` is

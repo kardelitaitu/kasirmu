@@ -33,6 +33,7 @@ lives here; the SQLite cache/store functions
 
 ## Invariants
 
+- Every licence-server request starts from the one hardened client builder: no environment/system proxy and no redirect following, so credentials and licence-key bodies reach only the resolved origin. A 3xx answer is a refusal, and a builder failure is an error, never a plain-client fallback.
 - Credentials travel only in `Authorization` headers, never bodies.
 - The embedded public key is the trust root; a response never carries
   the key it is verified with.

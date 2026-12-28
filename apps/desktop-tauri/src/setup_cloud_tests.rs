@@ -14,7 +14,7 @@ fn no_attested_origin_writes_no_sync_url() {
     let conn = kasirmu_core::migrations::fresh_db();
     assert_eq!(stored_sync_url(&conn), None);
 
-    let written = derive_sync_url_from_attested_origin(&conn, None).unwrap();
+    let written = derive_sync_url_from_attested_origin(&conn, None, false).unwrap();
 
     assert!(!written, "nothing attested, so nothing may be derived");
     assert_eq!(stored_sync_url(&conn), None);
@@ -25,7 +25,8 @@ fn attested_origin_is_persisted_when_sync_url_unset() {
     let conn = kasirmu_core::migrations::fresh_db();
 
     let written =
-        derive_sync_url_from_attested_origin(&conn, Some("https://fallback.kasir.mu")).unwrap();
+        derive_sync_url_from_attested_origin(&conn, Some("https://fallback.kasir.mu"), false)
+            .unwrap();
 
     assert!(written);
     assert_eq!(
@@ -40,11 +41,33 @@ fn attested_origin_never_overwrites_an_operator_sync_url() {
     kasirmu_core::Settings::set_sync_server_url(&conn, "https://sync.example.test").unwrap();
 
     let written =
-        derive_sync_url_from_attested_origin(&conn, Some("https://fallback.kasir.mu")).unwrap();
+        derive_sync_url_from_attested_origin(&conn, Some("https://fallback.kasir.mu"), false)
+            .unwrap();
 
     assert!(!written);
     assert_eq!(
         stored_sync_url(&conn),
         Some("https://sync.example.test".to_string())
     );
+}
+
+#[test]
+fn debug_build_never_persists_the_attested_production_origin() {
+    // A debug build owns its sync URL through the loopback
+    // auto-provision above: it only provisions while no URL is
+    // configured, so persisting the attested production origin here
+    // races it — if attestation lands first, auto-provision sees a
+    // configured URL and skips on this and every later boot, and the
+    // dev install is left pointed at production (sync disabled, no
+    // credential) instead of the local stack. Attestation still
+    // caches the origin for the license path; only the sync-URL
+    // write is release-only.
+    let conn = kasirmu_core::migrations::fresh_db();
+
+    let written =
+        derive_sync_url_from_attested_origin(&conn, Some("https://license.kasir.mu"), true)
+            .unwrap();
+
+    assert!(!written, "a debug build must not derive a sync URL");
+    assert_eq!(stored_sync_url(&conn), None);
 }

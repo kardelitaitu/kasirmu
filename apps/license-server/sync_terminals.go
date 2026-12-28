@@ -52,9 +52,17 @@ type terminalCredential struct {
 // The terminal id is the machine id: stable per installation, and re-registering rotates the
 // secret rather than piling up rows.
 func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, error) {
-	base := strings.TrimSpace(os.Getenv("OZ_SYNC_API_URL"))
-	if base == "" {
+	rawBase := strings.TrimSpace(os.Getenv("OZ_SYNC_API_URL"))
+	if rawBase == "" {
 		return nil, errors.New("OZ_SYNC_API_URL is not configured")
+	}
+	// The request carries x-admin-key: https to the declared host, or
+	// http only to a loopback/private/link-local literal (the unified
+	// deployment). A public http address would put the admin key on
+	// the wire in cleartext to an unverified origin (see env_url.go).
+	base, ok := validatedSyncBaseURL(rawBase)
+	if !ok {
+		return nil, errors.New("OZ_SYNC_API_URL is not a valid sync service base URL (https, or http to a loopback/private/link-local address)")
 	}
 	adminKey := strings.TrimSpace(os.Getenv("OZ_ADMIN_KEY"))
 	if adminKey == "" {
@@ -68,7 +76,7 @@ func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, erro
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, strings.TrimSuffix(base, "/")+syncTerminalPath, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, base+syncTerminalPath, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
@@ -82,12 +90,7 @@ func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, erro
 	// whatever origin the Location header names. OZ_SYNC_API_URL must name
 	// the sync service's canonical address; a redirect is a
 	// misconfiguration and surfaces below as its 3xx status.
-	client := &http.Client{
-		Timeout: syncTerminalTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(syncTerminalTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("sync service unreachable: %w", err)

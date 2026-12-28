@@ -733,7 +733,7 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
     let foreign = {
         let conn = tb.db_manager().open_store("store-pin").unwrap();
         let db = conn.lock().unwrap();
-        Store::new(&db)
+        let foreign = Store::new(&db)
             .create_tax_rate_scoped(
                 "Foreign VAT",
                 900,
@@ -742,10 +742,23 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
                 &kasirmu_core::db::tax::TaxRateScope::Location("other-location".into()),
                 &kasirmu_core::db::tax::TaxRateWindow::default(),
             )
-            .unwrap()
+            .unwrap();
+        // A second foreign rate, so deleting the first is not stopped
+        // by the last-covering-rate guard: only the scope gate may refuse.
+        Store::new(&db)
+            .create_tax_rate_scoped(
+                "Foreign VAT spare",
+                900,
+                false,
+                false,
+                &kasirmu_core::db::tax::TaxRateScope::Location("other-location".into()),
+                &kasirmu_core::db::tax::TaxRateWindow::default(),
+            )
+            .unwrap();
+        foreign
     };
     let mut steal = update(None, Some("store-pin"));
-    steal.id = foreign.id;
+    steal.id = foreign.id.clone();
     assert!(
         matches!(
             update_rate_scoped(&ctx, &edit, &steal).await,
@@ -757,6 +770,20 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
     update_rate_scoped(&ctx, &edit, &update(None, Some("store-pin")))
         .await
         .unwrap();
+    // Delete gates the stored arm too: archiving another location's
+    // rate is refused even though a spare keeps that tier covered.
+    assert!(
+        matches!(
+            delete_rate_scoped(&ctx, &edit, &foreign.id).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "delete must gate the rate's stored scope arm"
+    );
+    // Deleting a rate inside the caller's arm still works.
+    let mut spare = create(None, Some("store-pin"));
+    spare.name = "Spare VAT".into();
+    create_rate_scoped(&ctx, &edit, &spare).await.unwrap();
+    delete_rate_scoped(&ctx, &edit, &made.id).await.unwrap();
 }
 
 // ── Slice 29e: tax fault doors ──────────────────────────────────────

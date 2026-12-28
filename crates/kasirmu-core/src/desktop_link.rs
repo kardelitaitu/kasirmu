@@ -324,8 +324,7 @@ pub async fn start_device_pairing(
     device_name: &str,
 ) -> Result<PairingSessionStart, CoreError> {
     let url = format!("{}{PAIRING_START_PATH}", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(LINK_TIMEOUT)
+    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
         .build()
         .map_err(|e| CoreError::Internal(format!("pairing start client: {e}")))?;
     let response = client
@@ -360,8 +359,7 @@ pub async fn poll_device_pairing(
     poll_token: &str,
 ) -> Result<PairingPollResponse, CoreError> {
     let url = format!("{}{PAIRING_POLL_PATH}", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(LINK_TIMEOUT)
+    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
         .build()
         .map_err(|e| CoreError::Internal(format!("pairing poll client: {e}")))?;
     let response = client
@@ -399,8 +397,7 @@ async fn post_json(
     field: &'static str,
 ) -> Result<reqwest::Response, CoreError> {
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(LINK_TIMEOUT)
+    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
         .build()
         .map_err(|e| CoreError::Internal(format!("{what} client: {e}")))?;
 
@@ -558,8 +555,7 @@ async fn post_web_json(
     field: &'static str,
 ) -> Result<reqwest::Response, CoreError> {
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(LINK_TIMEOUT)
+    let client = crate::sync_client::hardened_http_client_builder(LINK_TIMEOUT)
         .build()
         .map_err(|e| CoreError::Internal(format!("{what} client: {e}")))?;
     let response =

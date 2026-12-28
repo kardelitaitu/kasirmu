@@ -113,6 +113,7 @@ Local SQLite migrations advancing on upgrade are expected; the **cloud PostgreSQ
      (`crates/kasirmu-core/src/db/recovery.rs`), which only grades a restore
      CANDIDATE before a restore.
 3. Settings in the `settings` table (tax rates, terminal ID, store preferences) and SQLite WAL data remain intact.
+4. Role presets are repaired by three data-only migrations on existing installs: missing Manager/Admin/Staff/Auditor preset grants are appended, Staff gains `products:read`, and 41 stale Staff grants (including `staff:read_identity`, `staff:read_payroll`, and `sales:void`) are removed. Exact preset rows only are changed; custom roles and malformed permission values are untouched, and replay is idempotent. Verify Staff can perform register product lookup after upgrade and no longer holds the revoked grants.
 
 ### Step 4: Post-Upgrade Verification
 1. Verify app boots to the POS screen without errors.

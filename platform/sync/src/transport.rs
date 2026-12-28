@@ -436,6 +436,7 @@ impl SyncTransport {
         }
         let client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .gzip(true)
             .default_headers(headers)
             .timeout(std::time::Duration::from_secs(30))
@@ -788,6 +789,7 @@ impl SyncTransport {
         // when the server is unreachable.
         let health_client = reqwest::Client::builder()
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(5))
             .build()
             .map_err(|e| {

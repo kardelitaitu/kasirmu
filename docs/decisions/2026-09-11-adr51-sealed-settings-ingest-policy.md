@@ -65,7 +65,7 @@ with `local_api.` or `lan_server.`.
   `&rusqlite::Transaction`, because a lane already owning one must not nest, and needs the `Copy` bound
   because a loop body consumes a non-`Copy` `impl Trait`.
 
-- Both untrusted lanes admit the negation of `is_non_exportable_setting_key(key) ||
+- **Amendment (2026-12-28):** both untrusted lanes first refuse blank, padded, interior-whitespace, and control-bearing keys, never trimming them; `TrustedLocal` remains exempt. Subject to that exact-spelling check, both untrusted lanes admit the negation of `is_non_exportable_setting_key(key) ||
   is_manager_owned_key(key)` — ONE rule, so the lanes cannot drift the way the two hand-copied shell lists
   did. Refusal is a `tracing::warn!` carrying the key and the policy label and NEVER the value, with no
   counter and no abort; the batch continues, on the precedent of the unsupported-action arm in `queue.rs`.

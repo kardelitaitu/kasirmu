@@ -1371,7 +1371,7 @@ export const commands = {
 	 *  is satisfied already and by a later design than the ruling assumed: ADR #56
 	 *  §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
 	 *  `provision_device` seeds inside its own transaction
-	 *  (`kasirmu-core/src/db/provisioning.rs:506`, step 2, before the owner that
+	 *  (`kasirmu-core/src/db/provisioning.rs:503-506`, step 2, before the owner that
 	 *  references them). So the fresh-install hole R3 measured is closed.
 	 * 
 	 *  What remained is R3's own reachability gap: the desktop registered this command
@@ -1521,9 +1521,9 @@ export const commands = {
 	 *  Delete (archive) a tax rate in the store resolved from a session token.
 	 *  ADR #7.
 	 * 
-	 *  TAX-01: resolves the store from the session and enforces
-	 *  `SETTINGS_EDIT` on the backend.
-	 * 
+	 *  TAX-01: resolves the store from the session, enforces
+	 *  `SETTINGS_EDIT`, and resource-gates the stored scope arm (as
+	 *  update does): a scoped editor cannot archive another arm's rate.
 	 *  A3 coverage guard: the core refuses with a typed `Validation` error
 	 *  naming the location/entity when this delete would strip that tier's
 	 *  LAST covering rate (the tenant-global tier is deliberately unguarded —
@@ -2279,7 +2279,19 @@ export const commands = {
 	 *  which error a caller with both a bad id and no permission sees.
 	 */
 	getTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalDto_Serialize | null>("get_terminal_scoped", { sessionToken, id }, options),
-	/**  Register a new terminal resolved from a session token. ADR #7. */
+	/**
+	 *  Register a new terminal resolved from a session token. ADR #7.
+	 * 
+	 *  BRIDGE-7 slice C parity with
+	 *  `kasirmu_bridge::terminals::register_terminal_scoped`: strict identity
+	 *  for `name` and `device_id` (blank/padded/control refuses), then the
+	 *  session, then `terminals:register`, and only then the tenant
+	 *  subscription load/verify. This copy used to check the name with
+	 *  `validate_not_empty` alone — a padded or control-bearing name
+	 *  registered on a tablet and refused on desktop — and loaded the
+	 *  subscription before the gate, so an unauthenticated caller could
+	 *  trigger and distinguish subscription errors.
+	 */
 	registerTerminalScoped: (sessionToken: string, args: RegisterTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RegisterTerminalResult>("register_terminal_scoped", { sessionToken, args }, options),
 	/**  Update an existing terminal resolved from a session token. ADR #7. */
 	updateTerminalScoped: (sessionToken: string, args: UpdateTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateTerminalResult>("update_terminal_scoped", { sessionToken, args }, options),

@@ -763,3 +763,91 @@ async fn ping_and_probe_connection_report_reachability_and_auth_separately() {
     );
     assert_eq!(result.auth, Some(SyncAuthHealth::Authorized));
 }
+
+/// A 307 from the configured origin must not re-aim the token mint —
+/// `X-Admin-Key` header and JSON body included — at a second origin.
+/// reqwest follows redirects by default and strips only its known
+/// sensitive headers cross-host; a custom admin-key header and the
+/// 307-preserved body would otherwise reach whatever origin the
+/// first server (or a cleartext downgrade in front of it) names.
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn request_token_does_not_follow_redirect_to_second_origin() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    // Second origin: captures anything that reaches it, answering a
+    // valid token payload so a followed redirect would read as success.
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    let second_port = second.local_addr().unwrap().port();
+    second.set_nonblocking(true).unwrap();
+    let second_server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            match second.accept() {
+                Ok((mut stream, _)) => {
+                    let mut buffer = [0_u8; 8192];
+                    let read = stream.read(&mut buffer).unwrap_or(0);
+                    let body = r#"{"token":{"token":"redirected-token"}}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    return Some(String::from_utf8_lossy(&buffer[..read]).into_owned());
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(_) => return None,
+            }
+        }
+    });
+
+    // First origin: captures the mint request, answers 307 to origin two.
+    let first = TcpListener::bind("127.0.0.1:0").unwrap();
+    let first_port = first.local_addr().unwrap().port();
+    let first_server = std::thread::spawn(move || {
+        let (mut stream, _) = first.accept().unwrap();
+        let mut buffer = [0_u8; 8192];
+        let read = stream.read(&mut buffer).unwrap_or(0);
+        let response = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{second_port}/api/v1/tokens\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let _ = stream.write_all(response.as_bytes());
+        String::from_utf8_lossy(&buffer[..read]).into_owned()
+    });
+
+    let result = request_token(
+        &format!("http://127.0.0.1:{first_port}"),
+        Some("admin-key-for-redirect-test"),
+    )
+    .await;
+    let first_request = first_server.join().unwrap();
+    let second_request = second_server.join().unwrap();
+
+    assert!(
+        first_request.contains("admin-key-for-redirect-test"),
+        "the mint must carry the admin key to the configured origin: {first_request:?}"
+    );
+    assert!(
+        first_request.contains("pos-terminal"),
+        "the mint must carry its body to the configured origin: {first_request:?}"
+    );
+    assert!(
+        !result.ok,
+        "a redirect answer is not a minted token: {result:?}"
+    );
+    assert!(
+        result.status.contains("307"),
+        "the refusal must surface the redirect status: {result:?}"
+    );
+    assert_eq!(
+        second_request, None,
+        "the second origin must receive neither X-Admin-Key nor body"
+    );
+}

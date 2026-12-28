@@ -211,37 +211,28 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 let store = kasirmu_core::db::Store::new(&db);
                                 match &kds_ev {
                                     kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
-                                        let order = kasirmu_core::KdsOrder {
-                                            id: placed.kds_order_id.clone(),
-                                            sale_id: placed.sale_id.clone(),
-                                            store_id: placed.store_id.clone(),
-                                            target_instance_id: placed.stations.first().cloned(),
-                                            status: "pending".to_string(),
-                                            items_summary: placed
-                                                .items
-                                                .iter()
-                                                .map(|i| format!("{}x {}", i.qty, i.display_name))
-                                                .collect::<Vec<_>>()
-                                                .join(", "),
-                                            item_count: placed.items.iter().map(|i| i.qty).sum(),
-                                            display_number: placed.display_number,
-                                            ticket_prefix: placed.ticket_prefix.clone(),
-                                            received_at: placed.occurred_at.clone(),
-                                            started_at: None,
-                                            ready_at: None,
-                                            served_at: None,
-                                            prep_time_seconds: 0,
-                                            kitchen_zone: Some("kitchen".to_string()),
-                                            notes: placed.notes.clone(),
-                                            table_number: placed.table_number.clone(),
-                                            priority: placed.priority,
-                                        };
-                                        if let Err(e) = store.ingest_kds_order(
-                                            &order,
-                                            &placed.items,
-                                            &placed.stations,
-                                        ) {
-                                            tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
+                                        // Wire quantities are validated in
+                                        // `kds_ticket`: a zero, negative or
+                                        // overflowing line quantity refuses
+                                        // the whole ticket rather than
+                                        // landing a wrapped item_count on
+                                        // the kitchen queue.
+                                        match crate::kds_ticket::order_from_placed(placed) {
+                                            Some(order) => {
+                                                if let Err(e) = store.ingest_kds_order(
+                                                    &order,
+                                                    &placed.items,
+                                                    &placed.stations,
+                                                ) {
+                                                    tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
+                                                }
+                                            }
+                                            None => {
+                                                tracing::warn!(
+                                                    order = %placed.kds_order_id,
+                                                    "refusing a replicated KDS ticket with impossible line quantities"
+                                                );
+                                            }
                                         }
                                     }
                                     kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
@@ -365,6 +356,21 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     let db = state.db.lock().await;
                                     let store = kasirmu_core::db::Store::new(&db);
                                     for ticket in queue.tickets {
+                                        // Same wire-quantity gate as the
+                                        // placed event above: a snapshot
+                                        // ticket reaches ingest whole, so
+                                        // impossible quantities would land
+                                        // verbatim on the kitchen queue.
+                                        if !crate::kds_ticket::discovered_quantities_plausible(
+                                            &ticket.order,
+                                            &ticket.line_items,
+                                        ) {
+                                            tracing::warn!(
+                                                order = %ticket.order.id,
+                                                "refusing a discovered KDS ticket with impossible line quantities"
+                                            );
+                                            continue;
+                                        }
                                         if let Err(e) = store.ingest_kds_order(
                                             &ticket.order,
                                             &ticket.line_items,

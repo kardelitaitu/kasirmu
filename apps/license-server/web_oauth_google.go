@@ -145,12 +145,7 @@ func exchangeOAuthCode(tokenEndpoint, clientID, clientSecret, redirectURI, code,
 	// because it arrives directly from Google over TLS): a redirected
 	// response is some other origin minting claims. The token endpoint is
 	// a fixed Google address; a redirect surfaces below as its 3xx status.
-	client := &http.Client{
-		Timeout: oauthTokenTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(oauthTokenTimeout)
 	resp, err := client.PostForm(tokenEndpoint, form)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
@@ -270,12 +265,15 @@ func validateIDToken(idToken, clientID string, now time.Time) (*oauthIDClaims, e
 
 // ── Helpers the handlers share ──────────────────────────────────────
 
-// oauthSiteURL is the public marketing site the flow returns to. Configured once
-// rather than taken from the request, which is why no host allowlist is needed
-// here: the host is ours, and only the PATH is ever attacker-influenced.
+// oauthSiteURL is the public marketing site the flow returns to. The env
+// override is checked against the project's own hosts (env_url.go) and
+// anything else falls back to the canonical site: the value names where
+// the browser — carrying the one-time handoff code — is sent after
+// sign-in, so an arbitrary env-named host must not receive it. Only the
+// PATH is ever attacker-influenced; the host is ours or loopback dev.
 func oauthSiteURL() string {
-	if v := strings.TrimSpace(os.Getenv("OZ_WEB_SITE_URL")); v != "" {
-		return strings.TrimSuffix(v, "/")
+	if v, ok := validatedSiteURL(os.Getenv("OZ_WEB_SITE_URL")); ok {
+		return v
 	}
 	return "https://kasir.mu"
 }
@@ -313,10 +311,13 @@ func webOAuthFailure(e *core.RequestEvent, reason string) error {
 // override wins; otherwise it is derived from the host this request arrived on,
 // which is the host the browser used and therefore the one the operator registered.
 func oauthRedirectURI(e *core.RequestEvent) string {
-	if v := strings.TrimSpace(os.Getenv("OZ_GOOGLE_REDIRECT_URI")); v != "" {
+	// A pinned override is honoured only in its validated shape
+	// (env_url.go); anything else is ignored and the callback is
+	// derived from the request host as if unset.
+	if v, ok := validatedGoogleRedirectURI(os.Getenv("OZ_GOOGLE_REDIRECT_URI")); ok {
 		return v
 	}
-	return "https://" + e.Request.Host + "/api/v1/web/oauth/google/callback"
+	return "https://" + e.Request.Host + googleWebCallbackPath
 }
 
 // clearOAuthStateCookie expires the browser binding for a finished flow.

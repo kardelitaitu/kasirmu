@@ -266,7 +266,7 @@ READ_RETRY_SECONDS = 0.001
 
 # Where this gate is run with no flags, which is where a denial used to become a red build.
 # Named once so the sentence below and the case that checks it cannot drift apart.
-READER_RUNS_BARE_AT = (".github/workflows/dev-ci.yml:2522", "scripts/check.sh:318")
+READER_RUNS_BARE_AT = (".github/workflows/dev-ci.yml:2537", "scripts/check.sh:318")
 
 
 class AllowlistUnreadable(RuntimeError):
@@ -1336,7 +1336,7 @@ def audit(shells, repo=REPO, allowlist=ALLOWLIST):
 # including the one that found F-2. An operator holding a candidate allowlist with a bad
 # member had no way to ask this gate about it, which is why a hazard could be described in
 # three scripts and survive: describing it was never the hard part, demonstrating it was.
-# One flag is the fix, and the default is untouched, so the bare runs at .github/workflows/dev-ci.yml:2522 and
+# One flag is the fix, and the default is untouched, so the bare runs at .github/workflows/dev-ci.yml:2537 and
 # scripts/check.sh:318 grade what they graded yesterday.
 def build_argparser():
     """The parser, in a function so --self-test can assert its defaults through it.
@@ -1947,7 +1947,7 @@ def _aim_self_test():
                 print(f"           | {line}")
             failures += 1
 
-    # Case 2. No flag is what .github/workflows/dev-ci.yml:2522 and scripts/check.sh:318 pass, so the default has
+    # Case 2. No flag is what .github/workflows/dev-ci.yml:2537 and scripts/check.sh:318 pass, so the default has
     # to be the same file, chosen the same way, and named as the default in the line that
     # reports it. Checked against the real parser and the real helpers rather than a restated
     # pair of literals, and without a second 1.6s walk: case 1 already drove main(), and what

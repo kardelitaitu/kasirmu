@@ -241,3 +241,7 @@ pub async fn bootstrap_owner(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "staff_tests.rs"]
+mod tests;

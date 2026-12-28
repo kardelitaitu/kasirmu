@@ -307,6 +307,32 @@ fn push_client_is_bounded_by_a_timeout() {
         !src.contains("client: reqwest::Client::new()"),
         "the bare Client::new() in the constructor is the COR-31 defect; it must not come back",
     );
+    // The bearer token and image bytes go to the configured origin
+    // only: no env/system proxy, no redirect following.
+    assert!(
+        src.contains(".no_proxy()"),
+        "the push client must not honour env/system proxies"
+    );
+    assert!(
+        src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the push client must not follow redirects with the bearer token"
+    );
+    assert!(
+        !src.contains("reqwest::Client::new()"),
+        "no plain Client::new() fallback may return to the push path"
+    );
+}
+
+#[test]
+fn push_client_build_failure_fails_closed() {
+    assert!(
+        super::finish_http_client_build::<&str>(Err("tls backend unavailable")).is_none(),
+        "a builder failure must fail closed, never fall back to a plain client"
+    );
+    assert!(
+        super::bounded_http_client().is_some(),
+        "the bounded client must build in a healthy environment"
+    );
 }
 
 /// The cloud's missing set is pushed first, queue order preserved within

@@ -39,19 +39,37 @@ fn make_node_cmd(id: &str) -> TopologyNodePayload {
     }
 }
 
-/// R1 (ruled 2026-09-16): `load_topology` now rides a session like the
-/// template reads. The older command tests seed this session at their call
-/// sites — same shape the auth-gated tests build by hand further down the
-/// file; the token is constant because the load gate checks existence and
-/// liveness, nothing about identity.
+/// R1 (ruled 2026-09-16): `load_topology` rides a session like the
+/// template reads; gate-debt slice B (2026-12-28) raised the read
+/// doors to `topology:read|topology:write`, so the seeded session's
+/// user must exist with a granting role — a session alone no longer
+/// reads. The older command tests seed this session at their call
+/// sites — same shape the auth-gated tests build by hand further down
+/// the file.
 fn seed_topology_session(state: &AppState) -> String {
+    {
+        let conn = state
+            .db
+            .try_lock()
+            .expect("topology loader seed runs with the db lock free");
+        conn.execute(
+            "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES ('role-topology-loader', 'Topology Loader', 'Read grant', '[\"topology:read\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES ('user-loader', 'loader', 'hash', 'Loader', 'role-topology-loader', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
     let token = "token-topology-loader".to_string();
     let mut sessions = state.session_store.write().unwrap();
     sessions.insert(
         token.clone(),
         SessionContext::new(
             "user-loader".into(),
-            "role-admin".into(),
+            "role-topology-loader".into(),
             "term-loader".into(),
             "store-1".into(),
             "inst-loader".into(),
@@ -403,10 +421,11 @@ async fn load_topology_requires_a_session() {
     // diagram reveals its configuration, so it rides the same session gate
     // the template reads ride — the "the draft endpoint stays open for
     // pre-session canvases" asymmetry was the oversight this ruling ends.
-    // The eight older command tests prove the gate ACCEPTS a live session;
-    // this proves it REFUSES without one, and that the refusal comes from
-    // the session rather than the branch, the key, or the stored row — the
-    // same call succeeds once a session exists.
+    // The eight older command tests prove the gate ACCEPTS a live
+    // session holding topology:read; this proves it REFUSES without
+    // one, and that the refusal comes from the session rather than the
+    // branch, the key, or the stored row — the same call succeeds once
+    // the seeded session exists.
     let state = AppState::for_test();
     {
         let mut conn = state.db.lock().await;
@@ -750,6 +769,25 @@ fn legacy_unknown_direction_loads_then_save_rejects() {
             .to_string()
             .contains("unknown direction")
     );
+}
+
+// ── Empty-string ids are refused by the identity gate ─────────────
+
+#[test]
+fn save_refuses_an_empty_node_id() {
+    let conn = fresh_conn();
+    // e847e4304 (2026-12-28) replaced the older "only duplicates are
+    // ambiguous" policy: the identity gate classifies every id verbatim, so a
+    // blank one is refused with the same structured code the semantic gate
+    // uses rather than being stored under an id nothing can name.
+    let mut n = node("", "store");
+    n.id = String::new();
+    let error = save_topology_data(&conn, vec![n], vec![]).unwrap_err();
+    let rendered = format!("{error:?}");
+    assert!(rendered.contains("invalid-identity"), "got {rendered}");
+    assert!(rendered.contains("non-empty identity"), "got {rendered}");
+    // A refused save persists nothing: there is no topology row to load.
+    assert!(load_topology_data(&conn).unwrap().is_none());
 }
 
 // ── Empty-string ids are refused, unique or not ───────────────────
@@ -1351,7 +1389,7 @@ async fn stale_revision_apply_is_rejected_without_residue_end_to_end() {
     // suggested a compensation: this Apply wrote no journal at all (it returned
     // at the revision gate). The journal it finds gone is the FIRST, successful
     // Apply's, finalized by recover_pending_topology_apply at
-    // modules/topology/src/persistence.rs:472-475
+    // modules/topology/src/persistence.rs:467-477
     // through the "apply completed, just finalize" branch. So this is a
     // recovery-finalization check, not a compensation check.
     assert!(

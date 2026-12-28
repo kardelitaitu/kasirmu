@@ -42,7 +42,12 @@ For every gate declaring runners, each declared step name must resolve:
     (a website prebuild script named inside the Route step's comment) is
     removed by whole-line comment stripping, and website.yml's deploy step
     (wrangler-deploy.sh) is exempt via the explicit TOOLING_SCRIPTS allowlist
-    -- deploy scripts are not gates. Both drift and this checker iterate
+    -- deploy scripts are not gates. The stats badge generator joined it
+    2026-12-28: stats.yml (added 2026-12-27) runs scripts/dev/stats.py to
+    generate and publish the lines-of-code badge, grading nothing, and the
+    first roster run after it landed reported it recorded nowhere -- the
+    reverse walk working, the exemption list one publish helper behind.
+    Both drift and this checker iterate
     gates, so only a step-first walk can see a step with no row -- the
     founding blind spot, closed on its last open axis.
   - PARITY guard on the reverse walk (2026-11-08): per file, the raw `- name:`
@@ -343,11 +348,21 @@ def named_workflows(gates) -> list[tuple[str, str]]:
             if isinstance((g.get("ci") or {}).get("workflow"), str)]
 
 
-# Deploy/build tooling that CI runs but which is not a gate. EXPLICIT and dated:
-# an addition must name the script's reader and why it is not a checker. Measured
-# 2026-11-08: one member -- website.yml#Deploy runs wrangler-deploy.sh, which
-# reads CLOUDFLARE_API_TOKEN and exits 1 without it (scripts/release/wrangler-deploy.sh:52-70).
-TOOLING_SCRIPTS = {"wrangler-deploy.sh"}
+# Publish/deploy tooling that CI runs but which is not a gate. EXPLICIT and
+# dated: an addition must name the script's reader and why it is not a checker.
+# Entries are FULL repo-relative paths, never basenames: "stats.py" is a generic
+# name, and a basename exemption would silently cover a future checker that
+# happens to share it (the self-test pins a same-basename script elsewhere as
+# a finding). Members:
+#   2026-11-08: website.yml#Deploy runs wrangler-deploy.sh, which reads
+#     CLOUDFLARE_API_TOKEN and exits 1 without it
+#     (scripts/release/wrangler-deploy.sh:52-70).
+#   2026-12-28: stats.yml#regenerate runs scripts/dev/stats.py, which only
+#     generates the lines-of-code badge stats.json the workflow publishes to
+#     the stats-badge branch; it grades nothing and is not a merge gate
+#     (docs/operations/ci-pipeline.md), so rostering it as a gate would claim
+#     enforcement that does not exist.
+TOOLING_SCRIPTS = {"scripts/release/wrangler-deploy.sh", "scripts/dev/stats.py"}
 
 
 def unclaimed_ci_invocations(runs, declared_steps, roster_text, sh_text):
@@ -359,9 +374,10 @@ def unclaimed_ci_invocations(runs, declared_steps, roster_text, sh_text):
     any one of these holds: a row names the step in ci.steps, the script name
     appears anywhere in gates.json (a needle or self-test resolves to it), or
     the script runs in check.sh (where verify-gate-completeness enforces the
-    claim), or the script is in TOOLING_SCRIPTS (deploy/build helpers are not
-    gates). Whole-line comments are stripped first -- prose mentions of other
-    scripts are not invocations. Measured 2026-11-08 across ALL workflow files:
+    claim), or the script's full path is in TOOLING_SCRIPTS (publish/deploy
+    helpers are not gates). Whole-line comments are stripped first -- prose
+    mentions of other scripts are not invocations. Measured 2026-11-08 across
+    ALL workflow files:
     146 distinct (step, script) invocations, zero genuinely unrecorded."""
     out = []
     for job, steps in sorted(runs.items()):
@@ -374,7 +390,8 @@ def unclaimed_ci_invocations(runs, declared_steps, roster_text, sh_text):
                     r"((?:scripts/|.agents/skills/[a-z0-9-]+/scripts/)"
                     r"[A-Za-z0-9_./-]+\.(?:py|mjs|sh|ps1))", body):
                 script = m.group(1).split("/")[-1]
-                if script in TOOLING_SCRIPTS or script in roster_text or script in sh_text:
+                if (m.group(1) in TOOLING_SCRIPTS
+                        or script in roster_text or script in sh_text):
                     continue
                 out.append((job, name, script))
     return out
@@ -534,6 +551,22 @@ def _self_test() -> int:
              {"a": [("Deploy", "bash scripts/release/wrangler-deploy.sh\n")]},
              set(), "", ""),
          []),
+        ("the stats badge generator is exempt by full path",
+         unclaimed_ci_invocations(
+             {"regenerate": [("Regenerate and publish to stats-badge branch",
+                              "python3 scripts/dev/stats.py --out x\n")]},
+             set(), "", ""),
+         []),
+        ("a same-basename stats script elsewhere is NOT exempt",
+         unclaimed_ci_invocations(
+             {"a": [("Stats check", "python3 scripts/checks/stats.py\n")]},
+             set(), "", ""),
+         [("a", "Stats check", "stats.py")]),
+        ("a same-basename deploy script elsewhere is NOT exempt",
+         unclaimed_ci_invocations(
+             {"a": [("Deploy", "bash scripts/checks/wrangler-deploy.sh\n")]},
+             set(), "", ""),
+         [("a", "Deploy", "wrangler-deploy.sh")]),
         ("parity holds when every list item is collected",
          parse_parity("jobs:" + chr(10) + "  a:" + chr(10) + "    steps:"
                       + chr(10) + "      - name: X" + chr(10), 1), True),
@@ -850,6 +883,8 @@ def _print_findings(findings, unclaimed, st_missing, dup_finding):
         print("A checker CI runs that no row names and check.sh never runs is invisible")
         print("to every gate-iterating checker -- the founding blind spot, ci edition.")
         print("Add a row, name the step in one, or move the checker under check.sh.")
+        print("If it is publish/deploy tooling that grades nothing, exempt its full")
+        print("path in TOOLING_SCRIPTS with a dated reason instead of rostering it.")
 
     if st_missing:
         print(f"{len(st_missing)} self_test command(s) name a missing script:")

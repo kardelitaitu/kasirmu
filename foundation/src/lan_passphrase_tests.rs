@@ -7,6 +7,12 @@
 //! class gets its own typed reason so the operator UI can say what to
 //! fix; a strong passphrase sentence must pass untouched.
 
+// The `float_cmp` assertions here compare against the EXACT 0.0 the
+// estimator returns by construction for an empty character pool. An
+// epsilon would weaken the refusal-floor pin; same rationale as
+// `popularity_tests.rs`.
+#![allow(clippy::float_cmp)]
+
 use super::*;
 
 fn refusal(passphrase: &str) -> LanPassphraseError {

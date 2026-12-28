@@ -65,7 +65,7 @@ fn no_bridge_module_timestamps_a_credential_from_a_defaulted_clock() {
 /// SCOPE, stated honestly: this is a SOURCE assertion because the arm cannot be reached
 /// from a test. Reaching §2.3 needs a PAID, non-expired tenant, and a paid tier cannot be
 /// minted by a test — the schema-seeded row is `free` and any paid `tier_key` falls
-/// through to RSA verification against the release public key (`testing.rs:261-263`, and
+/// through to RSA verification against the release public key (`testing.rs:251`, and
 /// `seeded_row_reaches_a_paid_tier` documents the two routes that can). So this pins the
 /// shape that must not return, rather than claiming coverage of the branch.
 ///

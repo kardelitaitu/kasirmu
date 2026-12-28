@@ -308,9 +308,9 @@ pub async fn update_rate_scoped(
 /// Delete (archive) a tax rate in the store resolved from a session token.
 /// ADR #7.
 ///
-/// TAX-01: resolves the store from the session and enforces
-/// `SETTINGS_EDIT` on the backend.
-///
+/// TAX-01: resolves the store from the session, enforces
+/// `SETTINGS_EDIT`, and resource-gates the stored scope arm (as
+/// update does): a scoped editor cannot archive another arm's rate.
 /// A3 coverage guard: the core refuses with a typed `Validation` error
 /// naming the location/entity when this delete would strip that tier's
 /// LAST covering rate (the tenant-global tier is deliberately unguarded —
@@ -333,10 +333,9 @@ pub async fn delete_rate_scoped(
     ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
         .await?;
     let conn = ctx.resolve_store(session_token)?;
+    authorize_stored_tax_scope(ctx, &session, &conn, id).await?;
     let db = lock_store(&conn)?;
-    modules_tax::commands::run_delete_tax_rate(&db, id)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(())
+    modules_tax::commands::run_delete_tax_rate(&db, id).map_err(BridgeError::from)
 }
 
 /// Get dependency (reference) counts for a tax rate in the store resolved

@@ -26,7 +26,15 @@ pub async fn list_tables_scoped(
     section: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<Table>, AppError> {
-    let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
+            .await?;
+    }
+    let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
@@ -44,7 +52,15 @@ pub async fn get_table_scoped(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<Option<Table>, AppError> {
-    let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
+            .await?;
+    }
+    let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
@@ -68,7 +84,7 @@ pub async fn get_table_scoped(
 // before any body ran — the whole table-management write surface was dead on
 // this shell, the third occurrence after settings (T4-1) and terminals (T7-2).
 // The actor now comes from the session, matching `kasirmu_bridge::tables`, whose
-// twins never took a caller-named id (`crates/kasirmu-bridge/src/tables.rs:67` resolves
+// twins never took a caller-named id (`crates/kasirmu-bridge/src/tables.rs:99` resolves
 // the session and calls `require_session_permission(&session, TABLES_CREATE)`),
 // and the check is awaited before the store lock rather than inside it.
 //
@@ -299,7 +315,15 @@ pub async fn list_sections_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, AppError> {
-    let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
+            .await?;
+    }
+    let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);

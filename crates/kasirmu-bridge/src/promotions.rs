@@ -2,12 +2,13 @@
 //! `apps/desktop-tauri/src/commands/promotions.rs`.
 //!
 //! Promotion-rule CRUD, application against sales, and per-sale listing.
-//! Note the deliberate gate asymmetry preserved verbatim from the shell:
-//! `list`/`get`/`get_sale_promotions` resolve the store WITHOUT a
-//! session gate, while `create`/`update`/`delete`/`apply` resolve
-//! the session, gate on the promotion permission, and open the store db
-//! directly via `ctx.db_manager.open_store` (parity-neutrality — the
-//! shell's `state.db_manager.open_store` path, not `resolve_scope`).
+//! The read doors gate like the writes (slice A): `list`/`get` need
+//! `sales:process` (the register applying rules) or `promotions:edit`
+//! (the rule author), and `get_sale_promotions` needs `sales:view`.
+//! `create`/`update`/`delete`/`apply` gate on their promotion
+//! permission and open the store db directly via
+//! `ctx.db_manager.open_store` (parity-neutrality — the shell's
+//! `state.db_manager.open_store` path, not `resolve_scope`).
 //! The apply pipeline keeps the PROMO-3/4 atomic comment and the
 //! `chrono::Utc::now()` clock at the call site.
 
@@ -61,14 +62,22 @@ fn default_true() -> bool {
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`] and [`BridgeError::Core`] on store
-/// errors. Deliberately NOT permission-gated — preserved verbatim from
-/// the shell.
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `sales:process` or `promotions:edit`, and
+/// [`BridgeError::Core`] on store errors.
 pub async fn list_promotions_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Vec<Promotion>, BridgeError> {
-    // ungated-ok: deliberate shell asymmetry (module header) - the read half is ungated
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::PROMOTIONS_EDIT)
+            .await?;
+    }
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -83,15 +92,23 @@ pub async fn list_promotions_scoped(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`] and [`BridgeError::Core`] on store
-/// errors. Deliberately NOT permission-gated — preserved verbatim from
-/// the shell.
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `sales:process` or `promotions:edit`, and
+/// [`BridgeError::Core`] on store errors.
 pub async fn get_promotion_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     id: &str,
 ) -> Result<Option<Promotion>, BridgeError> {
-    // ungated-ok: deliberate shell asymmetry (module header) - the read half is ungated
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::PROMOTIONS_EDIT)
+            .await?;
+    }
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -270,15 +287,16 @@ pub fn apply_promotion_unchecked(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`] and [`BridgeError::Core`] on store
-/// errors. Deliberately NOT permission-gated — preserved verbatim from
-/// the shell.
+/// [`BridgeError::InvalidSession`], [`BridgeError::PermissionDenied`]
+/// without `sales:view`, and [`BridgeError::Core`] on store errors.
 pub async fn get_sale_promotions_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     sale_id: &str,
 ) -> Result<Vec<PromotionApplication>, BridgeError> {
-    // ungated-ok: deliberate shell asymmetry (module header) - the read half is ungated
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SALES_VIEW)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()

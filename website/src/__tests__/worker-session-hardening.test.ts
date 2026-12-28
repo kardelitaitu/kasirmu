@@ -11,7 +11,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     ASSETS: {
       fetch: vi.fn(async (_req: Request) => new Response('static asset')),
     },
-    LICENSE_API_URL: 'https://license.test.kasir.mu',
+    LICENSE_API_URL: 'https://license.kasir.mu',
     CONTACT_WEBHOOK_URL: 'https://discord.com/api/webhooks/mock',
   };
 
@@ -41,7 +41,7 @@ describe('Cloudflare Worker — session & hardening', () => {
         // Licence says no; upstream would say yes if called.
         const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const url = String(input);
-          if (url === 'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1') {
+          if (url === 'https://license.kasir.mu/api/v1/admin/tenants?perPage=1') {
             return new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 });
           }
           return new Response(JSON.stringify({ ok: true, data: [] }), { status: 200 });
@@ -56,7 +56,7 @@ describe('Cloudflare Worker — session & hardening', () => {
         expect(await res.json(), path).toEqual({ error: 'not signed in' });
         // Exactly one outbound call — the session check — and no upstream relay.
         expect(fetchMock.mock.calls.length, path).toBe(1);
-        expect(String(fetchMock.mock.calls[0][0]), path).toBe('https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1');
+        expect(String(fetchMock.mock.calls[0][0]), path).toBe('https://license.kasir.mu/api/v1/admin/tenants?perPage=1');
         const init = fetchMock.mock.calls[0][1] as RequestInit;
         expect((init.headers as Record<string, string>).Authorization, path).toBe('Bearer probe-not-a-real-token');
       }
@@ -65,7 +65,7 @@ describe('Cloudflare Worker — session & hardening', () => {
     it('relays to the provider when the license server accepts the session', async () => {
       const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url === 'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1') {
+        if (url === 'https://license.kasir.mu/api/v1/admin/tenants?perPage=1') {
           return new Response(JSON.stringify({ tenant: { id: 'tenant-1' } }), { status: 200 });
         }
         return new Response(JSON.stringify({ data: [] }), { status: 200 });
@@ -79,7 +79,7 @@ describe('Cloudflare Worker — session & hardening', () => {
       expect(res.status).toBe(200);
       const urls = fetchMock.mock.calls.map((c) => String(c[0]));
       expect(urls).toEqual([
-        'https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1',
+        'https://license.kasir.mu/api/v1/admin/tenants?perPage=1',
         'https://api.northflank.com/v1/projects/oz-pos/services/cloud',
       ]);
       const upstreamInit = fetchMock.mock.calls[1][1] as RequestInit;

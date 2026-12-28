@@ -73,12 +73,19 @@ impl RoundingMode {
     /// Divide `numerator / divisor` and round per this mode using
     /// integer-only arithmetic (no floats).
     ///
-    /// `HalfUp` computes `(numerator + divisor/2) / divisor`, which rounds
-    /// ties away from zero for non-negative inputs (the only domain tax
-    /// math produces). `divisor` must be strictly positive.
+    /// `HalfUp` rounds to nearest, ties toward positive infinity
+    /// (`floor(numerator / divisor + 1/2)`), for every sign of numerator.
+    /// It decomposes with Euclidean division (`div_euclid`/`rem_euclid`,
+    /// remainder always in `0..divisor`) and rounds the quotient up when
+    /// the remainder reaches half the divisor; the plainer
+    /// `(numerator + divisor/2) / divisor` truncates toward zero, which
+    /// understates a negative quotient by one whenever its fraction
+    /// exceeds one half (`-7 / 10` gave `0`, not `-1`). `divisor` must be
+    /// strictly positive.
     ///
     /// Returns `None` if the intermediate `numerator + divisor/2` would
-    /// overflow `i64`.
+    /// overflow `i64` (the historical fail-closed boundary, kept so a
+    /// near-`i64::MAX` tax base still refuses rather than succeeding).
     #[must_use]
     pub fn divide(self, numerator: i64, divisor: i64) -> Option<i64> {
         debug_assert!(divisor > 0, "divisor must be positive");
@@ -86,12 +93,20 @@ impl RoundingMode {
             Self::Truncate => Some(numerator / divisor),
             Self::HalfUp => {
                 if numerator % divisor == 0 {
-                    // Exact division — no rounding needed.
-                    // The checked_add formula below shifts exact negative
-                    // results (e.g. HalfUp.divide(-4, 2) → -1, not -2).
-                    Some(numerator / divisor)
+                    // Exact division needs no rounding (and must not trip
+                    // the overflow refusal below: MAX / MAX is 1).
+                    return Some(numerator / divisor);
+                }
+                // Preserve the historical overflow refusal (see doc).
+                numerator.checked_add(divisor / 2)?;
+                let quotient = numerator.div_euclid(divisor);
+                let remainder = numerator.rem_euclid(divisor);
+                // Round up iff remainder >= divisor / 2, written without
+                // doubling so a huge divisor cannot overflow the check.
+                if remainder >= divisor - remainder {
+                    quotient.checked_add(1)
                 } else {
-                    numerator.checked_add(divisor / 2).map(|n| n / divisor)
+                    Some(quotient)
                 }
             }
         }

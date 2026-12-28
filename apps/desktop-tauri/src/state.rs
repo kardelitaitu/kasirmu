@@ -516,17 +516,15 @@ impl AppState {
 
         // Load plugins from <app_data_dir>/plugins/. A non-absolute
         // resolution loads NO plugins: plugin code must never come
-        // from a directory relative to the launch CWD.
-        let plugins_dir = resolve_plugins_dir(app.path().app_data_dir());
-        // A failed plugin load yields a degraded manager, not None:
-        // None means "no plugins", and mapping a broken set to it let
+        // from a directory relative to the launch CWD. A refused
+        // root (or a failed load) still installs a degraded
+        // manager, never None: None means "no plugins", bridge
+        // checkout/preview doors skip validate_order entirely when
+        // the manager is absent, and mapping a refusal to it let
         // checkout proceed unvalidated. The degraded manager fails
         // validate_order closed and keeps the error visible.
-        let plugins: Arc<Mutex<Option<PluginManager>>> = Arc::new(Mutex::new(
-            plugins_dir
-                .as_ref()
-                .map(|dir| PluginManager::load_or_degraded(dir)),
-        ));
+        let (plugins_dir, plugin_manager) = resolve_plugin_manager(app.path().app_data_dir());
+        let plugins: Arc<Mutex<Option<PluginManager>>> = Arc::new(Mutex::new(Some(plugin_manager)));
 
         // Start the plugin change watcher (C2). It refuses rather than reloads:
         // a changed plugin set is never swapped into the live runtime.
@@ -1275,15 +1273,33 @@ pub(crate) fn resolve_app_data_dir<E: std::fmt::Display>(
 }
 
 /// Decide which plugins directory may load executable plugin code.
-/// `None` means no plugins are loaded and none are watched; the
-/// refusal is logged loudly rather than silently mapping to the
-/// same `None` as a healthy no-plugin install.
-fn resolve_plugins_dir<E: std::fmt::Display>(resolved: Result<PathBuf, E>) -> Option<PathBuf> {
-    match resolve_app_data_dir(resolved) {
-        Ok(dir) => Some(dir.join("plugins")),
+/// `Err` means no plugins are loaded and none are watched; the
+/// caller turns it into a degraded manager so the refusal cannot
+/// be mistaken for a healthy no-plugin install downstream.
+fn resolve_plugins_dir<E: std::fmt::Display>(
+    resolved: Result<PathBuf, E>,
+) -> Result<PathBuf, String> {
+    resolve_app_data_dir(resolved).map(|dir| dir.join("plugins"))
+}
+
+/// Build the startup plugin manager and the directory to watch.
+/// An accepted root loads (or degrades on a broken set); a refused
+/// root degrades with the refusal as the reason and watches
+/// nothing. Either way a manager is installed: an absent manager
+/// is the healthy no-plugin state the bridge doors treat as
+/// "no merchant rules to enforce", which a refusal must never
+/// impersonate.
+fn resolve_plugin_manager<E: std::fmt::Display>(
+    resolved: Result<PathBuf, E>,
+) -> (Option<PathBuf>, PluginManager) {
+    match resolve_plugins_dir(resolved) {
+        Ok(dir) => {
+            let manager = PluginManager::load_or_degraded(&dir);
+            (Some(dir), manager)
+        }
         Err(e) => {
-            tracing::warn!("{e}; no plugins loaded");
-            None
+            tracing::warn!("{e}; no plugins loaded, checkout validation will refuse");
+            (None, PluginManager::degraded(e))
         }
     }
 }

@@ -265,8 +265,9 @@ async fn staff_denied_create_promotion() {
 
 #[tokio::test]
 async fn staff_can_list_promotions() {
-    // list_promotions_scoped has no permission gate — it's a read-only
-    // endpoint that only requires a valid session.
+    // list_promotions_scoped gates on sales:process or
+    // promotions:edit; Staff holds sales:process, so the register
+    // read passes without any promotions:* grant.
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
     seed_staff(&conn);
@@ -275,7 +276,7 @@ async fn staff_can_list_promotions() {
     let result = list_promotions_scoped(&bridge.ctx(), "tok").await;
     assert!(
         result.is_ok(),
-        "read-only list should be accessible to staff"
+        "staff holds sales:process, so the gated list should answer"
     );
     assert_eq!(result.unwrap(), []);
 }
@@ -633,7 +634,15 @@ async fn s28e_create_only_permission_passes_create_and_no_other_write_door() {
         ),
         "promotions:create must not pass the apply door"
     );
-    let listed = list_promotions_scoped(&ctx, &create_only).await.unwrap();
+    // promotions:create alone is neither sales:process nor
+    // promotions:edit, so the read door refuses it too.
+    assert!(matches!(
+        list_promotions_scoped(&ctx, &create_only).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    // The promotions:edit arm reads the same store the create landed in.
+    let edit_only = bridge.token_granting("promotions:edit").await;
+    let listed = list_promotions_scoped(&ctx, &edit_only).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(
         listed[0].name, "Create Only",
@@ -709,7 +718,7 @@ async fn s28e_poisoned_store_lock_is_internal_for_every_promotion_door() {
     // A poisoned store connection is a fault (Internal naming the
     // lock), never a permission or session refusal and never an
     // empty list a till would read as "no promotions", on every door
-    // — reads included, despite their deliberate missing gate.
+    // — reads included, once their permission gate has passed.
     let conn = crate::testing::temp_conn();
     seed_owner(&conn);
     let bridge = scoped_state(conn, "tok", "user-owner", "role-owner", "s1");
@@ -777,4 +786,127 @@ async fn s28e_poisoned_store_lock_is_internal_for_every_promotion_door() {
             "{door} with a poisoned store lock must refuse Internal: {result:?}"
         );
     }
+}
+
+// ── Session-only read gates (slice A) ─────────────────────────────
+
+fn seed_gate_user(conn: &rusqlite::Connection, user_id: &str, role_id: &str) {
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES (?1, ?1, 'hash', ?1, ?2, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        rusqlite::params![user_id, role_id],
+    )
+    .unwrap();
+}
+
+fn insert_gate_session(bridge: &TestBridge, token: &str, user_id: &str, role_id: &str) {
+    bridge.sessions().write().unwrap().insert(
+        token.into(),
+        SessionContext::new(
+            user_id.into(),
+            role_id.into(),
+            "terminal-1".into(),
+            "s1".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+}
+
+#[tokio::test]
+async fn promotion_reads_gate_on_sales_process_or_promotions_edit_and_sale_reads_on_sales_view() {
+    // A valid session alone used to read promotion rules and per-sale
+    // applications. List/get now need sales:process (the register) or
+    // promotions:edit (the rule author); per-sale reads need sales:view.
+    // Staff holds both sales keys, Manager holds all three, Auditor
+    // holds only sales:view, and the empty Custom preset holds none.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    seed_gate_user(&conn, "user-staff", "role-staff");
+    seed_gate_user(&conn, "user-auditor", "role-auditor");
+    seed_gate_user(&conn, "user-manager", "role-manager");
+    seed_gate_user(&conn, "user-zero", "role-custom");
+    let bridge = scoped_state(conn, "owner-tok", "user-owner", "role-owner", "s1");
+    insert_gate_session(&bridge, "staff-tok", "user-staff", "role-staff");
+    insert_gate_session(&bridge, "auditor-tok", "user-auditor", "role-auditor");
+    insert_gate_session(&bridge, "manager-tok", "user-manager", "role-manager");
+    insert_gate_session(&bridge, "zero-tok", "user-zero", "role-custom");
+    let ctx = bridge.ctx();
+    let created = create_promotion_scoped(&ctx, "owner-tok", &make_promo_args("Gated Read"))
+        .await
+        .unwrap();
+
+    // Zero-permission session: denied at all three read doors.
+    assert!(matches!(
+        list_promotions_scoped(&ctx, "zero-tok").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_promotion_scoped(&ctx, "zero-tok", &created.id).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_sale_promotions_scoped(&ctx, "zero-tok", "sale-x").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Staff (sales:process + sales:view) passes all three.
+    assert_eq!(
+        list_promotions_scoped(&ctx, "staff-tok")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        get_promotion_scoped(&ctx, "staff-tok", &created.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        get_sale_promotions_scoped(&ctx, "staff-tok", "sale-x")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Auditor (sales:view only) reads per-sale applications but not rules.
+    assert!(matches!(
+        list_promotions_scoped(&ctx, "auditor-tok").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_promotion_scoped(&ctx, "auditor-tok", &created.id).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(
+        get_sale_promotions_scoped(&ctx, "auditor-tok", "sale-x")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Manager passes all three.
+    assert_eq!(
+        list_promotions_scoped(&ctx, "manager-tok")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(
+        get_promotion_scoped(&ctx, "manager-tok", &created.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        get_sale_promotions_scoped(&ctx, "manager-tok", "sale-x")
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }

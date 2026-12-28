@@ -3,8 +3,8 @@ last audited 25-07-26 by RSA-Agent (kasirmu-core slice A)
 crate: foundation (moved from kasirmu-core 2026-12-27) | status: SAFE | lint: CLEAN
 findings: collect-all-failures design, testable inner function. COR-3 FIXED
 2026-10-04: both URL-embedding messages now redact userinfo before the
-string is built - redact_url(db_url) at :148 (DATABASE_URL scheme mismatch)
-and redact_url(redis_url) at :237 (REDIS_URL), so a user:password@ in
+string is built - redact_url(db_url) at :164 (DATABASE_URL scheme mismatch)
+and redact_url(redis_url) at :285 (REDIS_URL), so a user:password@ in
 either URL can no longer reach the retained log. redact_url collapses the
 userinfo section to [redacted] and truncates an unrecognised scheme to 80
 chars; pinned by redact_url_removes_userinfo / redact_url_no_userinfo_passthrough
@@ -40,6 +40,7 @@ next: none | perf: N/A
 
 use std::collections::HashMap;
 use std::fmt;
+use std::hash::BuildHasher;
 
 /// A single configuration validation failure.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,11 +80,8 @@ pub fn validate_config() -> Result<(), Vec<ConfigValidationError>> {
 
 /// Validate configuration from a caller-supplied map of key-value pairs.
 /// Useful for testing without touching the real environment.
-// The map is the process environment shape (`std::env::vars().collect()`);
-// generalising the hasher would widen the public API for no caller.
-#[allow(clippy::implicit_hasher)]
-pub fn validate_config_with(
-    vars: &HashMap<String, String>,
+pub fn validate_config_with<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
 ) -> Result<(), Vec<ConfigValidationError>> {
     validate_config_inner(vars)
 }
@@ -91,24 +89,36 @@ pub fn validate_config_with(
 /// Core validation logic — reads values from the given map instead of
 /// the process environment. This keeps the logic testable without `unsafe`
 /// env-var manipulation.
-// Long but linear: one independent check per config key, collect-all-failures
-// by design; splitting it would scatter the key list. The `get` helper sits
-// beside its first use. Both allows were crate-level in kasirmu-core.
-#[allow(
-    clippy::implicit_hasher,
-    clippy::too_many_lines,
-    clippy::items_after_statements
-)]
-fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<ConfigValidationError>> {
+fn validate_config_inner<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+) -> Result<(), Vec<ConfigValidationError>> {
     let mut errors = Vec::new();
-
-    /// Helper: look up a key in the supplied map, returning `None` if absent.
-    fn get<'a>(vars: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
-        vars.get(key).map(std::string::String::as_str)
+    validate_api_port(vars, &mut errors);
+    validate_database_url(vars, &mut errors);
+    validate_license_key(vars, &mut errors);
+    validate_stripe_key(vars, &mut errors);
+    validate_midtrans_key(vars, &mut errors);
+    validate_redirect_pair(vars, &mut errors);
+    validate_redis_url(vars, &mut errors);
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors)
     }
+}
 
+/// Look up a key in the supplied map, returning `None` if absent.
+fn get_var<'a, S: BuildHasher>(vars: &'a HashMap<String, String, S>, key: &str) -> Option<&'a str> {
+    vars.get(key).map(std::string::String::as_str)
+}
+
+/// Validate `OZ_API_PORT` when set.
+fn validate_api_port<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
     // ── OZ_API_PORT ──────────────────────────────────────────────
-    if let Some(port_str) = get(vars, "OZ_API_PORT") {
+    if let Some(port_str) = get_var(vars, "OZ_API_PORT") {
         match port_str.parse::<u16>() {
             Ok(0) => errors.push(ConfigValidationError {
                 key: "OZ_API_PORT",
@@ -128,9 +138,15 @@ fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<Confi
             _ => {} // valid port
         }
     }
+}
 
+/// Validate `DATABASE_URL` when set.
+fn validate_database_url<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
     // ── DATABASE_URL ─────────────────────────────────────────────
-    if let Some(db_url) = get(vars, "DATABASE_URL") {
+    if let Some(db_url) = get_var(vars, "DATABASE_URL") {
         if db_url.is_empty() {
             errors.push(ConfigValidationError {
                 key: "DATABASE_URL",
@@ -151,9 +167,16 @@ fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<Confi
             });
         }
     }
+}
 
+/// Validate the license private key when set.
+fn validate_license_key<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
     // ── OZ_LICENSE_KEY / OZ_LICENSE_PRIVATE_KEY ──────────────────
-    let license_key = get(vars, "OZ_LICENSE_PRIVATE_KEY").or_else(|| get(vars, "OZ_LICENSE_KEY"));
+    let license_key =
+        get_var(vars, "OZ_LICENSE_PRIVATE_KEY").or_else(|| get_var(vars, "OZ_LICENSE_KEY"));
 
     if let Some(key) = license_key {
         if key.is_empty() {
@@ -172,9 +195,15 @@ fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<Confi
             });
         }
     }
+}
 
+/// Validate `STRIPE_SECRET_KEY` when set.
+fn validate_stripe_key<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
     // ── STRIPE_SECRET_KEY ────────────────────────────────────────
-    if let Some(stripe_key) = get(vars, "STRIPE_SECRET_KEY")
+    if let Some(stripe_key) = get_var(vars, "STRIPE_SECRET_KEY")
         && !stripe_key.is_empty()
         && !stripe_key.starts_with("sk_")
     {
@@ -184,9 +213,15 @@ fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<Confi
             fix: Some("check your Stripe dashboard for the correct secret key".into()),
         });
     }
+}
 
+/// Validate `MIDTRANS_SERVER_KEY` when set.
+fn validate_midtrans_key<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
     // ── MIDTRANS_SERVER_KEY ──────────────────────────────────────
-    if let Some(midtrans_key) = get(vars, "MIDTRANS_SERVER_KEY") {
+    if let Some(midtrans_key) = get_var(vars, "MIDTRANS_SERVER_KEY") {
         if midtrans_key.is_empty() {
             errors.push(ConfigValidationError {
                 key: "MIDTRANS_SERVER_KEY",
@@ -210,9 +245,16 @@ fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<Confi
             });
         }
     }
+}
 
+/// Validate the redirect-mode variable pair.
+fn validate_redirect_pair<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
     // ── OZ_SYNC_REDIRECT_URL requires OZ_REDIRECT_ONLY ──────────
-    if get(vars, "OZ_SYNC_REDIRECT_URL").is_some() && get(vars, "OZ_REDIRECT_ONLY") != Some("true")
+    if get_var(vars, "OZ_SYNC_REDIRECT_URL").is_some()
+        && get_var(vars, "OZ_REDIRECT_ONLY") != Some("true")
     {
         errors.push(ConfigValidationError {
             key: "OZ_SYNC_REDIRECT_URL",
@@ -223,9 +265,15 @@ fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<Confi
             ),
         });
     }
+}
 
+/// Validate `REDIS_URL` when set.
+fn validate_redis_url<S: BuildHasher>(
+    vars: &HashMap<String, String, S>,
+    errors: &mut Vec<ConfigValidationError>,
+) {
     // ── REDIS_URL validity check ─────────────────────────────────
-    if let Some(redis_url) = get(vars, "REDIS_URL")
+    if let Some(redis_url) = get_var(vars, "REDIS_URL")
         && !redis_url.is_empty()
         && !redis_url.starts_with("redis://")
         && !redis_url.starts_with("rediss://")
@@ -238,12 +286,6 @@ fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<Confi
             ),
             fix: Some("set REDIS_URL to a valid Redis connection string".into()),
         });
-    }
-
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
     }
 }
 

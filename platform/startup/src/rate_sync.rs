@@ -134,6 +134,26 @@ const MIN_SYNC_INTERVAL_MINUTES: u64 = 5;
 /// Upper clamp for `rate_sync.interval` (minutes) — one day.
 const MAX_SYNC_INTERVAL_MINUTES: u64 = 24 * 60;
 
+/// Map a client-builder result to the daemon's client: success
+/// keeps the bounded client, failure is `None` (the daemon does
+/// not start). The old plain-`Client::new()` fallback was unbounded,
+/// proxy-honouring and redirect-following; even against the fixed
+/// https rates endpoint, `Policy::none()` costs nothing (the API
+/// answers directly) and keeps a 3xx from re-aiming the fetch.
+/// Split out so the failure arm is testable without breaking TLS.
+fn finish_rate_http_client<E: std::fmt::Display>(
+    built: Result<reqwest::Client, E>,
+) -> Option<reqwest::Client> {
+    built
+        .map_err(|e| {
+            tracing::error!(
+                error = %e,
+                "could not build bounded HTTP client for rate sync; daemon not started"
+            );
+        })
+        .ok()
+}
+
 /// A background task that periodically fetches exchange rates from the
 /// Frankfurter public API and stores them in the database.
 ///
@@ -196,17 +216,19 @@ impl RateSyncDaemon {
         // updating while still reporting itself healthy. Small JSON GETs to
         // a rates API, so 10s connect / 30s total, matching the convention
         // used elsewhere for non-bulk calls.
-        let http_client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|e| {
-                tracing::error!(
-                    error = %e,
-                    "could not build bounded HTTP client for rate sync; ticks are unbounded"
-                );
-                reqwest::Client::new()
-            });
+        let Some(http_client) = finish_rate_http_client(
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
+                .build(),
+        ) else {
+            let mut s = daemon_status.write().await;
+            s.running = false;
+            s.last_error = Some("could not build HTTP client".into());
+            return;
+        };
         let fallback_interval = self.interval;
 
         tokio::spawn(async move {

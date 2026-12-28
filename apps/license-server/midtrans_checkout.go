@@ -54,13 +54,17 @@ type midtransSnapResult struct {
 	RedirectURL string
 }
 
-// midtransSnapURL returns the Snap API base (default production).
-func midtransSnapURL() string {
-	u := strings.TrimRight(strings.TrimSpace(os.Getenv("MIDTRANS_SNAP_URL")), "/")
+// midtransSnapURL returns the Snap API base (default production). An
+// env value outside the Midtrans host allowlist (see env_url.go) is
+// refused: the request carries the server key and the buyer email, so
+// a re-pointed base must fail closed, never receive them. Loopback is
+// accepted for local fakes and test stubs.
+func midtransSnapURL() (string, bool) {
+	u := strings.TrimSpace(os.Getenv("MIDTRANS_SNAP_URL"))
 	if u == "" {
-		return "https://app.midtrans.com"
+		return "https://app.midtrans.com", true
 	}
-	return u
+	return validatedVendorBaseURL(u, "app.midtrans.com", "app.sandbox.midtrans.com")
 }
 
 // midtransPublishedAmounts is the published IDR price book (website id
@@ -188,7 +192,11 @@ func createMidtransSnapHTTP(charge midtransSnapCharge) (midtransSnapResult, erro
 	if err != nil {
 		return midtransSnapResult{}, fmt.Errorf("failed to marshal snap charge: %w", err)
 	}
-	req, err := http.NewRequest(http.MethodPost, midtransSnapURL()+"/snap/v1/transactions", strings.NewReader(string(raw)))
+	snapBase, ok := midtransSnapURL()
+	if !ok {
+		return midtransSnapResult{}, fmt.Errorf("MIDTRANS_SNAP_URL is not an allowed Midtrans Snap base URL")
+	}
+	req, err := http.NewRequest(http.MethodPost, snapBase+"/snap/v1/transactions", strings.NewReader(string(raw)))
 	if err != nil {
 		return midtransSnapResult{}, fmt.Errorf("failed to build snap request: %w", err)
 	}
@@ -204,12 +212,7 @@ func createMidtransSnapHTTP(charge midtransSnapCharge) (midtransSnapResult, erro
 	// token minted there would be handed to the buyer as if Midtrans
 	// issued it. The Snap API is a fixed Midtrans address; a redirect
 	// surfaces below as its 3xx status error.
-	client := &http.Client{
-		Timeout: midtransSnapTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(midtransSnapTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return midtransSnapResult{}, fmt.Errorf("snap API call failed: %w", err)

@@ -36,6 +36,8 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 ## Invariants
 
+- KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing.
+
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
 - **Two transports, selected by the first byte.** `0x01` = Noise

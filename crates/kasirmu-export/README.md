@@ -38,7 +38,7 @@ custom-report SQL builder, and the `Store` inherent methods.
   fails closed (F-029).
 - Warehouse identifiers are allow-listed before interpolation; values
   travel as bind variables / JSON, never SQL text (COR-35).
-- Every warehouse HTTP client is timeout-bounded through the one
+- Every warehouse HTTP client is timeout-bounded, proxy-refusing, and redirect-refusing through the one
   `http_client()` constructor (COR-31).
 - `sync-http` feature mirrors core's: the cloud destinations need
   reqwest.

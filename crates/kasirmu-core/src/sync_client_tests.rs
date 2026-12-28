@@ -1234,3 +1234,54 @@ async fn oversized_error_body_is_taken_capped_not_buffered_whole() {
         other => panic!("expected Server error, got: {other}"),
     }
 }
+
+/// Every credential/body-bearing core client starts from the one
+/// hardened builder (`no_proxy` + `Policy::none()`); a bare
+/// `Client::builder()` or `Client::new()` reappearing in the sync /
+/// desktop-link doors would restore proxy honouring and redirect
+/// following for bearer/admin-key requests. Pinned on source
+/// because reqwest exposes neither config at runtime and env-proxy
+/// proof would race parallel tests; the redirect behaviour itself
+/// is proven live in `sync_auth_tests`.
+#[test]
+fn core_http_clients_start_from_the_hardened_builder() {
+    let client_src = include_str!("sync_client.rs");
+    assert!(
+        client_src.contains(".no_proxy()"),
+        "the hardened builder must not honour env/system proxies"
+    );
+    assert!(
+        client_src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the hardened builder must not follow redirects"
+    );
+    // The helper is the file's only builder site.
+    assert_eq!(
+        client_src.matches("reqwest::Client::builder()").count(),
+        1,
+        "sync_client.rs must build clients only through the hardened helper"
+    );
+    for (name, src) in [
+        ("sync_auth.rs", include_str!("sync_auth.rs")),
+        ("sync_pull.rs", include_str!("sync_pull.rs")),
+        ("desktop_link.rs", include_str!("desktop_link.rs")),
+    ] {
+        assert!(
+            !src.contains("reqwest::Client::builder()"),
+            "{name} must build clients only through the hardened helper"
+        );
+        assert!(
+            src.contains("hardened_http_client_builder("),
+            "{name} must use the hardened helper"
+        );
+    }
+    for (name, src) in [
+        ("sync_client.rs", client_src),
+        ("sync_auth.rs", include_str!("sync_auth.rs")),
+        ("desktop_link.rs", include_str!("desktop_link.rs")),
+    ] {
+        assert!(
+            !src.contains("reqwest::Client::new()"),
+            "{name} must not fall back to a plain Client::new()"
+        );
+    }
+}

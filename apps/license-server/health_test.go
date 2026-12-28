@@ -335,7 +335,7 @@ func TestHealth_DiscordStatus(t *testing.T) {
 		t.Errorf("expected discord.configured=false when unset: %s", rec.Body.String())
 	}
 
-	t.Setenv("OZ_DISCORD_WEBHOOK", "https://discord.com/api/webhooks/123")
+	t.Setenv("OZ_DISCORD_WEBHOOK", "https://discord.com/api/webhooks/123/test-token")
 	rec = getHealth(t, "/api/health")
 	if !strings.Contains(rec.Body.String(), `"discord":{"configured":true}`) {
 		t.Errorf("expected discord.configured=true when set: %s", rec.Body.String())

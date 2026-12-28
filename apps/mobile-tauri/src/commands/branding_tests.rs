@@ -193,3 +193,46 @@ async fn wave5_brand_scoped_doors_deny_session_without_settings_permission() {
         Err(AppError::PermissionDenied(_))
     ));
 }
+
+/// A non-absolute app data dir must refuse the scoped logo write:
+/// the bridge validator canonicalises both sides, so `.` or a
+/// relative dir would resolve under the launch CWD and containment
+/// would widen to that subtree instead of app-private storage.
+#[test]
+fn scoped_logo_path_refuses_a_non_absolute_app_data_dir() {
+    for dir in ["", ".", "data", "../data"] {
+        let err =
+            validate_logo_scoped::<&str>(Some(Ok(std::path::PathBuf::from(dir))), "/etc/logo.png")
+                .expect_err("a non-absolute app data dir must refuse");
+        assert!(
+            matches!(&err, AppError::Invalid(msg) if msg.contains("not absolute")),
+            "refusal for {dir:?} must name the cause, got {err:?}"
+        );
+    }
+}
+
+/// The accepted path stays accepted: an absolute app data dir with a
+/// real logo file inside it validates to the canonical path, and a
+/// failed resolution keeps the bridge's refusal text.
+#[test]
+fn scoped_logo_path_accepts_absolute_app_data_and_preserves_resolution_error() {
+    let dir = tempdir();
+    let logo = dir.path().join("logo.png");
+    std::fs::write(&logo, b"png").unwrap();
+    let ok =
+        validate_logo_scoped::<&str>(Some(Ok(dir.path().to_path_buf())), logo.to_str().unwrap())
+            .unwrap();
+    assert_eq!(ok, std::fs::canonicalize(&logo).unwrap().to_str().unwrap());
+    let err = validate_logo_scoped::<&str>(Some(Err("no dir")), "/etc/logo.png")
+        .expect_err("a failed resolution must refuse");
+    assert!(
+        matches!(&err, AppError::Invalid(msg) if msg.contains("resolving app data dir: no dir")),
+        "resolution failure must keep its cause, got {err:?}"
+    );
+    let err =
+        validate_logo_scoped::<&str>(None, "/etc/logo.png").expect_err("no app handle must refuse");
+    assert!(
+        matches!(&err, AppError::Invalid(msg) if msg.contains("cannot be validated")),
+        "headless refusal must name the missing context, got {err:?}"
+    );
+}

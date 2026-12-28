@@ -1155,3 +1155,25 @@ async fn a_duplicate_sale_whose_status_query_is_unreadable_stays_a_duplicate() {
         assert!(matches!(err, PaymentError::Duplicate(_)), "{key}: {err:?}");
     }
 }
+
+#[tokio::test]
+async fn qris_unbuildable_client_refuses_instead_of_plain_fallback() {
+    // Builder failure used to fall back to a plain client —
+    // unbounded, proxy-honouring, redirect-following, and missing
+    // the default auth header. Calls must refuse instead.
+    let mut proc = QrisPaymentProcessor::new("server-key-unbuildable", false);
+    proc.client = None;
+    let err = proc
+        .post_json("/charge", serde_json::json!({"amount": 1000}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
+        "{err:?}"
+    );
+    let err = proc.get_json("/status/order_1").await.unwrap_err();
+    assert!(
+        matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
+        "{err:?}"
+    );
+}

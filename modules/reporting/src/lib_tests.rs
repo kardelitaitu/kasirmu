@@ -41,6 +41,9 @@ fn reporting_module_id() {
 }
 
 #[test]
+// The point of this test is the `Default` construction path itself, so
+// constructing the unit struct directly would delete what it pins.
+#[allow(clippy::default_constructed_unit_structs)]
 fn reporting_module_default_matches_new() {
     // `Default` is the only construction path startup-style generic code
     // can use without naming `new`; it must yield the same shell, not a

@@ -442,6 +442,17 @@ def load_baseline(path: Path) -> tuple[list[dict] | None, str | None]:
         if e["path"] in (OWNER, OWNER_TESTS):
             return None, (f"baseline entry {e['path']} {e['fn']} names the "
                           "owner module, which needs no entry")
+        # Count must be a positive integer when present (absent = 1).
+        # grade() used to int()-coerce it: true, 1.0, 1.9 and "1" all
+        # read as 1 and passed, "999"/0/-1 entered grading (negative
+        # slicing under-reported excess helpers), and null/list died
+        # as a bare TypeError instead of this exit-2 refusal.
+        # type(...) is int, not isinstance: bool is an int subclass.
+        if "count" in e and (type(e["count"]) is not int
+                             or e["count"] < 1):
+            return None, (f"baseline entry {e['path']} {e['fn']} count "
+                          f"must be a positive integer (got "
+                          f"{e['count']!r})")
         if key_of(e) in seen:
             return None, f"duplicate baseline entry {key_of(e)}"
         seen.add(key_of(e))
@@ -458,7 +469,10 @@ def grade(findings: list[dict], entries: list[dict]) -> list[str]:
     baselined = {key_of(e): e for e in entries}
     for key, hits in sorted(found.items()):
         entry = baselined.get(key)
-        want = int(entry.get("count", 1)) if entry else 0
+        # load_baseline has already refused a non-positive-integer
+        # count; no coercion here, so a malformed value can never be
+        # silently read as a wider (or narrower) allowance.
+        want = entry.get("count", 1) if entry else 0
         if len(hits) > want:
             for h in hits[want:]:
                 problems.append(
@@ -577,6 +591,22 @@ def self_test() -> int:
     check("stale baseline entry fails", len(grade([], [entry])) == 1)
     check("short reason refused",
           load_baseline(_write_tmp({**entry, "reason": "legacy"}))[0] is None)
+    # Malformed count: grade() used to int()-coerce it, so true, 1.0,
+    # 1.9 and "1" all read as count 1 and PASSed a baselined helper,
+    # "999"/0/-1 were accepted into grading (negative slicing even
+    # under-reported the excess), and null/list crashed with a bare
+    # TypeError instead of the documented exit-2 refusal. The count,
+    # when present, must be a positive integer; absent means 1.
+    for bad_count in (True, 1.0, 1.9, "1", "999", 0, -1, None, [1]):
+        check(f"malformed count refused: {bad_count!r}",
+              load_baseline(_write_tmp({**entry, "count": bad_count}))[0]
+              is None)
+    check("valid count 1 loads",
+          load_baseline(_write_tmp({**entry, "count": 1}))[0] is not None)
+    check("count 2 covers duplicate key",
+          grade(found + found, [{**entry, "count": 2}]) == [])
+    check("count 1 refuses duplicate key",
+          len(grade(found + found, [{**entry, "count": 1}])) == 1)
     # Through main(): fixture tree, empty-corpus floor. Fixture output
     # is captured so the self-test report stays one verdict per case.
     import contextlib
@@ -608,6 +638,13 @@ def self_test() -> int:
             encoding="utf-8")
         check("fixture baselined helper exits 0",
               run_main(["--root", tmp]) == 0)
+        (root / BASELINE_REL).write_text(json.dumps({"entries": [{
+            "path": "crates/x/src/lib.rs", "fn": "trimmed_tenant_id",
+            "params": "v", "count": True,
+            "reason": "pre-seam duplicate, migrating to the seam"}]}),
+            encoding="utf-8")
+        check("fixture boolean count exits 2, not a coerced pass",
+              run_main(["--root", tmp]) == 2)
 
     failed = [n for n, ok in cases if not ok]
     print(f"verify-identity-helpers self-test: "

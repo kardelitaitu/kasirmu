@@ -750,7 +750,7 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
             [],
         )
         .unwrap();
-        Store::new(&db)
+        let foreign = Store::new(&db)
             .create_tax_rate_scoped(
                 "Foreign VAT",
                 900,
@@ -760,7 +760,20 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
                 &kasirmu_core::db::tax::TaxRateWindow::default(),
             )
             .unwrap()
-            .id
+            .id;
+        // A second foreign rate, so deleting the first is not stopped
+        // by the last-covering-rate guard: only the scope gate may refuse.
+        Store::new(&db)
+            .create_tax_rate_scoped(
+                "Foreign VAT spare",
+                900,
+                false,
+                false,
+                &kasirmu_core::db::tax::TaxRateScope::Location("other-location".into()),
+                &kasirmu_core::db::tax::TaxRateWindow::default(),
+            )
+            .unwrap();
+        foreign
     };
     state.session_store.write().unwrap().insert(
         "branch-token".into(),
@@ -837,7 +850,7 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
     // Moving another location's rate into the caller's arm gates the
     // stored arm too.
     let mut steal = update(None, Some("store-pin"));
-    steal.id = foreign_id;
+    steal.id = foreign_id.clone();
     assert!(
         matches!(
             update_tax_rate_scoped("branch-token".into(), steal, app.state()).await,
@@ -852,4 +865,22 @@ async fn tax_create_update_refuse_scope_arm_outside_assignment() {
     )
     .await
     .unwrap();
+    // Delete gates the stored arm too: archiving another location's
+    // rate is refused even though a spare keeps that tier covered.
+    assert!(
+        matches!(
+            delete_tax_rate_scoped("branch-token".into(), foreign_id, app.state()).await,
+            Err(AppError::PermissionDenied(_))
+        ),
+        "delete must gate the rate's stored scope arm"
+    );
+    // Deleting a rate inside the caller's arm still works.
+    let mut spare = create(None, Some("store-pin"));
+    spare.name = "Spare VAT".into();
+    create_tax_rate_scoped("branch-token".into(), spare, app.state())
+        .await
+        .unwrap();
+    delete_tax_rate_scoped("branch-token".into(), made.id, app.state())
+        .await
+        .unwrap();
 }

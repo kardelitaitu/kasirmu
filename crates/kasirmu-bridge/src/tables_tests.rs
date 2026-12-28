@@ -555,7 +555,7 @@ async fn s25c_all_table_doors(
 
 #[tokio::test]
 async fn s25c_every_table_door_refuses_an_unknown_token() {
-    // The reads are ungated by design, but they are still
+    // The reads gate on sales:process|sales:view and are
     // session-scoped: an unknown token must not read another store's
     // floor plan, and no write door may treat it as a session.
     let conn = crate::testing::temp_conn();
@@ -659,24 +659,24 @@ async fn s25c_each_write_door_asks_for_its_own_permission() {
     // and a token granting exactly the door's permission passes that
     // gate (success, or a Core fault past the gate — never a denial).
     // Swapping two doors' permission constants fails here. The reads
-    // stay ungated by design and answer for the unrelated token.
+    // gate on sales:process|sales:view, so the unrelated token is
+    // denied there too.
     use kasirmu_core::permissions as perm;
     let bridge = TestBridge::new();
     let wrong = bridge.token_granting(perm::SETTINGS_READ).await;
     let ctx = bridge.ctx();
-    assert!(
-        list_tables_scoped(&ctx, &wrong, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        get_table_scoped(&ctx, &wrong, "nope")
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(list_sections_scoped(&ctx, &wrong).await.unwrap().is_empty());
+    assert!(matches!(
+        list_tables_scoped(&ctx, &wrong, None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_table_scoped(&ctx, &wrong, "nope").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_sections_scoped(&ctx, &wrong).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
 
     let mut update = make_table("Tx");
     update.id = "t-x".into();
@@ -764,8 +764,9 @@ async fn s25c_each_write_door_asks_for_its_own_permission() {
     delete_table_scoped(&ctx, &delete_tok, &created.id)
         .await
         .unwrap();
+    let view_tok = bridge.token_granting(perm::SALES_VIEW).await;
     assert!(
-        get_table_scoped(&ctx, &wrong, &created.id)
+        get_table_scoped(&ctx, &view_tok, &created.id)
             .await
             .unwrap()
             .is_none()
@@ -971,4 +972,89 @@ async fn s25c_inactive_and_unsectioned_tables_stay_off_the_floor_plan() {
         .unwrap()
         .unwrap();
     assert!(!fetched.active);
+}
+
+// ── Session-only read gates (slice A) ─────────────────────────────
+
+fn seed_gate_user(conn: &rusqlite::Connection, user_id: &str, role_id: &str) {
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES (?1, ?1, 'hash', ?1, ?2, 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        rusqlite::params![user_id, role_id],
+    )
+    .unwrap();
+}
+
+fn insert_gate_session(bridge: &TestBridge, token: &str, user_id: &str, role_id: &str) {
+    bridge.sessions().write().unwrap().insert(
+        token.into(),
+        SessionContext::new(
+            user_id.into(),
+            role_id.into(),
+            "terminal-1".into(),
+            "s1".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+}
+
+#[tokio::test]
+async fn table_reads_gate_on_sales_process_or_sales_view() {
+    // A valid session alone used to read the floor plan. The three
+    // reads now need sales:process (the register) or sales:view (the
+    // read-only roles): Staff and Manager hold both, Auditor holds
+    // sales:view, and the empty Custom preset holds neither.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    seed_gate_user(&conn, "user-staff", "role-staff");
+    seed_gate_user(&conn, "user-auditor", "role-auditor");
+    seed_gate_user(&conn, "user-manager", "role-manager");
+    seed_gate_user(&conn, "user-zero", "role-custom");
+    let bridge = scoped_bridge(conn, "owner-tok", "user-owner", "role-owner", "s1");
+    insert_gate_session(&bridge, "staff-tok", "user-staff", "role-staff");
+    insert_gate_session(&bridge, "auditor-tok", "user-auditor", "role-auditor");
+    insert_gate_session(&bridge, "manager-tok", "user-manager", "role-manager");
+    insert_gate_session(&bridge, "zero-tok", "user-zero", "role-custom");
+    let ctx = bridge.ctx();
+    let created = create_table_scoped(&ctx, "owner-tok", make_table("T1"))
+        .await
+        .unwrap();
+
+    // Zero-permission session: denied at all three read doors.
+    assert!(matches!(
+        list_tables_scoped(&ctx, "zero-tok", None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_table_scoped(&ctx, "zero-tok", &created.id).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_sections_scoped(&ctx, "zero-tok").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Staff, Auditor and Manager each pass all three.
+    for token in ["staff-tok", "auditor-tok", "manager-tok"] {
+        assert_eq!(
+            list_tables_scoped(&ctx, token, None).await.unwrap().len(),
+            1,
+            "{token}"
+        );
+        assert!(
+            get_table_scoped(&ctx, token, &created.id)
+                .await
+                .unwrap()
+                .is_some(),
+            "{token}"
+        );
+        assert_eq!(
+            list_sections_scoped(&ctx, token).await.unwrap(),
+            ["Indoor"],
+            "{token}"
+        );
+    }
 }

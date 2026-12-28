@@ -252,7 +252,11 @@ func rsaHealthStatus() map[string]any {
 // it), so this is informational — a missing webhook never fails the
 // health check.
 func discordHealthStatus() map[string]any {
-	return map[string]any{"configured": strings.TrimSpace(os.Getenv("OZ_DISCORD_WEBHOOK")) != ""}
+	// Configured means usable: a value the contact handler would
+	// refuse (not a Discord webhook URL, see env_url.go) reports
+	// false instead of a green that drops every message.
+	_, ok := validatedDiscordWebhookURL(os.Getenv("OZ_DISCORD_WEBHOOK"))
+	return map[string]any{"configured": ok}
 }
 func bindHealthOverride(app core.App, se *core.ServeEvent) {
 	se.Router.BindFunc(func(e *core.RequestEvent) error {

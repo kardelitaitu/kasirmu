@@ -281,7 +281,7 @@ right-to-left (`trusted_proxies_strict`, so a client-prepended
 `reverse_proxy` overwrites `X-Forwarded-For`/`X-Real-IP` with the single
 parsed client IP. The cloud token-mint limiter (30/min/IP) and the licence
 limiters (admin auth failures 10/15min/IP, OTP and login lanes) therefore
-key on the real client. **If a public CDN is placed in front of Caddy, add
+key on the real client. The proxy must reach the licence server from a loopback, private, or link-local address; forwarded headers from a public peer are ignored and every client would share the proxy bucket. **If a public CDN is placed in front of Caddy, add
 the CDN's published ranges to `trusted_proxies`** — otherwise every client
 collapses onto the CDN edge addresses and shares one rate-limit bucket. If
 you replace Caddy with another proxy, it must provide the same guarantees:

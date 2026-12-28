@@ -594,7 +594,13 @@ pub const REGISTRY: &[PermissionEntry] = &[
         sensitive: false,
         description: "Early-stop a published Memo (any author's); the author can always stop their own.",
     },
-    // ── topology (Phase 1 §I) ────────────────────────────────────
+    // ── topology (Phase 1 §I; read key gate-debt slice B) ────────
+    PermissionEntry {
+        key: "topology:read",
+        family: "topology",
+        sensitive: false,
+        description: "Read the topology graph and diagram templates for an assigned branch.",
+    },
     PermissionEntry {
         key: "topology:write",
         family: "topology",

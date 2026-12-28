@@ -54,7 +54,6 @@ STORE="resolve_store|resolve_scope|open_store|db_manager|ctx[.]registry"
 # Keep sorted. An entry added without a reason defeats the check.
 SELF_SCOPED="get_own_avatar_scoped
 list_currencies_scoped
-edc_terminal_status_scoped
 version_scoped
 get_machine_id_scoped
 get_hardware_fingerprint_scoped

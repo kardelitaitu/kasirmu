@@ -251,9 +251,8 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
     // to turn an unbounded hang into a reported failure, not to be tight:
     // a timeout short enough to cut off a legitimate large pull on a slow
     // shop link would trade one outage for another.
-    let mut request = reqwest::Client::builder()
+    let mut request = hardened_http_client_builder(std::time::Duration::from_secs(120))
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| SyncHttpError::Network(format!("http client: {e}")))?
         .get(&url)
@@ -294,7 +293,7 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
 ///    result that names a variant is `matches!(snapshot, Err(AuthExpired))`
 ///    (crates/kasirmu-bridge/src/sync.rs:726); the error is otherwise consumed
 ///    by a catch-all `Err(e) => Ok(PullResult { error: Some(e.to_string()), .. })`
-///    (:94-100). So the
+///    (crates/kasirmu-bridge/src/sync.rs:94-99). So the
 ///    variant carries no behaviour for a caller to lose — but the MESSAGE
 ///    does reach an operator through that `to_string()`, which is why the
 ///    wording is now the shared one and not a pull-only second phrasing.

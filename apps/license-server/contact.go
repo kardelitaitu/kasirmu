@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/mail"
@@ -124,9 +125,13 @@ func handleContact(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		webhook := os.Getenv("OZ_DISCORD_WEBHOOK")
-		if strings.TrimSpace(webhook) == "" {
-			log.Printf("/web/contact: OZ_DISCORD_WEBHOOK not configured — dropping message from %q", email)
+		webhook, webhookOK := validatedDiscordWebhookURL(os.Getenv("OZ_DISCORD_WEBHOOK"))
+		if !webhookOK {
+			// Unset and invalid take the same 503 path: an env value
+			// that is not a Discord webhook URL (env_url.go) must not
+			// receive the submitter's name/email/message. The raw
+			// value is never logged — a webhook URL is a secret.
+			log.Printf("/web/contact: OZ_DISCORD_WEBHOOK not configured or not a valid Discord webhook URL — dropping message from %q", email)
 			return e.JSON(http.StatusServiceUnavailable, map[string]any{
 				"error": "contact forwarding is not configured",
 			})
@@ -166,6 +171,14 @@ func discordInlineField(s string) string {
 // body is wrapped in a code block so Discord can't reinterpret user text as
 // markdown, and truncated to stay under Discord's content limit.
 func postToDiscord(webhook, name, email, message string) error {
+	// Re-validate at the send site, not only in the handler: this
+	// payload is submitter PII and the webhook URL is the only thing
+	// naming its destination.
+	validated, ok := validatedDiscordWebhookURL(webhook)
+	if !ok {
+		return fmt.Errorf("OZ_DISCORD_WEBHOOK is not a valid Discord webhook URL")
+	}
+	webhook = validated
 	name = discordInlineField(name)
 	email = discordInlineField(email)
 	// A ``` run inside the message would close the code fence early and
@@ -214,12 +227,7 @@ func postToDiscord(webhook, name, email, message string) error {
 	// header names, and a 2xx from there would be reported as delivery
 	// Discord never received. The configured webhook is a fixed Discord
 	// address; a redirect surfaces below as its 3xx status error.
-	client := &http.Client{
-		Timeout: contactWebhookTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(contactWebhookTimeout)
 	req, err := http.NewRequest(http.MethodPost, webhook, bytes.NewReader(payload))
 	if err != nil {
 		return err

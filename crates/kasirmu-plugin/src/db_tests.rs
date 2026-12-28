@@ -1206,3 +1206,31 @@ fn analyze_does_not_reach_the_engine_through_execute() {
     db.exec("INSERT INTO plugin_test_items (analyze_notes) VALUES ('x')")
         .unwrap();
 }
+
+/// The UPDATE pattern's two no-table shapes and its one lookalike: an
+/// UPSERT tail (`DO UPDATE SET`) and a foreign-key action
+/// (`ON UPDATE CASCADE`) name no table, while a statement opening
+/// `UPDATE set SET ...` names a table literally called `set`. Pins the
+/// prefix-word discrimination the extraction relies on, so replacing
+/// the whole-match `expect` with a fail-closed prefix cannot silently
+/// start skipping (or naming) the wrong word.
+#[test]
+fn extract_tables_update_prefix_discrimination() {
+    let upsert = extract_table_references(
+        "INSERT INTO plugin_test_items (id) VALUES (1) \
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+    );
+    assert_eq!(upsert, vec!["plugin_test_items"]);
+    let fk = extract_table_references(
+        "CREATE TABLE plugin_test_items (tag_id INTEGER \
+         REFERENCES plugin_test_tags(id) ON UPDATE CASCADE)",
+    );
+    assert!(
+        !fk.iter().any(|t| t.eq_ignore_ascii_case("cascade")),
+        "{fk:?}"
+    );
+    assert!(fk.contains(&"plugin_test_items".to_string()), "{fk:?}");
+    assert!(fk.contains(&"plugin_test_tags".to_string()), "{fk:?}");
+    let named_set = extract_table_references("UPDATE set SET name = 'x'");
+    assert_eq!(named_set, vec!["set"]);
+}

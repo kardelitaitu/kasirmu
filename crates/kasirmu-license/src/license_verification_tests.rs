@@ -945,3 +945,149 @@ fn debug_output_redacts_every_secret_field() {
         }
     }
 }
+
+#[test]
+fn license_clients_start_from_the_hardened_builder() {
+    // Every license door (ping, activate, renew, status, pause,
+    // resume) plus CRL fetch and origin attestation starts from the
+    // one hardened builder (`no_proxy` + `Policy::none()`); a bare
+    // builder or plain client reappearing in any of them would
+    // restore proxy honouring and redirect following for the bearer
+    // api key and license-key/fingerprint bodies. Pinned on source
+    // because reqwest exposes neither config at runtime and
+    // env-proxy proof would race parallel tests; the redirect
+    // behaviour itself is proven live below.
+    let lib_src = include_str!("lib.rs");
+    assert!(
+        lib_src.contains(".no_proxy()"),
+        "the hardened builder must not honour env/system proxies"
+    );
+    assert!(
+        lib_src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the hardened builder must not follow redirects"
+    );
+    assert_eq!(
+        lib_src.matches("reqwest::Client::builder()").count(),
+        1,
+        "lib.rs must build clients only through the hardened helper"
+    );
+    for (name, src) in [
+        ("lib.rs", lib_src),
+        ("crl.rs", include_str!("crl.rs")),
+        ("attestation.rs", include_str!("attestation.rs")),
+    ] {
+        assert!(
+            !src.contains("reqwest::Client::new()"),
+            "{name} must not fall back to a plain Client::new()"
+        );
+        assert!(
+            src.contains("hardened_http_client_builder()"),
+            "{name} must use the hardened helper"
+        );
+    }
+    for (name, src) in [
+        ("crl.rs", include_str!("crl.rs")),
+        ("attestation.rs", include_str!("attestation.rs")),
+    ] {
+        assert!(
+            !src.contains("reqwest::Client::builder()"),
+            "{name} must build clients only through the hardened helper"
+        );
+    }
+}
+
+/// A 307 from the configured license origin must not re-aim the
+/// activation — bearer api key header and license-key body included —
+/// at a second origin. reqwest follows redirects by default and
+/// strips only its known sensitive headers cross-host; the
+/// 307-preserved body would otherwise reach whatever origin the
+/// first server names.
+#[tokio::test]
+async fn activate_does_not_follow_redirect_to_second_origin() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn capture_once(listener: tokio::net::TcpListener, response: String) -> String {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            match sock.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&buf);
+                    if let Some(head_end) = text.find("\r\n\r\n") {
+                        let len: usize = text[..head_end]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse().ok())
+                            })
+                            .unwrap_or(0);
+                        if buf.len() >= head_end + 4 + len {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let _ = sock.write_all(response.as_bytes()).await;
+        let _ = sock.shutdown().await;
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    // Second origin: captures anything that reaches it, answering a
+    // valid activation payload so a followed redirect would read as
+    // success (in debug builds, where BOOTSTRAP_FREE verifies).
+    let second = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second_port = second.local_addr().unwrap().port();
+    let second_body =
+        r#"{"signed_payload":"{}","signature":"BOOTSTRAP_FREE","tenant_id":"t2","api_key":"ak2"}"#;
+    let second_task = tokio::spawn(capture_once(
+        second,
+        format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+            second_body.len(),
+            second_body
+        ),
+    ));
+
+    // First origin: captures the activation, answers 307 to origin two.
+    let first = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first_port = first.local_addr().unwrap().port();
+    let first_task = tokio::spawn(capture_once(
+        first,
+        format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://127.0.0.1:{second_port}/api/v1/license/activate\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+        ),
+    ));
+
+    let err = activate_license_at(
+        &format!("http://127.0.0.1:{first_port}"),
+        &activate_req(Some("admin-key-for-redirect-test")),
+    )
+    .await
+    .unwrap_err();
+    let first_request = first_task.await.unwrap();
+    assert!(
+        first_request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer admin-key-for-redirect-test"),
+        "activation must carry the api key to the configured origin: {first_request}"
+    );
+    assert!(
+        first_request.contains("KEY-1"),
+        "activation must carry its body to the configured origin: {first_request}"
+    );
+    assert!(
+        err.to_string().contains("307"),
+        "a redirect answer is not an activation: {err}"
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), second_task)
+            .await
+            .is_err(),
+        "the second origin must receive neither api key nor body"
+    );
+}

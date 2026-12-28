@@ -30,7 +30,7 @@ Audit stamp: 2026-09-09 · DSH · status: ACCURATE AFTER REPAIR (2 findings, 1 g
 > TLS, denies the PocketBase admin paths, and is the only trusted source
 > of `X-Forwarded-For` for rate-limit keys. Publishing either port on
 > all interfaces bypasses the admin deny list, makes client-IP keys
-> spoofable, and serves plain HTTP — do not do it. If a deployment
+> spoofable only from a trusted private-range peer (forwarded headers from public peers are ignored), and serves plain HTTP — do not do it. If a deployment
 > genuinely needs a non-loopback publish (proxy on another host), make
 > it an explicit, reviewed operator edit to the publish line and put a
 > firewall/TLS terminator in front; it is never the shipped default.
@@ -255,7 +255,7 @@ The license server requires the RSA private key as an environment variable. **Ne
 
 4. (Optional) Add the support-contact webhook:
    - **Key:** `OZ_DISCORD_WEBHOOK`
-   - **Value:** The **Discord channel webhook URL** (Discord → channel → Settings → Integrations → Webhooks → New Webhook). This is what `/api/v1/web/contact` forwards website support-form messages to. **Never expose this URL to the browser** — the website only talks to the license server, which keeps the secret server-side. If it is unset, `/api/v1/web/contact` returns `503 not configured` and the website's contact form falls back to a mailto link.
+   - **Value:** The **Discord channel webhook URL** (Discord → channel → Settings → Integrations → Webhooks → New Webhook). This is what `/api/v1/web/contact` forwards website support-form messages to. **Never expose this URL to the browser** — the website only talks to the license server, which keeps the secret server-side. If it is unset — or set to anything that is not an `https://discord.com/api/webhooks/{id}/{token}` URL (validated in `env_url.go`; loopback is accepted for local testing only) — `/api/v1/web/contact` returns `503 not configured` and the website's contact form falls back to a mailto link. The support message is never forwarded to a non-Discord origin.
 5. Add the **OTP email sender** (required for the website dashboard login — without it `POST /api/v1/web/request-otp` returns `503 email delivery is not configured` and the login page shows its "not configured" state):
    - **Key:** `OZ_SMTP_HOST` — your relay's hostname
    - **Key:** `OZ_SMTP_PORT` — default `587` (TLS/STARTTLS) if unset
@@ -331,10 +331,15 @@ The license server requires the RSA private key as an environment variable. **Ne
       the request Host (set it when a proxy rewrites Host). One override covers both paths: the
       server takes its origin and adds whichever callback the flow needs,
       so the override's own two URIs are enough -- the unscoped
-      four-URI set above is what you need when it is left unset.
+      four-URI set above is what you need when it is left unset. Only the exact
+      `https://license.kasir.mu` / `https://license.ozpos.my.id` web-callback URI
+      (or a loopback URI for local dev) is honoured; any other value is ignored
+      and the callback is derived from the request Host as if unset.
     - **Key:** `OZ_WEB_SITE_URL` (optional, default `https://kasir.mu`) — the host the flow
       returns to. It is the only place the return host is decided, which is why the
-      post-login *path* is the only attacker-influenced part of the redirect.
+      post-login *path* is the only attacker-influenced part of the redirect. Only
+      an https `kasir.mu`/`ozpos.my.id` host (or loopback for local dev) is
+      honoured; any other value falls back to `https://kasir.mu`.
     - **Scopes:** `openid email profile` only. No Google API is called and no offline access
       is requested, so no refresh token exists and no sensitive-scope review is needed; the
       consent screen shows the bare project id until brand verification passes.
@@ -348,7 +353,7 @@ The license server requires the RSA private key as an environment variable. **Ne
       unified image runs both services in one container and the Rust service listens there
       (`Dockerfile.unified:240` sets `OZ_API_PORT=3099`; `apps/unified/Caddyfile:18-23` path-routes
       the sync API to it internally), so loopback needs no TLS hop and no public round trip. A
-      split deployment uses the sync service's own URL instead — the public host also works,
+      split deployment uses the sync service's own URL instead — the public host also works over **https** (http is accepted only to a loopback/private/link-local address, since the call carries `x-admin-key`),
       because caddy sends `/api/v1/*` to the Rust service, at the cost of that round trip.
     - **Key:** `OZ_ADMIN_KEY` — already required above. The sync service reads the *same*
       variable, so one deployment needs one value; two different keys simply yield
@@ -366,7 +371,7 @@ The license server requires the RSA private key as an environment variable. **Ne
 
      Do NOT ship the two legacy sandbox prices (`pri_01m05gdnqp30xze6db73qcracp` = old $19/mo Pro, `pri_01m05gdpk4hmnm0k8e6vxm8cec` = old $49/mo Premium) — they charge the superseded amounts. Unmapped prices make provisioning fail with 500 (Paddle retries) until this is fixed. For the Restaurant Starter bundle (C3.2), add both Plus+ bundle prices: `pri_<plus_bundle_monthly>:plus:month:restaurant_starter` and `pri_<plus_bundle_yearly>:plus:year:restaurant_starter` (Rp 75.000/mo, Rp 750.000/yr, $79.90/yr) — the webhook cross-checks `custom_data.bundle` against the price's bundle segment and mints the kds-widened quota block; adding the entry makes the bundle purchasable.
    - **Key:** `PADDLE_API_KEY` (optional) — server-side Paddle API key. Only needed when the customer email isn't passed in `custom_data` at checkout; the webhook falls back to fetching it via `GET /customers/{id}`.
-   - **Key:** `PADDLE_API_URL` (optional) — defaults to `https://api.paddle.com`.
+   - **Key:** `PADDLE_API_URL` (optional) — defaults to `https://api.paddle.com`; the only other accepted value is `https://sandbox-api.paddle.com` (loopback for local testing). Any other origin is refused and the customer-email fetch is skipped, so the API key is never sent to an unlisted host.
    - **Key:** `MIDTRANS_SERVER_KEY` — the **server key** from Midtrans → Settings → Access Keys (production keys start `Mid-server-…`, sandbox `SB-Mid-server-…`). The key must belong to the **same account that owns the webhook URL** — sandbox notifications are signed with the sandbox key and production with the production key, so a mismatched key answers **401** on every notification (never 503). When the key is **unset**, the webhook answers `503 not configured` and Midtrans retries forever. **Boot gate:** the server fails fast at startup if this (or `MIDTRANS_PRICE_TIERS`) is missing or malformed.
    - **Key:** `MIDTRANS_PRICE_TIERS` — comma-separated `gross_amount:tier_key[:period][:bundle_id]` pairs. **The six fixed IDR prices (subscription-tiers.md §2) are the canonical values — the checkout's Snap endpoint and the webhook's amount cross-check both read this exact map, so every gross_amount a buyer can be charged must be mapped:**
 
@@ -381,8 +386,8 @@ The license server requires the RSA private key as an environment variable. **Ne
      ```
 
      An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
-   - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL).
-   - **Key:** `MIDTRANS_API_URL` (optional) — Core API base for refund/chargeback status confirmation (`GET /v2/{order_id}/status`). Defaults to `https://api.midtrans.com`, or `https://api.sandbox.midtrans.com` when `MIDTRANS_SNAP_URL` points at sandbox. Refund/chargeback notifications mutate only after this API confirms the same status/amount; on API error the webhook answers 500 so Midtrans retries — a wrong-environment URL therefore delays (never forges) clawback handling.
+   - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL). Only those two https hosts are accepted (loopback for local fakes); any other origin is refused and checkout fails closed, so the server key is never sent to an unlisted host.
+   - **Key:** `MIDTRANS_API_URL` (optional) — Core API base for refund/chargeback status confirmation (`GET /v2/{order_id}/status`). Defaults to `https://api.midtrans.com`, or `https://api.sandbox.midtrans.com` when `MIDTRANS_SNAP_URL` points at sandbox. Refund/chargeback notifications mutate only after this API confirms the same status/amount; on API error the webhook answers 500 so Midtrans retries — a wrong-environment URL therefore delays (never forges) clawback handling. Only `https://api.midtrans.com` / `https://api.sandbox.midtrans.com` are accepted (loopback for local testing); any other origin is refused the same fail-closed way.
 9. Click **Save**.
 
 ### 7.2 CORS for the website
@@ -447,8 +452,8 @@ Read from `apps/license-server/login_lockout.go`:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LOGIN_LOCKOUT_MIN_GAP` | `5s` | Minimum gap between login attempts for one email. Go duration string; unparseable values log and fall back to the default (`:50`). |
-| `LOGIN_LOCKOUT_MAX_COOLDOWN` | `15m` | Cap on the escalating lockout (`:66`). |
+| `LOGIN_LOCKOUT_MIN_GAP` | `5s` | Minimum gap between login attempts for one email. Go duration string, accepted `1s`–`15m`; unset, unparseable, or out-of-range values log and fall back to `5s`. |
+| `LOGIN_LOCKOUT_MAX_COOLDOWN` | `15m` | Cap on the escalating lockout, accepted `1m`–`24h`; otherwise `15m`. |
 | `LOGIN_LOCKOUT_DISABLED` | unset (= limiter **on**) | Exact string `1` turns the limiter off entirely (`:151`). |
 
 > ⚠️ **`LOGIN_LOCKOUT_DISABLED` is a production-reachable kill switch.** The function comment
@@ -466,6 +471,10 @@ Read from `apps/license-server/helpers.go` (client-IP resolution for per-client 
 |---|---|---|
 | `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP, case-insensitive (`helpers.go:188`). `off` returns `remoteIP` unchanged (legacy pre-fix behaviour); `xff` (default) takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers the single-valued `CF-Connecting-IP` header when it parses as an IP, else falls back to `xff`. Unset or empty → `xff`; any unrecognized value also maps to `xff` (fail-safe, never `off`) so a typo cannot silently collapse every client onto the loopback budget. |
 | `LICENSE_TRUSTED_HOPS` | `2` | How many `X-Forwarded-For` hops to walk back from the right end to reach the real client (`helpers.go:206`). Unset or empty → `2`; a non-integer value → `2`; any value `< 1` is clamped to `1`, so a zero or negative value — which `normalizeClientIP` would otherwise treat as "return `remoteIP`" — still yields a usable hop count rather than silently disabling the fix. |
+
+In every mode, forwarded headers are honoured only when the connection peer itself is loopback, private, or link-local; a request arriving directly from a public peer, shared address space `100.64.0.0/10`, or an unparseable peer keys on the peer address unchanged. The proxy must therefore reach this server from a private-range address or every client shares the proxy's bucket.
+
+Server-side calls to Midtrans, Paddle, Google, Discord, the FX endpoint, and the sync service never follow redirects and never honour `HTTP_PROXY`/`HTTPS_PROXY` from the environment; the container healthcheck probe follows the same policy. A 3xx from any of those endpoints is treated as an error from that endpoint, and an egress-proxy-only network path will not carry these calls. Invalid environment URLs fail closed by purpose: contact forwarding returns 503, Midtrans checkout 502, clawback confirmation 500 for retry, Paddle customer-email lookup is skipped (provisioning may return 500), and sync terminal issuance reports `terminal.issued:false`.
 
 **Worker BFF egress and rate-limit attribution (cutover gate).** When customer
 auth moves behind the Cloudflare Worker, the browser's `X-Forwarded-For` is
@@ -496,9 +505,9 @@ Read from the rate limiter and the Paddle webhook:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`ratelimit.go:354`, default `defaultKeyCooldown`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Unset or unparseable → the production default, so a typo never weakens the limit implicitly. |
+| `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`ratelimit.go:354`, default `defaultKeyCooldown`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Accepted greater than zero and at most `24h`; unset, unparseable, or out-of-range → `15m`, so a typo never weakens the limit implicitly. |
 | `PADDLE_ENABLED` | enabled (unset) | `false`/`0`/`no` = declared disabled mode (ID-only beta): boot without Paddle secret/tiers, webhook `503 paddle is disabled`, health `paddle.enabled=false`. Unparseable value fails boot |
-| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:202`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string; unset or unparseable → `5m`. |
+| `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:202`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string, accepted `1m`–`1h`; unset, unparseable, or out-of-range → `5m`. |
 
 Read from the admin surface:
 

@@ -162,9 +162,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // and transaction inquiry", which added three gated commands. The KEY SET
         // did not move -- the new commands reuse the tender path's permissions --
         // which is exactly what the census reports (count row only, no keys row).
+        // 11 -> 12 (2026-12-28, BRIDGE-7 hardware batch slice B):
+        // edc_terminal_status_scoped gates on SALES_PROCESS|SETTINGS_READ
+        // (+2 calls) and edc_settle narrows from SALES_PROCESS|SETTINGS_EDIT
+        // to PAYMENTS_SETTLE alone (-1 call, new key). Net +1.
         "edc",
-        11,
+        12,
         &[
+            "PAYMENTS_SETTLE",
             "SALES_PROCESS",
             "SALES_REFUND",
             "SALES_VOID",
@@ -202,7 +207,26 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // not blocked), open_cash_drawer_scoped (PAYMENTS_CASH), and
     // print_kasbon_settlement_slip_scoped (RECEIVABLES_VIEW). Key set
     // unchanged; the desktop shell shim gates nothing.
-    ("hardware", 3, &["PAYMENTS_CASH", "RECEIVABLES_VIEW"]),
+    // 3 -> 18 (2026-12-28, BRIDGE-7 hardware batch slice A): the ten
+    // session-only hardware doors now name permissions -- print_sales_receipt
+    // SALES_PROCESS hard (drawer pulse stays advisory PAYMENTS_CASH),
+    // print_receipt SALES_PROCESS|REPORTS_VIEW, EDC settlement slip
+    // PAYMENTS_SETTLE, scanner list/start/stop SALES_PROCESS|INVENTORY_VIEW,
+    // display list/show/clear SALES_PROCESS, discover
+    // SALES_PROCESS|SETTINGS_READ. Fifteen new calls; key set widens to match.
+    (
+        "hardware",
+        18,
+        &[
+            "INVENTORY_VIEW",
+            "PAYMENTS_CASH",
+            "PAYMENTS_SETTLE",
+            "RECEIVABLES_VIEW",
+            "REPORTS_VIEW",
+            "SALES_PROCESS",
+            "SETTINGS_READ",
+        ],
+    ),
     ("health", 0, &[]),
     // 2026-09-29: re-measured alongside the edc row. history.rs carries 7 gate
     // calls now (:73,:187,:262,:281,:303,:324,:382) — the two SALES_PROCESS
@@ -347,14 +371,19 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         ],
     ),
     ("products_images", 3, &["PRODUCTS_READ", "PRODUCTS_UPDATE"]),
+    // 4 -> 9 (2026-12-28, slice A): list/get gate on
+    // SALES_PROCESS|PROMOTIONS_EDIT (two calls each) and the per-sale
+    // read on SALES_VIEW, in the bridge; the shell shim gates nothing.
     (
         "promotions",
-        4,
+        9,
         &[
             "PROMOTIONS_APPLY",
             "PROMOTIONS_CREATE",
             "PROMOTIONS_DELETE",
             "PROMOTIONS_EDIT",
+            "SALES_PROCESS",
+            "SALES_VIEW",
         ],
     ),
     ("purchasing", 10, &["PURCHASING_MANAGE", "PURCHASING_VIEW"]),
@@ -383,7 +412,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // to src/commands/tests/registration_gate_debt.generated.rs, so the
     // census now walks it under the `tests` stem -- see that row below.
     ("reports", 1, &["REPORTS_EXPORT", "REPORTS_VIEW"]),
-    ("scale", 0, &[]),
+    // 0 -> 4 (2026-12-28, BRIDGE-7 hardware batch slice B): read_scale
+    // gates on SALES_PROCESS|INVENTORY_VIEW, list_scale on
+    // SETTINGS_READ|SALES_PROCESS, in the bridge; the shell shim gates
+    // nothing. The tablet row stays (0, &[]) -- its census has no bridge root.
+    (
+        "scale",
+        4,
+        &["INVENTORY_VIEW", "SALES_PROCESS", "SETTINGS_READ"],
+    ),
     ("security", 2, &["SECURITY_MANAGE"]),
     (
         "settings",
@@ -463,9 +500,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // `list_tables_scoped` call with a real `TABLES_EDIT` gate
         // (DESKTOP-TABLE-LEASE-UNGATED-01), so the module grew two calls, and
         // the constant list already named TABLES_EDIT.
+        // 8 -> 14 (2026-12-28, slice A): the three floor-plan reads
+        // gate on SALES_PROCESS|SALES_VIEW in the bridge (two calls
+        // each); the shell shim gates nothing.
         "tables",
-        8,
+        14,
         &[
+            "SALES_PROCESS",
+            "SALES_VIEW",
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
             "TABLES_CREATE",
@@ -497,12 +539,19 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // `tests` to `skip` would stop ever looking at it. The tablet census
     // keeps its own top-level `registration_gate_debt.generated` row.
     ("tests", 0, &[]),
-    ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
-    // Bridge `updater_guard` (e808ef168) is the shared self-update
-    // trust-boundary guard: pure URL/digest trust predicates extracted
-    // from the tablet updater. No commands, no gate calls (the tablet
-    // shell keeps the session checks, pinned under tablet `updater`).
-    // Pinned 0 so the absence is recorded, not inferred.
+    // 6 -> 8 (2026-12-28, gate-debt slice B): the three topology read
+    // doors gate on TOPOLOGY_READ|TOPOLOGY_WRITE in the bridge
+    // authorize_topology_read helper (two gate calls); revision doors
+    // keep AUDIT_VIEW plus the branch-assignment check.
+    (
+        "topology",
+        8,
+        &["AUDIT_VIEW", "TOPOLOGY_READ", "TOPOLOGY_WRITE"],
+    ),
+    // Bridge `updater_guard` (e808ef168) is pure URL/digest trust
+    // predicates extracted from the tablet updater: no commands, no
+    // gate calls (the tablet shell keeps the session checks, pinned
+    // under tablet `updater`). Pinned 0 so absence is recorded.
     ("updater_guard", 0, &[]),
     ("void", 1, &["SALES_VOID"]),
     // 8 -> 9: one more gate call, same key set.
@@ -697,11 +746,18 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // doors, which carry a TABLES_EDIT gate each, and the pin was left at 6
         // (measured 2026-12-24 by the desktop round that added the same gates to
         // its own lease doors — DESKTOP-TABLE-LEASE-UNGATED-01).
-        // 8 -> 7: `0c6b98242` deduped the lease doors' gate calls behind one
-        // helper; the TABLES_EDIT key set is unchanged.
+        // 8 -> 7 (re-measured 2026-12-28, BRIDGE-7 hardware batch census
+        // pass): 0c6b98242 collapsed the two lease doors' TABLES_EDIT calls
+        // into the shared lease_terminal_id helper both doors still call,
+        // so one gate call serves both; key set unchanged, no door ungated.
+        // 7 -> 13 (2026-12-28, slice A): the tablet's inline
+        // floor-plan reads gate on SALES_PROCESS|SALES_VIEW (two
+        // calls each), matching the bridge doors.
         "tables",
-        7,
+        13,
         &[
+            "SALES_PROCESS",
+            "SALES_VIEW",
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
             "TABLES_CREATE",
@@ -729,8 +785,9 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // 3 gate calls with settings keys, absent from the pin. A REAL unpinned gate:
     // unlike the zero-call rows above, this module enforces permissions no pin row
     // reviews.
-    // 3 -> 4: `62d0bcc2b` requires SETTINGS_EDIT for a caller-named update
-    // manifest, on top of the SETTINGS_READ every check already carried.
+    // 3 -> 4 (re-measured 2026-12-28, BRIDGE-7 hardware batch census pass):
+    // 62d0bcc2b gated the custom update manifest on SETTINGS_EDIT in the
+    // tablet updater and the pin was not moved. Key set unchanged.
     ("updater", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     (
         "terminals",
@@ -1207,6 +1264,9 @@ fn permission_value(name: &str) -> &'static str {
         ("PAYABLES_VIEW", p::PAYABLES_VIEW),
         ("PAYABLES_WRITEOFF", p::PAYABLES_WRITEOFF),
         ("PAYMENTS_CASH", p::PAYMENTS_CASH),
+        // BRIDGE-7 hardware batch (2026-12-28): EDC settlement slip and
+        // edc_settle gate on it; resolved through the real constant.
+        ("PAYMENTS_SETTLE", p::PAYMENTS_SETTLE),
         ("PRODUCTS_CREATE", p::PRODUCTS_CREATE),
         ("PRODUCTS_DELETE", p::PRODUCTS_DELETE),
         ("PRODUCTS_EDIT_COST", p::PRODUCTS_EDIT_COST),
@@ -1254,6 +1314,7 @@ fn permission_value(name: &str) -> &'static str {
         ("TABLES_CREATE", p::TABLES_CREATE),
         ("TABLES_DELETE", p::TABLES_DELETE),
         ("TABLES_EDIT", p::TABLES_EDIT),
+        ("TOPOLOGY_READ", p::TOPOLOGY_READ),
         ("TOPOLOGY_WRITE", p::TOPOLOGY_WRITE),
         ("TERMINALS_DELETE", p::TERMINALS_DELETE),
         ("TERMINALS_EDIT", p::TERMINALS_EDIT),
@@ -1426,7 +1487,7 @@ fn raw_permission_literals_reports_a_string_literal_argument() {
 /// walker's real behaviour on the shape it was written for, and the next one
 /// pins the shape the tree actually uses. Neither is a claim that the brace
 /// branch is LOAD-BEARING: test bodies are also excluded by FILENAME, since
-/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:982)
+/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:1045)
 /// before this function is ever called. Recording the redundancy so nobody
 /// "removes the dead branch" without knowing what else depends on it.
 #[test]

@@ -1770,3 +1770,28 @@ fn snapshot_user_without_is_active_refuses() {
     .unwrap();
     assert!(user.is_active);
 }
+
+/// Both transport clients (sync + health) refuse redirects: the
+/// sync client carries the bearer token in default headers, and a
+/// followed 3xx would re-aim push/pull bodies at another origin.
+/// Pinned on source because reqwest exposes no redirect config at
+/// runtime; server migration is a 421 JSON signal, never a 3xx.
+#[test]
+fn transport_clients_refuse_redirects_and_proxies() {
+    let src = include_str!("transport.rs");
+    assert_eq!(
+        src.matches(".redirect(reqwest::redirect::Policy::none())")
+            .count(),
+        2,
+        "transport and health clients must both refuse redirects"
+    );
+    assert_eq!(
+        src.matches(".no_proxy()").count(),
+        2,
+        "transport and health clients must both refuse env/system proxies"
+    );
+    assert!(
+        !src.contains("reqwest::Client::new()"),
+        "no plain Client::new() may appear in the transport"
+    );
+}

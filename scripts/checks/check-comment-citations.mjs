@@ -537,7 +537,10 @@ function selfTest() {
 // Lowered 108 -> 107 on 2026-12-28: the PR #170 static-gates repair
 // qualified the resolvable citations and pragma'd the vendored ones, so
 // the set measured 107 at that commit.
-const UNRESOLVED_BASELINE = 107;
+// Lowered 107 -> 100 on 2026-12-28: the origin/main reconciliation merge
+// measured 100 unresolvable on the merged tree (both sides' citation
+// qualifications combined), so the ratchet banks the improvement.
+const UNRESOLVED_BASELINE = 100;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

@@ -540,6 +540,41 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingPlainVerbFormsNeverParseAsPayment() {
+        // Plain subject+verb outgoing phrasing with "berhasil" elsewhere
+        // in the text matched none of the telah/berhasil-auxiliary
+        // reject phrases ("anda telah membayar", "anda berhasil
+        // membayar", "kamu berhasil kirim"), so money the owner just
+        // paid out -- to a supplier or another shop -- read as money
+        // arriving and could auto-confirm a pending sale of the same
+        // amount: goods released against money that left, not arrived.
+        for (text in listOf(
+            "Anda membayar Rp 50.000 ke TOKO MAJU. Transaksi berhasil.",
+            "Kamu membayar Rp 50.000 ke TOKO MAJU, pembayaran berhasil",
+            "Anda bayar QRIS Rp 50.000 ke TOKO MAJU, transaksi berhasil",
+            "Kamu kirim Rp 50.000 ke BUDI, transfer berhasil",
+            "Anda kirim Rp 50.000 ke BUDI. Transaksi berhasil."
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Payer-subject incoming text still parses: the reject phrases
+        // are anchored on anda/kamu, not on the verb alone.
+        val incoming = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "BUDI membayar Rp 50.000, dana masuk diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(incoming)
+        assertEquals(50000L, incoming!!.amountMinor)
+    }
+
+    @Test
     fun promoOfferPushesNeverParseAsPayment() {
         // Promo/offer pushes from a real payment app carry the same
         // "qris"/"pembayaran" keywords and an Rp figure, but no money

@@ -1567,11 +1567,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "revoked-state export; refused without persisted revoked proof (predicate false positive)",
     ),
     (
-        "edc::edc_terminal_status_scoped",
-        "session-justified",
-        "POS tender preflight; terminal ready/busy status only",
-    ),
-    (
         "staff::bootstrap_owner",
         "unauthenticated-justified",
         "first-run owner creation; refused once any non-trashed user exists (all-trashed recovery semantics flagged for owner ruling)",
@@ -1637,11 +1632,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "renderer crash report append to app log; must work when session is broken",
     ),
     (
-        "hardware::print_edc_settlement_slip_scoped",
-        "session-justified",
-        "prints caller-supplied settlement slip at own terminal (BRIDGE-7 ruling)",
-    ),
-    (
         "settings::get_user_preferences_scoped",
         "session-justified",
         "caller's own preferences only",
@@ -1677,39 +1667,9 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "caller's own avatar only",
     ),
     (
-        "promotions::list_promotions_scoped",
-        "session-justified",
-        "POS promotion read in session store",
-    ),
-    (
-        "promotions::get_promotion_scoped",
-        "session-justified",
-        "POS promotion read in session store",
-    ),
-    (
-        "promotions::get_sale_promotions_scoped",
-        "session-justified",
-        "sale-time promotion evaluation read",
-    ),
-    (
         "shifts::get_active_shift_scoped",
         "session-justified",
         "caller's own active shift only",
-    ),
-    (
-        "tables::list_tables_scoped",
-        "session-justified",
-        "floor-plan read for POS",
-    ),
-    (
-        "tables::get_table_scoped",
-        "session-justified",
-        "floor-plan read for POS",
-    ),
-    (
-        "tables::list_sections_scoped",
-        "session-justified",
-        "section names for POS floor plan",
     ),
     (
         "workspaces::list_workspaces",
@@ -1817,21 +1777,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "app-start entitlement caps for tier gates; fail-closed Free on tamper",
     ),
     (
-        "topology::load_topology",
-        "session-justified",
-        "topology editor read; session required by ruling, named branch refused outside caller assignment (gate-debt batch 2), write separately gated",
-    ),
-    (
-        "topology::load_topology_template",
-        "session-justified",
-        "template read; session required, named branch refused outside caller assignment (gate-debt batch 2), write separately gated",
-    ),
-    (
-        "topology::list_topology_templates",
-        "session-justified",
-        "template name list for editor; named branch refused outside caller assignment (gate-debt batch 2)",
-    ),
-    (
         "offline::offline_queue_status_summary_scoped",
         "session-justified",
         "queue counts/status only, no payloads",
@@ -1855,56 +1800,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "memo::acknowledge_memo_scoped",
         "session-justified",
         "acknowledges as the session user only",
-    ),
-    (
-        "hardware::print_receipt_scoped",
-        "session-justified",
-        "prints caller-supplied receipt body at own terminal; the receipt:printed event literal hid it from the census until the classifier required registered keys (BRIDGE-7 ruling 2026-11-10)",
-    ),
-    (
-        "hardware::list_scanners_scoped",
-        "session-justified",
-        "scanner ids for POS auto-detect at own terminal; the scanner:serial: prefix literal in its helper hid it from the census (BRIDGE-7 ruling 2026-11-10)",
-    ),
-    (
-        "hardware::start_scanner_scoped",
-        "session-justified",
-        "starts own terminal scanner; the barcode:scanned event literal hid it from the census (BRIDGE-7 ruling 2026-11-10)",
-    ),
-    (
-        "hardware::stop_scanner_scoped",
-        "session-justified",
-        "stops own terminal scanner (BRIDGE-7 ruling)",
-    ),
-    (
-        "hardware::list_displays_scoped",
-        "session-justified",
-        "customer-display ids for POS (BRIDGE-7 ruling)",
-    ),
-    (
-        "hardware::display_show_scoped",
-        "session-justified",
-        "shows POS lines on own customer display (BRIDGE-7 ruling)",
-    ),
-    (
-        "hardware::discover_hardware_scoped",
-        "session-justified",
-        "status-bar device discovery at own terminal (BRIDGE-7 ruling)",
-    ),
-    (
-        "hardware::display_clear_scoped",
-        "session-justified",
-        "clears own customer display (BRIDGE-7 ruling)",
-    ),
-    (
-        "scale::read_scale_weight_scoped",
-        "session-justified",
-        "per-register scale read, not store data",
-    ),
-    (
-        "scale::list_scale_devices_scoped",
-        "session-justified",
-        "per-register scale device list",
     ),
     (
         "sync::test_sync_connection",
@@ -1959,11 +1854,14 @@ fn census_classification_covers_the_ledger_exactly() {
 /// if the advisory check is removed the door flips to debt and must move
 /// to the census classification; if printing is ever truly gated, delete
 /// the entry in that pass.
-pub const ADVISORY_GATE_DOORS: &[(&str, &str, &str)] = &[(
-    "hardware::print_sales_receipt_scoped",
-    "session-justified",
-    "printing is session-only under the BRIDGE-7 ruling of 2026-11-10;      the PAYMENTS_CASH check is consumed with .is_ok() and guards only      the cash-drawer pulse, never blocks the print",
-)];
+/// Empty since 2026-12-28 (BRIDGE-7 hardware batch slice A): the sole
+/// entry, `hardware::print_sales_receipt_scoped`, now hard-requires
+/// `sales:process` for printing itself, so it is an ordinary gated door
+/// and the advisory classification was deleted in that pass, per the
+/// rule above. The `payments:cash` drawer pulse remains advisory on top
+/// of the hard gate; that sub-action shape alone no longer classifies
+/// the door, because the main effect is permission-gated.
+pub const ADVISORY_GATE_DOORS: &[(&str, &str, &str)] = &[];
 
 #[test]
 fn advisory_gate_doors_are_classified_explicitly() {

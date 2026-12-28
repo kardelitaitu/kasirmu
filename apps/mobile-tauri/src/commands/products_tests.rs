@@ -765,3 +765,386 @@ fn recipe_roundtrip_replace_and_delete() {
     assert_eq!(run_delete_recipe(&store, &burger).unwrap(), 1);
     assert!(run_get_recipe(&store, &burger).unwrap().is_empty());
 }
+
+// ── Round 265: the scoped doors' SUCCESS paths ─────────────────────
+// Everything below had only ever been reached on its refusal side (a
+// limited role, a missing token) or through the extracted `run_*` helper
+// with a bare connection. The command BODIES — session resolution, the
+// permission gate, opening the SESSION's store, and the mapping back to
+// the wire DTO — had never run at all.
+
+const PRODUCTS_SEED: &str = "
+INSERT OR IGNORE INTO inventory_locations (id, name, type)
+VALUES ('01926b3a-0000-7000-8000-000000000001', 'Default', 'store');
+INSERT INTO products (id, sku, name, price_minor, currency, product_type, barcode, track_serial) VALUES
+ ('p-latte',   'LATTE',       'Caffè Latte',   450, 'USD', 'retail',  '4901234567890', 0),
+ ('p-bagel',   'BAGEL',       'Plain Bagel',   250, 'USD', 'retail',  NULL,            0),
+ ('p-brownie', 'BROWNIE',     'Fudge Brownie', 295, 'USD', 'retail',  NULL,            0),
+ ('p-gift',    'GIFT-SET',    'Gift Set',     1200, 'USD', 'retail',  NULL,            0),
+ ('p-beans',   'COFFEE-BEAN', 'House Beans',   900, 'USD', 'retail',  NULL,            0),
+ ('p-deliv',   'DELIVERY',    'Delivery',        0, 'USD', 'service', NULL,            0),
+ ('p-tracked', 'TRACKED-ONE', 'Tracked Widget', 500, 'USD', 'retail',  NULL,            1);
+INSERT INTO stock_summary (item_id, location_id, qty)
+VALUES ('p-latte', '01926b3a-0000-7000-8000-000000000001', 10);
+";
+
+/// An owner session bound to `store-a`, with the catalog seeded IN that store.
+///
+/// `wave5_lite_app` above can only prove refusals: its role lacks every
+/// product permission, and its store was never opened, so a positive door
+/// would fail in `resolve_scope` before reaching the body it is meant to pin.
+fn products_owner_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    use tauri::Manager as _;
+    let conn = fresh_conn();
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute_batch(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+             VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let dir = kasirmu_test_support::tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = platform_core::StoreDatabaseManager::new(
+        dir.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    state.session_store.write().unwrap().insert(
+        "owner-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    {
+        let st = app.state::<AppState>();
+        let conn = st.db_manager.open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(PRODUCTS_SEED).unwrap();
+    }
+    (app, dir)
+}
+
+#[tokio::test]
+async fn the_scoped_read_doors_answer_from_the_session_store() {
+    use tauri::Manager as _;
+    let (app, _dir) = products_owner_app();
+
+    let all = list_products_scoped("owner-token".into(), None, None, app.state())
+        .await
+        .expect("unbounded catalog read");
+    assert_eq!(
+        all.len(),
+        7,
+        "catalog: {:?}",
+        all.iter().map(|p| &p.sku).collect::<Vec<_>>()
+    );
+    let latte = all.iter().find(|p| p.sku == "LATTE").unwrap();
+    assert_eq!(latte.price.minor_units, 450);
+    assert!(latte.in_stock, "the seeded stock row must read as in stock");
+
+    // The R3 window: start = offset, end = start + limit, clamped to the rows.
+    let mut paged = Vec::new();
+    for offset in [0_u64, 2, 4, 6] {
+        let page = list_products_scoped("owner-token".into(), Some(2), Some(offset), app.state())
+            .await
+            .expect("a bounded page");
+        assert!(page.len() <= 2, "page {offset} overflowed: {}", page.len());
+        paged.extend(page.into_iter().map(|p| p.sku));
+    }
+    assert_eq!(
+        paged.len(),
+        7,
+        "the pages must tile the catalog exactly once: {paged:?}"
+    );
+    assert_eq!(
+        list_products_scoped("owner-token".into(), None, Some(99), app.state())
+            .await
+            .expect("an offset past the end is empty, not an error")
+            .len(),
+        0
+    );
+    assert_eq!(
+        list_products_scoped("owner-token".into(), Some(0), None, app.state())
+            .await
+            .expect("a zero limit is empty, not an error")
+            .len(),
+        0
+    );
+
+    // Warehouse reads exclude services by construction.
+    let warehouse = list_warehouse_products_scoped("owner-token".into(), app.state())
+        .await
+        .expect("warehouse read");
+    assert_eq!(warehouse.len(), 6, "services leaked: {warehouse:?}");
+    assert!(!warehouse.iter().any(|p| p.sku == "DELIVERY"));
+
+    let by_barcode =
+        lookup_by_barcode_scoped("owner-token".into(), "4901234567890".into(), app.state())
+            .await
+            .expect("barcode read")
+            .expect("the seeded barcode resolves");
+    assert_eq!(by_barcode.sku, "LATTE");
+    assert!(
+        lookup_by_barcode_scoped("owner-token".into(), "0000000000000".into(), app.state())
+            .await
+            .expect("an unknown barcode is None, not an error")
+            .is_none()
+    );
+    assert!(matches!(
+        lookup_by_barcode_scoped("owner-token".into(), "   ".into(), app.state()).await,
+        Err(AppError::Invalid(_))
+    ));
+
+    let by_sku = lookup_product_by_sku_scoped("owner-token".into(), "BAGEL".into(), app.state())
+        .await
+        .expect("sku read")
+        .expect("the seeded sku resolves");
+    assert_eq!(by_sku.name, "Plain Bagel");
+    assert!(
+        lookup_product_by_sku_scoped("owner-token".into(), "NO-SUCH-SKU".into(), app.state())
+            .await
+            .expect("an unknown sku is None, not an error")
+            .is_none()
+    );
+    assert!(matches!(
+        lookup_product_by_sku_scoped("owner-token".into(), String::new(), app.state()).await,
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_stock_adjustment_door_writes_its_attribution_and_refuses_bad_input() {
+    use tauri::Manager as _;
+    let (app, _dir) = products_owner_app();
+
+    let qty = adjust_stock_scoped(
+        "owner-token".into(),
+        AdjustStockArgs {
+            sku: "LATTE".into(),
+            delta: 5,
+            reason: "restock".into(),
+        },
+        app.state(),
+    )
+    .await
+    .expect("a permitted adjustment");
+    assert_eq!(qty, 15, "seeded 10 + 5");
+
+    {
+        let st = app.state::<AppState>();
+        let conn = st.db_manager.open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let (reason, terminal, user): (Option<String>, Option<String>, Option<String>) = db
+            .query_row(
+                "SELECT reason, source_terminal_id, source_user_id FROM stock_movements
+                 WHERE item_id = 'p-latte' AND delta = 5",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(reason.as_deref(), Some("restock"));
+        assert_eq!(terminal.as_deref(), Some("terminal-1"));
+        assert_eq!(user.as_deref(), Some("user-owner"));
+    }
+
+    let refusal = |sku: &str, delta: i64, reason: &str| AdjustStockArgs {
+        sku: sku.into(),
+        delta,
+        reason: reason.into(),
+    };
+    assert!(matches!(
+        adjust_stock_scoped(
+            "owner-token".into(),
+            refusal("   ", 1, "restock"),
+            app.state()
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        adjust_stock_scoped("owner-token".into(), refusal("LATTE", 1, "  "), app.state()).await,
+        Err(AppError::Invalid(_))
+    ));
+    match adjust_stock_scoped(
+        "owner-token".into(),
+        refusal("LATTE", 0, "restock"),
+        app.state(),
+    )
+    .await
+    {
+        Err(AppError::Invalid(message)) => {
+            assert!(
+                message.contains("non-zero"),
+                "unexpected message: {message}"
+            );
+        }
+        other => panic!("a zero delta must be refused, got {other:?}"),
+    }
+    assert!(
+        adjust_stock_scoped(
+            "owner-token".into(),
+            refusal("GHOST", 1, "restock"),
+            app.state()
+        )
+        .await
+        .is_err(),
+        "an unknown sku cannot be adjusted"
+    );
+}
+
+#[allow(deprecated)]
+#[tokio::test]
+async fn the_deprecated_unscoped_doors_still_answer_off_the_global_store() {
+    use tauri::Manager as _;
+    let conn = fresh_conn();
+    conn.execute_batch(PRODUCTS_SEED).unwrap();
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty) VALUES ('p-latte', 3)",
+        [],
+    )
+    .unwrap();
+    let app = tauri::test::mock_builder()
+        .manage(AppState::for_test_with_conn(conn))
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let rows = list_products(app.state()).await.expect("unscoped catalog");
+    assert!(rows.iter().any(|p| p.sku == "LATTE"));
+
+    let qty = adjust_stock(
+        AdjustStockArgs {
+            sku: "LATTE".into(),
+            delta: 5,
+            reason: "restock".into(),
+        },
+        app.state(),
+    )
+    .await
+    .expect("unscoped adjustment");
+    assert_eq!(qty, 8, "seeded 3 + 5");
+
+    assert!(matches!(
+        adjust_stock(
+            AdjustStockArgs {
+                sku: String::new(),
+                delta: 1,
+                reason: "restock".into(),
+            },
+            app.state(),
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        adjust_stock(
+            AdjustStockArgs {
+                sku: "LATTE".into(),
+                delta: 0,
+                reason: "restock".into(),
+            },
+            app.state(),
+        )
+        .await,
+        Err(AppError::Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn the_serial_search_and_write_doors_round_trip() {
+    use tauri::Manager as _;
+    let (app, _dir) = products_owner_app();
+
+    assert!(
+        get_product_track_serial_scoped("owner-token".into(), "TRACKED-ONE".into(), app.state())
+            .await
+            .expect("tracked read")
+    );
+    assert!(
+        !get_product_track_serial_scoped("owner-token".into(), "LATTE".into(), app.state())
+            .await
+            .expect("plain read")
+    );
+    assert!(
+        !get_product_track_serial_scoped("owner-token".into(), "GHOST".into(), app.state())
+            .await
+            .expect("an unknown sku answers false, not an error")
+    );
+
+    let batch = get_product_track_serial_batch_scoped(
+        "owner-token".into(),
+        vec!["TRACKED-ONE".into(), "LATTE".into(), "GHOST".into()],
+        app.state(),
+    )
+    .await
+    .expect("batch serial read");
+    assert_eq!(
+        batch
+            .iter()
+            .map(|r| (r.sku.as_str(), r.track_serial))
+            .collect::<Vec<_>>(),
+        vec![("TRACKED-ONE", true), ("LATTE", false), ("GHOST", false)],
+        "request order preserved with a false default"
+    );
+
+    record_product_search_scoped("owner-token".into(), "LATTE".into(), app.state())
+        .await
+        .expect("the popularity signal is fire-and-forget");
+
+    let updated = update_product_scoped(
+        "owner-token".into(),
+        update_args("LATTE", "Caffè Latte XL"),
+        app.state(),
+    )
+    .await
+    .expect("a permitted rename");
+    assert_eq!(updated.sku, "LATTE");
+    let renamed = list_products_scoped("owner-token".into(), None, None, app.state())
+        .await
+        .expect("catalog after rename");
+    assert!(
+        renamed
+            .iter()
+            .any(|p| p.sku == "LATTE" && p.name == "Caffè Latte XL"),
+        "the rename landed: {:?}",
+        renamed
+            .iter()
+            .map(|p| (&p.sku, &p.name))
+            .collect::<Vec<_>>()
+    );
+
+    delete_product_scoped(
+        "owner-token".into(),
+        DeleteProductScopedArgs {
+            sku: "GIFT-SET".into(),
+        },
+        app.state(),
+    )
+    .await
+    .expect("a permitted delete");
+    let after = list_products_scoped("owner-token".into(), None, None, app.state())
+        .await
+        .expect("catalog after delete");
+    assert_eq!(after.len(), 6);
+    assert!(!after.iter().any(|p| p.sku == "GIFT-SET"));
+
+    let recipe = get_recipe_scoped("owner-token".into(), "p-latte".into(), app.state())
+        .await
+        .expect("recipe read");
+    assert!(
+        recipe.is_empty(),
+        "a plain product has no recipe: {recipe:?}"
+    );
+}

@@ -1854,6 +1854,10 @@ fn owner_app(state: AppState) -> tauri::App<tauri::test::MockRuntime> {
 fn store_state(conn: rusqlite::Connection) -> AppState {
     let temp_dir = tempdir();
     let mut state = AppState::for_test_with_conn(conn);
+    // Absolute, like production: the hardware doors refuse a relative
+    // database directory (the `:memory:` default's parent is `""`,
+    // which used to seed/write terminal_profiles relative to CWD).
+    state.db_path = temp_dir.path().join("kasir.db");
     state.db_manager =
         StoreDatabaseManager::new(temp_dir.path().to_path_buf(), kasirmu_core::migrations::ALL);
     state
@@ -2381,5 +2385,56 @@ fn unscoped_set_setting_is_not_registered() {
     assert!(
         !builder.contains("commands::settings::set_setting,"),
         "set_setting trusts a caller-supplied user_id; use set_setting_scoped"
+    );
+}
+
+/// A relative database directory must refuse the hardware-settings
+/// doors: the base dir feeds `terminal_profiles/<id>.json`, which the
+/// bridge reads as a one-time seed into the authoritative DB row and
+/// writes back as the JSON fallback. A bare `kasir.db` (parent `""`),
+/// `./kasir.db`, or the old `"."` fallback would read/write that file
+/// relative to the launch CWD, so a planted profile there could
+/// redirect receipts -- the same door `hardware_profile_base_dir`
+/// already closes for bootstrap registration. Production db_path is
+/// built from the app data dir and guarded absolute at boot, so a
+/// relative parent means resolution already went wrong.
+#[tokio::test]
+async fn hardware_settings_refuse_a_relative_database_directory() {
+    let conn = migrations::fresh_db();
+    seed_owner_user(&conn);
+    let mut state = store_state(conn);
+    state.db_path = "kasir.db".into();
+    let app = owner_app(state);
+    let err = get_hardware_settings_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, AppError::Internal(msg) if msg.contains("absolute")),
+        "relative database directory must refuse naming the cause, got {err:?}"
+    );
+}
+
+/// The pure resolver behind both hardware doors: every non-absolute
+/// parent refuses, an absolute parent passes through unchanged.
+#[test]
+fn hardware_base_dir_refuses_non_absolute_parents() {
+    for db_path in [
+        "kasir.db",
+        "./kasir.db",
+        "../kasir.db",
+        "data/kasir.db",
+        ":memory:",
+        "/",
+    ] {
+        let err = super::hardware_base_dir(std::path::Path::new(db_path))
+            .expect_err("a non-absolute database directory must refuse");
+        assert!(
+            matches!(&err, AppError::Internal(msg) if msg.contains("absolute")),
+            "refusal for {db_path:?} must name the cause, got {err:?}"
+        );
+    }
+    assert_eq!(
+        super::hardware_base_dir(std::path::Path::new("/data/app/kasir.db")).unwrap(),
+        std::path::PathBuf::from("/data/app")
     );
 }

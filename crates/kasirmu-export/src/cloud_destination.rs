@@ -641,19 +641,31 @@ const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 /// Build the HTTP client used for every warehouse request in this module.
 ///
-/// COR-31: these clients used to be `reqwest::Client::new()`, which has NO
+/// COR-31: these clients used to be plain clients, which have NO
 /// timeout at all. A warehouse endpoint that accepts the TCP connection and
 /// then stops answering parks the export task forever, and whoever
 /// triggered the export — a schedule or an operator pressing a button —
 /// waits on it indefinitely.
 ///
-/// reqwest 0.27 exposes no getter for either bound, so "is the client
+/// reqwest exposes no getter for either bound, so "is the client
 /// bounded" is guaranteed by construction instead: this is the only client
 /// constructor in the module and all three request sites call it. What the
 /// test pins is the relationship between the two numbers, which is the part
 /// a future edit can get wrong silently.
+///
+/// The builder also sets `no_proxy` and refuses redirects: warehouse
+/// requests carry bearer/session tokens, the Snowflake login password
+/// and exported row bodies, and the GCP exchange carries a signed JWT
+/// assertion minted for one endpoint. None of that may be re-aimed by
+/// env/system proxy config or a 3xx answer (a 307 preserves the body;
+/// reqwest strips only its known sensitive headers cross-host). A
+/// redirect answer surfaces to the caller as its status instead. A
+/// builder failure stays an `Err` the callers surface — never a plain
+/// fallback client.
 fn http_client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(HTTP_CONNECT_TIMEOUT)
         .timeout(HTTP_REQUEST_TIMEOUT)
         .build()

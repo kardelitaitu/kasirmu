@@ -85,12 +85,7 @@ func fetchFxRateLive() (float64, bool) {
 	// the Location header names mint the rate persisted into revenue
 	// conversions. The FX endpoint is a fixed address; a redirect
 	// surfaces below as its 3xx status and falls back.
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(5 * time.Second)
 	resp, err := client.Get(fxRateURL)
 	if err != nil {
 		log.Printf("admin-stats: FX rate fetch failed: %v — using fallback", err)

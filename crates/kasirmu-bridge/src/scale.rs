@@ -65,21 +65,37 @@ fn read_registered_scale(
 
 /// Read scale weight (scoped).
 ///
+/// Requires `SALES_PROCESS` (checkout weighing) or `INVENTORY_VIEW`
+/// (stock weighing); a session with neither is refused before the
+/// device is touched.
+///
 /// # Errors
 ///
-/// Returns [`BridgeError::InvalidSession`] for an unknown token and
+/// Returns [`BridgeError::InvalidSession`] for an unknown token,
+/// [`BridgeError::PermissionDenied`] without either permission, and
 /// propagates scale [`kasirmu_hal::HalError`]s; a register with no scale yields
 /// `Ok(None)` by design.
 pub async fn read_scale_weight_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Option<WeightReading>, BridgeError> {
-    // ungated-ok: per-REGISTER hardware read, not store data
-    ctx.resolve_scope(session_token)?;
+    let (session, _conn) = ctx.resolve_scope(session_token)?;
+    if ctx
+        .require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::INVENTORY_VIEW)
+            .await?;
+    }
     read_registered_scale(ctx.registry.scale("default").await)
 }
 
 /// List scale devices (scoped).
+///
+/// Requires `SETTINGS_READ` (Settings hardware view) or
+/// `SALES_PROCESS` (checkout): the list discloses device serials, so
+/// a session with neither is refused before the registry is read.
 ///
 /// Takes the snapshot and the driver lookup from one registry call, so an id
 /// in the snapshot always resolves to the driver it named. A concurrent
@@ -87,7 +103,8 @@ pub async fn read_scale_weight_scoped(
 ///
 /// # Errors
 ///
-/// Returns [`BridgeError::InvalidSession`] for an unknown token, and
+/// Returns [`BridgeError::InvalidSession`] for an unknown token,
+/// [`BridgeError::PermissionDenied`] without either permission, and
 /// [`BridgeError::Internal`] if the snapshot names an id the registry can no
 /// longer resolve. That branch is unreachable through the single-call
 /// registry accessor but is kept as a loud guard: omitting the device would
@@ -97,8 +114,15 @@ pub async fn list_scale_devices_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Vec<ScaleDeviceInfo>, BridgeError> {
-    // ungated-ok: per-REGISTER hardware read, not store data
-    ctx.resolve_scope(session_token)?;
+    let (session, _conn) = ctx.resolve_scope(session_token)?;
+    if ctx
+        .require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
+            .await?;
+    }
     scale_device_infos(ctx.registry.scales().await)
 }
 

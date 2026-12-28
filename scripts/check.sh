@@ -478,7 +478,7 @@ step "test shadow copies self-test" "$PYTHON scripts/verify/verify-test-shadow-c
 # — i.e. whatever TMP/TEMP say — and seeds a real SQLite store there. Under a
 # restricted sandbox the spawned test BINARY is denied writes to the system temp
 # dir even when the calling shell can write to it, and every bridge test fails
-# with `creating data dir ...: Access is denied. (os error 5)` at testing.rs:536.
+# with `creating data dir ...: Access is denied. (os error 5)` at platform/core/src/database/manager.rs:158.
 # Measured 2026-10-19: 1516/1516 bridge tests pass when TMP points inside the
 # tree, and 0/1516 when it points at %TEMP% under that confinement. So default
 # TMP into the (gitignored) build dir when it is not already set to something
@@ -487,7 +487,7 @@ step "test shadow copies self-test" "$PYTHON scripts/verify/verify-test-shadow-c
 # and under Git Bash on Windows it answers yes for TMP=/tmp -- but the spawned test
 # binary resolves /tmp to C:\\Users\\<user>\\AppData\\Local\\Temp and is then denied
 # there. Measured 2026-10-19: with TMP=/tmp this guard did NOT fire, and step 31 died
-# with 93 `Access is denied (os error 5)` failures at testing.rs:536 while the shell
+# with 93 `Access is denied (os error 5)` failures at platform/core/src/database/manager.rs:158 while the shell
 # could write the same bytes. So also treat any temp dir OUTSIDE the checkout as
 # untrusted: a path inside the tree is the only place both the shell and the child
 # are known to be able to write.
@@ -1052,8 +1052,13 @@ if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
     # dispatch re-enters UnmarshalJSON forever. Measured 2026-12-08: stack
     # overflow on go1.27.4, "ok ... 129.028s" on go1.25.0. A missing local
     # toolchain fails loud (download) -- the silent wrong-version run is the
-    # defect this line exists for.
-    GO_PINNED="go$(awk '/^go [0-9]/ {print $2; exit}' apps/license-server/go.mod)"
+    # defect this line exists for. The go directive may name only
+    # major.minor (go.mod currently says "go 1.27"), but GOTOOLCHAIN takes
+    # a full release name -- "go1.27" is not one and the go command refuses
+    # it -- so a bare major.minor gains its .0 patch. A toolchain line in
+    # go.mod already names a full release and wins over the go directive.
+    # Pinned by scripts/__tests__/check-gotoolchain.test.mjs.
+    GO_PINNED="$(awk '/^toolchain go[0-9]/ {print $2; found=1; exit} /^go [0-9]/ && !v {v=$2} END {if (!found) {if (v ~ /^[0-9]+\.[0-9]+$/) v=v".0"; print "go" v}}' apps/license-server/go.mod)"
     export GOTOOLCHAIN="$GO_PINNED"
     step "go fmt" "gofmt -l apps/license-server" gofmt -l apps/license-server
     step "go vet" "go -C apps/license-server vet ./..." go -C apps/license-server vet ./...
@@ -1622,12 +1627,19 @@ step "register hygiene self-test" "$PYTHON scripts/checks/check-register-hygiene
 # any future {:?} log; 19 structs fixed in 068d9674f, 22 more at wiring.
 step "secret debug" "$PYTHON scripts/checks/check-secret-debug.py" "$PYTHON" scripts/checks/check-secret-debug.py
 step "secret debug self-test" "$PYTHON scripts/checks/check-secret-debug.py --self-test" "$PYTHON" scripts/checks/check-secret-debug.py --self-test
-# Identity ingress census: 64 fn definitions implemented trim-blank/
+# Identity ingress census: 64 fn definitions at gate creation (baseline since shrunk to 32); originally implemented trim-blank/
 # padded/control identity logic outside foundation::identity, each with
 # its own strictness. Shape-based census; baseline is shrink-only, so
 # migrating a helper to the seam must delete its baseline entry.
 step "identity helpers" "$PYTHON scripts/verify/verify-identity-helpers.py" "$PYTHON" scripts/verify/verify-identity-helpers.py
 step "identity helpers self-test" "$PYTHON scripts/verify/verify-identity-helpers.py --self-test" "$PYTHON" scripts/verify/verify-identity-helpers.py --self-test
+# Redirect census: a credential/body-bearing outbound client that
+# follows redirects (or honours an env proxy) can be re-aimed by a
+# 3xx at another origin. Census across Rust reqwest builders, the
+# Go outboundClient/healthcheck pins and worker fetch; the updater
+# custom-policy exception is baselined shrink-only.
+step "redirect policy" "$PYTHON scripts/verify/verify-redirect-policy.py" "$PYTHON" scripts/verify/verify-redirect-policy.py
+step "redirect policy self-test" "$PYTHON scripts/verify/verify-redirect-policy.py --self-test" "$PYTHON" scripts/verify/verify-redirect-policy.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

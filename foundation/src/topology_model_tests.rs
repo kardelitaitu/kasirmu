@@ -7,6 +7,12 @@
 //! save-time validation rejects) rather than being silently read as a real
 //! value.
 
+// The `float_cmp` assertions here compare against EXACT coordinate
+// literals the serde guard writes (0.0) or preserves verbatim (12.5).
+// An epsilon would weaken the roundtrip pin; same rationale as
+// `popularity_tests.rs`.
+#![allow(clippy::float_cmp)]
+
 use super::*;
 
 fn node_json(x: &str, y: &str) -> String {

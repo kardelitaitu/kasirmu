@@ -118,6 +118,31 @@ pub async fn set_brand_primary_colour_scoped(
     Ok(Settings::set_brand_primary_colour(&conn, &colour)?)
 }
 
+/// Validate a scoped logo write against the resolved app data dir.
+///
+/// Split from the `AppHandle` lookup so the resolution refusals are
+/// testable without mocking Tauri. A non-absolute resolution (empty,
+/// `.`, relative) must refuse: the bridge validator canonicalises
+/// both sides, so a relative app data dir would resolve under the
+/// launch CWD and containment would widen to that subtree -- a logo
+/// planted there could be persisted and later rendered. Mirrors
+/// desktop `resolve_app_data_dir`; with no handle (test/headless) a
+/// non-empty path is likewise refused rather than written
+/// unvalidated, the fail-closed rule the bridge applies.
+fn validate_logo_scoped<E: std::fmt::Display>(
+    app_data: Option<Result<std::path::PathBuf, E>>,
+    path: &str,
+) -> Result<String, AppError> {
+    let app_data = match app_data {
+        Some(Ok(dir)) if dir.is_absolute() => Ok(dir),
+        Some(Ok(dir)) => return Err(AppError::Invalid(format!("app data dir {dir:?} is not absolute; refusing to validate a logo path against a directory relative to the launch CWD"))),
+        Some(Err(e)) => Err(e.to_string()),
+        None => return Err(AppError::Invalid("logo path cannot be validated in this context: the application data directory is unavailable, so containment cannot be checked".into())),
+    };
+    kasirmu_bridge::branding::validate_logo_path(&app_data, path)
+        .map_err(|e| AppError::Invalid(e.to_string()))
+}
+
 /// Session-scoped variant of `set_brand_logo_path`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
@@ -139,18 +164,8 @@ pub async fn set_brand_logo_path_scoped(
     let validated = if path.is_empty() {
         String::default()
     } else {
-        let app_data = state
-            .app
-            .as_ref()
-            .map(|app| app.path().app_data_dir().map_err(|e| e.to_string()));
-        match app_data {
-            Some(dir) => kasirmu_bridge::branding::validate_logo_path(&dir, &path),
-            None => Err(kasirmu_bridge::error::BridgeError::Invalid(
-                "logo path cannot be validated in this context: the application data directory is unavailable, so containment cannot be checked"
-                    .into(),
-            )),
-        }
-        .map_err(|e| AppError::Invalid(e.to_string()))?
+        let app_data = state.app.as_ref().map(|app| app.path().app_data_dir());
+        validate_logo_scoped(app_data, &path)?
     };
 
     let db_guard = conn_arc

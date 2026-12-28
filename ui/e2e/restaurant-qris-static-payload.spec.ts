@@ -4,8 +4,8 @@ import { openRestaurantSidebarRow } from './helpers';
 // WHY THIS FILE EXISTS
 //
 // `qris-static-payload-input` is one of the four ids round 283 classified as NOT chrome: it writes
-// through a named transform, `writeStaticQrPayload` (`api/local-payment.ts:98`), whose invariants are
-// unit-pinned at `PaymentModalSaleFlow.test.tsx:2810` — read tolerates junk, write preserves
+// through a named transform, `writeStaticQrPayload` (`api/local-payment.ts:114`), whose invariants are
+// unit-pinned at `PaymentModalSaleFlow.test.tsx:2809` — read tolerates junk, write preserves
 // siblings, empty DELETES the key, malformed bags are REFUSED rather than laundered.
 //
 // What that unit test cannot show is that typing into the FIELD reaches the transform. This pins the

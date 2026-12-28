@@ -40,7 +40,11 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > by it or by `python scripts/verify/verify-ipc-parity.py` (which agrees per shell: 453 registered
 > desktop, 322 tablet, EXIT 0) and comes from intersecting the two `generate_handler!`
 > lists. **As at 2026-09-14 — superseded by the 2026-09-29 note below, which re-measured every number here.** The page's own shape was then re-derivable:
-> `grep -c '^### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
+> `grep -c '^## Identity exactness
+
+Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling.
+
+### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
 > `grep -cE '^- \*\*`' docs/guides/developer/api-reference.md` = 547 rows, and the `(N)` on every
 > section header sums to 547 with zero sections whose annotation disagrees with their own
 > row count. **What did move then: 25 registered commands had no row** (the bucket
@@ -240,7 +244,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`get_brand_settings`** [D+T] — Load all brand settings at once.
 - **`get_brand_settings_scoped`** [D+T] — Load all brand settings resolved from a session token. ADR #7.
 - **`pick_logo_file_scoped`** [D] — Open a native file picker filtered to image files and return the picked path (SETTINGS_EDIT).
-- **`set_brand_logo_path_scoped`** [D+T] — Set the brand logo path (scoped — two-phase db access).
+- **`set_brand_logo_path_scoped`** [D+T] — Set the brand logo path (scoped — two-phase db access). A non-absolute app-data resolution is refused rather than widening logo containment to the launch working directory.
 - **`set_brand_primary_colour_scoped`** [D+T] — Scoped variant of `set_brand_primary_colour` (ADR #7).
 - **`set_brand_store_name_scoped`** [D+T] — Scoped variant of `set_brand_store_name` (ADR #7).
 
@@ -301,7 +305,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 - **`edc_refund`** [D+T] — Refund a previously captured card transaction.
 - **`edc_sale`** [D+T] — Process a card-present sale (authorize + capture in one call).
-- **`edc_terminal_status_scoped`** [D+T] — Query the EDC terminal's current status (session-scoped).
+- **`edc_terminal_status_scoped`** [D+T] — Query the EDC terminal's current status. Requires `sales:process` or `settings:read`.
 - **`edc_void`** [D+T] — Void a pending authorisation before capture.
 
 - **`create_edc_terminal_scoped`** [D+T] — Create a new card-payment terminal (session-scoped).
@@ -309,7 +313,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`list_edc_terminals_scoped`** [D+T] — List configured card-payment terminals (session-scoped).
 - **`update_edc_terminal_scoped`** [D+T] — Update an existing card-payment terminal (session-scoped).
 - **`edc_inquiry`** [D+T] — Query or reconcile transaction status by invoice reference.
-- **`edc_settle`** [D+T] — Perform batch settlement on the EDC terminal.
+- **`edc_settle`** [D+T] — Perform batch settlement on the EDC terminal. Requires `payments:settle`.
 
 ### `commands::email` (3)
 
@@ -357,21 +361,21 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 
 ### `commands::hardware` (11)
 
-- **`discover_hardware_scoped`** [D+T] — Discover all connected USB hardware devices (scoped).
-- **`display_clear_scoped`** [D+T] — Clear a customer-facing pole display (scoped).
-- **`display_show_scoped`** [D+T] — Show content on a customer-facing pole display (scoped).
-- **`list_displays_scoped`** [D+T] — List all registered customer displays (scoped).
-- **`list_scanners_scoped`** [D+T] — List all registered barcode scanners (scoped).
+- **`discover_hardware_scoped`** [D+T] — Discover all connected USB hardware devices. Requires `sales:process` or `settings:read`.
+- **`display_clear_scoped`** [D+T] — Clear a customer-facing pole display. Requires `sales:process`.
+- **`display_show_scoped`** [D+T] — Show content on a customer-facing pole display. Requires `sales:process`.
+- **`list_displays_scoped`** [D+T] — List all registered customer displays. Requires `sales:process`.
+- **`list_scanners_scoped`** [D+T] — List all registered barcode scanners. Requires `sales:process` or `inventory:view`.
 - **`open_cash_drawer_scoped`** [D+T] — Open cash drawer (scoped — requires valid session).
-- **`print_receipt_scoped`** [D+T] — Print receipt (scoped — requires valid session).
-- **`print_edc_settlement_slip_scoped`** [D+T] — Print an EDC settlement slip (scoped — requires valid session).
-- **`print_sales_receipt_scoped`** [D+T] — Print sales receipt for the store resolved from a session token. ADR #7.
-- **`start_scanner_scoped`** [D+T] — Start a barcode scanner (scoped).
-- **`stop_scanner_scoped`** [D+T] — Stop the active barcode scanner (scoped).
+- **`print_receipt_scoped`** [D+T] — Print receipt. Requires `sales:process` or `reports:view`.
+- **`print_edc_settlement_slip_scoped`** [D+T] — Print an EDC settlement slip. Requires `payments:settle`.
+- **`print_sales_receipt_scoped`** [D+T] — Print sales receipt for the store resolved from a session token. Requires `sales:process`; drawer pulse is additionally advisory on `payments:cash`. ADR #7.
+- **`start_scanner_scoped`** [D+T] — Start a barcode scanner. Requires `sales:process` or `inventory:view`.
+- **`stop_scanner_scoped`** [D+T] — Stop the active barcode scanner. Requires `sales:process` or `inventory:view`.
 
 ### `commands::health` (13)
 
-- **`get_device_id`** [D+T] — Get the stable device identifier (hostname) for terminal binding.
+- **`get_device_id`** [D+T] — Get the stable device identifier for terminal binding: `COMPUTERNAME` before `HOSTNAME`, blank/control candidates fall through, padding trims, and `unknown-device` is the final fallback.
 - **`get_local_ip`** [D+T] — Get the local IP address of the machine.
 - **`ping`** [D+T] — Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 - **`version`** [D+T] — Version.
@@ -500,7 +504,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 
 ### `commands::license` (13)
 
-- **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID.
+- **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID. Inexact minted identities (machine, trial vertical, bundle, fingerprint) are refused locally before seal or server access.
 - **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped).
 - **`get_hardware_fingerprint`** [D] — Retrieves the device-level hardware fingerprint (SPEC-2026-TRIAL-LOCK).
 - **`get_hardware_fingerprint_scoped`** [D] — Session-scoped variant of [`get_hardware_fingerprint`].
@@ -509,7 +513,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`get_machine_id`** [D] — Retrieves the unique hardware identifier for this installation.
 - **`get_machine_id_scoped`** [D] — Session-scoped variant of [`get_machine_id`].
 - **`pause_subscription_scoped`** [D] — Pause the current subscription for 1–3 months (session-scoped).
-- **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped).
+- **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped). Blank tenant means unactivated and empty machine ID remains undecidable; other inexact stored identities refuse, and only an exact tenant in the renewed payload overwrites the stored tenant.
 - **`resume_subscription_scoped`** [D] — Resume a paused subscription (session-scoped).
 - **`test_auth_connection`** [D] — Ping the license server's `/api/health` endpoint to verify reachability.
 
@@ -639,6 +643,8 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`lookup_by_barcode_scoped`** [D+T] — Look up a product by barcode for the store resolved from a
 - **`lookup_product_by_sku_scoped`** [D+T] — Look up a product by SKU for the store resolved from a
 - **`record_product_search_scoped`** [D+T] — Record an acted-upon product search for the popularity index.
+
+Both product lookup doors require `products:read`; the Staff preset holds that grant for register lookup, including cost-field visibility in lookup results.
 - **`set_recipe_scoped`** [D+T] — Set or update the recipe for a composite product, store-scoped.
 - **`update_product_scoped`** [D+T] — Update a product within the store resolved from a session token.
 
@@ -690,6 +696,8 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 - **`get_qris_listener_status_scoped`** [D+T] — Query status of the QRIS notification listener on Android.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
+
+The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`) whose scale would have to be guessed; a refused notification falls back to manual confirmation.
 
 ### `commands::refunds` (3)
 
@@ -744,8 +752,8 @@ compiled cold-boot market profile.
 
 ### `commands::scale` (2)
 
-- **`list_scale_devices_scoped`** [D+T] — List scale devices (scoped).
-- **`read_scale_weight_scoped`** [D+T] — Read the current weight from the registered weight scale (scoped).
+- **`list_scale_devices_scoped`** [D+T] — List scale devices. Requires `settings:read` or `sales:process`.
+- **`read_scale_weight_scoped`** [D+T] — Read the current weight from the registered weight scale. Requires `sales:process` or `inventory:view`.
 
 ### `commands::security` (2)
 
@@ -757,7 +765,7 @@ compiled cold-boot market profile.
 - **`gateway_status`** [D+T] — Report which payment gateways have credentials configured.
 - **`get_credit_settings_scoped`** [D+T] — Scoped variant of `get_credit_settings` (ADR #7).
 - **`get_deployment_info`** [D+T] — Read-only deployment metadata for the signed-in operator. Authenticates the session and checks `settings:read` inline (category 2 unscoped command).
-- **`get_hardware_settings_scoped`** [D+T] — Get hardware settings (scoped — multi-phase with session validation).
+- **`get_hardware_settings_scoped`** [D+T] — Get hardware settings (scoped — multi-phase with session validation). Profiles key by the bound terminal id (`unknown` when unbound); a blank, control-carrying, or path-shaped id registers no profile rather than falling back.
 - **`get_receipt_settings_scoped`** [D+T] — Get receipt settings resolved from a session token. ADR #7.
 - **`get_setting_scoped`** [D+T] — Read a single setting value by key, resolved from a session token (ADR #7).
 - **`get_store_settings_scoped`** [D+T] — Get store settings resolved from a session token. ADR #7.
@@ -887,8 +895,8 @@ compiled cold-boot market profile.
 - **`update_pg_sync_settings_scoped`** [D] — Update PG sync settings (scoped).
 - **`update_sync_settings_scoped`** [D+T] — Update sync settings (scoped).
 
-- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review (scoped).
-- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict (scoped). Returns `false` when the row was not open.
+- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built.
+- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict. Returns `false` when the row was not open. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built.
 
 ### `commands::tables` (11)
 
@@ -907,7 +915,7 @@ compiled cold-boot market profile.
 ### `commands::tax` (8)
 
 - **`create_tax_rate_scoped`** [D+T] — Create a tax rate in the store resolved from a session token. ADR #7.
-- **`delete_tax_rate_scoped`** [D+T] — Delete a tax rate in the store resolved from a session token. ADR #7.
+- **`delete_tax_rate_scoped`** [D+T] — Delete a tax rate in the store resolved from a session token. Requires `SETTINGS_EDIT` and resource-gates the stored scope arm, so a scoped editor cannot archive another arm's rate. ADR #7.
 - **`get_tax_rate_dependency_counts_scoped`** [D+T] — Get dependency (reference) counts for a tax rate in the store resolved
 - **`list_category_tax_rates_scoped`** [D+T] — List category-to-tax-rate assignments for the store resolved from a
 - **`list_tax_rates_scoped`** [D+T] — List tax rates for the store resolved from a session token. ADR #7.
@@ -929,7 +937,7 @@ compiled cold-boot market profile.
 - **`list_terminal_profiles_scoped`** [D] — List terminal profiles from the store resolved from a session token. ADR #7.
 - **`list_terminals_scoped`** [D+T] — List terminals from the store resolved from a session token. ADR #7.
 - **`ping_terminal_scoped`** [D+T] — Ping a terminal in the store resolved from a session token. ADR #7.
-- **`register_terminal_scoped`** [D+T] — Register a terminal in the store resolved from a session token. ADR #7.
+- **`register_terminal_scoped`** [D+T] — Register a terminal in the store resolved from a session token. Blank, padded, or control-character `name`/`device_id` values are refused before the session, `terminals:register` permission, and subscription checks. ADR #7.
 - **`set_device_binding_scoped`** [D+T] — Set a device binding in the store resolved from a session token. ADR #7.
 - **`set_terminal_override_scoped`** [D+T] — Set a terminal override in the store resolved from a session token. ADR #7.
 - **`set_terminal_profile_scoped`** [D] — Set a terminal profile in the store resolved from a session token. ADR #7.
@@ -952,8 +960,8 @@ compiled cold-boot market profile.
 
 Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobile-tauri/src/commands/updater.rs` and no desktop command exists for it** — the desktop keeps its own updater surface (the `@tauri-apps/plugin-updater` probe behind `useVersionStatus`).
 
-- **`check_app_update`** [T] — Query release manifest and check for available Android updates (SETTINGS_READ; a non-default custom manifest URL additionally requires SETTINGS_EDIT, as it names a new trust root for the APK URL and digest).
-- **`start_apk_download`** [T] — Download APK streaming with resume and SHA-256 verification (SETTINGS_EDIT).
+- **`check_app_update`** [T] — Query release manifest and check for available Android updates (SETTINGS_READ; a non-default custom manifest URL additionally requires SETTINGS_EDIT, as it names a new trust root for the APK URL and digest). Manifest bodies over 256 KiB are refused; an untrusted or malformed-digest exact-ABI asset is skipped in favour of a trusted universal build; updater requests honour no environment proxy.
+- **`start_apk_download`** [T] — Download APK streaming with resume and SHA-256 verification (SETTINGS_EDIT). The download is hard-capped at 512 MiB even when the advertised size is unknown, a non-absolute cache directory is refused, and updater requests honour no environment proxy.
 - **`prepare_and_launch_update`** [T] — Create safety SQLite backup snapshot before installing update (SETTINGS_EDIT).
 
 ### `commands::void` (1)

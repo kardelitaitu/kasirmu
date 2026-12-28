@@ -31,7 +31,7 @@
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
-  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:637`). -->
+  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:685`). -->
 
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
 
@@ -62,7 +62,7 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 - **Currency:** Locked to `IDR` (minor units = 0 exponent, Rupiah formatting).
 
 ### Step 3: Indonesian Tax & Service Charge Presets
-Select the matching merchant category preset. **The provisionable presets are only three** — `ppn11`, `ppn11_service5` and `tax_free` (`crates/kasirmu-bridge/src/setup.rs:185`):
+Preset, tax-preset, and feature slugs are exact-match: padded or control-bearing spellings refuse rather than silently degrading, while unknown exact slugs retain existing behaviour. Select the matching merchant category preset. **The provisionable presets are only three** — `ppn11`, `ppn11_service5` and `tax_free` (`crates/kasirmu-bridge/src/setup.rs:185`):
 - **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo/retail.rs:90-93`). Price-inclusive vs exclusive is a per-rate flag.
 - **F&B with service charge:** `ppn11_service5` — the same PPN 11% plus the seeded **Service 5%** row (`tax-service-5`, `rate_bps=500`).
 - **Tax-free:** `tax_free`.

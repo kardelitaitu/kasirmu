@@ -27,8 +27,9 @@ fn sync_conflict_commands_use_a_bounded_client() {
         "the conflict client must bound both the connect phase and the total request",
     );
     // A bare `Client::new()` used directly as the request builder is what must
-    // not come back. The bounded helper keeps its own `Client::new()` FALLBACK
-    // for the unreachable builder failure, so match the request-builder shapes.
+    // not come back. The bounded helper fails closed (`None`) on builder
+    // failure rather than falling back to a plain client; match the
+    // request-builder shapes.
     assert!(
         !src.contains("reqwest::Client::new().get(")
             && !src.contains("reqwest::Client::new()\n        .post("),

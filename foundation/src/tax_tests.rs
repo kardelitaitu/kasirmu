@@ -5,6 +5,8 @@
 
 use super::*;
 
+use proptest::prelude::*;
+
 // ── RoundingMode::divide ────────────────────────────────────────
 
 #[test]
@@ -70,8 +72,50 @@ fn halfup_negative_rounds_correctly() {
     assert_eq!(RoundingMode::HalfUp.divide(-5, 2).unwrap(), -2);
     // -3/2 = -1.5 → -1
     assert_eq!(RoundingMode::HalfUp.divide(-3, 2).unwrap(), -1);
-    // -7/10 = -0.7 → 0
-    assert_eq!(RoundingMode::HalfUp.divide(-7, 10).unwrap(), 0);
+    // -7/10 = -0.7 → -1 (nearest; the truncating formula returned 0)
+    assert_eq!(RoundingMode::HalfUp.divide(-7, 10).unwrap(), -1);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// HalfUp is nearest, ties toward positive infinity, for every sign:
+    /// `divide(n, d) == floor(n / d + 1/2)`. The oracle is computed in
+    /// `i128` (`div_euclid` is floor division for a positive divisor), so
+    /// it shares no arithmetic with the implementation. A tax quotient
+    /// that drifts toward zero on a negative base (refund reversal,
+    /// credit-note netting) would understate the reversed tax by a minor
+    /// unit whenever the fraction exceeds one half.
+    #[test]
+    fn halfup_divide_is_nearest_ties_toward_positive_infinity(
+        q in -1_000_000_000i64..=1_000_000_000i64,
+        d in 1i64..=100_000i64,
+        r_raw in any::<u32>(),
+    ) {
+        // Build the numerator from a quotient and a remainder chosen to
+        // hit the boundaries random numerators almost never reach: exact
+        // (0), the tie (d / 2), just under the next integer (d - 1), and
+        // an arbitrary remainder. Without the tie arm, flipping the
+        // implementation's `>=` to `>` survives this property.
+        let r = match r_raw % 4 {
+            0 => 0,
+            1 => d / 2,
+            2 => d - 1,
+            _ => i64::from(r_raw) % d,
+        };
+        let n = q * d + r;
+        let expected = (2 * i128::from(n) + i128::from(d)).div_euclid(2 * i128::from(d));
+        let got = RoundingMode::HalfUp
+            .divide(n, d)
+            .expect("bounded inputs cannot overflow the checked add");
+        prop_assert_eq!(
+            i128::from(got),
+            expected,
+            "HalfUp divide({}, {}) must be nearest, ties toward +inf",
+            n,
+            d
+        );
+    }
 }
 
 #[test]

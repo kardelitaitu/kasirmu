@@ -219,7 +219,10 @@ pub async fn probe_origin_with(
     }
 
     let url = format!("{}{ATTEST_PATH}", origin.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
+    // Hardened builder: the nonce body must reach only the origin
+    // being attested — a proxy or a redirect hop would let a second
+    // origin answer for the first, defeating the attestation.
+    let client = crate::hardened_http_client_builder()
         .timeout(ATTEST_TIMEOUT)
         .build()
         .map_err(|e| AttestError::Transport {

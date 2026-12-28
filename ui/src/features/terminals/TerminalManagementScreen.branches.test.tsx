@@ -204,6 +204,80 @@ describe('TerminalManagementScreen reset overrides latch', () => {
   });
 });
 
+describe('TerminalManagementScreen override write mutual exclusion', () => {
+  // Toggle and Reset-all write the SAME override list but held separate
+  // latches: a toggle dispatched while a reset was deleting could land
+  // after the deletes and resurrect an override the reset had just
+  // cleared, and a reset dispatched while a toggle was in flight could
+  // be undone by that toggle's refetch/rollback. Each must refuse while
+  // the other is in flight (the bind/clear pair already shares a latch
+  // for exactly this reason).
+  const oneOverride = [
+    { feature: 'cloud-sync', enabled: true, terminalId: 't-1' },
+  ];
+
+  async function openWithOverride() {
+    renderScreen();
+    await openEdit();
+    const reset = await screen.findByRole('button', {
+      name: /reset all overrides/i,
+    });
+    const toggle = await waitFor(() => {
+      const el = document.querySelector('#toggle-cloud-sync');
+      expect(el).not.toBeNull();
+      expect((el as HTMLInputElement).checked).toBe(true);
+      return el as HTMLInputElement;
+    });
+    return { reset, toggle };
+  }
+
+  it('does not write a toggle while a reset is in flight', async () => {
+    api.overrides.mockResolvedValue(oneOverride);
+    let release!: () => void;
+    api.deleteOverride.mockReturnValue(
+      new Promise<void>((res) => { release = () => res(); }),
+    );
+    const { reset, toggle } = await openWithOverride();
+
+    act(() => {
+      fireEvent.click(reset);
+      fireEvent.click(toggle);
+    });
+    expect(api.deleteOverride).toHaveBeenCalledTimes(1);
+    expect(api.setOverride).not.toHaveBeenCalled();
+
+    release();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: /reset all overrides/i }),
+      ).toBeNull(),
+    );
+  });
+
+  it('does not reset while a toggle write is in flight', async () => {
+    api.overrides.mockResolvedValue(oneOverride);
+    let release!: () => void;
+    api.setOverride.mockReturnValue(
+      new Promise<void>((res) => { release = () => res(); }),
+    );
+    const { reset, toggle } = await openWithOverride();
+
+    act(() => {
+      fireEvent.click(toggle);
+      fireEvent.click(reset);
+    });
+    expect(api.setOverride).toHaveBeenCalledTimes(1);
+    expect(api.deleteOverride).not.toHaveBeenCalled();
+
+    release();
+    await waitFor(() => expect(api.overrides).toHaveBeenCalledTimes(2));
+    // The refused reset was not consumed: it is still offered afterwards.
+    expect(
+      screen.getByRole('button', { name: /reset all overrides/i }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe('TerminalManagementScreen binding selector branches', () => {
   it('shows a tampered signature and no instance for a store-only binding', async () => {
     api.getBinding.mockResolvedValue({

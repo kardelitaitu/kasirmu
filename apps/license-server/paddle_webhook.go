@@ -198,14 +198,31 @@ func paddleWebhookSecret() string {
 	return strings.TrimSpace(os.Getenv("PADDLE_WEBHOOK_SECRET"))
 }
 
+// Bounds for the PADDLE_WEBHOOK_MAX_AGE override. Below the floor the
+// window rejects legitimate deliveries: the delta check in
+// verifyPaddleSignature compares whole seconds, so a sub-second value
+// (a 5ms typo for 5m) truncates to a zero window and every signed
+// webhook fails, and a paid licence is never minted. Above the ceiling
+// the replay window stretches far past the in-memory dedup TTL
+// (paddleDedupTTL), so a captured signed event stays replayable across
+// restarts. Mirrors the login-lockout env bounds in login_lockout.go.
+const (
+	minPaddleMaxAge = 1 * time.Minute
+	maxPaddleMaxAge = 1 * time.Hour
+)
+
 // paddleMaxAge returns the replay window (PADDLE_WEBHOOK_MAX_AGE, default
-// 5 minutes).
+// 5 minutes). Unset, unparseable, or out-of-bounds values fall back to
+// the default.
 func paddleMaxAge() time.Duration {
 	v := strings.TrimSpace(os.Getenv("PADDLE_WEBHOOK_MAX_AGE"))
 	if v == "" {
 		return defaultPaddleMaxAge
 	}
 	d, err := time.ParseDuration(v)
+	if err == nil && (d < minPaddleMaxAge || d > maxPaddleMaxAge) {
+		err = fmt.Errorf("must be between %v and %v, got %v", minPaddleMaxAge, maxPaddleMaxAge, d)
+	}
 	if err != nil {
 		log.Printf("paddle webhook: invalid PADDLE_WEBHOOK_MAX_AGE=%q (using default %v): %v",
 			v, defaultPaddleMaxAge, err)
@@ -281,6 +298,19 @@ var fetchPaddleCustomer = fetchPaddleCustomerHTTP
 // A var so tests can shrink it.
 var paddleCustomerTimeout = 10 * time.Second
 
+// paddleAPIBaseURL returns the Paddle API base (default production).
+// An env value outside the Paddle host allowlist (see env_url.go) is
+// refused: the fetch carries the Paddle API key and its answer decides
+// which email a paid subscription is provisioned to. Loopback is
+// accepted for test stubs.
+func paddleAPIBaseURL() (string, bool) {
+	u := strings.TrimSpace(os.Getenv("PADDLE_API_URL"))
+	if u == "" {
+		return "https://api.paddle.com", true
+	}
+	return validatedVendorBaseURL(u, "api.paddle.com", "sandbox-api.paddle.com")
+}
+
 // fetchPaddleCustomerHTTP resolves a customer's email from the Paddle
 // Billing API (GET /customers/{id}) using PADDLE_API_KEY. Returns "" when
 // the API key is unset, the customer is not found, or the call fails.
@@ -289,9 +319,12 @@ func fetchPaddleCustomerHTTP(customerID string) string {
 	if apiKey == "" || customerID == "" {
 		return ""
 	}
-	base := strings.TrimRight(os.Getenv("PADDLE_API_URL"), "/")
-	if base == "" {
-		base = "https://api.paddle.com"
+	base, ok := paddleAPIBaseURL()
+	if !ok {
+		// Refused env base (see paddleAPIBaseURL): resolve no email
+		// rather than send the API key to an unlisted origin.
+		log.Printf("paddle webhook: PADDLE_API_URL is not an allowed Paddle API base URL; customer fetch skipped for %q", customerID)
+		return ""
 	}
 	req, err := http.NewRequest(http.MethodGet, base+"/customers/"+url.PathEscape(customerID), nil)
 	if err != nil {
@@ -307,12 +340,7 @@ func fetchPaddleCustomerHTTP(customerID string) string {
 	// API would hold the webhook handler goroutine indefinitely. The
 	// Paddle API is a fixed address; a redirect surfaces below as its
 	// 3xx status and resolves no email.
-	client := &http.Client{
-		Timeout: paddleCustomerTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(paddleCustomerTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("paddle webhook: customer fetch failed for %q: %v", customerID, err)

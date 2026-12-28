@@ -76,6 +76,15 @@ const PAYMENT_KEYWORDS: &[&str] = &[
 ];
 
 /// Keywords indicating outward debits, bill payments, or security OTPs to reject.
+///
+/// Twin of the Kotlin parser's list
+/// (`apps/mobile-tauri/gen/android/.../QrisNotificationParser.kt`):
+/// keep the two in step. Every group below carries a payment keyword
+/// ("berhasil"/"qris"/"pembayaran") and an amount, so without the
+/// reject phrase money paid out -- or never arrived -- reads as money
+/// arriving and can auto-confirm a pending sale. Refusing is
+/// fail-safe: a settled text that also mentions one of these falls
+/// back to manual confirmation instead of confirming wrongly.
 const REJECT_KEYWORDS: &[&str] = &[
     "transfer keluar",
     "pembelian",
@@ -93,6 +102,83 @@ const REJECT_KEYWORDS: &[&str] = &[
     "jangan berikan",
     "pin anda",
     "kode verifikasi",
+    // Outgoing phrasing, subject-anchored so a payer-subject incoming
+    // text ("BUDI membayar ..., dana masuk") still parses. Includes
+    // the plain subject+verb forms, where "berhasil" sits elsewhere
+    // in the text ("Anda membayar Rp 50.000 ke TOKO. Transaksi
+    // berhasil.").
+    "kamu mengirim",
+    "anda mengirim",
+    "kamu telah mengirim",
+    "anda telah mengirim",
+    "kamu berhasil mengirim",
+    "anda berhasil mengirim",
+    "kamu berhasil kirim",
+    "anda berhasil kirim",
+    "kamu berhasil membayar",
+    "anda berhasil membayar",
+    "anda membayar",
+    "kamu membayar",
+    "anda bayar",
+    "kamu bayar",
+    "anda kirim",
+    "kamu kirim",
+    "penarikan",
+    "tarik tunai",
+    // Non-settled QRIS states: awaiting-payment, processing, failed,
+    // cancelled, expired, rejected and refunded invoices.
+    "gagal",
+    "tidak berhasil",
+    "belum berhasil",
+    "belum diterima",
+    "belum masuk",
+    "belum dibayar",
+    "menunggu pembayaran",
+    "sedang diproses",
+    "dalam proses",
+    "pending",
+    "tertunda",
+    "dibatalkan",
+    "pembatalan",
+    "transaksi batal",
+    "kedaluwarsa",
+    "kadaluarsa",
+    "expired",
+    "ditolak",
+    "penolakan",
+    "declined",
+    "refund",
+    "pengembalian dana",
+    "dikembalikan",
+    "reversal",
+    "chargeback",
+    "payment failed",
+    "transaction failed",
+    "payment pending",
+    "cancelled",
+    "canceled",
+    // Negated/unconfirmed settlement. Phrases stay specific (never
+    // bare "tidak"/"belum") so a settled text using those words for
+    // something else ("tidak ada biaya admin") still parses.
+    "tidak diterima",
+    "tidak masuk",
+    "tidak dibayar",
+    "tidak terbayar",
+    "belum terbayar",
+    "belum lunas",
+    "tidak lunas",
+    "belum sukses",
+    "tidak sukses",
+    "belum terkonfirmasi",
+    "tidak terkonfirmasi",
+    "menunggu konfirmasi",
+    "belum ada pembayaran",
+    // Promo/offer pushes: no money has moved. A cashback figure alone
+    // does not refuse; it is set aside as a non-payment figure.
+    "promo",
+    "diskon",
+    "voucher",
+    "penawaran",
 ];
 
 /// Parse raw notification text and package name into a structured [`BankNotification`].

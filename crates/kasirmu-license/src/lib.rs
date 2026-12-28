@@ -71,6 +71,23 @@ pub fn license_server_url() -> String {
     crate::attestation::resolved_origin().url
 }
 
+/// The one builder every license-server HTTP client starts from: no
+/// env/system proxy (a proxy would receive the bearer api key and the
+/// license-key/fingerprint bodies, in cleartext on an http base) and
+/// no redirects (reqwest's default follows up to 10 hops to any
+/// target, stripping only its known sensitive headers — a
+/// 307-preserved body would reach the redirect target). The resolved
+/// license origin is the only origin a request may reach; a 3xx
+/// answer surfaces to the caller as a refusal. Callers keep their
+/// existing timeouts (builder- or request-level) and surface a
+/// builder failure as an error — never a plain-client fallback,
+/// which would restore proxy honouring and redirect following.
+pub(crate) fn hardened_http_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+}
+
 /// Result of pinging the license server's unauthenticated health endpoint.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,7 +128,7 @@ pub(crate) async fn ping_license_server_at(base_url: &str) -> LicensePingResult 
 
     let health_url = format!("{}/api/health", base_url.trim_end_matches('/'));
     let start = std::time::Instant::now();
-    let client = reqwest::Client::builder()
+    let client = hardened_http_client_builder()
         .timeout(std::time::Duration::from_secs(10))
         .build();
     match client {
@@ -523,7 +540,9 @@ pub(crate) async fn activate_license_at(
     req: &ActivateLicenseRequest,
 ) -> Result<ActivateLicenseResponse, LicenseError> {
     let url = format!("{}/api/v1/license/activate", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let client = hardened_http_client_builder()
+        .build()
+        .map_err(|e| LicenseError::Internal(format!("activate client: {e}")))?;
 
     let mut request = client.post(&url);
     // The api_key authenticates the caller as the tenant admin on
@@ -582,7 +601,9 @@ pub(crate) async fn renew_license_at(
     req: &RenewLicenseRequest,
 ) -> Result<RenewLicenseResponse, LicenseError> {
     let url = format!("{}/api/v1/license/renew", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let client = hardened_http_client_builder()
+        .build()
+        .map_err(|e| LicenseError::Internal(format!("renewal client: {e}")))?;
 
     let resp = client
         .post(&url)
@@ -676,7 +697,9 @@ pub(crate) async fn check_license_status_at(
     hardware_token: Option<&str>,
 ) -> Result<LicenseStatusResponse, LicenseError> {
     let url = format!("{}/api/v1/license/status", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let client = hardened_http_client_builder()
+        .build()
+        .map_err(|e| LicenseError::Internal(format!("status check client: {e}")))?;
 
     // ADR #57 §2.1: the APK signing-certificate fingerprint rides this call.
     // `None` omits the field entirely rather than sending an empty string, so a
@@ -758,7 +781,9 @@ pub(crate) async fn pause_subscription_at(
     pause_months: u8,
 ) -> Result<PauseResumeResponse, LicenseError> {
     let url = format!("{}/api/v1/license/pause", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let client = hardened_http_client_builder()
+        .build()
+        .map_err(|e| LicenseError::Internal(format!("pause client: {e}")))?;
     let body = serde_json::json!({ "pause_months": pause_months });
 
     let resp = client
@@ -804,7 +829,9 @@ pub(crate) async fn resume_subscription_at(
     api_key: &str,
 ) -> Result<PauseResumeResponse, LicenseError> {
     let url = format!("{}/api/v1/license/resume", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::new();
+    let client = hardened_http_client_builder()
+        .build()
+        .map_err(|e| LicenseError::Internal(format!("resume client: {e}")))?;
 
     let resp = client
         .post(&url)

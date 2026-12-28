@@ -1271,20 +1271,22 @@ fn plugins_dir_relative_app_data_is_refused() {
     // Plugins are executable code (Lua/WASM): a relative root would
     // load and watch a plugin set planted under the launch CWD.
     for dir in [".", "", "data", "../data"] {
-        assert_eq!(
-            resolve_plugins_dir::<&str>(Ok(PathBuf::from(dir))),
-            None,
-            "relative app data dir {dir:?} must load no plugins"
+        let err = resolve_plugins_dir::<&str>(Ok(PathBuf::from(dir)))
+            .expect_err("relative app data dir must load no plugins");
+        assert!(
+            err.contains("not absolute"),
+            "refusal for {dir:?} must name the cause, got: {err}"
         );
     }
 }
 
 #[test]
 fn plugins_dir_resolution_failure_loads_no_plugins() {
-    assert_eq!(
-        resolve_plugins_dir::<&str>(Err("no data dir")),
-        None,
-        "a failed app_data_dir() must load no plugins"
+    let err = resolve_plugins_dir::<&str>(Err("no data dir"))
+        .expect_err("a failed app_data_dir() must load no plugins");
+    assert!(
+        err.contains("no data dir"),
+        "refusal must carry the resolution error, got: {err}"
     );
 }
 
@@ -1294,6 +1296,58 @@ fn plugins_dir_absolute_app_data_joins_plugins() {
     assert!(dir.is_absolute());
     assert_eq!(
         resolve_plugins_dir::<&str>(Ok(dir.clone())),
-        Some(dir.join("plugins"))
+        Ok(dir.join("plugins"))
     );
+}
+
+#[test]
+fn plugin_manager_relative_app_data_is_degraded_not_absent() {
+    // A refused plugins root must not map to the same "no manager"
+    // state as a healthy no-plugin install: bridge checkout/preview
+    // doors skip validate_order entirely when the manager is absent,
+    // so merchant rules would silently stop applying. The degraded
+    // manager fails validate_order closed and keeps the reason.
+    let (dir, mgr) = resolve_plugin_manager::<&str>(Ok(PathBuf::from("data")));
+    assert_eq!(dir, None, "a refused root must not be watched");
+    let load_error = mgr
+        .load_error()
+        .expect("refused plugin resolution must be operator-visible");
+    assert!(
+        load_error.contains("not absolute"),
+        "degraded reason must name the cause, got: {load_error}"
+    );
+    let err = mgr
+        .validate_order(&[], 0, "IDR")
+        .expect_err("validate_order must fail closed when plugin resolution was refused");
+    assert!(
+        err.to_string().contains("not absolute"),
+        "validate_order refusal must carry the reason, got: {err}"
+    );
+}
+
+#[test]
+fn plugin_manager_resolution_failure_is_degraded_not_absent() {
+    let (dir, mgr) = resolve_plugin_manager::<&str>(Err("no data dir"));
+    assert_eq!(dir, None, "a failed resolution must not be watched");
+    assert!(
+        mgr.load_error().is_some_and(|e| e.contains("no data dir")),
+        "degraded reason must carry the resolution error, got: {:?}",
+        mgr.load_error()
+    );
+    assert!(
+        mgr.validate_order(&[], 0, "IDR").is_err(),
+        "validate_order must fail closed when plugin resolution failed"
+    );
+}
+
+#[test]
+fn plugin_manager_absolute_missing_dir_is_healthy_no_plugins() {
+    // The healthy counterpart: an absolute root with no plugins dir
+    // yet is a legitimately empty install, not a refusal — checkout
+    // validation passes with no merchant rules to apply.
+    let root = kasirmu_test_support::tempdir();
+    let (dir, mgr) = resolve_plugin_manager::<&str>(Ok(root.path().to_path_buf()));
+    assert_eq!(dir, Some(root.path().join("plugins")));
+    assert!(mgr.load_error().is_none(), "missing dir is not a failure");
+    assert!(mgr.validate_order(&[], 0, "IDR").unwrap().is_empty());
 }

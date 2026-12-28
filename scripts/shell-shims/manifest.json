@@ -46,6 +46,7 @@
     },
     {
       "module": "inventory",
+      "test_modules": {"desktop": "inventory_tests", "mobile": "inventory_tests"},
       "doc": ["Inventory Tauri commands.", "Bodies live in kasirmu_bridge::inventory; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [
@@ -524,6 +525,7 @@
     },
     {
       "module": "stock_transfers",
+  "test_modules": {"desktop": "stock_transfers_shim_tests"},
       "doc": ["Stock Transfers Tauri commands.", "Bodies live in kasirmu_bridge::stock_transfers; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [
@@ -637,6 +639,7 @@
     },
     {
       "module": "staff",
+      "test_modules": {"desktop": "staff_tests"},
       "doc": ["Staff management commands \u2014 list, create, update staff members and roles.", "Bodies live in kasirmu_bridge::staff; generated shims delegate verbatim."],
       "reexports": ["AssignmentArgs", "AssignmentDto", "BootstrapOwnerArgs", "BootstrapOwnerResult", "CreateRoleArgs", "CreateStaffArgs", "CreateStaffScopedArgs", "PermissionKeyDto", "ProfileArgs", "ProfileViewDto", "RoleDto", "RoleHolderDto", "RoleHoldersDto", "StaffMemberDto", "UpdateRoleArgs", "UpdateStaffArgs", "UpdateStaffScopedArgs", "assignment_dto", "assignment_spec", "enforce_role_assignment_policy", "parse_scope_mode", "to_staff_dto"],
       "prelude": {

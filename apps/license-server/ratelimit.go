@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"log"
 	"os"
 	"runtime/debug"
@@ -346,16 +347,28 @@ const keyPartialFailureTTL = 1 * time.Hour // decay partial failures after 1h id
 // shorter cooldown that doesn't punish legitimate retries).
 const defaultKeyCooldown = 15 * time.Minute
 
+// maxKeyCooldown caps the LICENSE_KEY_COOLDOWN override. The override
+// exists to shorten the cooldown for development, so any positive value
+// is honoured; the cap only refuses the absurd end, where one typo
+// (15000m for 15m) would lock a legitimate key out for days.
+const maxKeyCooldown = 24 * time.Hour
+
 // parseCooldown returns the cooldown duration to apply to keyFailTracker,
 // honoring the LICENSE_KEY_COOLDOWN env var. Falls back to the production
-// default if the env var is unset or unparseable — never weakens security
-// implicitly.
+// default if the env var is unset, unparseable, non-positive, or absurd —
+// never weakens security implicitly. A non-positive value must never be
+// honoured: it puts cooldownAt in the past, so failed attempts against a
+// key never block and the per-key brute-force defence is silently off
+// (mirrors the login-lockout env bounds in login_lockout.go).
 func parseCooldown() time.Duration {
 	v := os.Getenv("LICENSE_KEY_COOLDOWN")
 	if v == "" {
 		return defaultKeyCooldown
 	}
 	d, err := time.ParseDuration(v)
+	if err == nil && (d <= 0 || d > maxKeyCooldown) {
+		err = fmt.Errorf("must be positive and at most %v, got %v", maxKeyCooldown, d)
+	}
 	if err != nil {
 		log.Printf("keyFailTracker: invalid LICENSE_KEY_COOLDOWN=%q (using default %v): %v",
 			v, defaultKeyCooldown, err)

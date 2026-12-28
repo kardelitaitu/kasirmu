@@ -317,3 +317,7 @@ pub async fn resolve_sync_conflict_scoped(
 #[cfg(test)]
 #[path = "sync_test_pins.rs"]
 mod test_pins;
+
+#[cfg(test)]
+#[path = "sync_shim_tests.rs"]
+mod shim_tests;

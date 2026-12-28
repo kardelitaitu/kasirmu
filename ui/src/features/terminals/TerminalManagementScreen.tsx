@@ -431,7 +431,11 @@ function useTerminalOverrides(sessionToken: string, editingId: string | null, l1
   const overrideSavingRef = useRef(false);
   /** Same latch for Reset-all: the list (and its button) only clears when the
    *  deletes land, so a second tap mid-flight re-deleted the same rows and
-   *  its failure reported over a reset that worked. */
+   *  its failure reported over a reset that worked. The two latches also
+   *  exclude EACH OTHER (see both handlers): toggle and reset write the same
+   *  list, so interleaving them lets a toggle land after the reset's deletes
+   *  -- or a toggle's refetch/rollback undo a reset -- resurrecting an
+   *  override the operator just cleared. */
   const [overridesResetting, setOverridesResetting] = useState(false);
   const overridesResettingRef = useRef(false);
 
@@ -471,7 +475,7 @@ function useTerminalOverrides(sessionToken: string, editingId: string | null, l1
     // one that actually refuses the replayed tap. Two flips would write `nextEnabled`
     // twice, and the second's refetch can land BEFORE the first's, pinning the row to the
     // value the operator had already toggled away from.
-    if (overrideSavingRef.current) return;
+    if (overrideSavingRef.current || overridesResettingRef.current) return;
     if (overrideSaving || overridesLoading) return;
     overrideSavingRef.current = true;
     // Two windows must be frozen, not one: the write round-trip AND the
@@ -510,7 +514,7 @@ function useTerminalOverrides(sessionToken: string, editingId: string | null, l1
 
   const handleResetOverrides = async () => {
     if (!editingId) return;
-    if (overridesResettingRef.current) return;
+    if (overridesResettingRef.current || overrideSavingRef.current) return;
     overridesResettingRef.current = true;
     setOverridesResetting(true);
     try {

@@ -269,9 +269,17 @@ func resolveTrustedHops() int {
 // This is not spoof-resistance; it is correctness for a pass-through edge.
 // Deployments behind such an edge must rely on the edge overwriting the
 // header (which is what the seed's trusted-proxy config encodes).
+//
+// TRUSTED PEER: forwarded headers are honoured only when the connection
+// peer itself is loopback, private, or link-local — the Caddy/proxy hop
+// that delivered them. A request arriving directly from a public peer
+// (proxy bypassed or absent) returns remoteIP unchanged in every mode:
+// otherwise that peer could choose its own rate-limit key, and every
+// other client's, by sending X-Forwarded-For / CF-Connecting-IP itself.
+// An unparseable or empty peer is likewise untrusted.
 func normalizeClientIP(header http.Header, remoteIP string, hops int) string {
 	mode := resolveClientIPMode()
-	if mode == clientIPModeOff {
+	if mode == clientIPModeOff || !isTrustedProxyPeer(remoteIP) {
 		return remoteIP
 	}
 
@@ -317,6 +325,23 @@ func normalizeClientIP(header http.Header, remoteIP string, hops int) string {
 		idx = 0
 	}
 	return valid[idx]
+}
+
+// isTrustedProxyPeer reports whether remoteIP is an address the proxy
+// stack itself connects from: loopback (Caddy reverse_proxy on the same
+// host), RFC1918/ULA private, or link-local. Public peers, shared
+// address space (100.64.0.0/10, provider space), and unparseable values
+// are not trusted to deliver forwarded headers.
+func isTrustedProxyPeer(remoteIP string) bool {
+	host := strings.TrimSpace(remoteIP)
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
 }
 
 // stripPort returns host without its optional ":port" suffix, mirroring the

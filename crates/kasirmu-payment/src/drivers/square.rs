@@ -16,7 +16,6 @@ next: none | perf: N/A
 
 use async_trait::async_trait;
 use std::fmt;
-use std::time::Duration;
 
 use foundation::{Currency, Money};
 use kasirmu_hal::types::DeviceInfo;
@@ -52,7 +51,10 @@ pub struct SquarePaymentProcessor {
     #[allow(dead_code)]
     api_key: String,
     location_id: String,
-    client: reqwest::Client,
+    /// Hardened gateway client; `None` when it could not be built, in
+    /// which case calls refuse instead of falling back to a plain
+    /// proxy-honouring, redirect-following client.
+    client: Option<reqwest::Client>,
     /// Base URL for the Square API (configurable for testing).
     api_base: String,
 }
@@ -183,23 +185,11 @@ impl SquarePaymentProcessor {
         headers.insert(AUTHORIZATION, auth_value);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
-        let client = reqwest::Client::builder()
-            .default_headers(headers)
-            .no_proxy()
-            // COR-31: bound the client — 10s connect / 30s total, same
-            // budget as the other payment drivers. Timeout is now safe
-            // because charges carry idempotency keys (PAY-2) and refunds
-            // accept a caller-supplied key.
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|e| {
-                tracing::error!(
-                    error = %e,
-                    "failed to build HTTP client for Square — using default"
-                );
-                reqwest::Client::new()
-            });
+        // COR-31 bounded (10s connect / 30s total; safe because
+        // charges carry idempotency keys, PAY-2, and refunds accept a
+        // caller-supplied key), no proxy, no redirects, fail-closed —
+        // see `super::hardened_payment_client`.
+        let client = super::hardened_payment_client(headers, "Square");
 
         Self {
             api_key: api_key.to_owned(),
@@ -232,6 +222,13 @@ impl SquarePaymentProcessor {
         })
     }
 
+    /// The hardened client, or a refusal when it could not be built.
+    fn http(&self) -> Result<&reqwest::Client, PaymentError> {
+        self.client
+            .as_ref()
+            .ok_or_else(|| PaymentError::Network("Square HTTP client unavailable".into()))
+    }
+
     /// Perform an HTTP POST to the Square API and return (status, body).
     async fn post<T: Serialize + ?Sized>(
         &self,
@@ -240,7 +237,7 @@ impl SquarePaymentProcessor {
     ) -> Result<(u16, String), PaymentError> {
         let url = format!("{}{}", self.api_base, path);
         let resp = self
-            .client
+            .http()?
             .post(&url)
             .json(body)
             .send()
@@ -259,7 +256,7 @@ impl SquarePaymentProcessor {
     async fn get(&self, path: &str) -> Result<(u16, String), PaymentError> {
         let url = format!("{}{}", self.api_base, path);
         let resp = self
-            .client
+            .http()?
             .get(&url)
             .send()
             .await

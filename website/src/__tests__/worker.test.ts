@@ -11,7 +11,7 @@ describe('Cloudflare Worker — worker.ts', () => {
       // `npm run check` from 4dd0cfe6c). Matches Env['ASSETS'] in worker.ts.
       fetch: vi.fn(async (_req: Request) => new Response('static asset')),
     },
-    LICENSE_API_URL: 'https://license.test.kasir.mu',
+    LICENSE_API_URL: 'https://license.kasir.mu',
     CONTACT_WEBHOOK_URL: 'https://discord.com/api/webhooks/mock',
   };
 
@@ -28,7 +28,7 @@ describe('Cloudflare Worker — worker.ts', () => {
     expect(res.headers.get('Cache-Control')).toBe('no-store');
 
     const text = await res.text();
-    expect(text).toContain('https://license.test.kasir.mu');
+    expect(text).toContain('https://license.kasir.mu');
     expect(text).toContain('/api/contact');
     // The dispatch is what lets an island that hydrated first hear about the
     // URL (see onRuntimeConfigArrived in src/lib/runtime-config.ts). Asserted
@@ -590,7 +590,7 @@ describe('Cloudflare Worker — worker.ts', () => {
     expect(setCookie).toContain('Secure');
     // The exchange must hit the license server, not the static assets.
     expect(global.fetch).toHaveBeenCalledWith(
-      'https://license.test.kasir.mu/api/v1/web/exchange-consume',
+      'https://license.kasir.mu/api/v1/web/exchange-consume',
       expect.objectContaining({ method: 'POST' })
     );
   });
@@ -715,7 +715,7 @@ describe('Cloudflare Worker — worker.ts', () => {
 describe('CSP report-only collection', () => {
   const mockEnv = {
     ASSETS: { fetch: vi.fn(async (_req: Request) => new Response('static asset')) },
-    LICENSE_API_URL: 'https://license.test.kasir.mu',
+    LICENSE_API_URL: 'https://license.kasir.mu',
   };
   it('accepts a report, logs directive + origins only, 204', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -777,7 +777,7 @@ describe('CSP report-only collection', () => {
       expect(res.status).toBe(200);
       expect(fn).toHaveBeenCalledTimes(1);
       const [url, init] = fn.mock.calls[0];
-      expect(url).toBe('https://license.test.kasir.mu/api/v1/admin/tenants?perPage=1');
+      expect(url).toBe('https://license.kasir.mu/api/v1/admin/tenants?perPage=1');
       const h = new Headers(init?.headers);
       expect(h.get('Authorization')).toBe('Bearer admintok');
       expect(h.get('Cookie')).toBeNull();

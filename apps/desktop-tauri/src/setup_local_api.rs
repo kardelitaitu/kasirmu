@@ -8,6 +8,26 @@
 use crate::state::AppState;
 use tauri::Manager;
 
+/// Decide which image directory the local API server may serve and
+/// write. A relative, empty or "." app cache resolution is refused:
+/// the server would otherwise serve and write product images under
+/// the launch CWD instead of the per-user app cache. Split from the
+/// `AppHandle` lookup so the refusal paths are testable without
+/// mocking Tauri; mirrors `state::resolve_app_data_dir`. Shared by
+/// the boot auto-start below and the Settings toggle commands
+/// (`commands::local_api::image_dir_for`) so both doors refuse alike.
+pub(crate) fn resolve_local_api_image_dir<E: std::fmt::Display>(
+    resolved: Result<std::path::PathBuf, E>,
+) -> Result<std::path::PathBuf, String> {
+    match resolved {
+        Ok(dir) if dir.is_absolute() => Ok(dir.join("images")),
+        Ok(dir) => Err(format!(
+            "app cache dir {dir:?} is not absolute; refusing to serve or write images relative to the launch CWD"
+        )),
+        Err(e) => Err(format!("resolving app cache dir: {e}")),
+    }
+}
+
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // ── Local REST API server (loopback, default off) ─────────
     // Auto-start when the merchant enabled it in Settings
@@ -50,8 +70,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 if !still_enabled {
                     return; // disabled while we queued for the lock
                 }
-                let image_dir = match app_handle.path().app_cache_dir() {
-                    Ok(dir) => dir.join("images"),
+                let image_dir = match resolve_local_api_image_dir(app_handle.path().app_cache_dir())
+                {
+                    Ok(dir) => dir,
                     Err(e) => {
                         tracing::warn!(
                             error = %e,
@@ -77,3 +98,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "setup_local_api_tests.rs"]
+mod setup_local_api_tests;

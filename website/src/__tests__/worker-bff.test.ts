@@ -3,7 +3,7 @@ import worker from '../../worker';
 
 const env = {
   ASSETS: { fetch: vi.fn(async (_req: Request) => new Response('static')) },
-  LICENSE_API_URL: 'https://license.test.kasir.mu',
+  LICENSE_API_URL: 'https://license.kasir.mu',
 };
 const H = { 'Content-Type': 'application/json', Origin: 'https://kasir.mu', 'Sec-Fetch-Site': 'same-origin', 'X-Oz-Bff': '1' };
 const post = (path: string, headers: Record<string,string> = H, host = 'kasir.mu') =>
@@ -28,7 +28,7 @@ describe('BFF deploy-A additive worker slice', () => {
     expect(cookies.split('\n')[0]).not.toContain('Domain='); // session host-only; hint carries Domain
     expect(cookies).toContain('oz_signed_in=1');
     const [url, init] = (global.fetch as never as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe('https://license.test.kasir.mu/api/v1/web/login');
+    expect(url).toBe('https://license.kasir.mu/api/v1/web/login');
     const uh = new Headers(init.headers);
     expect(uh.get('Authorization')).toBeNull();
     expect(uh.get('Cookie')).toBeNull();
@@ -69,7 +69,7 @@ describe('BFF deploy-A additive worker slice', () => {
     expect(res.status).toBe(200);
     expect(res.headers.getSetCookie()).toHaveLength(0);
     const [url] = (global.fetch as never as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe(`https://license.test.kasir.mu/api/v1/web/${name}`);
+    expect(url).toBe(`https://license.kasir.mu/api/v1/web/${name}`);
   });
 
   it('CSRF matrix: origin, metadata, custom header all required on mutations', async () => {
@@ -95,7 +95,7 @@ describe('BFF deploy-A additive worker slice', () => {
     const res = await worker.fetch(req, env);
     expect(res.status).toBe(200);
     const [url, init] = (global.fetch as never as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe('https://license.test.kasir.mu/api/v1/web/me');
+    expect(url).toBe('https://license.kasir.mu/api/v1/web/me');
     const uh = new Headers(init.headers);
     expect(uh.get('Authorization')).toBe('Bearer real');
     expect(uh.get('Cookie')).toBeNull();
@@ -146,7 +146,7 @@ describe('BFF deploy-A additive worker slice', () => {
     const res = await worker.fetch(req, env);
     expect(await res.json()).toEqual({ signedIn: true, email: 'a@b.co', token: 'tok' });
     const [url, init] = (global.fetch as never as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe('https://license.test.kasir.mu/api/v1/web/session');
+    expect(url).toBe('https://license.kasir.mu/api/v1/web/session');
     expect(new Headers(init.headers).get('Authorization')).toBe('Bearer tok');
     expect(init.signal).toBeInstanceOf(AbortSignal);
     const anon = await worker.fetch(new Request('https://kasir.mu/__oz/session', { headers: { 'Sec-Fetch-Site': 'same-origin' } }), env);
@@ -193,7 +193,7 @@ describe('BFF deploy-A additive worker slice', () => {
       headers: { Origin: 'https://admin.kasir.mu', 'Sec-Fetch-Site': 'same-origin', 'X-Oz-Bff': '1', Cookie: 'kasirmu_session=admintok' } });
     let res = await worker.fetch(req(), env);
     expect(res.status).toBe(302);
-    expect(calls[0][0]).toBe('https://license.test.kasir.mu/api/v1/web/logout');
+    expect(calls[0][0]).toBe('https://license.kasir.mu/api/v1/web/logout');
     expect(new Headers(calls[0][1].headers).get('Authorization')).toBe('Bearer admintok');
     expect(res.headers.getSetCookie().join()).toContain('Max-Age=0');
     global.fetch = vi.fn(async () => new Response('{}', { status: 502 })) as never;
@@ -211,7 +211,7 @@ describe('BFF deploy-A additive worker slice', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ license_key: 'ENT-KEY' });
     const [url, init] = (global.fetch as never as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toBe('https://license.test.kasir.mu/api/v1/license/enterprise-trial');
+    expect(url).toBe('https://license.kasir.mu/api/v1/license/enterprise-trial');
     expect(JSON.parse(init.body)).toEqual({ approval_code: 'ENT-VALID-01', email: 'a@b.co' });
     const uh = new Headers(init.headers);
     expect(uh.get('Authorization')).toBeNull(); expect(uh.get('Cookie')).toBeNull();

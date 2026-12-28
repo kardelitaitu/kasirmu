@@ -582,3 +582,42 @@ func TestClientIPObserver_WarnMatchesRemote(t *testing.T) {
 		t.Fatalf("WARN must NOT fire when resolved differs from remote")
 	}
 }
+
+// ── normalizeClientIP trusted-peer gate ──────────────────────────────
+// Forwarded headers are only as trustworthy as the connection peer that
+// delivered them. Behind the production stack the peer is the local
+// Caddy (loopback) or a private/link-local proxy hop; a request that
+// arrives DIRECTLY from a public peer must not be able to choose its
+// own rate-limit key by sending X-Forwarded-For / CF-Connecting-IP.
+
+func TestNormalizeClientIP_PublicPeerCannotSpoofXFF(t *testing.T) {
+	for _, peer := range []string{"203.0.113.99", "8.8.8.8", "2001:db8::1", "::ffff:203.0.113.99", "100.64.0.1", "", "not-an-ip"} {
+		h := http.Header{}
+		h.Set("X-Forwarded-For", "198.51.100.23, 10.0.0.2")
+		if got := normalizeClientIP(h, peer, 2); got != peer {
+			t.Errorf("public/unparseable peer %q spoofed XFF: got %q, want the peer itself", peer, got)
+		}
+	}
+}
+
+func TestNormalizeClientIP_PublicPeerCannotSpoofCFHeader(t *testing.T) {
+	t.Setenv("LICENSE_CLIENTIP_MODE", "cf")
+	h := http.Header{}
+	h.Set("CF-Connecting-IP", "198.51.100.23")
+	h.Set("X-Forwarded-For", "198.51.100.24, 10.0.0.2")
+	if got := normalizeClientIP(h, "203.0.113.99", 2); got != "203.0.113.99" {
+		t.Errorf("public peer spoofed CF-Connecting-IP: got %q, want 203.0.113.99", got)
+	}
+}
+
+func TestNormalizeClientIP_TrustedProxyPeersStillHonourXFF(t *testing.T) {
+	// Loopback, RFC1918, ULA and link-local peers are the proxy stack:
+	// the existing hop/clamp behaviour must survive for every one.
+	for _, peer := range []string{"127.0.0.1", "127.5.0.9", "::1", "[::1]", "::ffff:127.0.0.1", "10.0.0.2", "172.16.0.5", "192.168.1.5", "fd00::5", "169.254.1.5", "fe80::5"} {
+		h := http.Header{}
+		h.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.2")
+		if got := normalizeClientIP(h, peer, 2); got != "203.0.113.7" {
+			t.Errorf("trusted peer %q: got %q, want 203.0.113.7", peer, got)
+		}
+	}
+}

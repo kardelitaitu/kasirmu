@@ -62,6 +62,14 @@ For kitchen staff:
    from the KDS settings panel, so a kitchen that has changed them will not match the
    numbers above.
 
+## Tables and reservations
+
+- **Quick Seat** opens one tab for the selected party size. Repeated taps while the action is processing do not create another tab.
+- **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read, seating is refused before any tab, reservation, or table-status change is written.
+- **Mark Cleaned** returns a cleaning table to available once; repeated taps while processing do not write the status again.
+- If adding a section cannot be saved, the section is removed from the screen and the typed name remains available so the operator can retry.
+- When merging tabs, service-charge compatibility is based on the rate each tab actually charges. A stored percentage on a tab with service disabled does not by itself block the merge.
+
 ## Tablet Usage
 
 The tablet interface is optimized for touch:
@@ -69,6 +77,10 @@ The tablet interface is optimized for touch:
 - **Swipe right** on payment → back to cart
 - **Pull down** on lists to refresh
 - All buttons are ≥ 44px for comfortable tapping
+
+## Language
+
+The selected language is remembered on the device when storage is available. If the saved preference cannot be read, the app starts with the organisation or browser language instead of failing to open. If a new selection cannot be saved, it still applies for the current session, but may not be remembered after restart.
 
 ## Session Lock
 

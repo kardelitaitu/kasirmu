@@ -347,10 +347,10 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 /// into the global identity database at queue.rs:397 -> daemon_tick.rs:292;
 /// that sink is gone and those coordinates point at unrelated code now, while
 /// the argument it supported — exclusion decides, the payload names the key —
-/// is unchanged.) Nothing signs or MACs an item (queue.rs:10-12: the
+/// is unchanged.) Nothing signs or MACs an item (platform/sync/src/queue.rs:24-26: the
 /// sender is not an authority), so any peer in the tenant, or the server
 /// operator, can name these today. The sharpest is not spelled like a
-/// secret at all: crates/kasirmu-core/src/sync_auth.rs:76 sends
+/// secret at all: crates/kasirmu-core/src/sync_auth.rs:43 sends
 /// `Authorization: Bearer <sync api key>` to whatever `sync_server_url`
 /// currently holds, so planting that one name exfiltrates a credential
 /// without ever naming a credential key. The rest switch or repoint the
@@ -376,12 +376,12 @@ pub const NON_EXPORTABLE_DEVICE_KEYS: &[&str] =
 ///
 /// Each name here is refused at the door AND is never a queue producer, so
 /// refusing it drops no working traffic. The five writers of `sync_server_url`
-/// are crates/kasirmu-bridge/src/sync.rs:198, apps/mobile-tauri/src/commands/sync.rs:106
+/// are crates/kasirmu-bridge/src/sync.rs:230, apps/mobile-tauri/src/commands/sync.rs:106
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:672 and
+/// crates/kasirmu-core/src/sync_auth.rs:657 and
 /// platform/sync/src/daemon_tick.rs:392 - none calls
 /// `Store::enqueue_settings_update_superseding`
-/// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). Note that last one writes this row
+/// (crates/kasirmu-core/src/db/offline/enqueue.rs:326). Note that last one writes this row
 /// from a network RESPONSE, outside the ingest lane entirely (the ADR 11
 /// migration redirect), so this list does not reach that path either.
 ///

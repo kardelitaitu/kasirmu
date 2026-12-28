@@ -10,7 +10,8 @@ owners: [BK, Dika]
 ## The finding
 
 > **Status note:** this section records the state as found on 2026-10-23. It is closed — see
-> [Closure — 2026-11-10](#closure--2026-11-10) at the end of this document.
+> [Closure — 2026-11-10](#closure--2026-11-10) and the
+> [superseding closure — 2026-12-28](#superseding-closure--2026-12-28) at the end of this document.
 
 Eleven `_scoped` functions in `crates/kasirmu-bridge/src/hardware.rs` call
 `ctx.resolve_scope(session_token)?` and then read the store, the receipt config or the HAL, with **no
@@ -114,7 +115,24 @@ Adopt A, B or C above; implement it; then convert the corresponding `// ungated-
   PII, with comments updated to cite this ruling.
 - Status: **CLOSED**.
 
-> last audited 08-12-26 by docs-auditor
+
+## Superseding closure — 2026-12-28
+
+The Option B closure above left the remaining device commands session-authenticated only. That
+state no longer holds: on 2026-12-28 the hardware, EDC and scale doors were gated on named
+permissions in the bridge (`23a7ef0e9`), with tablet terminal-register strict-identity and
+auth-before-subscription parity in `655f47b21`. Sales-receipt printing now requires
+`sales:process` (drawer pulse still advisory on `payments:cash`), receipt print
+`sales:process|reports:view`, EDC slip `payments:settle`, scanners
+`sales:process|inventory:view`, displays `sales:process`, discover
+`sales:process|settings:read`, `edc_settle` narrowed to `payments:settle` alone, EDC status
+`sales:process|settings:read`, scale read `sales:process|inventory:view`, and scale list
+`settings:read|sales:process`. The gate census pins moved in the same batch and
+`ADVISORY_GATE_DOORS` was emptied in both shells; `crates/kasirmu-bridge/src/hardware.rs` no
+longer carries any `// ungated-ok:` marker. The 2026-11-10 ruling and audit stamp below are
+retained as history; this section is the current state.
+
+> last audited 28-12-26 by docs-auditor
 <!-- Audit stamp: 2026-12-08 · docs-auditor · status: ACCURATE AFTER REPAIR — the ruling, its
      implementation and its proof all hold; ONE stale count corrected. This document is a model of
      how to close a finding: the option adopted is named, the gate is a real call, the test is a real

@@ -10,8 +10,10 @@ use tauri::{State, command};
 
 use kasirmu_core::{Store, Terminal, TerminalFeatureOverride};
 
+use foundation::identity::{
+    trimmed_identity_strict_control, validate_identity, validate_identity_exact,
+};
 use foundation::validate_not_empty;
-use foundation::{validate_identity, validate_identity_exact};
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user};
 use crate::error::AppError;
@@ -450,6 +452,16 @@ pub async fn get_terminal_scoped(
 }
 
 /// Register a new terminal resolved from a session token. ADR #7.
+///
+/// BRIDGE-7 slice C parity with
+/// `kasirmu_bridge::terminals::register_terminal_scoped`: strict identity
+/// for `name` and `device_id` (blank/padded/control refuses), then the
+/// session, then `terminals:register`, and only then the tenant
+/// subscription load/verify. This copy used to check the name with
+/// `validate_not_empty` alone — a padded or control-bearing name
+/// registered on a tablet and refused on desktop — and loaded the
+/// subscription before the gate, so an unauthenticated caller could
+/// trigger and distinguish subscription errors.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]
@@ -458,9 +470,17 @@ pub async fn register_terminal_scoped(
     args: RegisterTerminalArgs,
     state: State<'_, AppState>,
 ) -> Result<RegisterTerminalResult, AppError> {
-    validate_not_empty("name", &args.name).map_err(|e| AppError::Invalid(e.to_string()))?;
-    validate_identity_exact("device_id", &args.device_id)
-        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    // Malformed fields refuse Invalid before the session gate (the bridge
+    // write-door shape); refusing here also keeps a malformed field from
+    // arming the quota gate below.
+    for (field, value) in [("name", &args.name), ("device_id", &args.device_id)] {
+        trimmed_identity_strict_control(Some(value.clone()))
+            .filter(|t| t == value)
+            .ok_or_else(|| AppError::Invalid(format!("{field} blank/padded/control")))?;
+    }
+
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::TERMINALS_REGISTER).await?;
 
     let mut terminal = Terminal::new(args.name, args.device_id);
     if let Some(secret) = args.terminal_secret {
@@ -478,8 +498,6 @@ pub async fn register_terminal_scoped(
     };
     sub.verify_signature()?;
 
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::TERMINALS_REGISTER).await?;
     let conn_arc = state.resolve_store(&session_token)?;
     // F-017 parity with `kasirmu_bridge::terminals::register_terminal_scoped`, and
     // the settings T4-1 fix in shape: this command used to take

@@ -13,7 +13,7 @@
 // (settings.rs module-doc rationale).
 
 #[allow(unused_imports)] // sibling branding_tests.rs depends on it
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 use tauri::State;
@@ -125,10 +125,12 @@ pub async fn set_brand_logo_path_scoped(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let ctx = state.bridge_ctx();
-    let app_data = state
-        .app
-        .as_ref()
-        .map(|app_handle| app_handle.path().app_data_dir().map_err(|e| e.to_string()));
+    let app_data = logo_app_data(
+        state
+            .app
+            .as_ref()
+            .map(|app_handle| app_handle.path().app_data_dir().map_err(|e| e.to_string())),
+    );
     kasirmu_bridge::branding::set_brand_logo_path_scoped(&ctx, &path, &session_token, app_data)
         .await
         .map_err(Into::into)
@@ -147,3 +149,20 @@ pub async fn pick_logo_file_scoped(
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     pick_logo_file(app_handle).await
 }
+
+/// Decide which app data directory may contain the brand logo. A
+/// non-absolute resolution (empty, `.`, relative) must refuse: the
+/// bridge validator canonicalises both sides, so a relative app
+/// data dir would resolve under the launch CWD and containment
+/// would widen to that subtree -- a logo planted there could be
+/// persisted and later rendered. Split from the `AppHandle` lookup
+/// so the refusal is testable without mocking Tauri; a failed
+/// resolution and the no-handle case pass through untouched, the
+/// bridge owns those refusals (and the empty-path clear).
+fn logo_app_data(resolved: Option<Result<PathBuf, String>>) -> Option<Result<PathBuf, String>> {
+    resolved.map(|dir| dir.and_then(|dir| crate::state::resolve_app_data_dir(Ok::<_, String>(dir))))
+}
+
+#[cfg(test)]
+#[path = "branding_tests.rs"]
+mod tests;

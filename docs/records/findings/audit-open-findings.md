@@ -11641,7 +11641,7 @@ sales-by-hour`, printed once by the shell.
 
 **Decision memo:** See ADR-77 (ACCEPTED 2026-12-25) for the shared ruling with `SHIFT-DRAWER-CURRENCY-MIX-01`.
 
-**Status:** OPEN (2026-12-23, measured; not fixed — needs a currency decision plus a schema field).
+**Status (as found, superseded by the 2026-12-24 closure below):** OPEN (2026-12-23, measured; not fixed — needs a currency decision plus a schema field).
 **Severity:** medium — the Staff Performance card ranks cashiers by a number that is a cross-currency addition.
 
 ### Measurement

@@ -29,6 +29,7 @@ number: an unset recipient skips its handler rather than messaging a placeholder
 
 ## Invariants
 
+- **Credential-bearing clients refuse redirects and proxies.** WhatsApp sends do not follow redirects or honour environment/system proxies.
 - **No recipient, no message.** A handler with an unset phone number skips.
 - **The webhook is HMAC-verified** (`whatsapp.rs`) before a payload is trusted.
 - **A mock driver exists for every capability** (AGENTS.md §6.4).

@@ -4742,6 +4742,396 @@ fn staff_products_read_grant_reaches_existing_role_row_once() {
     );
 }
 
+/// Gate-debt slice B (2026-12-28): an existing install's Manager,
+/// Admin and Auditor rows gain `topology:read` from the data
+/// migration — the preset change alone never reaches them, because
+/// nothing reseeds roles on startup. Authored custom roles and the
+/// Staff preset are untouched, an already-granted row is not
+/// double-granted, the empty array gains the grant without a leading
+/// comma, a non-array value is left alone, and replaying the file
+/// (drift path) is a no-op.
+#[test]
+fn topology_read_grant_reaches_existing_role_rows_once() {
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-manager', 'Manager', 'Ops', '[\"sales:view\",\"audit:view\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-admin', 'Admin', 'Ops', '[\"topology:write\",\"topology:read\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-auditor', 'Auditor', 'Read', '[]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-staff', 'Staff', 'Checkout', '[\"sales:process\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-custom-cashier', 'Cashier', 'Authored', '[\"sales:process\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let grant = include_str!("../migrations/20261228_topology_read_grant.sql");
+    conn.execute_batch(grant).unwrap();
+    // The drift path replays the file; the guards must keep it a no-op.
+    conn.execute_batch(grant).unwrap();
+
+    let permissions_of = |conn: &rusqlite::Connection, id: &str| -> String {
+        conn.query_row("SELECT permissions FROM roles WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    for id in ["role-manager", "role-admin", "role-auditor"] {
+        let permissions = permissions_of(&conn, id);
+        assert_eq!(
+            permissions.matches("\"topology:read\"").count(),
+            1,
+            "{id} must gain topology:read exactly once: {permissions}"
+        );
+        assert!(
+            permissions.starts_with('[') && !permissions.starts_with("[,"),
+            "{id} permissions must stay a well-formed array: {permissions}"
+        );
+    }
+    assert!(
+        permissions_of(&conn, "role-manager").contains("\"sales:view\""),
+        "existing Manager grants must survive the append"
+    );
+    assert_eq!(
+        permissions_of(&conn, "role-staff"),
+        "[\"sales:process\"]",
+        "the Staff preset must not gain topology:read"
+    );
+    assert_eq!(
+        permissions_of(&conn, "role-custom-cashier"),
+        "[\"sales:process\"]",
+        "authored custom roles must be untouched"
+    );
+
+    // A non-array permissions value is left alone, not rewritten.
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-manager', 'Manager', 'Ops', 'not-json',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute_batch(grant).unwrap();
+    assert_eq!(permissions_of(&conn, "role-manager"), "not-json");
+}
+
+/// Combined preset repair (2026-12-28): every grant added to a preset
+/// role after that role was introduced reaches an existing install's
+/// preset row exactly once. Preset-table changes alone never reach
+/// existing installs (nothing reseeds roles on startup), so installs
+/// seeded before each grant landed are missing it. Authored custom
+/// roles are untouched, already-present grants are not duplicated,
+/// an empty array gains grants without a leading comma, a non-array
+/// value is left alone, and replaying the file (drift path) is a
+/// no-op.
+#[test]
+fn preset_grant_repair_reaches_existing_role_rows_once() {
+    const MANAGER: &[&str] = &[
+        "loyalty:view",
+        "loyalty:earn",
+        "loyalty:redeem",
+        "loyalty:manage",
+        "inventory:locations_manage",
+        "products:crud",
+        "kds:view",
+        "kds:update",
+        "staff:read_identity",
+        "staff:read_payroll",
+        "staff:edit_notes",
+        "analytics:view",
+        "products:edit_cost",
+        "terminals:read",
+        "memo:write",
+        "receivables:view",
+        "receivables:create",
+        "receivables:collect",
+        "receivables:writeoff",
+        "giftcards:redeem",
+    ];
+    const ADMIN: &[&str] = &[
+        "staff:read_identity",
+        "staff:read_payroll",
+        "staff:edit_notes",
+        "analytics:view",
+        "products:edit_cost",
+        "terminals:read",
+        "memo:write",
+        "topology:write",
+        "memo:stop",
+        "operator:impersonate",
+        "receivables:view",
+        "receivables:create",
+        "receivables:collect",
+        "receivables:writeoff",
+        "giftcards:redeem",
+    ];
+    const STAFF: &[&str] = &[
+        "loyalty:view",
+        "loyalty:earn",
+        "loyalty:redeem",
+        "kds:view",
+        "kds:update",
+        "receivables:view",
+        "receivables:collect",
+        "giftcards:redeem",
+        "sales:override_price",
+    ];
+    const AUDITOR: &[&str] = &["payables:view", "receivables:view"];
+
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    // Pre-grant install shapes. Manager already holds one repaired
+    // grant (must not duplicate); Auditor is the empty-array case.
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-manager', 'Manager', 'Ops',
+             '[\"sales:process\",\"terminals:read\"]',
+             '2026-07-06T00:00:00.000Z', '2026-07-06T00:00:00.000Z'),
+            ('role-admin', 'Admin', 'Ops', '[\"sales:process\"]',
+             '2026-08-11T00:00:00.000Z', '2026-08-11T00:00:00.000Z'),
+            ('role-staff', 'Staff', 'Checkout', '[\"sales:process\"]',
+             '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z'),
+            ('role-auditor', 'Auditor', 'Read', '[]',
+             '2026-08-11T00:00:00.000Z', '2026-08-11T00:00:00.000Z'),
+            ('role-custom-cashier', 'Cashier', 'Authored', '[\"sales:process\"]',
+             '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let repair = include_str!("../migrations/20261228_preset_grant_repair.sql");
+    conn.execute_batch(repair).unwrap();
+    // The drift path replays the file; guards must keep it a no-op.
+    conn.execute_batch(repair).unwrap();
+
+    let permissions_of = |conn: &rusqlite::Connection, id: &str| -> String {
+        conn.query_row("SELECT permissions FROM roles WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    for (id, grants) in [
+        ("role-manager", MANAGER),
+        ("role-admin", ADMIN),
+        ("role-staff", STAFF),
+        ("role-auditor", AUDITOR),
+    ] {
+        let permissions = permissions_of(&conn, id);
+        for grant in grants {
+            assert_eq!(
+                permissions.matches(&format!("\"{grant}\"")).count(),
+                1,
+                "{id} must gain {grant} exactly once: {permissions}"
+            );
+        }
+        assert!(
+            permissions.starts_with('[') && !permissions.starts_with("[,"),
+            "{id} permissions must stay a well-formed array: {permissions}"
+        );
+    }
+    assert!(
+        permissions_of(&conn, "role-manager").contains("\"sales:process\""),
+        "existing Manager grants must survive the appends"
+    );
+    assert_eq!(
+        permissions_of(&conn, "role-custom-cashier"),
+        "[\"sales:process\"]",
+        "authored custom roles must be byte-identical"
+    );
+
+    // A non-array permissions value is left alone, not rewritten.
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-staff', 'Staff', 'Checkout', 'not-json',
+             '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(permissions_of(&conn, "role-staff"), "not-json");
+}
+
+/// Staff revocation repair (2026-12-28): commit 97e7abde3 removed 41
+/// grants from the Staff preset but shipped no revocation, so installs
+/// seeded before that change still hold them on the `role-staff` row
+/// (nothing reseeds roles on startup). The repair removes exactly
+/// those 41 keys from that row only, preserving every surviving grant
+/// in order (duplicates included) — `products:read` and the temporary
+/// `sales:override_price` bundle grant are current preset grants and
+/// must survive. Authored custom roles and other presets holding the
+/// same keys are byte-identical, an already-clean Staff row is
+/// untouched including `updated_at`, a sole stale grant repairs to
+/// `[]`, non-array / malformed / mixed-type values are left alone
+/// without error, and replaying the file (drift path) is a true
+/// no-op including `updated_at`.
+#[test]
+fn staff_preset_revocation_repair_removes_only_stale_staff_grants() {
+    const STALE: &[&str] = &[
+        "audit:export",
+        "audit:view",
+        "customers:delete",
+        "customers:edit",
+        "discounts:create",
+        "discounts:manage",
+        "inventory:adjust",
+        "inventory:count",
+        "inventory:locations_manage",
+        "inventory:transfer",
+        "inventory:view",
+        "loyalty:manage",
+        "payments:refund",
+        "products:create",
+        "products:crud",
+        "products:delete",
+        "products:export",
+        "products:import",
+        "products:update",
+        "promotions:apply",
+        "promotions:create",
+        "promotions:delete",
+        "promotions:edit",
+        "reports:export",
+        "reports:schedule",
+        "reports:view",
+        "sales:refund",
+        "sales:void",
+        "shifts:view_any",
+        "staff:create",
+        "staff:edit_notes",
+        "staff:read",
+        "staff:read_identity",
+        "staff:read_payroll",
+        "staff:update",
+        "tables:create",
+        "tables:delete",
+        "tables:edit",
+        "terminals:delete",
+        "terminals:edit",
+        "terminals:register",
+    ];
+    assert_eq!(STALE.len(), 41);
+    const SEEDED_AT: &str = "2026-08-15T00:00:00.000Z";
+
+    fn json_array(grants: &[&str]) -> String {
+        let quoted: Vec<String> = grants.iter().map(|grant| format!("\"{grant}\"")).collect();
+        format!("[{}]", quoted.join(","))
+    }
+    fn insert_role(conn: &rusqlite::Connection, id: &str, permissions: &str) {
+        conn.execute(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+             VALUES (?1, ?1, 'seeded', ?2, ?3, ?3)",
+            rusqlite::params![id, permissions, SEEDED_AT],
+        )
+        .unwrap();
+    }
+    fn row_of(conn: &rusqlite::Connection, id: &str) -> (String, String) {
+        conn.query_row(
+            "SELECT permissions, updated_at FROM roles WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    let repair = include_str!("../migrations/20261228_staff_preset_revocation_repair.sql");
+
+    // Stale Staff row: current grants interleaved around all 41 stale
+    // keys, with a duplicated survivor to pin order/duplicate keeping.
+    let mut stale_staff: Vec<&str> = vec!["sales:process", "products:read"];
+    stale_staff.extend_from_slice(STALE);
+    stale_staff.extend_from_slice(&["sales:override_price", "sales:view", "sales:process"]);
+    let stale_staff = json_array(&stale_staff);
+    let manager = json_array(&[
+        "staff:read_identity",
+        "staff:read_payroll",
+        "sales:void",
+        "products:crud",
+    ]);
+
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    insert_role(&conn, "role-staff", &stale_staff);
+    insert_role(&conn, "role-custom-cashier", &stale_staff);
+    insert_role(&conn, "role-manager", &manager);
+
+    conn.execute_batch(repair).unwrap();
+    let (staff, staff_updated_at) = row_of(&conn, "role-staff");
+    assert_eq!(
+        staff,
+        json_array(&[
+            "sales:process",
+            "products:read",
+            "sales:override_price",
+            "sales:view",
+            "sales:process",
+        ]),
+        "stale Staff grants must be revoked exactly, survivors in order"
+    );
+    assert_ne!(
+        staff_updated_at, SEEDED_AT,
+        "a repaired Staff row must be stamped"
+    );
+    assert_eq!(
+        row_of(&conn, "role-custom-cashier"),
+        (stale_staff.clone(), SEEDED_AT.to_string()),
+        "authored custom roles must be byte-identical"
+    );
+    assert_eq!(
+        row_of(&conn, "role-manager"),
+        (manager, SEEDED_AT.to_string()),
+        "other presets holding the same keys must be untouched"
+    );
+
+    // Replay twice (drift path): a true no-op, `updated_at` included.
+    conn.execute_batch(repair).unwrap();
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(row_of(&conn, "role-staff"), (staff, staff_updated_at));
+    assert_eq!(
+        row_of(&conn, "role-custom-cashier"),
+        (stale_staff, SEEDED_AT.to_string())
+    );
+
+    // Already-clean Staff row: byte-identical, `updated_at` included,
+    // even with non-canonical spacing.
+    let clean = "[ \"sales:process\" , \"products:read\" ]";
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    insert_role(&conn, "role-staff", clean);
+    conn.execute_batch(repair).unwrap();
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(
+        row_of(&conn, "role-staff"),
+        (clean.to_string(), SEEDED_AT.to_string()),
+        "an already-clean Staff row must be untouched"
+    );
+
+    // Sole stale grant repairs to the empty array.
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    insert_role(&conn, "role-staff", &json_array(&["sales:void"]));
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(row_of(&conn, "role-staff").0, "[]");
+
+    // Non-array, malformed and mixed-type values are left alone
+    // byte-identically and never error.
+    for value in ["not-json", "[\"a\",]", "[\"sales:void\",42]"] {
+        let mut conn = fresh();
+        platform_core::database::run(&mut conn, ALL).unwrap();
+        insert_role(&conn, "role-staff", value);
+        conn.execute_batch(repair).unwrap();
+        assert_eq!(
+            row_of(&conn, "role-staff"),
+            (value.to_string(), SEEDED_AT.to_string()),
+            "value {value:?} must be left alone"
+        );
+    }
+}
+
 #[test]
 #[ignore = "TENANT-UNIQUE-01: un-ignore with the per-tenant unique rebuild (owner ruling 2026-12-22)"]
 fn pg_unique_indexes_follow_the_tenant_scoping_ruling() {

@@ -212,6 +212,7 @@ curl -X POST https://<server>/api/v1/tokens \
   `read_permissions` (wins over preset). Unknown values → 422
   `unknown_preset` / `unknown_permission`.
 - Omit both ⇒ legacy **full-read** token (grandfathered, §5.1).
+- Optional `tenant_id` must be 1–64 bytes of `[A-Za-z0-9_-]`; invalid values return HTTP 400 `invalid_tenant`.
 
 **B. Terminal client-credentials mint** (device tokens, no admin key at
 runtime):
@@ -429,7 +430,7 @@ curl -sX POST $HOST/api/webhooks -H "X-Admin-Key: $ADMIN" \
 # → 201 {"endpoint":{...,"id":"01a..."},"secret":"<32 hex>","note":"shown exactly once"}
 ```
 
-`events` is the queue-action vocabulary — `complete_sale`, `void_sale`,
+`tenant_id` defaults to `"default"` and must be exact (blank, padded, interior-whitespace, or control-bearing values return HTTP 400; never trimmed). `events` is the queue-action vocabulary — `complete_sale`, `void_sale`,
 `refund_sale`, `product.created`, `stock.adjusted`, `stock.movement` —
 or `["*"]` for all. Manage with `GET /api/webhooks` (secrets redacted)
 and `DELETE /api/webhooks/{id}`.

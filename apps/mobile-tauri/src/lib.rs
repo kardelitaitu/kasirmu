@@ -32,6 +32,10 @@ mod setup_lan;
 pub mod commands;
 /// Single error type for every Tauri command.
 pub mod error;
+/// LAN KDS ticket construction, kept out of `setup_lan` so it is testable
+/// (same reason as `sync_origin`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod kds_ticket;
 /// The LAN client's reconnect ladder, kept out of `setup_lan` so it is testable.
 mod lan_backoff;
 /// The tablet LAN identity loader, kept out of `setup_lan` so it is testable

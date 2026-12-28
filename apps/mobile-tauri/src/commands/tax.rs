@@ -142,9 +142,9 @@ fn run_update_tax_rate(
 /// Delete (archive) a tax rate in the store resolved from a session token.
 /// ADR #7.
 ///
-/// TAX-01: resolves the store from the session and enforces
-/// `SETTINGS_EDIT` on the backend.
-///
+/// TAX-01: resolves the store from the session, enforces
+/// `SETTINGS_EDIT`, and resource-gates the stored scope arm (as
+/// update does): a scoped editor cannot archive another arm's rate.
 /// A3 coverage guard: the core refuses with a typed `Validation` error
 /// naming the location/entity when this delete would strip that tier's
 /// LAST covering rate (the tenant-global tier is deliberately unguarded —

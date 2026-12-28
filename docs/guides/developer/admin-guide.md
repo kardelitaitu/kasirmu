@@ -36,7 +36,7 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 ## User Management
 
 1. Go to **Admin → Staff**
-2. Click **+ Add Staff** to create a new user
+2. Click **+ Add Staff** to create a new user. Usernames refuse blank, padded, or control-character spellings; updates also enforce the 100-character cap.
 3. Set **role** (owner, admin, manager, staff, auditor — the five preset roles)
 4. Assign a **PIN** (**4–8 digits**) for quick login. The minimum is 4, enforced twice:
    `ui/src/features/auth/CreatePinScreen.tsx:75` (`cleanPin.length < 4`) and again
@@ -66,6 +66,8 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 2. During the day: process sales normally
 3. At end of day: **Close Shift** → review sales summary → confirm
 4. Cash payouts (e.g., for supplies): **Cash Payout** in shift screen
+
+While a shift is opening, repeated Enter presses do not submit another open request.
 
 ## Reporting
 

@@ -170,3 +170,281 @@ fn unscoped_set_setting_is_not_registered() {
         "set_setting trusts a caller-supplied user_id; use set_setting_scoped"
     );
 }
+
+// ── Round 260: the write doors, through a mock app ──────────────────
+//
+// The three pins above guard the READ side. The other sixteen doors — the
+// receipt/store/credit/hardware writers, user preferences, the generic
+// key-value pair and the gateway/deployment reads — had no test at all, so the
+// module measured 0 / 216 lines. These four cases drive the REAL commands
+// through a mock Tauri app against a provisioned store, so the wiring each shim
+// owns (session resolution, permission gate, argument order, the hardware
+// registry reload) runs end to end rather than by inspection.
+
+use super::*;
+use kasirmu_core::session::SessionContext;
+use kasirmu_test_support::tempdir;
+use platform_core::StoreDatabaseManager;
+use tauri::Manager as _;
+
+const SETTINGS_TOKEN: &str = "tok-settings-shim";
+const SETTINGS_STORE: &str = "store-a";
+
+/// A provisioned global db whose caller is the Owner preset (the settings gates
+/// are plain permission checks, but the owner keeps every door reachable), plus
+/// one provisioned store db.
+fn settings_state() -> (AppState, tempfile::TempDir) {
+    let conn = migrations::fresh_db();
+    migrations::seed_provisioned_baseline(&conn);
+    {
+        let store = kasirmu_core::Store::new(&conn);
+        store.seed_default_roles().unwrap();
+    }
+    conn.execute_batch(
+        r#"INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+           VALUES ('user-settings', 'settings', 'hash-not-a-real-pin', 'Settings',
+                   'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"#,
+    )
+    .unwrap();
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(temp_dir.path().to_path_buf(), migrations::ALL);
+    {
+        let store_conn = state.db_manager.open_store(SETTINGS_STORE).unwrap();
+        let db = store_conn.lock().unwrap();
+        migrations::seed_provisioned_baseline(&db);
+    }
+    state.session_store.write().unwrap().insert(
+        SETTINGS_TOKEN.into(),
+        SessionContext::new(
+            "user-settings".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            SETTINGS_STORE.into(),
+            "ws-a-1".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    (state, temp_dir)
+}
+
+fn settings_mock_app(state: AppState) -> tauri::App<tauri::test::MockRuntime> {
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+fn settings_ok<T: std::fmt::Debug>(door: &str, result: Result<T, AppError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{door} refused a permitted session: {error:?}"),
+    }
+}
+
+#[tokio::test]
+async fn receipt_and_store_settings_round_trip_through_the_shims() {
+    let (state, _temp_dir) = settings_state();
+    let app = settings_mock_app(state);
+    let t = SETTINGS_TOKEN.to_string();
+
+    let mut receipt = settings_ok(
+        "get_receipt_settings_scoped",
+        get_receipt_settings_scoped(t.clone(), app.state()).await,
+    );
+    receipt.footer = "Thank you from the shim".into();
+    receipt.show_tax = !receipt.show_tax;
+    receipt.margin_top = 7;
+    let wanted_show_tax = receipt.show_tax;
+    settings_ok(
+        "set_receipt_settings_scoped",
+        set_receipt_settings_scoped(t.clone(), receipt, app.state()).await,
+    );
+    let reread = settings_ok(
+        "get_receipt_settings_scoped (after set)",
+        get_receipt_settings_scoped(t.clone(), app.state()).await,
+    );
+    assert_eq!(reread.footer, "Thank you from the shim");
+    assert_eq!(reread.show_tax, wanted_show_tax);
+    assert_eq!(reread.margin_top, 7);
+
+    let mut store = settings_ok(
+        "get_store_settings_scoped",
+        get_store_settings_scoped(t.clone(), app.state()).await,
+    );
+    store.name = "Shim Store".into();
+    store.address = "1 Test Lane".into();
+    store.currency = "IDR".into();
+    settings_ok(
+        "set_store_settings_scoped",
+        set_store_settings_scoped(t.clone(), store, app.state()).await,
+    );
+    let reread = settings_ok(
+        "get_store_settings_scoped (after set)",
+        get_store_settings_scoped(t, app.state()).await,
+    );
+    assert_eq!(reread.name, "Shim Store");
+    assert_eq!(reread.address, "1 Test Lane");
+}
+
+#[tokio::test]
+async fn key_value_gateway_and_deployment_doors_delegate() {
+    let (state, _temp_dir) = settings_state();
+    let app = settings_mock_app(state);
+    let t = SETTINGS_TOKEN.to_string();
+
+    settings_ok(
+        "set_setting_scoped",
+        set_setting_scoped(
+            t.clone(),
+            "store.name".into(),
+            "Shim Store".into(),
+            app.state(),
+        )
+        .await,
+    );
+    let single = settings_ok(
+        "get_setting_scoped",
+        get_setting_scoped("store.name".into(), t.clone(), app.state()).await,
+    );
+    assert_eq!(single.as_deref(), Some("Shim Store"));
+    let absent = settings_ok(
+        "get_setting_scoped (absent)",
+        get_setting_scoped("shim.absent".into(), t.clone(), app.state()).await,
+    );
+    assert!(absent.is_none(), "an unwritten key must read as None");
+
+    let entries: HashMap<String, String> = [
+        ("shim.one".to_string(), "1".to_string()),
+        ("shim.two".to_string(), "2".to_string()),
+    ]
+    .into_iter()
+    .collect();
+    settings_ok(
+        "set_settings_scoped",
+        set_settings_scoped(t.clone(), entries, app.state()).await,
+    );
+    for (key, value) in [("shim.one", "1"), ("shim.two", "2")] {
+        let read = settings_ok(
+            "get_setting_scoped (batch)",
+            get_setting_scoped(key.into(), t.clone(), app.state()).await,
+        );
+        assert_eq!(read.as_deref(), Some(value), "{key} must round-trip");
+    }
+
+    let gateways = settings_ok("gateway_status", gateway_status(app.state()).await);
+    assert_eq!(gateways.len(), 3, "the three known gateways: {gateways:?}");
+    assert!(
+        gateways
+            .iter()
+            .all(|entry| !entry.configured && !entry.online),
+        "no credential is stored, so every gateway reads unconfigured: {gateways:?}"
+    );
+
+    let deployment = settings_ok(
+        "get_deployment_info",
+        get_deployment_info(t, app.state()).await,
+    );
+    assert!(
+        deployment.app_version.starts_with("0."),
+        "the deployment read answers the running build version: {}",
+        deployment.app_version
+    );
+}
+
+#[tokio::test]
+async fn preferences_and_credit_doors_delegate() {
+    let (state, _temp_dir) = settings_state();
+    let app = settings_mock_app(state);
+    let t = SETTINGS_TOKEN.to_string();
+
+    settings_ok(
+        "set_user_preferences_scoped",
+        set_user_preferences_scoped(
+            t.clone(),
+            vec![
+                UserPrefEntry {
+                    key: "card-size".into(),
+                    value: "large".into(),
+                },
+                UserPrefEntry {
+                    key: "font-size".into(),
+                    value: "4".into(),
+                },
+            ],
+            app.state(),
+        )
+        .await,
+    );
+    let prefs = settings_ok(
+        "get_user_preferences_scoped",
+        get_user_preferences_scoped(t.clone(), app.state()).await,
+    );
+    assert_eq!(prefs.get("card-size").map(String::as_str), Some("large"));
+    assert_eq!(prefs.get("font-size").map(String::as_str), Some("4"));
+
+    let mut credit = settings_ok(
+        "get_credit_settings_scoped",
+        get_credit_settings_scoped(t.clone(), app.state()).await,
+    );
+    credit.enabled = true;
+    credit.reminder_interval_hours = 24;
+    credit.max_limit_minor = 1_000_000;
+    settings_ok(
+        "set_credit_settings_scoped",
+        set_credit_settings_scoped(t.clone(), credit, app.state()).await,
+    );
+    let reread = settings_ok(
+        "get_credit_settings_scoped (after set)",
+        get_credit_settings_scoped(t.clone(), app.state()).await,
+    );
+    assert!(reread.enabled);
+    assert_eq!(reread.reminder_interval_hours, 24);
+    assert_eq!(reread.max_limit_minor, 1_000_000);
+
+    let credit_sales = settings_ok(
+        "list_credit_sales_scoped",
+        list_credit_sales_scoped(t.clone(), app.state()).await,
+    );
+    assert!(
+        credit_sales.is_empty(),
+        "no sale was recorded on credit: {credit_sales:?}"
+    );
+    assert!(
+        settle_credit_scoped(t, "sale-ghost".into(), app.state())
+            .await
+            .is_err(),
+        "settling an unknown sale must refuse"
+    );
+}
+
+#[tokio::test]
+async fn hardware_settings_round_trip_and_reload_the_registry() {
+    let (state, _temp_dir) = settings_state();
+    let app = settings_mock_app(state);
+    let t = SETTINGS_TOKEN.to_string();
+
+    let mut hardware = settings_ok(
+        "get_hardware_settings_scoped",
+        get_hardware_settings_scoped(t.clone(), app.state()).await,
+    );
+    hardware.printer_connection = "none".into();
+    hardware.sound_volume = 33;
+    hardware.dark_mode = !hardware.dark_mode;
+    settings_ok(
+        "set_hardware_settings_scoped",
+        set_hardware_settings_scoped(t.clone(), hardware.clone(), app.state()).await,
+    );
+    let reread = settings_ok(
+        "get_hardware_settings_scoped (after set)",
+        get_hardware_settings_scoped(t, app.state()).await,
+    );
+    assert_eq!(reread.sound_volume, 33);
+    assert_eq!(reread.dark_mode, hardware.dark_mode);
+    assert_eq!(
+        reread.printer_connection, "none",
+        "the writer persists the connection it was handed"
+    );
+}

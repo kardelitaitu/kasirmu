@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use foundation::identity::trimmed_identity_ref;
 // The URL trust guards live in the bridge (shared trust boundary); the
 // download arithmetic and digest shape come from `foundation::updater`
 // below, so they are not imported twice under one name.
@@ -418,8 +419,12 @@ async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateM
 /// the same authority as downloading from it, so the check
 /// additionally requires SETTINGS_EDIT before fetching it. A custom CDN
 /// manifest stays possible for whoever could install from it anyway.
+///
+/// The trim/blank-as-absent step is the `foundation::identity` seam
+/// ([`trimmed_identity_ref`]); the default comparison layered on it is
+/// the updater's own trust-root rule, kept here as a thin wrapper.
 fn non_default_manifest(custom: Option<&str>) -> Option<&str> {
-    foundation::identity::trimmed_identity_ref(custom).filter(|u| *u != DEFAULT_MANIFEST_URL)
+    trimmed_identity_ref(custom).filter(|u| *u != DEFAULT_MANIFEST_URL)
 }
 
 /// Query release manifest and check for available Android updates.

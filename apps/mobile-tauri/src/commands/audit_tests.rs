@@ -103,13 +103,13 @@ fn export_args_deserialize_empty() {
 #[test]
 fn csv_row_quotes_embedded_quotes_and_commas() {
     // RFC-4180: embedded quotes are doubled; every field is quoted.
-    let row = csv_row(&["a\"b", "c,d", "plain"]);
+    let row = kasirmu_bridge::audit::csv_row(&["a\"b", "c,d", "plain"]);
     assert_eq!(row, "\"a\"\"b\",\"c,d\",\"plain\"");
 }
 
 #[test]
 fn csv_row_empty_and_nullable_fields() {
-    let row = csv_row(&["id-1", "", "user-1"]);
+    let row = kasirmu_bridge::audit::csv_row(&["id-1", "", "user-1"]);
     assert_eq!(row, "\"id-1\",\"\",\"user-1\"");
 }
 

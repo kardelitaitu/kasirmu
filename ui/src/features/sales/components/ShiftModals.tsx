@@ -491,7 +491,14 @@ export function OpenShiftModal({
               // Same guard as the close-shift dialog above, and for the same measured
               // reason: the opening-balance <input> is a text entry point, so Enter
               // while typing there confirmed the open instead of committing the field.
-              if (e.key === 'Enter' && !isEditableTarget(e.target)) handleConfirmOpenShift();
+              // AND `!openingShift`, mirroring the close dialog's `!closingShift`: the
+              // button's `disabled` cannot cover a keydown on the overlay, and
+              // `handleConfirmOpenShift` has no re-entry latch, so Enter during an
+              // in-flight open issued a second open write the backend then refused --
+              // surfacing a failure error on a shift that opened fine.
+              if (e.key === 'Enter' && !isEditableTarget(e.target) && !openingShift) {
+                handleConfirmOpenShift();
+              }
             }}
           >
             <div ref={panelRef} className={`pos-close-shift-modal${openShiftExit.exiting ? ' pos-close-shift-modal--exiting' : ''}`}>

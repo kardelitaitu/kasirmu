@@ -46,6 +46,7 @@ Halaman ini sendiri adalah tampilan layar penuh dengan tiga tab — **Staf**,
 | Log audit                          | —    | ✓       | lihat   | ✓     | ✓       |
 | Tampilan Dapur (lihat, perbarui)   | ✓    | ✓       | lihat   | ✓     | ✓       |
 | Terminal (daftarkan, ubah, hapus)  | —    | ✓       | —       | ✓     | ✓       |
+| Tata letak toko (topologi)         | —    | baca    | baca    | ✓     | ✓     |
 | Akses ruang kerja                  | sesuai penugasan | ✓ | ✓ | ✓ | ✓ |
 
 Legenda: **✓** akses penuh · **baca** hanya lihat · **sesuai penugasan**
@@ -67,6 +68,14 @@ daftar yang berwenang:
   manajemen lain (inventaris, pelanggan, promosi, staf, pengaturan,
   laporan, audit, terminal) membutuhkan **manajer ke atas**, dan void,
   refund, serta tindakan sensitif harga juga manajer ke atas.
+- **Tata letak toko (topologi) bersifat baca untuk Manajer dan
+  Auditor, penuh untuk Admin dan Pemilik.** Diagram dan templatnya
+  dijaga izin `topology:read` (atau `topology:write`, yang dipegang
+  Admin dan Pemilik): Manajer membuka layar Topologi hanya untuk
+  melihat dan Auditor dapat memeriksa tata letak, tetapi menerapkan
+  perubahan tetap Admin/Pemilik. Staf tidak memiliki akses topologi.
+  Akun dengan cakupan cabang hanya membaca diagram cabangnya sendiri
+  — tata letak lama tanpa nama cabang hanya untuk akun global.
 - **Pemilik** disemai dengan wildcard global. **Admin** bersifat global
   kecuali transfer kepemilikan, penagihan, dan tindakan tak dapat
   dibatalkan seperti penghapusan staf. **Auditor** bersifat global dan

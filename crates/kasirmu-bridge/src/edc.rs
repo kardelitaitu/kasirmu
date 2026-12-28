@@ -403,16 +403,29 @@ pub async fn edc_terminal_status(
 
 /// Session-scoped variant of [`edc_terminal_status`].
 ///
+/// Requires `SALES_PROCESS` (checkout) or `SETTINGS_READ` (Settings
+/// hardware view); a session with neither is refused before the
+/// terminal is touched.
+///
 /// # Errors
 ///
-/// Returns [`BridgeError::InvalidSession`] and the errors of
+/// Returns [`BridgeError::InvalidSession`],
+/// [`BridgeError::PermissionDenied`], and the errors of
 /// [`edc_terminal_status`].
 pub async fn edc_terminal_status_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     terminal_id: Option<&str>,
 ) -> Result<EdcStatusDto, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_READ)
+            .await?;
+    }
     edc_terminal_status(ctx, terminal_id).await
 }
 
@@ -444,7 +457,11 @@ pub async fn edc_sale(
 
 /// Perform a batch settlement / closing on the specified EDC terminal.
 ///
-/// Accessible to cashiers closing shifts (`SALES_PROCESS`) or managers (`SETTINGS_EDIT`).
+/// Requires `PAYMENTS_SETTLE` alone: force-closing the acquirer batch
+/// is a payments right, so neither a sales-only custom role
+/// (`SALES_PROCESS` without `payments:settle`) nor a settings-only
+/// manager may settle. The Staff preset holds `payments:settle`, so
+/// cashier shift-close settlement is preserved.
 ///
 /// # Errors
 ///
@@ -457,14 +474,8 @@ pub async fn edc_settle(
     terminal_id: Option<&str>,
 ) -> Result<EdcSettlementDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    if ctx
-        .require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
-        .await
-        .is_err()
-    {
-        ctx.require_session_permission(&session, kasirmu_core::permissions::SETTINGS_EDIT)
-            .await?;
-    }
+    ctx.require_session_permission(&session, kasirmu_core::permissions::PAYMENTS_SETTLE)
+        .await?;
     let terminal = resolve_terminal(ctx, terminal_id).await?;
     Ok(terminal.settle().await?.into())
 }

@@ -176,22 +176,22 @@ pub use foundation::topology_envelope::sort_template_names;
 /// statements), and nothing else: `validate_apply_gate`'s canonical-semantic
 /// and structural checks, `validate_warehouse_quota`, `validate_warehouse_capacity`
 /// and the session/entitlement resolution are the CALLER's, all of which
-/// `commands.rs` runs before it reaches this function at `:944`. A client that
-/// saves through this helper without them can publish a diagram the Apply
-/// command would reject — the hazard M4 (`.agents/archived/done-todo/done-todo-topology-editor.md:408`) exists
-/// to close.
+/// `crates/kasirmu-bridge/src/topology/commands.rs:925` is where Apply
+/// reaches the save. A client that saves through this helper without
+/// them can publish a diagram the Apply command would reject — the
+/// hazard M4 (`.agents/archived/done-todo/done-todo-topology-editor.md:408`) exists to close.
 ///
 /// STAYS `pub`, and the reason is a LIVE caller, not a shim: the desktop
-/// test build reaches it through a three-link chain —
-/// `apps/desktop-tauri/src/commands/topology/topology_command_tests.rs:55`,
-/// `:84`, `:92` call the `#[cfg(test)]` command harness
-/// `commands.rs:236 save_topology`, which calls
-/// `persistence.rs:221 save_topology_json_at_key` (also `#[cfg(test)]`), which
-/// calls the adapter at `:154`, which calls THIS function at `:165`. Its
-/// sibling `validate_warehouse_quota` had no such chain — that adapter was
-/// unreferenced and is now deleted, which let the quota helper go
-/// `pub(crate)`; this one cannot follow until the round-trip harness is
-/// rehomed, which is an `apps/**` change with its own owner.
+/// test build reaches it through a chain — the mounted tests call the
+/// `#[cfg(test)]` harness `apps/desktop-tauri/src/commands/topology/commands.rs:262`
+/// `save_topology`, which calls the `#[cfg(test)]` wrapper
+/// `apps/desktop-tauri/src/commands/topology/persistence.rs:212`
+/// `save_topology_json_at_key`, then the adapter at `:154` in that file,
+/// then the bridge wrapper `crates/kasirmu-bridge/src/topology/persistence.rs:99`,
+/// which calls THIS function. Its sibling `validate_warehouse_quota`
+/// had no such chain — that adapter was unreferenced and is now deleted.
+/// This one cannot narrow until the round-trip harness is rehomed,
+/// which is an `apps/**` change with its own owner.
 #[allow(clippy::too_many_arguments)]
 pub fn save_topology_json_at_key_with_revision(
     conn: &Connection,
@@ -659,12 +659,12 @@ pub fn validate_semantic_ownership_in(
 /// from `apply_topology_diff`'s ownership block in
 /// `crates/kasirmu-bridge/src/topology/commands.rs` (the `validate_apply_gate`
 /// call), before the workspace block — by name, not line number, because
-/// R4 moved the block the old `commands.rs:561` citation pointed at.
+/// R4 moved the block an earlier citation pointed at.
 ///
-/// NARROWED to `pub(crate)` (M4, `.agents/archived/done-todo/done-todo-topology-editor.md:408`). Its whole
-/// caller set is inside this crate — `commands.rs:561` plus the mounted
-/// `topology_tests.rs` cases — and, unlike its two sibling helpers, no shell
-/// adapter names it, so a third client cannot reach an ungated copy of it.
+/// STAYS `pub` (M4, `.agents/archived/done-todo/done-todo-topology-editor.md:408`): the
+/// extraction to this crate ended the old `pub(crate)` narrowing — the
+/// bridge Apply caller at `crates/kasirmu-bridge/src/topology/commands.rs:733`
+/// plus mounted tests reach it, so the contract above is the gate.
 pub fn validate_apply_gate(
     registries: &[&Connection],
     nodes: &[Value],
@@ -694,15 +694,15 @@ pub fn validate_apply_gate(
 /// (semantic shape, ownership, structural validity), not
 /// `validate_warehouse_capacity`, not session authority, not the revision
 /// conflict. A command that reaches for this helper alone has bypassed every
-/// other gate on the path. Production calls it at `commands.rs:638`, after the
-/// apply gate and before any save.
+/// other gate on the path. Production calls it at
+/// `crates/kasirmu-bridge/src/topology/commands.rs:813`, after the apply gate.
 ///
-/// NARROWED to `pub(crate)` (M4, `.agents/archived/done-todo/done-todo-topology-editor.md:408`, finished by
-/// the follow-up that deleted the desktop shell's `#[allow(dead_code)]`
-/// `validate_warehouse_quota` adapter — the only out-of-crate reference). Its
-/// remaining callers are all in this crate: `commands.rs:638` on the Apply path
-/// plus the mounted `persistence_tests.rs` and `topology_command_tests.rs`
-/// cases, so no client can reach a quota check that skipped the gates above it.
+/// STAYS `pub` (M4, `.agents/archived/done-todo/done-todo-topology-editor.md:408`): the
+/// extraction to this crate ended the old `pub(crate)` narrowing and the
+/// desktop shell's `#[allow(dead_code)]` adapter is deleted. Its callers
+/// are the bridge Apply path above plus the mounted `persistence_tests.rs`
+/// and `topology_command_tests.rs` cases, so no client can reach a quota
+/// check that skipped the gates above it.
 pub fn validate_warehouse_quota(
     nodes: &[Value],
     tier: &kasirmu_core::subscription::SubscriptionTier,

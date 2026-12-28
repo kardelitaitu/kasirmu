@@ -157,6 +157,13 @@ pub const ROLE_PRESETS: &[RolePreset] = &[
             // assignment scope (Organization Memo stays owner/admin, gated
             // by the memo surface on top of this key).
             permissions::MEMO_WRITE,
+            // Gate-debt slice B (2026-12-28): the topology read doors
+            // gate on topology:read|topology:write. Manager opens the
+            // Topology screen view-only (requiredRole manager, Apply
+            // stays topology:write), so the preset grants the read
+            // half explicitly. Existing installs receive it from
+            // migration 20261228_topology_read_grant.sql.
+            permissions::TOPOLOGY_READ,
             // AR (Phase 3 of payment-methods-plan.md §2c): Manager can view,
             // create, collect, and write off customer receivables.
             permissions::RECEIVABLES_VIEW,
@@ -317,6 +324,10 @@ pub const ROLE_PRESETS: &[RolePreset] = &[
             // stop their own via the command's author short-circuit.
             permissions::MEMO_STOP,
             permissions::OPERATOR_IMPERSONATE,
+            // Gate-debt slice B (2026-12-28): explicit read grant beside
+            // the write grant, so the preset table names both halves
+            // even though the read doors accept write alone.
+            permissions::TOPOLOGY_READ,
             permissions::TOPOLOGY_WRITE,
             // AR (Phase 3 of payment-methods-plan.md §2c): Admin has the full
             // receivables family.
@@ -347,6 +358,11 @@ pub const ROLE_PRESETS: &[RolePreset] = &[
             permissions::PAYABLES_VIEW,
             // AR read-only visibility for audit.
             permissions::RECEIVABLES_VIEW,
+            // Gate-debt slice B (2026-12-28): read-only topology
+            // visibility, matching the revision-history audience
+            // (audit:view) this preset already serves. Never
+            // topology:write.
+            permissions::TOPOLOGY_READ,
         ],
     },
     RolePreset {
@@ -452,6 +468,7 @@ pub const ALL_ENFORCED: &[&str] = &[
     permissions::DATA_EXPORT,
     permissions::MEMO_WRITE,
     permissions::MEMO_STOP,
+    permissions::TOPOLOGY_READ,
     permissions::TOPOLOGY_WRITE,
     permissions::PAYABLES_VIEW,
     permissions::PAYABLES_CREATE,

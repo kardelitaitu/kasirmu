@@ -599,3 +599,28 @@ async fn daemon_restarts_after_stopping_during_the_disabled_sleep() {
     wait_stopped(&daemon).await;
     assert!(!daemon.is_running().await);
 }
+
+#[test]
+fn rate_client_builder_is_hardened_and_fails_closed() {
+    // Fixed https endpoint, but Policy::none() costs nothing (the
+    // API answers directly) and no_proxy keeps the fetch off any
+    // env/system proxy. Pinned on source: reqwest exposes neither
+    // config at runtime.
+    let src = include_str!("rate_sync.rs");
+    assert!(
+        src.contains(".no_proxy()"),
+        "the rate client must not honour env/system proxies"
+    );
+    assert!(
+        src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the rate client must not follow redirects"
+    );
+    assert!(
+        !src.contains("reqwest::Client::new()"),
+        "no plain Client::new() fallback may return to the rate daemon"
+    );
+    assert!(
+        super::finish_rate_http_client::<&str>(Err("tls backend unavailable")).is_none(),
+        "a builder failure must fail closed, never fall back to a plain client"
+    );
+}

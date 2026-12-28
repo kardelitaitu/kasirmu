@@ -19,12 +19,11 @@
 //!
 //! The tablet shell runs these same bodies under
 //! [`SubscriptionReadPolicy::TABLET`](crate::subscription::SubscriptionReadPolicy::TABLET):
-//! the capability projection, the verdict and their helpers exist once,
-//! here, and every per-client divergence the two shells carried as
-//! separate copies is a named policy field instead. The shells keep
-//! their own command doors —
-//! session resolution, permission gates, lock order and the over-quota
-//! shape differ there and are not this module's to collapse.
+//! the capability projection, the verdict and their helpers exist once, here,
+//! and every per-client divergence the two shells carried as separate copies
+//! is a named policy field instead. The shells keep their own command doors —
+//! session resolution, permission gates, lock order and the over-quota shape
+//! differ there and are not this module's to collapse.
 
 use serde::Serialize;
 

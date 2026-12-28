@@ -34,10 +34,8 @@ use kasirmu_core::permissions;
 /// Resolve the local image store directory (same layout as
 /// `commands::products_images`: `app_cache_dir()/images`).
 fn image_dir_for(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
-    app.path()
-        .app_cache_dir()
-        .map(|dir| dir.join("images"))
-        .map_err(|e| AppError::Internal(format!("resolving app cache dir: {e}")))
+    crate::setup_local_api::resolve_local_api_image_dir(app.path().app_cache_dir())
+        .map_err(AppError::Internal)
 }
 
 /// Persist a `local_api.*` setting on the global DB.

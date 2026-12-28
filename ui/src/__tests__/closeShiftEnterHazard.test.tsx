@@ -171,6 +171,33 @@ describe('OpenShiftConfirm — Enter must not open the shift from a text field',
     ).not.toHaveBeenCalled();
   });
 
+  it('does NOT confirm a SECOND time when Enter is pressed while the open is in flight', async () => {
+    // Mirror of the close-shift case above: the Open Shift button is guarded
+    // (`disabled={openingShift || ...}`) but the overlay Enter binding is not, and
+    // `handleConfirmOpenShift` carries no re-entry latch of its own. A cashier who
+    // clicks Open Shift and then presses Enter fires a SECOND `openShiftScoped`
+    // while the first is still in flight; the backend refuses the duplicate open,
+    // so a shift that opened fine surfaces a "failed to open shift" error.
+    const handleConfirmOpenShift = vi.fn();
+    render(
+      withFluent(
+        <OpenShiftModal {...{ ...openBaseProps(), openingShift: true, handleConfirmOpenShift }} />,
+        productsFtl,
+      ),
+    );
+    // Cancel is `disabled={openingShift}`, so focus the panel itself to reach the
+    // overlay handler genuinely, as the close-shift in-flight case does.
+    const panel = document.querySelector('.pos-close-shift-modal') as HTMLElement | null;
+    expect(panel, 'the open-shift panel was not found').not.toBeNull();
+    panel!.setAttribute('tabindex', '-1');
+    panel!.focus();
+    await userEvent.keyboard('{Enter}');
+    expect(
+      handleConfirmOpenShift,
+      'Enter during an in-flight open issued a second open',
+    ).not.toHaveBeenCalled();
+  });
+
   it('still confirms on Enter from a non-text control', async () => {
     const handleConfirmOpenShift = vi.fn();
     render(

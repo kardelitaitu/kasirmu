@@ -151,6 +151,12 @@ items are never delivered back to it, since they are already local.
 
 ---
 
+## 5. Minted identities are never trimmed into another identity
+
+`foundation::identity` owns three deliberately different disciplines. Tolerant stored/operator values trim and treat blank as absent. Strict-control device values trim, but blank/control candidates are absent so a fallback can win. Producer-minted exact-match identities refuse blank, whitespace-bearing, or control-bearing spellings and are never trimmed into a different identity. Composite-key identities may keep interior whitespace, but blank/control still refuse and padded branch scope refuses. Doors that match identities verbatim must use the exact discipline and refuse before writes.
+
+---
+
 ## What this document is not
 
 - **Not a full invariant inventory.** Measured 2026-10-19: **14 `debug_assert!`

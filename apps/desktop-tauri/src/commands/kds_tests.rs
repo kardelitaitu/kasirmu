@@ -1,0 +1,550 @@
+//! The KDS doors, driven through a real mock app.
+//!
+//! kds.rs is the publish seam for the LAN KDS protocol and, above it, ten
+//! #[tauri::command] shims over kasirmu_bridge::kds. The live sibling
+//! (kds_lan_live_tests.rs) proves station-scoped delivery, offline replay and
+//! the reconnect snapshot through the PRODUCTION publish helper, but its module
+//! doc says the command wrappers "stay un-invoked" because they need a seeded
+//! store DB, a session and routing rows. That is exactly what this file builds:
+//! pair-256 measured kds.rs at 210 dark of 284 lines.
+//!
+//! Invariants pinned here:
+//! * a ticket targeted at another KDS instance is invisible on every read AND
+//!   cannot be transitioned (the refusal is NotFound, not a permission detail),
+//! * a legacy untargeted ticket stays visible and still appears in the queue
+//!   only while its status is active,
+//! * the queue honours the zone filter, including the empty-zone spelling,
+//! * every transition refreshes AppState::kds_queue_cache from the live queue,
+//!   so the served ticket leaves the reconnect snapshot,
+//! * a line bump re-reads the dirty order only (the cached sibling keeps its
+//!   previous lines),
+//! * the chit doors answer false with an empty hardware registry rather than
+//!   erroring, and a sale with no eligible kitchen line fans out to no ticket.
+//!
+//! Recorded as DEAD rather than untested: the line-bump shim warns and skips the
+//! publish when the parent order cannot be read (Ok(None) / Err), but the bump
+//! itself already required that order to be VISIBLE to this instance, and a
+//! deleted parent takes its lines with it through the FK cascade — so neither
+//! arm is reachable from outside.
+
+use super::*;
+use kasirmu_core::migrations;
+use kasirmu_core::session::SessionContext;
+use kasirmu_test_support::tempdir;
+use platform_core::StoreDatabaseManager;
+use tauri::Manager as _;
+
+const KDS_TOKEN: &str = "tok-kds-shim";
+const KDS_STORE: &str = "default";
+const KDS_INSTANCE: &str = "default-store-pos";
+/// The instance that owns the SECOND ticket. Its order must never appear on
+/// any read this session makes.
+const OTHER_INSTANCE: &str = "kitchen-2";
+
+fn kds_state() -> (AppState, tempfile::TempDir) {
+    let conn = migrations::fresh_db();
+    migrations::seed_provisioned_baseline(&conn);
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+    }
+    conn.execute_batch(
+        r#"INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+           VALUES ('user-kds', 'kds', 'hash-not-a-real-pin', 'KDS',
+                   'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"#,
+    )
+    .unwrap();
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(temp_dir.path().to_path_buf(), migrations::ALL);
+    {
+        let store_conn = state.db_manager.open_store(KDS_STORE).unwrap();
+        let db = store_conn.lock().unwrap();
+        migrations::seed_provisioned_baseline(&db);
+        // Three tickets, one sale (the queue is per store, the visibility
+        // filter per instance):
+        //  kds-a  targeted at THIS instance, zoned "grill", pending
+        //  kds-b  targeted at kitchen-2, zoned "cold", pending  -> invisible here
+        //  kds-c  legacy (no target, no zone), already served   -> in the list, off the queue
+        db.execute_batch(&format!(
+            r#"INSERT INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-kds-1', 5000, 'IDR', 3, 'completed');
+               INSERT INTO kds_orders (id, sale_id, store_id, target_instance_id, status,
+                                       items_summary, item_count, display_number, kitchen_zone,
+                                       priority, ticket_prefix, received_at)
+               VALUES
+                 ('kds-a', 'sale-kds-1', 'default', '{own}', 'pending',
+                  'Nasi Goreng x2', 2, 12, 'grill', 5, 'K', '2026-12-28T10:00:00.000Z'),
+                 ('kds-b', 'sale-kds-1', 'default', '{other}', 'pending',
+                  'Hidden Ticket', 1, 13, 'cold', 0, '', '2026-12-28T10:01:00.000Z'),
+                 ('kds-c', 'sale-kds-1', 'default', NULL, 'served',
+                  'Legacy x1', 1, 11, NULL, 0, '', '2026-12-28T09:00:00.000Z');
+               INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, course,
+                                           line_position, item_status)
+               VALUES
+                 ('kds-l1', 'kds-a', 'NASI-GORENG', 'Nasi Goreng', 2, 'main', 0, 'pending'),
+                 ('kds-l2', 'kds-a', 'ES-TEH', 'Es Teh', 1, 'beverage', 1, 'pending'),
+                 ('kds-lb1', 'kds-b', 'COLD-ONE', 'Cold One', 1, 'main', 0, 'pending');
+               -- A second sale whose single line IS a kitchen item, which is what
+               -- makes the fan-out create (and publish, and refresh) a real ticket.
+               INSERT INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-kds-2', 9000, 'IDR', 1, 'completed');
+               INSERT INTO products (id, sku, name, price_minor, currency, product_type,
+                                     kitchen_zone)
+                   VALUES ('p-kds', 'KDS-REST-1', 'Ribeye Steak', 9000, 'IDR',
+                           'restaurant', 'grill');
+               INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor,
+                                       currency, line_position, course)
+                   VALUES ('sl-kds-2', 'sale-kds-2', 'KDS-REST-1', 1, 9000, 9000,
+                           'IDR', 0, 'main');"#,
+            own = KDS_INSTANCE,
+            other = OTHER_INSTANCE,
+        ))
+        .unwrap();
+    }
+    state.session_store.write().unwrap().insert(
+        KDS_TOKEN.into(),
+        SessionContext::new(
+            "user-kds".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            KDS_STORE.into(),
+            KDS_INSTANCE.into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    (state, temp_dir)
+}
+
+fn kds_mock_app(state: AppState) -> tauri::App<tauri::test::MockRuntime> {
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+fn kds_ok<T>(door: &str, result: Result<T, AppError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{door} refused a permitted session: {error:?}"),
+    }
+}
+
+fn ids(orders: &[KdsOrder]) -> Vec<String> {
+    orders.iter().map(|order| order.id.clone()).collect()
+}
+
+/// The ticket ids the shared snapshot currently carries for this terminal.
+fn snapshot_ids(state: &AppState) -> Vec<String> {
+    state
+        .kds_queue_cache
+        .read()
+        .expect("the snapshot lock is never poisoned in a test")
+        .tickets
+        .iter()
+        .map(|ticket| ticket.order.id.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_read_doors_scope_the_queue_and_the_list_to_this_instance() {
+    let (state, _temp_dir) = kds_state();
+    let app = kds_mock_app(state);
+
+    let all = kds_ok(
+        "list_kds_orders_scoped",
+        list_kds_orders_scoped(KDS_TOKEN.into(), None, app.state()).await,
+    );
+    assert!(ids(&all).contains(&"kds-a".to_string()), "list: {all:?}");
+    assert!(
+        ids(&all).contains(&"kds-c".to_string()),
+        "a legacy untargeted ticket stays visible: {all:?}"
+    );
+    assert!(
+        !ids(&all).contains(&"kds-b".to_string()),
+        "a ticket targeted at kitchen-2 must not appear here: {all:?}"
+    );
+
+    let pending = kds_ok(
+        "list_kds_orders_scoped",
+        list_kds_orders_scoped(KDS_TOKEN.into(), Some("pending".into()), app.state()).await,
+    );
+    assert_eq!(
+        ids(&pending),
+        vec!["kds-a".to_string()],
+        "the status filter applies"
+    );
+
+    let queue = kds_ok(
+        "get_kds_queue_scoped",
+        get_kds_queue_scoped(KDS_TOKEN.into(), None, app.state()).await,
+    );
+    assert_eq!(
+        ids(&queue),
+        vec!["kds-a".to_string()],
+        "the served legacy ticket is off the active queue: {queue:?}"
+    );
+
+    let grill = kds_ok(
+        "get_kds_queue_scoped",
+        get_kds_queue_scoped(KDS_TOKEN.into(), Some("grill".into()), app.state()).await,
+    );
+    assert_eq!(
+        ids(&grill),
+        vec!["kds-a".to_string()],
+        "zone filter keeps grill only"
+    );
+    let cold = kds_ok(
+        "get_kds_queue_scoped",
+        get_kds_queue_scoped(KDS_TOKEN.into(), Some("cold".into()), app.state()).await,
+    );
+    assert!(
+        cold.is_empty(),
+        "the cold zone belongs to kitchen-2: {cold:?}"
+    );
+
+    let order = kds_ok(
+        "get_kds_order_scoped",
+        get_kds_order_scoped(KDS_TOKEN.into(), "kds-a".into(), app.state()).await,
+    )
+    .expect("the visible ticket reads by id");
+    assert_eq!(order.sale_id, "sale-kds-1");
+    assert_eq!(order.display_number, Some(12));
+    assert_eq!(order.ticket_prefix, "K");
+
+    let hidden = kds_ok(
+        "get_kds_order_scoped",
+        get_kds_order_scoped(KDS_TOKEN.into(), "kds-b".into(), app.state()).await,
+    );
+    assert!(hidden.is_none(), "another instance ticket answers None");
+    let ghost = kds_ok(
+        "get_kds_order_scoped",
+        get_kds_order_scoped(KDS_TOKEN.into(), "kds-does-not-exist".into(), app.state()).await,
+    );
+    assert!(ghost.is_none());
+
+    let items = kds_ok(
+        "get_kds_order_lines_scoped",
+        get_kds_order_lines_scoped(KDS_TOKEN.into(), "kds-a".into(), app.state()).await,
+    );
+    assert_eq!(items.len(), 2, "both lines of the ticket: {items:?}");
+    let mut skus: Vec<&str> = items.iter().map(|item| item.sku.as_str()).collect();
+    skus.sort_unstable();
+    assert_eq!(skus, vec!["ES-TEH", "NASI-GORENG"]);
+    assert!(
+        items.iter().all(|item| item.item_status == "pending"),
+        "a fresh ticket starts pending"
+    );
+}
+
+#[tokio::test]
+async fn every_transition_refreshes_the_shared_queue_snapshot() {
+    let (state, _temp_dir) = kds_state();
+    let app = kds_mock_app(state);
+
+    // pending -> preparing is a forward move; every transition refreshes the cache.
+    let preparing = kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await,
+    );
+    assert_eq!(preparing.status, "preparing");
+    assert!(
+        preparing.started_at.is_some(),
+        "the forward move stamps started_at"
+    );
+    {
+        let st = app.state::<AppState>();
+        let snapshot = st.kds_queue_cache.read().unwrap();
+        let ticket = snapshot
+            .tickets
+            .iter()
+            .find(|ticket| ticket.order.id == "kds-a")
+            .expect("the transition refreshed the snapshot with the live ticket");
+        assert_eq!(ticket.order.status, "preparing");
+        assert_eq!(
+            ticket.line_items.len(),
+            2,
+            "the refresh re-read the lines for a changed order"
+        );
+        assert!(
+            ticket.stations.is_empty(),
+            "no routing rules means broadcast, never a hidden ticket"
+        );
+    }
+
+    let ready = kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "ready".into(),
+            app.state(),
+        )
+        .await,
+    );
+    assert_eq!(ready.status, "ready");
+    assert!(ready.ready_at.is_some(), "ready stamps ready_at");
+
+    // Served leaves the queue, so the refreshed snapshot must drop it.
+    let served = kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "served".into(),
+            app.state(),
+        )
+        .await,
+    );
+    assert_eq!(served.status, "served");
+    assert!(
+        snapshot_ids(&app.state::<AppState>()).is_empty(),
+        "a served ticket is not on the reconnect snapshot"
+    );
+
+    // And the one BACKWARD move an operator can make goes through the dedicated
+    // recall writer: served -> preparing is allowed where a plain update refuses.
+    let recalled = kds_ok(
+        "update_kds_status_scoped",
+        update_kds_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-a".into(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await,
+    );
+    assert_eq!(
+        recalled.status, "preparing",
+        "the Expo recall took the recall path"
+    );
+    assert_eq!(
+        snapshot_ids(&app.state::<AppState>()),
+        vec!["kds-a".to_string()],
+        "the recalled ticket is back on the snapshot"
+    );
+
+    // A ticket another instance owns is refused as NotFound (no probing).
+    let hidden = update_kds_status_scoped(
+        KDS_TOKEN.into(),
+        "kds-b".into(),
+        "preparing".into(),
+        app.state(),
+    )
+    .await;
+    assert!(hidden.is_err(), "a hidden ticket cannot be transitioned");
+    let ghost = update_kds_status_scoped(
+        KDS_TOKEN.into(),
+        "kds-does-not-exist".into(),
+        "preparing".into(),
+        app.state(),
+    )
+    .await;
+    assert!(ghost.is_err());
+}
+
+#[tokio::test]
+async fn a_line_bump_and_a_replaced_item_list_answer_on_the_ticket() {
+    let (state, _temp_dir) = kds_state();
+    let app = kds_mock_app(state);
+
+    let bumped = kds_ok(
+        "update_kds_line_item_status_scoped",
+        update_kds_line_item_status_scoped(
+            KDS_TOKEN.into(),
+            "kds-l1".into(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await,
+    );
+    assert_eq!(bumped.item_status, "preparing");
+    assert_eq!(bumped.kds_order_id, "kds-a");
+    assert!(bumped.started_at.is_some(), "the bump stamps started_at");
+
+    // The dirty-order refresh replaced kds-a lines with the live rows.
+    {
+        let st = app.state::<AppState>();
+        let snapshot = st.kds_queue_cache.read().unwrap();
+        let ticket = snapshot
+            .tickets
+            .iter()
+            .find(|ticket| ticket.order.id == "kds-a")
+            .expect("the bump refreshed its own ticket");
+        assert_eq!(ticket.line_items.len(), 2);
+        let bumped_row = ticket
+            .line_items
+            .iter()
+            .find(|item| item.id == "kds-l1")
+            .expect("the bumped line is in the refreshed ticket");
+        assert_eq!(bumped_row.item_status, "preparing");
+    }
+
+    // Replacing the item list re-derives the summary and count from the rows.
+    let replaced = kds_ok(
+        "update_kds_order_items_scoped",
+        update_kds_order_items_scoped(
+            KDS_TOKEN.into(),
+            kasirmu_core::UpdateKdsOrderItemsInput {
+                id: "kds-a".into(),
+                items_summary: String::new(),
+                item_count: 0,
+                line_items: Some(vec![
+                    kasirmu_core::CreateKdsLineItemInput {
+                        sku: "NASI-GORENG".into(),
+                        display_name: "Nasi Goreng".into(),
+                        qty: 2,
+                        course: Some("main".into()),
+                        modifiers: Vec::new(),
+                    },
+                    kasirmu_core::CreateKdsLineItemInput {
+                        sku: "ES-TEH".into(),
+                        display_name: "Es Teh".into(),
+                        qty: 1,
+                        course: Some("beverage".into()),
+                        modifiers: Vec::new(),
+                    },
+                ]),
+            },
+            app.state(),
+        )
+        .await,
+    );
+    assert_eq!(
+        replaced.items_summary, "Nasi Goreng x2, Es Teh",
+        "the summary is derived from the rows, not from the wire fields"
+    );
+    assert_eq!(
+        replaced.item_count, 3,
+        "the count is the total QUANTITY (2 + 1), not the row count"
+    );
+
+    // The legacy shape (summary only) still works, and its two refusals hold.
+    let summary_only = kds_ok(
+        "update_kds_order_items_scoped",
+        update_kds_order_items_scoped(
+            KDS_TOKEN.into(),
+            kasirmu_core::UpdateKdsOrderItemsInput {
+                id: "kds-a".into(),
+                items_summary: "Nasi Goreng x2, Es Teh".into(),
+                item_count: 2,
+                line_items: None,
+            },
+            app.state(),
+        )
+        .await,
+    );
+    assert_eq!(summary_only.item_count, 2);
+
+    let blank = update_kds_order_items_scoped(
+        KDS_TOKEN.into(),
+        kasirmu_core::UpdateKdsOrderItemsInput {
+            id: "kds-a".into(),
+            items_summary: "   ".into(),
+            item_count: 1,
+            line_items: None,
+        },
+        app.state(),
+    )
+    .await;
+    assert!(blank.is_err(), "a blank summary is refused, not stored");
+
+    let empty_list = update_kds_order_items_scoped(
+        KDS_TOKEN.into(),
+        kasirmu_core::UpdateKdsOrderItemsInput {
+            id: "kds-a".into(),
+            items_summary: "ignored".into(),
+            item_count: 1,
+            line_items: Some(Vec::new()),
+        },
+        app.state(),
+    )
+    .await;
+    assert!(empty_list.is_err(), "an empty replacement list is refused");
+
+    // Hidden and ghost tickets refuse the item-list write too.
+    let hidden = update_kds_order_items_scoped(
+        KDS_TOKEN.into(),
+        kasirmu_core::UpdateKdsOrderItemsInput {
+            id: "kds-b".into(),
+            items_summary: "x".into(),
+            item_count: 1,
+            line_items: None,
+        },
+        app.state(),
+    )
+    .await;
+    assert!(hidden.is_err());
+}
+
+#[tokio::test]
+async fn the_chit_and_creation_doors_answer_without_a_kitchen_printer() {
+    let (state, _temp_dir) = kds_state();
+    let app = kds_mock_app(state);
+
+    // Empty hardware registry: no kitchen printer, no default printer.
+    let printed = kds_ok(
+        "print_kds_chit_scoped",
+        print_kds_chit_scoped(KDS_TOKEN.into(), "kds-a".into(), app.state()).await,
+    );
+    assert!(!printed, "no printer registered means the chit is skipped");
+    let ghost = kds_ok(
+        "print_kds_chit_scoped",
+        print_kds_chit_scoped(KDS_TOKEN.into(), "kds-does-not-exist".into(), app.state()).await,
+    );
+    assert!(!ghost, "an unknown order is skipped as well");
+
+    // The helper the screen calls directly, and the batch fan-out over nothing.
+    let order = kds_ok(
+        "get_kds_order_scoped",
+        get_kds_order_scoped(KDS_TOKEN.into(), "kds-a".into(), app.state()).await,
+    )
+    .expect("the visible ticket reads by id");
+    let st = app.state::<AppState>();
+    let direct = print_kds_chit_for_order(&order, &st.registry, None).await;
+    assert!(!direct);
+    // The Some(app) arm of sink_for is NOT reachable here: these helpers take
+    // Option<&tauri::AppHandle> (the Wry runtime) while a mock app carries
+    // MockRuntime, so the sink can only be built in a real application build.
+    try_auto_print_kds_chits(&[], &st.registry, None).await;
+
+    // A sale whose lines are not kitchen items fans out to NO ticket, and the
+    // shim therefore publishes nothing and skips the cache refresh.
+    let created = kds_ok(
+        "create_kds_order_from_sale_scoped",
+        create_kds_order_from_sale_scoped(KDS_TOKEN.into(), "sale-kds-1".into(), app.state()).await,
+    );
+    assert!(
+        created.is_empty(),
+        "a sale with no restaurant line makes no ticket: {created:?}"
+    );
+    assert!(
+        snapshot_ids(&st).is_empty(),
+        "an empty fan-out does not touch the snapshot"
+    );
+
+    // sale-kds-2 carries one restaurant line in the grill zone: the fan-out
+    // creates the ticket, publishes OrderPlaced for it, then refreshes the
+    // snapshot once for the batch.
+    let fanned = kds_ok(
+        "create_kds_order_from_sale_scoped",
+        create_kds_order_from_sale_scoped(KDS_TOKEN.into(), "sale-kds-2".into(), app.state()).await,
+    );
+    assert_eq!(fanned.len(), 1, "one zone, one ticket: {fanned:?}");
+    assert_eq!(fanned[0].kitchen_zone.as_deref(), Some("grill"));
+    assert_eq!(fanned[0].status, "pending");
+    assert_eq!(fanned[0].sale_id, "sale-kds-2");
+    let snapshot = snapshot_ids(&st);
+    assert!(
+        snapshot.contains(&fanned[0].id),
+        "the fan-out refreshed the snapshot: {snapshot:?}"
+    );
+}

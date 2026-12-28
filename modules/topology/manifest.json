@@ -8,6 +8,7 @@
     "settings"
   ],
   "permissions": [
+    "topology:read",
     "topology:write"
   ],
   "capabilities": [

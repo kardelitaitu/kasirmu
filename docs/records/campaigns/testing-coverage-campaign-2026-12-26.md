@@ -14971,3 +14971,803 @@ cannot silently regress.
 4. The pair rule is doing real work: run A's `kasirmu-core` 91.4 was jitter, and the
    lower-of-two rule turned it into 91.2 without anyone having to adjudicate.
 Open objectives: keep improving test coverage.
+
+## Round 258 — the inventory shims, and the crate the new objective names (2026-12-28, backend)
+
+New objective, same department: **raise coverage on `kasirmu-app`**, one commit per
+three or four new tests. The first target is the generated-shim blind spot the
+round-255/256 work left half-open: `apps/desktop-tauri/src/commands/inventory.rs`
+measured **0 / 356 lines** with twenty-four `#[tauri::command]` doors and no test
+file, while `kasirmu_bridge::inventory` behind it is thoroughly covered by its own
+2,206-line suite.
+
+### The slice
+
+New `apps/desktop-tauri/src/commands/inventory_tests.rs` (451 lines) joins the
+reports/terminals harness (provisioned global db, one provisioned store db, a minted
+session) and drives all twenty-four doors in four cases grouped by the flow they
+belong to:
+
+1. **locations and workspace bindings** — create → list → update → bind to
+   `default-store-pos` → read the binding back → `get_workspace_locations_scoped` →
+   invalidate the resolver cache → deactivate (twice: the second must refuse);
+2. **the shift lifecycle** — start → the new shift is the active one → it appears in
+   the history → end → nothing is active → ending twice refuses;
+3. **the transaction log** — create a `manual-adjustment` → listed in the log →
+   included in the shift window → detail returns transaction plus its one line → an
+   unknown id answers `None` rather than refusing;
+4. **thresholds, alerts and the sale doors** — set/get/delete a threshold, read low
+   stock and active alerts, an unknown acknowledgement refuses, then a seeded pending
+   sale is finalized and a second seeded one is voided, with the void asserted by the
+   stock it restored (`3 → 5`).
+
+Wiring is generator-owned, as in round 255:
+`"test_modules": {"desktop": "inventory_tests"}` in the `inventory` domain of
+`scripts/shell-shims/manifest.json`, then `python3.12 scripts/dev/gen-shell-shims.py`.
+The whole regeneration diff was the four-line `#[cfg(test)]` block at the end of
+`inventory.rs` — which also proves the checked-in generated tree was drift-free.
+
+### What the first red run taught
+
+- **The store db needs its own roles.** `seed_provisioned_baseline` seeds locations,
+  workspaces and the subscription, but the `users.role_id` foreign key needs
+  `Store::seed_default_roles()` on the *store* connection too — the first run died on
+  `FOREIGN KEY constraint failed` (extended code 787) at the fixture.
+- **`finalize_sale` is an idempotent no-op; `void_pending_sale` is not.** A retry of
+  finalize, and an unknown sale id, both answer `Ok` and change nothing; void refuses
+  by name (`NotFound`) for anything that is not pending. The first draft asserted the
+  opposite for finalize and was corrected against the bridge suite's own pin.
+- **`InventoryTransaction.id` is a newtype**, not a `String` — compare
+  `id.to_string()` against the door's returned id.
+
+### Measured
+
+| | before (pair run A) | after |
+|---|---|---|
+| `inventory.rs` lines covered | 0 / 356 (0.0%) | **322 / 356 (90.4%)** |
+| truly dark lines | 229 | **54** |
+
+322 lines flipped. Every one of the 54 remaining dark lines is a declaration line —
+the 48 `#[tauri::command]`/`#[specta::specta]` attribute lines, the dead
+`require_inventory_permission` helper kept for the bridge gate, and parameter/brace
+lines — so the module now measures 100% of the code that can execute.
+
+### Lessons
+
+1. A generated domain that is not in `test_modules` is a whole-module hole with a
+   confident comment on top; upgrading it is one manifest line plus a test file.
+2. Two flows in one fixture file are cheaper than two fixtures: the four cases share
+   one provisioned store and differ only in the rows each seeds.
+3. When a door's semantics are "documented as-is" in the bridge suite (idempotent
+   finalize, named void refusal), assert that pin at the shell too — the shim is the
+   only place a caller sees it.
+Open objectives: keep improving test coverage.
+
+## Round 259 — the staff shims, and the caller the scope policy refuses (2026-12-28, backend)
+
+Second slice of the `kasirmu-app` objective. `apps/desktop-tauri/src/commands/staff.rs`
+was the next whole-module hole: **0 / 192 lines**, sixteen `#[tauri::command]` doors,
+no test file, while `kasirmu_bridge::staff` and `modules/staff` are covered by their
+own suites (including the ADR #35 identity/payroll gating and the H3 reach policy).
+
+New `apps/desktop-tauri/src/commands/staff_tests.rs` (four cases) drives all sixteen
+doors through a mock app:
+
+1. **roster reads** — `list_staff_scoped`, `list_roles_scoped` (preset ids),
+   `list_permission_keys_scoped` (a registered sensitive key present),
+   `list_role_holders_scoped`;
+2. **role authoring** — create a custom role granting `sales:view` → update it to
+   `sales:view` + `sales:discount` → it is listed live → delete (soft) → it appears in
+   `list_role_trash_scoped` → restore → live again;
+3. **staff lifecycle and trash** — create with a complete ADR #35 profile → the profile
+   read returns the full document under `staff:read_identity` and a last-4 mask →
+   rename → deactivate → delete → gone from the roster, present in the trash with a
+   `deleted_at` stamp → restore → live again;
+4. **bootstrap owner** — a fresh global db (schema, no accounts) is bootstrapped once,
+   the second call refuses; the same door refuses on a provisioned installation.
+
+Wiring is generator-owned: `"test_modules": {"desktop": "staff_tests"}` on the `staff`
+domain, then `python3.12 scripts/dev/gen-shell-shims.py`; the regeneration diff was the
+four-line `#[cfg(test)]` block.
+
+### What the first red runs taught
+
+- **The caller has to be an org-global owner, not a narrow admin.** The first fixture
+  gave its admin role every `staff:*` key and no assignment row; every staff write then
+  refused with the H3 single message *"staff changes are limited to your own branch,
+  store and permission scope"*. `caller_staff_reach`
+  (`modules/staff/src/policy.rs:532`) returns `Ok(None)` only for an org-global caller
+  (`is_org_global_caller`), and a restricted caller with **no assignment row is refused
+  on purpose** (deny-by-default since 2026-12-26). The fixture now gives the caller
+  `role-owner`.
+- **A member must be deactivated before the trash.** `delete_staff_scoped` refuses an
+  active member with its own validation text ("deactivate this member before deleting
+  them"), so the lifecycle case deactivates through `update_staff_scoped` first and
+  asserts `is_active == false`.
+- **`BootstrapOwnerResult` carries `{ session, picker_ticket }`**, not a username: the
+  assertion is on `session.role_id == "role-owner"` plus a non-empty picker ticket.
+
+### Measured
+
+| | before (pair run A) | after |
+|---|---|---|
+| `staff.rs` lines covered | 0 / 192 (0.0%) | **175 / 192 (91.1%)** |
+| truly dark lines | 133 | **32** |
+
+175 lines flipped. The 32 remaining are exactly the sixteen doors × two attribute lines
+(`#[tauri::command]` and `#[specta::specta]`), so the module is at 100% of the code that
+can execute.
+
+### Lessons
+
+1. A staff/identity fixture must ask WHICH caller the policy expects before asking which
+   permission it needs: reach is a separate axis from grants, and deny-by-default turns
+   a plausible narrow admin into a refusing one.
+2. Two doors can look unrelated and share a sequence (`update` deactivate → `delete`);
+   the refusal text names the missing step, so read it as the spec it is.
+3. Generated domains now make two whole-module holes per manifest line — inventory in
+   round 258, staff here — and both land at ~90%+ with four cases.
+Open objectives: keep improving test coverage.
+
+## Round 260 — the settings writes nobody had driven (2026-12-28, backend)
+
+`apps/desktop-tauri/src/commands/settings.rs` measured **0 / 216 lines** in the pair-256
+report, and it is a HAND-WRITTEN module (no `@generated` header, absent from
+`scripts/shell-shims/manifest.json`), so no generator would ever wire a suite for it —
+yet `settings_tests.rs` existed, was referenced at `settings.rs:318-320`, and held three
+tests. All three are pins: one seeds through `Settings::set` and asserts
+`run_get_setting` refuses `stripe.api_key`, one reads the SOURCE TEXT of
+`get_setting_scoped` with `include_str!`, one reads `app_builder.rs` to prove
+`set_setting` is unregistered. Not one of them entered a command body, which is exactly
+how a module keeps a confident-looking suite on a 0% measurement.
+
+### What the four cases drive
+
+| case | doors | the assertion that makes it a test |
+|---|---|---|
+| `receipt_and_store_settings_round_trip_through_the_shims` | get/set receipt, get/set store | footer, `show_tax`, `margin_top` (receipt) and name, address (store) read back through the getter AFTER the setter, so a writer that drops a field fails |
+| `key_value_gateway_and_deployment_doors_delegate` | `set_setting_scoped`, `get_setting_scoped`, `set_settings_scoped`, `gateway_status`, `get_deployment_info` | single + batch round-trip, an UNWRITTEN key reads `None`, `gateway_status` answers exactly three entries all `configured: false` / `online: false` with no credential stored, `app_version` starts `0.` |
+| `preferences_and_credit_doors_delegate` | get/set user preferences, get/set credit, `list_credit_sales_scoped`, `settle_credit_scoped` | preferences keyed per user, credit limit round-trip, the empty credit ledger, and an unknown sale settling as an error |
+| `hardware_settings_round_trip_and_reload_the_registry` | get/set hardware | `sound_volume`, `dark_mode`, `printer_connection` read back, i.e. the writer persists what it was handed — and `set_hardware_settings_scoped` also derives a `TerminalProfile` and calls `platform_startup::hardware::register_hardware`, which only runs on this path |
+
+### Evidence
+
+| metric | pair-256 (before) | settings260 (after) |
+|---|---|---|
+| lines (max-count rule) | 0 / 133 (0.0%) | 116 / 133 (87.2%) |
+| dark lines | 133 | 17 |
+
+The 17 remaining are the seventeen `#[tauri::command]` attribute/declaration lines of the
+module — macro attributes never count as covered, the same class counted out loud in round
+255. `cargo test -p kasirmu-app --lib commands::settings::tests` → 7 passed.
+
+### Traps
+
+1. `ReceiptSettingsDto`, `StoreSettingsDto` and `CreditSettingsDto` are **not `Clone`** —
+   the first draft wrote `set_x(t.clone(), dto.clone(), ...)` plus a re-read comparison and
+   did not compile (E0599 ×3). Save the expected FIELD values into locals before moving the
+   struct into the setter. `HardwareSettingsDto` IS `Clone`, which is why the same shape
+   compiles in the hardware case; do not generalise from it.
+2. `gateway_status` takes no token and always answers the three known gateways — it is the
+   only settings door without a session, so it belongs in the case that already has the app.
+3. `get_hardware_settings_scoped` derives its base dir from `state.db_path.parent()`, so the
+   fixture's temp dir is what the read uses; no `app_data_dir` mock is needed.
+
+### Lessons
+
+1. A suite that exists and is wired can still be a PINS-ONLY suite; check whether any test
+   calls a command body before trusting the file's presence.
+2. A hand-written command module is the cheapest whole-module hole left — generated
+   domains already have a wiring step that forces the question, and hand-written ones do not.
+3. Four cases covered sixteen doors because the doors are thin delegations; the value is in
+   the ROUND TRIP (write then re-read), not in calling each door.
+Open objectives: keep improving test coverage.
+
+## Round 261 — the product catalog doors, and the sibling file that was never written (2026-12-28, backend)
+
+`apps/desktop-tauri/src/commands/products.rs` measured **0 / 193 lines** in the pair-256
+report — fifteen `#[tauri::command]` shims over `kasirmu_bridge::products`, all dark — and
+its own module doc named the culprit:
+
+> The DTOs moved with the bodies and are re-exported so `use super::*` in
+> `products_tests.rs` still resolves them.
+
+`products_tests.rs` **did not exist**. Three imports were still wrapped in
+`#[allow(unused_imports)]` with comments explaining that "the sibling products_tests.rs
+reaches `permissions` via `use super::*`", and two adapters carried
+`#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests`.
+That is the round-255 class again (the reports module cited a `reports_tests.rs` that had
+been deleted), and it is the cheapest detector on the Rust side: a comment promising a
+test file is a claim, and `ls` refutes it.
+
+Unlike reports/inventory/staff, `products` is **not** a domain in
+`scripts/shell-shims/manifest.json`, so the tests module is wired by hand at the bottom of
+the file (`#[cfg(test)] #[path = "products_tests.rs"] mod tests;`) — the same shape
+`terminals.rs` uses.
+
+### The four cases
+
+| case | doors | pinned by |
+|---|---|---|
+| `catalog_reads_and_helpers_round_trip_a_created_product` | create, list, barcode lookup, SKU lookup, single + batch serial flags | the created product re-read through `list` (price, currency, `stock_qty: Some(10)`, `in_stock`), an unknown SKU reads `None`, and the four `#[allow(dead_code)]` helpers are called on the same provisioned store |
+| `update_adjust_and_warehouse_doors_write_the_store` | update, adjust stock, warehouse read | name/price/cost/brand/rack/unit re-read distinct from the create values; `adjust_stock_scoped` answers **7** (twelve minus five) and the list agrees; the warehouse read finds the product at `CANONICAL_DEFAULT_LOCATION_UUID` |
+| `recipe_doors_round_trip_a_composite` | set recipe, get recipe, delete recipe | the read returns exactly the structs the write returned (`assert_eq!(read, set)`), the delete answers one row, and the cleared recipe reads empty |
+| `delete_and_the_search_signal_survive_a_missing_product` | search signal (known + unknown), delete | ADR #37 D3: the signal answers `Ok` for a ghost SKU (the warn branch), an unknown delete REFUSES, and the deleted product leaves the catalog |
+
+### Evidence
+
+| metric | pair-256 (before) | products261 (after) |
+|---|---|---|
+| lines (max-count rule) | 0 / 113 (0.0%) | 99 / 113 (87.6%) |
+| dark lines | 113 | 14 |
+
+The fourteen remaining are exactly the fourteen `#[tauri::command]` attribute lines —
+macro attributes never count, the same accounting as rounds 255, 258, 259 and 260.
+`cargo test -p kasirmu-app --lib commands::products::tests` → 4 passed.
+
+### Traps
+
+1. `ProductDto` is **not `Clone`** (it is `Debug + Serialize + specta::Type`), so a helper
+   returning the found row must return `&ProductDto`; the first version cloned and did not
+   compile. A reference also means the caller must BIND the vector before calling `find`
+   (borrowing a temporary only lives for the statement).
+2. `.id` is a `String`: `let id = find(&listed, "SKU").id;` moves out of the shared
+   reference (E0507) — `.clone()` it.
+3. The `products` module prelude does **not** import `kasirmu_core::migrations` (settings
+   did), so the test file imports it itself alongside `super::*`.
+4. `list_warehouse_products_at_location` is gated on `inventory:adjust`, not a products
+   permission — the Owner preset is what keeps it reachable, so a narrower fixture would
+   refuse that read while every other door passed.
+5. `record_product_search_scoped` is deliberately fire-and-forget: it answers `Ok` for an
+   unknown SKU, which is the warn arm. Assert `Ok`, not a refusal — the refusal-shaped
+   assertion is what makes a fire-and-forget door look untested later.
+
+### Lessons
+
+1. A module doc that references a test file by name is a testable claim. `products.rs`
+   cited one, two imports cited it, and the file was absent — one `ls` against the
+   `#[allow(unused_imports)]` comments found the whole 193-line hole.
+2. Generated and hand-written shims fail differently: the generated tree (reports,
+   inventory, staff) is forced to answer the `test_modules` question by the manifest, while
+   a hand-written module keeps a convincing doc and no wiring. Round 261's detector belongs
+   in the pre-round screening for both.
+3. When a helper exists only for tests, CALL it in those tests — otherwise the retention
+   comment is a licence for dead code, and the file reads cleaner than it is.
+Open objectives: keep improving test coverage.
+
+## Round 262 — the workspace doors, and the register quota that made create reachable (2026-12-28, backend)
+
+`apps/desktop-tauri/src/commands/workspaces.rs` measured **0 / 231 lines** in the pair-256
+report: eighteen registered doors, two deliberately dead legacy symbols that refuse, and a
+`remediation_target` adapter the module doc names as this file's own — all dark, because the
+bodies live in `kasirmu_bridge::workspaces`. The module doc again named a
+`workspaces_tests.rs`; it did not exist (same class as rounds 255 and 261). Hand-written
+module, so the tests module is wired by hand.
+
+### The four cases
+
+| case | doors | pinned by |
+|---|---|---|
+| `pre_session_picker_doors_answer_only_under_a_minted_ticket` | `list_workspaces`, `list_workspace_screens` | a ticket signed with the state's OWN secret (`AppState` installs `test-picker-ticket-secret`) lists the five provisioned instances and the seeded `store-pos` screens; a forged ticket is `PermissionDenied` |
+| `scoped_reads_answer_from_the_session_store` | scoped list, get instance, list-for-store, list-all-types, scoped screens, `resolve_boot_store` | the Free entitlement lists exactly THREE of the five provisioned instances (store-pos / restaurant-pos / admin), every row carries the session store, the unbound boot read answers the `default` store |
+| `instance_lifecycle_archives_the_registers_then_creates_within_quota` | create, archive, update, get, recover, suspend + the `remediation_target` adapter | create is REFUSED while the two provisioned registers are active, succeeds after archiving both, the update re-read carries the new name and colour, the next create is refused by quota, suspend parks the non-entitled types, recover restores none because two active instances already fill the Free limit, and a ghost remediation target is refused before a store db is opened |
+| `user_assignments_round_trip_and_the_legacy_symbols_refuse` | set/get user instances, both legacy symbols | the assignment reads back in order, the named default drives `is_default` on the listing, and both legacy unscoped symbols answer `PermissionDenied` |
+
+### Evidence
+
+| metric | pair-256 (before) | workspaces262 (after) |
+|---|---|---|
+| lines (max-count rule) | 0 / 128 (0.0%) | 113 / 128 (88.3%) |
+| dark lines | 128 | 15 |
+
+The fifteen remaining are the fifteen `#[tauri::command]` attribute lines. All bodies, both
+legacy symbols and the adapter are covered. `cargo test -p kasirmu-app --lib
+commands::workspaces::tests` → 4 passed.
+
+### Traps that cost a run each
+
+1. The scoped list is **entitlement-filtered**: five provisioned instances, three listed. The
+   named-store read (`list_workspaces_for_store_scoped`) is not, so asserting the two lists
+   EQUAL failed (3 vs 5) — assert containment, not equality.
+2. `WorkspaceDto.description` comes from the workspace TYPE, not the instance, so an update
+   assertion on it fails with the type's blurb ('Cashier terminal for retail'). Assert `name`
+   and `colour` instead.
+3. `suspend_surplus_workspace_instances_scoped` parks every non-entitled type (warehouse, kds,
+   …), not only the POS registers: it answered 3, not 0. And
+   `recover_workspace_instances_scoped` counts EVERY active instance against
+   `max_pos_instances`, so with a register plus `default-admin` active it restores 0. Both
+   numbers are Free-tier facts, not accidents — assert them with the reason in the message.
+4. Use the provisioned store id `default`, not a synthetic `store-a`: the baseline's five
+   instances and the subscription row both live under it, and the quota maths depends on
+   them.
+
+### Lessons
+
+1. Three modules in three rounds pointed at a test file that did not exist (reports,
+   products, workspaces). It is now the first thing to check on any shell module: grep the
+   module doc and every `#[allow(unused_imports)]` comment for `*_tests.rs`, then `ls` it.
+2. A quota makes an empty-baseline fixture lie: the create door is only reachable after the
+   two provisioned registers are archived, so the case reads as a lifecycle rather than a
+   single call — which is what the tier actually promises.
+3. A DTO field can come from a JOINed type row; when an update assertion fails, check
+   whether the field is even editable before suspecting the writer.
+Open objectives: keep improving test coverage.
+## Round 263 — the POS doors, driven in the order a till drives them (2026-12-28, desktop shell)
+
+apps/desktop-tauri/src/commands/pos.rs was the fourth module in five rounds to cite a
+sibling test file that did not exist: line 17 reads "#[allow(unused_imports)] // sibling
+pos_tests.rs depends on it", the module doc says the same, and pair-256 measured the file at
+162 dark of 241 lines. The bridge suite owns the cart state machine; nothing ever entered the
+shell.
+
+Four #[tokio::test] cases in the new apps/desktop-tauri/src/commands/pos_tests.rs drive
+eighteen doors plus the two #[allow(dead_code)] helpers the module keeps for that file:
+
+| case | doors | what it pins |
+|---|---|---|
+| the cart lifecycle | start, add_line, set_line_course, set_cart_discount (both arms), override_line_price, get/override deduction location, preview_promoted_total | a cart is addable only because start_sale locked its deduction location (ADR-19 5.1); the override stamps overridden_at WITHOUT moving location_id; 101 % refuses with the range in the message |
+| tax and lines preview | compute_cart_tax, preview_promoted_total_from_lines | an unconfigured store answers zero tax rather than a panic; the reconstructed cart prices its lines and produces no discount rows for an empty promotion list |
+| hold doors | hold, list_held, get_held, delete_held, hold(open_bill), list_open_bills | the round trip, plus the vertical split: a store-pos session is refused on BOTH open-bill doors |
+| completion doors | complete_sale, publish_course_fired, complete_sale (ghost), complete_sale_with_resolved_shortfalls, and both helpers | a real sale commits and its receipt is publishable; a ghost cart refuses, which is the false arm of the shim own "if result.is_ok() { sync_daemon.nudge(); pg_sync_daemon.nudge(); }" |
+
+EVIDENCE (targeted cargo llvm-cov nextest -p kasirmu-app --all-features -E
+"test(commands::pos::tests)", report /Volumes/External/kasirmu-tmp/pos263.json):
+pos.rs **0 / 241 (0.0 %) -> 223 / 241 (92.5 %)**, dark lines 162 -> 38, and all 38 are
+declaration lines (36 #[tauri::command] / #[specta::specta] attribute lines plus the two
+helper signatures), not owed coverage. Four tests pass.
+
+Two fixture facts that cost a failed run each, both worth remembering:
+
+* **A completion refuses an untracked SKU.** The first run died with
+  "validation error on stock: {requiresResolution:true, shortfalls:[{... requestedQty:2,
+  primaryQtyAvailable:0, deficit:2 ...}]}" — a SKU with no stock_summary row reads as
+  zero available at the primary location, so the sale door asks for a shortfall resolution.
+  The fixture now seeds one products row at the catalog price plus a stock_summary row
+  (10 units) at kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID.
+* **The doors take the session token FIRST.** start_sale_scoped(token, args, state),
+  get_cart_deduction_location_scoped(cart_id, token, state) (cart first, because it predates
+  ADR #7), compute_cart_tax_scoped(token, lines, currency, state). Passing state first
+  compiles into 54 errors that name the DTO instead of the argument order.
+
+Also recorded while reading the DTOs: PreviewLineArgs.unit_price_currency is a plain
+String, while CartLineData.unit_price_currency (the shortfall reconstruction) is an
+Option<String> — two near-identical shapes that differ in exactly the field a copy-paste
+fixture gets wrong.
+## Round 264 — the kitchen doors, and the snapshot a reconnecting peer reads (2026-12-28, desktop shell)
+
+apps/desktop-tauri/src/commands/kds.rs is the LAN KDS publish seam plus ten
+#[tauri::command] shims over kasirmu_bridge::kds. Its live sibling
+(kds_lan_live_tests.rs) proves station-scoped delivery, offline replay and the
+reconnect snapshot over real sockets through the production publish helper — and its
+module doc says the command wrappers "stay un-invoked" because they need a seeded
+store DB, a session and routing rows. Pair-256 therefore measured kds.rs 210 dark of
+284 lines.
+
+Four #[tokio::test] cases in the new apps/desktop-tauri/src/commands/kds_tests.rs build
+that missing fixture — one sale, three tickets (targeted at this instance / targeted at
+kitchen-2 / legacy untargeted) and two line items — and drive all ten doors:
+
+| case | doors | what it pins |
+|---|---|---|
+| read scoping | list_kds_orders, get_kds_queue, get_kds_order, get_kds_order_lines | a ticket targeted at kitchen-2 is invisible on every read (None, not a refusal detail) while a LEGACY untargeted ticket stays visible; the queue honours the zone filter and drops the served ticket; a ghost id answers None |
+| transitions | update_kds_status | pending -> preparing -> ready -> served each refreshes AppState::kds_queue_cache from the live queue, so the served ticket leaves the reconnect snapshot; served -> preparing takes the RECALL writer (the one backward move) and puts the ticket back; a kitchen-2 ticket and a ghost refuse |
+| line work | update_kds_line_item_status, update_kds_order_items | a bump stamps started_at and re-reads the DIRTY order only; replacing the item list re-derives the summary from the rows (and the count is the total QUANTITY, 2 + 1 = 3, not the row count); a blank summary and an empty replacement list are both refused |
+| chits and fan-out | print_kds_chit, print_kds_chit_for_order, try_auto_print_kds_chits, create_kds_order_from_sale | an empty hardware registry answers false rather than erroring; a sale with no kitchen line fans out to NO ticket and leaves the snapshot alone; a sale with one restaurant line creates the grill ticket, publishes OrderPlaced for it and refreshes the snapshot once |
+
+EVIDENCE (targeted cargo llvm-cov nextest -p kasirmu-app --all-features -E
+"test(commands::kds::tests)", report /Volumes/External/kasirmu-tmp/kds264b.json):
+kds.rs **74 / 284 (26.1 %) -> 264 / 284 (93.0 %)**, dark lines 210 -> 41. The 41 are
+nine #[tauri::command] attribute lines, sixteen .await continuation lines llvm-cov
+attributes to the next line, the defensive arms listed below, and the sink arm. Four tests
+pass.
+
+Recorded as DEAD / unreachable rather than untested:
+
+* the sink_for Some(app) arm (kds.rs:51-53) and HandleSink::emit (:80) — these helpers
+  take Option<&tauri::AppHandle>, i.e. the WRY runtime, while a mock app carries
+  MockRuntime, so a test cannot build the sink at all; it takes a real app build.
+* :108-110, the active-queue failure in refresh_kds_queue_cache, and :169, the poisoned
+  snapshot write — both need a lock/DB fault that the fixture cannot inject without
+  reaching into private state.
+* :433 / :437, the line-bump parent-missing arms — the bump itself already required the
+  parent order to be VISIBLE to this instance, and a deleted parent takes its lines with
+  it through the FK cascade.
+
+Fixture facts worth keeping: the kds_orders uniqueness key is (sale_id, kitchen_zone), so
+two tickets for ONE sale need two zones (grill / cold) or a second sale; visibility is
+"no kds_order_targets rows AND (target_instance_id IS NULL OR = :iid)" OR an explicit
+target row; and derive_kds_summary prints "Name x2" for qty 2 but just "Name" for qty 1
+while item_count sums quantities.
+## Round 265 — the tablet catalog doors, and the store nobody had opened (2026-12-28, tablet shell)
+
+apps/mobile-tauri/src/commands/products.rs measured 256 / 609 lines (42.0 %) with 300
+dark. Its suite is large — 38 cases — but every one of them either called the extracted
+`run_*` helper with a bare `Connection` or stopped at a REFUSAL (`wave5_lite_app`: a
+`role-lite` session, no products permission, and a store that was never opened, so
+`resolve_scope` fails before any body runs). The scoped command BODIES — session
+resolution, the permission gate, opening the SESSION's own store, the mapping back to
+the wire DTO — had never executed once.
+
+Four #[tokio::test] cases appended to apps/mobile-tauri/src/commands/products_tests.rs,
+on a new `products_owner_app()` fixture: a `role-owner` session on `store-a`, the store
+opened through the real `StoreDatabaseManager` and seeded with a seven-row catalog
+(five retail, one service, one serial-tracked) plus a stock row.
+
+| case | doors | what it pins |
+|---|---|---|
+| scoped reads | list_products_scoped, list_warehouse_products_scoped, lookup_by_barcode_scoped, lookup_product_by_sku_scoped | the unbounded read returns the whole catalog; the R3 window tiles it exactly once across offsets 0/2/4/6 and an offset past the end or a zero limit is EMPTY rather than an error; warehouse reads still drop the `service` row; a known barcode resolves with `in_stock` true from the stock row, an unknown one is `None`, and a blank one is `Invalid` — same three shapes for SKU |
+| stock adjustment | adjust_stock_scoped | a permitted +5 lands the new quantity AND the attribution: `stock_movements.reason = "restock"`, `source_terminal_id = "terminal-1"`, `source_user_id = "user-owner"`; blank sku / blank reason / zero delta are refused, the zero-delta message naming "non-zero"; an unknown SKU errors instead of silently doing nothing |
+| deprecated unscoped twins | list_products, adjust_stock | the pre-ADR-#7 doors still answer off the GLOBAL store (`inventory.qty` 3 + 5 = 8) and still refuse a blank SKU and a zero delta |
+| serial, search and writes | get_product_track_serial_scoped, get_product_track_serial_batch_scoped, record_product_search_scoped, update_product_scoped, delete_product_scoped, get_recipe_scoped | a tracked SKU reads true, a plain one false, an unknown one false-not-error; the batch keeps REQUEST ORDER and defaults unknown SKUs to false; the search signal is fire-and-forget; a permitted rename lands in the catalog; a permitted delete removes the row; a plain product has an empty recipe |
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-mobile --all-features -E
+"test(commands::products::tests)"`, report /Volumes/External/kasirmu-tmp/mprod265.json):
+products.rs **256 / 609 (42.0 %) -> 486 / 609 (79.8 %)**, dark 300 -> 123. The 123 are
+lines llvm-cov attributes to the next one — `#[command]` / `#[specta::specta]`
+attribute lines, `.lock()` continuation lines, `-> Result<...>` signature wraps and
+closing `};` lines — plus the two `tracing::warn!` arms for a failed event publish,
+which would need an injected bus fault. All 42 products tests pass.
+
+Fixture facts worth keeping: the seeded baseline ALREADY carries the canonical
+`inventory_locations` row, so the seed uses `INSERT OR IGNORE` (a plain INSERT dies
+with `UNIQUE constraint failed: inventory_locations.id`); `create_product_scoped` is
+deliberately NOT in this round because it validates a signed `default` tenant
+subscription and enforces the product quota, which is its own fixture; and the
+deprecated `list_products` / `adjust_stock` doors are `#[deprecated]`, so a test that
+calls them carries `#[allow(deprecated)]`.
+## Round 266 — the tablet twin of a module that already had a suite (2026-12-28, generated shims)
+
+apps/mobile-tauri/src/commands/inventory.rs measured **0 / 356 lines**. It is the same
+GENERATED module as the desktop twin (scripts/dev/gen-shell-shims.py from
+scripts/shell-shims/manifest.json), and the desktop one gained a 486-line suite in round
+258 — but the manifest `test_modules` entry for the inventory domain named only
+`desktop`, so the tablet copy was emitted with no `#[cfg(test)]` block at all. Two
+shells, one generator, one covered and one invisible.
+
+`diff -u apps/desktop-tauri/src/commands/inventory.rs apps/mobile-tauri/src/commands/inventory.rs`
+showed the only differences were doc-comment wording and the trailing test declaration:
+every door signature and body is identical, because both delegate to
+`kasirmu_bridge::inventory`. So the round is a PORT, not a rewrite — the desktop suite
+copied to apps/mobile-tauri/src/commands/inventory_tests.rs with its header retitled,
+and wired the way the generator expects:
+
+```
+"test_modules": {"desktop": "inventory_tests", "mobile": "inventory_tests"},
+```
+
+followed by `python3.12 scripts/dev/gen-shell-shims.py`, whose diff was exactly the
+four-line `#[cfg(test)] #[path = "inventory_tests.rs"] mod tests;` block. The four cases
+(locations + workspace bindings, the shift lifecycle, the transaction log, and
+thresholds/alerts plus the two sale doors) run unchanged against the tablet
+`AppState`, and the bridge stays the only place behaviour is decided.
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-mobile --all-features -E
+"test(commands::inventory::tests)"`, report /Volumes/External/kasirmu-tmp/minv265.json):
+mobile inventory.rs **0 / 356 (0.0 %) -> 322 / 356 (90.4 %)**, dark 229 -> 54. The 54
+are the `#[tauri::command]` / `#[specta::specta]` attribute lines, the `.await`
+continuation lines and the `#[allow(dead_code)] require_inventory_permission` helper
+(the bodies gate through the bridge now, so only a test could call it). Four tests
+pass; the desktop suite is untouched.
+
+Process note that cost a round-trip: rewriting the manifest through
+`json.dumps(..., indent=2)` reflowed the WHOLE file (5,673 lines of churn on a
+one-value change). The manifest is hand-formatted, one domain per compact block — make
+the edit as a TEXT replacement ("test_modules": {"desktop": "inventory_tests"} ->
+"test_modules": {"desktop": "inventory_tests", "mobile": "inventory_tests"}) and re-run
+the generator to prove the intended four-line diff. Also: an UNQUOTED bash heredoc
+(`<<PY`) expands backticks, so a doc comment that mentions inventory.rs inside it is
+executed as a command instead of reaching Python; use `<<'PY'`.
+## Round 267 — the tablet POS shims, and one door with the arguments the other way round (2026-12-28)
+
+apps/mobile-tauri/src/commands/pos.rs measured **59 / 219 lines (26.9 %)**. It is
+twenty-one #[tauri::command] shims over `kasirmu_bridge::pos` plus exactly one piece of
+shell logic — the sync-daemon nudge after a SUCCESSFUL completion (`if result.is_ok()`),
+which makes a refused completion and a committed one two arms of the same shim. The
+existing pos_tests.rs is 467 lines of pure DTO and serde cases: it had never entered a
+single command body.
+
+Round 263 covered the desktop twin with four cases; this round PORTS that suite to
+apps/mobile-tauri/src/commands/pos_shim_tests.rs (a second `#[cfg(test)]` module in
+pos.rs, so the pure suite stays untouched) and adapts it to the tablet:
+
+| case | doors | what it pins |
+|---|---|---|
+| cart lifecycle | start_sale, add_line, set_line_course, set_cart_discount, override_line_price, get/override_cart_deduction_location, preview_promoted_total | the start door locks the deduction location; a priced line answers its total (2 x 5000 = 10 000); a 101 % discount is refused with "between 0 and 100"; an override STAMPS `overridden_at` without moving the locked id; the preview adds the tip on top |
+| tax and lines preview | compute_cart_tax, preview_promoted_total_from_lines | an unconfigured store answers zero tax rather than panicking; a reconstructed cart prices its lines and produces no discount rows without promotion ids |
+| holds | hold_cart, list_held_carts, get_held_cart, list_open_bills, delete_held_cart | a parked cart round trips (label, item_count, total, currency, raw cart_data); a store-pos session may neither HOLD nor LIST an open bill; a ghost id neither reads nor deletes |
+| completions | complete_sale, publish_course_fired, complete_sale_with_resolved_shortfalls | a real sale commits (1 line, 10 000 minor); the fired-course door accepts the sale id it just returned; a ghost cart is refused (the false arm of the nudge); the shortfall retry commits a second sale from its request body |
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-mobile --all-features -E
+"test(commands::pos::)"`, report /Volumes/External/kasirmu-tmp/mpos267.json): pos.rs
+**59 / 219 (26.9 %) -> 201 / 219 (91.8 %)**, dark 115 -> 36 (attribute and `.await`
+continuation lines). 17 pos tests pass (13 existing + 4 new).
+
+What did NOT port cleanly, and why it is worth knowing:
+
+* `get_cart_deduction_location_scoped` takes **(session_token, cart_id, state)** on the
+  tablet and **(cart_id, token, state)** on the desktop — the tablet door predates ADR #7
+  and kept its argument order. Two call sites, four compile errors, all naming the DTO
+  rather than the order.
+* `default_bill_type` is re-exported by the desktop pos.rs and NOT by the tablet one, so
+  the tablet test imports it from `kasirmu_bridge::pos` directly.
+* the tablet pos.rs has no `line_unit_price` / `run_override_line_price_unchecked` dead
+  helpers (they are desktop-shell wrappers), so the last case drops the block that calls
+  them and says why.
+## Round 268 — the sync shims, and a daemon pair that answers without a server (2026-12-28)
+
+apps/desktop-tauri/src/commands/sync.rs measured **10 / 193 lines (5.2 %)**. Its module
+doc says thirteen of sixteen commands "live in the headless kasirmu_bridge::sync" — so
+the bridge suite covers those bodies and the shell doors that resolve the session,
+enforce the per-door permission and hand the bridge its context had never been entered.
+The only logic that is NOT mirrored in the bridge is right here: the three `pg_sync_*`
+doors and `settings_changed_sink`.
+
+New file apps/desktop-tauri/src/commands/sync_shim_tests.rs (436 lines after rustfmt) wired as a
+second `#[cfg(test)]` module beside the existing source-text pins. Four cases, all
+against an UNCONFIGURED store, because a door that needs a server would be a
+measurement of the network rather than of the shim:
+
+| case | doors | what it pins |
+|---|---|---|
+| settings round trip | get/update_sync_settings_scoped, get/update_pg_sync_settings_scoped | a fresh store reads "no URL, no key, disabled"; enabling with no target is REFUSED (AppError::Invalid) on both the HTTP and PG pair; a saved target reads back field for field; `has_api_key` / `has_password` are presence bools and the serialised DTO contains neither secret |
+| the settings sink | settings_changed_sink | one SettingsUpdated becomes one `settings_updated` emission carrying `changed_keys` and `terminal_id`; with `None` (headless) it is a no-op, not a panic |
+| the PG daemon pair | pg_sync_status/start/stop_scoped | a session without `sync:manage` is PermissionDenied on status AND start; a fresh daemon is not running; stopping a stopped daemon is Ok (the true arm of `stop()`); start leaves it running; a second start is the "already running" Invalid, never a silent Ok; stop clears the flag |
+| every door, unconfigured | request_sync_token, get_sync_plan, sync_run, sync_pull, list_sync_conflicts, resolve_sync_conflict | the token door answers `ok:false` with "No server URL configured"; the plan door answers `ok:false` with no plan; the run reports `Synced and failed 0` and an error naming the missing configuration; a CONSENTED pull returns the same explanation, an UNCONSENTED one is refused before anything is touched; conflicts are an empty list and a resolve decision with nowhere to go answers `false` |
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-app --all-features -E
+"test(commands::sync)"`, report /Volumes/External/kasirmu-tmp/sync268.json): sync.rs
+**10 / 193 (5.2 %) -> 156 / 193 (80.8 %)**, dark 134 -> 42. The 42 are 17
+`#[tauri::command]` attribute lines, eleven `.await` continuations, the pg stop
+grace-period arm (it needs a run loop that refuses to exit — a stuck worker, not a
+state), and `test_sync_connection` / `test_sync_connection_scoped` (:216-241, 17 lines),
+which are deliberately NOT driven: the unscoped door falls back to the cloud probe URL
+and the scoped one to the local dev origin, so either case would be a real HTTP probe.
+
+Fixture (sync_state): fresh_db + seed_provisioned_baseline + seed_default_roles; two
+roles — `role-sync` with `["sync:manage"]` and `role-sync-viewer` with `["reports:view"]`
+— and one user each; AppState::for_test_with_conn; a tempdir StoreDatabaseManager;
+open_store("store-a") + seed_provisioned_baseline; two session tokens. The viewer token
+is what makes the permission gate a measured fact instead of an assumption.
+
+## Round 269 — the stock-transfer shims, and a red HEAD the pair caught first (2026-12-28, kasirmu-app)
+
+Round 9 of the kasirmu-app objective began by ranking every file in `apps/` by TRUE dark
+lines (a line is dark only when *every* segment on it reads zero) out of the pair-256 run B.
+The Tauri shells own the top of that list, but most of the leaders are typed against the
+default Wry runtime — `configure(app: &mut tauri::App)` in `setup_lan.rs`,
+`setup_daemons.rs` and `app_setup.rs`, and `AppState::new(app: &AppHandle)` — so a
+`MockRuntime` app cannot call them at all.
+
+### The generated modules were the real gap
+
+`apps/desktop-tauri/src/commands/stock_transfers.rs` and its tablet twin measured **0/156
+lines each**. Both are generated from `scripts/shell-shims/manifest.json` by
+`scripts/dev/gen-shell-shims.py`, ten doors apiece, and the desktop prelude even carried the
+comment *“Retained for the sibling test module …”* — for a suite that did not exist. The
+tablet epilogue wires a 2 KB `stock_transfers_tests.rs`, but it pins DTO shapes only: no test
+in either shell had ever entered a command body.
+
+Four cases now do, against a seeded store through a mock app (desktop module
+`stock_transfers_shim_tests.rs`; the same cases appended to the tablet file, which already
+owns `mod tests;`):
+
+| Case | Doors | What it pins |
+|---|---|---|
+| draft lifecycle | create, get, list, get_lines, add_line, remove_line | status `draft`, `TRF-` number, `created_by`, no `sent_at`, **no stock moved**; ghost id → `None`/`Core` |
+| send | send, list_in_transit | source `stock_summary` 20 → 14, destination 0, status `in_transit` + `sent_at`, the transfer appears in the in-transit list |
+| receive | receive | destination credited to 6, status `received`, `received_by` = the session user, `received_at` set, a second receive refuses |
+| cancel + refusal | cancel, create | cancelled with stock untouched; an unknown location id is `AppError::Invalid` |
+
+The permission under test is `inventory:transfer` (`permissions::INVENTORY_TRANSFER`),
+checked against the **global** db, while the location/terminal ids are validated against
+**active rows in the store** db — the fixture therefore seeds both databases.
+
+### Evidence
+
+| File | Before | After | True dark |
+|---|---|---|---|
+| desktop `commands/stock_transfers.rs` | 0/156 (0.0%) | **146/156 (93.6%)** | 10 → 10, all `#[tauri::command]` attribute lines |
+| tablet `commands/stock_transfers.rs` | 0/156 (0.0%) | **146/156 (93.6%)** | 10 → 10, attribute lines only |
+
+Totals identical in both shells because the generated bodies are identical; reports
+`/Volumes/External/kasirmu-tmp/st269app.json` and `st269mobile.json`. Tests: desktop 4/4,
+tablet 8/8 (the four new cases plus the four existing DTO pins).
+
+### The red HEAD the pair found before this slice
+
+The workspace pair launched at the start of the round aborted **both** runs at test 1,435 of
+17,992: `commands::topology::topology_command_tests::save_accepts_empty_node_id_when_unique`
+still asserted the pre-`e847e4304` policy (*“only duplicates should be rejected”*) while the
+identity gate now refuses a blank node id (`code: "invalid-identity"`, *“node id must be a
+non-empty identity without whitespace or control characters”*). The gate landed in
+`modules/topology/src/persistence.rs:838-848` with its own test
+(`persistence_tests.rs:145 topology_structure_identities_must_classify`); the shell test was
+the stale side. It now asserts the refusal *and* that `load_topology_data` returns `None` — a
+refused save persists nothing. 49/49 topology command tests green.
+
+### Wiring note
+
+Desktop takes the generated module through the manifest
+(`"test_modules": {"desktop": "stock_transfers_shim_tests"}`); the generator emitted exactly
+the four-line `#[cfg(test)]` block and `verify-shell-shims.py` reports OK. The tablet shell
+**cannot** take a generated module — its epilogue already mounts `mod tests;` — so its copy
+lives in the existing file. That is also why one manifest key is not enough to give both
+shells a suite: `gen-shell-shims.py` hardcodes `mod tests;` and a duplicate module name does
+not compile.
+
+### Lessons
+
+- A generated module is a coverage hole with a confident comment on top. `0/156` in **both**
+  shells, with a prelude naming a suite that was never written, is the shape to grep for.
+- One manifest key can wire only one shell when the other already owns `mod tests;` — port the
+  cases into that file instead of fighting the generator.
+- The pair is a suite gate as much as a measurement: it found the topology red HEAD before any
+  coverage work happened.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 270 — the hardware doors, and the sibling suite that was never written (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/hardware.rs` measured **0/155 lines** in pair 256 and its
+module doc closed with a claim no file satisfied: *“the DTOs moved with the bodies and are
+re-exported so `use super::*` in `hardware_tests.rs` still resolves them”* — there is no
+`hardware_tests.rs`, and no test in the tree had ever called one of the thirteen doors.
+
+The bodies live in `kasirmu_bridge::hardware` and its suite covers them; what had never run is
+the shim: session resolution, the per-door grant (`sales:process`, `payments:cash`,
+`payments:settle`, `receivables:view`, `settings:read`), `BridgeCtx` construction and the
+`BridgeError -> AppError` mapping.
+
+### What the six cases drive
+
+| Case | Doors | What it proves |
+|---|---|---|
+| drawer + text receipt | `open_cash_drawer_scoped`, `print_receipt_scoped` | drawer opens through the registry; an unknown id is `Invalid`; a 2-line body prints 2 lines and an empty body 0; a disconnected printer is an error, not a silent success |
+| scanner lifecycle | `list_scanners_scoped`, `start_scanner_scoped`, `stop_scanner_scoped`, `prefer_first` | the registered scanner is listed; start refuses with `Internal("AppHandle unavailable")` because the poll task needs a real handle; stop is harmless; an unknown id is refused; the retained adapter fronts a saved preference |
+| pole display | `list_displays_scoped`, `display_show_scoped`, `display_clear_scoped` | content reaches the mock, clear empties it, unknown ids are `Invalid` |
+| every grant | all of the above plus `discover_hardware_scoped` | a `settings:read` session is refused by every money/hardware door and accepted by discovery; an unknown token is `InvalidSession` |
+| three documents | `print_sales_receipt_scoped`, `run_print_receipt_inner`, `print_edc_settlement_slip_scoped`, `print_kasbon_settlement_slip_scoped` | each slip builds and reaches the printer (structured receipts travel as **raw bytes**, so they land in `printed_raw`) |
+| document refusals | the three print doors | `settings:read` is denied by all three, each on its own grant |
+
+Drivers are the HAL mocks (`MockCashDrawer`, `MockReceiptPrinter`, `MockBarcodeScanner`,
+`MockCustomerDisplay`) registered into `state.registry` before the mock app is built — the repo
+rule for every driver, and the only way a shell door can reach hardware without a device.
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/hardware.rs` lines | 0/155 (0.0%) | **143/155 (92.3%)** |
+| true dark lines | 155 | **12** — every one a `#[tauri::command]` attribute line |
+
+Tests 6/6 green; report `/Volumes/External/kasirmu-tmp/hw270.json`. Two arms are dark by
+construction and recorded rather than forced: `start_scanner_scoped` cannot succeed under a
+`MockRuntime` (the bridge requires `AppHandle<Wry>` to spawn the poll task, the same type wall as
+`setup_lan.rs`), and `discover_hardware_scoped` folds a probe failure into an empty list, so its
+`Internal` mapping has no door-side route.
+
+### Lessons
+
+- A module doc that names a sibling `*_tests.rs` is a testable claim. This is the fifth module in
+  eight rounds whose doc cited a suite that did not exist (`reports`, `products`, `workspaces`,
+  `pos`, `hardware`); the `#[allow(unused_imports)]`/`#[allow(dead_code)]` marker beside the
+  claim is the cheapest tell.
+- Structured receipts do not call `print_receipt`: they serialise to bytes and call `print_raw`,
+  so a capture assertion on `printed` reads zero while the door reports success. Assert the
+  channel the code actually uses.
+- A session whose user row is absent from the fixture fails as `PermissionDenied("user not found")`,
+  not as a missing role: seed the user, not only the role.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 271 — the tablet variant doors, and a barcode that only refuses emptiness (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/product_variants.rs` measured **0/142 lines** in pair 256. Its
+sibling `product_variants_tests.rs` (231 lines) pins the CORE store calls on a bare connection —
+`Store::create_product_variant`, `list_product_variants`, the DTO serialisations — and never
+opens a door. Two of the five doors are tablet-native bodies with real logic (`create` and
+`update`), which is why this file is not a pure delegation.
+
+Four cases now enter all five:
+
+| Case | What it pins |
+|---|---|
+| blank fields | the three `validate_not_empty` refusals name their field (`parent_sku`, `name`, `sku`), a non-ISO currency is `invalid currency …`, and a whitespace-only barcode is refused — all **before** the permission check; the parent still lists no variants |
+| create → list → get | a priced variant keeps `price`, `barcode` and `sort_order`; a price-less variant leaves `price` unset; `get` returns it and a ghost SKU answers `None` |
+| update patches | only the supplied fields move (name, price, sort_order, `is_active=false`, barcode), a blank SKU is refused first, a ghost SKU answers `variant … not found`, and a blank NAME inside a patch is refused by the same validator |
+| delete + reader | delete empties the parent list and a second delete of the same SKU errors; a `products:read` session may list but is `PermissionDenied` on create, update and delete |
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/product_variants.rs` lines | 0/142 (0.0%) | **130/142 (91.5%)** |
+| true dark lines | 142 | **10** — 5 `#[tauri::command]` attribute lines and 5 block-closing braces |
+
+Tests 23/23 in the file (4 new); report `/Volumes/External/kasirmu-tmp/pv271.json`.
+
+### Lesson
+
+`foundation::Barcode::new` validates **non-emptiness only** — it is format-agnostic by design, so
+`"not a barcode !!!"` is a perfectly valid barcode and the first version of the refusal case
+failed. The arm is reachable only through a whitespace-only value.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 272 — the ten stock-count doors, and the one that disagrees with the bridge on purpose (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/inventory_counts.rs` measured **18/172 lines (10.5%)** in pair 256.
+Its suite pinned exactly two local seams (`validate_quantity`, `difference`) and three argument
+shapes — the ten doors had never run, so a broken delegation, a dropped permission check or a
+stale DTO would have passed every test in the file.
+
+ADR #49 makes nine of the ten doors one-line delegations to `kasirmu_bridge::inventory_counts`.
+The tenth, `update_stock_count_status_scoped`, stays native because the two shells disagree by one
+transition: this shell refuses a no-op `draft -> draft`, the bridge twin allows it. That divergence
+is deliberate and now has a test asserting the refusal, with the bridge line range named in the
+module doc.
+
+Four cases drive all ten doors through a mock app on a seeded `default` store:
+
+| Case | What it pins |
+|---|---|
+| lifecycle | create (draft, notes kept) -> get -> ghost `None` -> list 2 -> add line (expected 10, counted `None`, difference 0) -> count 7 (difference **-3**, notes kept) -> get lines -> remove -> empty |
+| status door | `draft -> draft` refused as `invalid stock count status transition`; `archived` refused as `invalid status: archived`; `draft -> in_progress` accepted and `updated_at` advances; `in_progress -> in_progress` accepted; ghost id named `stock count not found`; `in_progress -> cancelled` accepted |
+| completion | two lines (4 of 10, 2 of 2) -> complete returns adjustments -> status `completed` -> a late add refused as `no longer editable` -> the adjustment ledger is non-empty |
+| grants | a `reports:view` viewer is `PermissionDenied` on create/list/get/lines/add/adjustments; an unknown token is `InvalidSession` |
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/inventory_counts.rs` lines | 18/172 (10.5%) | **157/172 (91.3%)** |
+
+Suite 7/7 (4 new); report `/Volumes/External/kasirmu-tmp/ic11.json`.
+
+### Lessons
+
+- The `#[cfg(test)]` variants of this crate's helpers are **not** the `Result` form: `tempdir()`
+  and `migrations::fresh_db()` return the value directly, so `.unwrap()` fails to compile. Reading
+  the sibling suite (`stock_transfers_tests.rs`) rather than the desktop twin is what settles it.
+- The `roles` table has **no** `is_system` column (nor `description` requirement): id, name,
+  permissions, created_at, updated_at. An INSERT carrying a column from a newer mental model dies
+  on the very first case, before any assertion runs.
+- A heterogeneous array of `Result<T, AppError>` values cannot be collected and iterated — each
+  door needs its own binding, which also makes the failing door name show up in the panic.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 273 — the confirming pair that pays for the shim campaign (2026-12-28, floors)
+
+Pair `/Volumes/External/kasirmu-tmp/rustpair271` on HEAD `58edbd21d` (the commit before rounds 269-271
+landed): **17,920 tests per run**, 17 skipped, zero failures; identical 145,114-line denominator;
+workspace **89.1% / 89.0%** (129,253 / 129,173 lines).
+
+The headline number is `kasirmu-app`: **44.1% in both runs**, up from 20.8% at the round-256 pair.
+That is this campaign's shell-shim slices landing — reports, inventory, staff, settings, products,
+workspaces, pos, kds, sync, hardware, stock transfers (both shells), product variants and stock
+counts — none of which existed before round 255. Its floor had been 18.8 since the last ratchet;
+the pair now supports **42.1**.
+
+| Crate | Floor | Measured (A / B) |
+|---|---|---|
+| kasirmu-app | 18.8 -> **42.1** | 44.1 / 44.1 |
+| kasirmu-mobile | 41.5 -> **50.6** | 52.7 / 52.7 |
+| kasirmu-local-api | 93.2 -> **93.3** | 95.4 / 95.4 |
+| kasirmu-payment | 93.5 -> **94.4** | 96.4 / 96.4 |
+| platform-sync | 91.3 -> **91.4** | 93.4 / 93.4 |
+
+The phone shell moved with the same work (the ported stock-transfer and POS suites run there too),
+and the three library crates are ordinary drift. No floor was lowered.
+
+After the write: `coverage floors: OK.` on both reports, `--suggest --also` prints "nothing to raise",
+`--self-test` green.
+
+### What this pair proves about the objective
+
+The user asked to focus on `kasirmu-app`. Two confirming runs measure that work at **44.1%**, and the
+floor now sits 2.0 points below it instead of 23 points below. The 18.8 figure was honest when it was
+written — the shell had almost no command-body tests — which is why the ratchet had to be earned by a
+pair rather than by a single instrumented run.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.

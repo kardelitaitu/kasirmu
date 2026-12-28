@@ -795,9 +795,9 @@ pub struct ActiveMemosCloudResponse {
 /// `status = 'pending'` only. A `failed` push item is therefore TERMINAL: the
 /// queued sale never reaches the cloud again, silently and permanently. That is
 /// the correct outcome for an item the server *examined and rejected*
-/// (`kasirmu_core::sync_client::apply_sync_outcomes`,
-/// `PushOutcome::Rejected`) and the wrong one for a dropped connection, a
-/// 502 from a restarting container, or a build with
+/// (`kasirmu_core::sync_client::apply_sync_outcomes`, `PushOutcome::Rejected`)
+/// and the wrong one for a dropped connection, a 502 from a restarting
+/// container, or a build with
 /// `sync-http` compiled out.
 ///
 /// The SQLite daemon already behaves this way (`daemon_tick.rs`: `Err(e) =>

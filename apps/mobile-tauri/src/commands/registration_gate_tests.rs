@@ -1652,32 +1652,14 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     ),
     (
         "session_only_read",
-        "deliberate session-only read/write-signal: register hardware, floor plan, promotion rules the POS must apply, queue status counts, currency/feature/version reference, EDC status; writes in this class are device-local signals, and the hardware doors carry the BRIDGE-7 ungated-ok ruling of 2026-11-10 (session-auth sufficient at own terminal; print_receipt_scoped, start_scanner_scoped and list_scanners_scoped were hidden from this census by event/prefix literals until the classifier required registered permission keys)",
+        "deliberate session-only read/write-signal: queue status counts, currency/feature/version reference, own product-search signal; writes in this class are device-local signals. The BRIDGE-7 hardware, scale and EDC-status doors left this class on 2026-12-28 when they grew named permission gates in the bridge (hardware batch slices A/B), and the promotion/floor-plan reads left it the same day (slice A: sales:process|promotions:edit, sales:view, sales:process|sales:view), so no register, promotion or floor-plan door remains session-only here",
         &[
             "currencies::list_currencies_scoped",
             "features::list_all_features_scoped",
             "health::version_scoped",
-            "hardware::print_edc_settlement_slip_scoped",
-            "hardware::print_receipt_scoped",
-            "hardware::list_scanners_scoped",
-            "hardware::start_scanner_scoped",
-            "hardware::stop_scanner_scoped",
-            "hardware::list_displays_scoped",
-            "hardware::display_show_scoped",
-            "hardware::display_clear_scoped",
-            "hardware::discover_hardware_scoped",
             "offline::pending_offline_count_scoped",
             "offline::offline_queue_status_summary_scoped",
             "products::record_product_search_scoped",
-            "promotions::get_promotion_scoped",
-            "promotions::get_sale_promotions_scoped",
-            "promotions::list_promotions_scoped",
-            "scale::list_scale_devices_scoped",
-            "scale::read_scale_weight_scoped",
-            "tables::get_table_scoped",
-            "tables::list_sections_scoped",
-            "tables::list_tables_scoped",
-            "edc::edc_terminal_status_scoped",
         ],
     ),
 ];
@@ -1732,11 +1714,14 @@ fn debt_classification_covers_the_ledger_exactly() {
 /// if the advisory check is removed the door flips to debt and must move
 /// to the census classification; if printing is ever truly gated, delete
 /// the entry in that pass.
-pub const ADVISORY_GATE_DOORS: &[(&str, &str, &str)] = &[(
-    "hardware::print_sales_receipt_scoped",
-    "session-justified",
-    "printing is session-only under the BRIDGE-7 ruling of 2026-11-10;      the PAYMENTS_CASH check is consumed with .is_ok() and guards only      the cash-drawer pulse, never blocks the print",
-)];
+/// Empty since 2026-12-28 (BRIDGE-7 hardware batch slice A): the sole
+/// entry, `hardware::print_sales_receipt_scoped`, now hard-requires
+/// `sales:process` for printing itself, so it is an ordinary gated door
+/// and the advisory classification was deleted in that pass, per the
+/// rule above. The `payments:cash` drawer pulse remains advisory on top
+/// of the hard gate; that sub-action shape alone no longer classifies
+/// the door, because the main effect is permission-gated.
+pub const ADVISORY_GATE_DOORS: &[(&str, &str, &str)] = &[];
 
 #[test]
 fn advisory_gate_doors_are_classified_explicitly() {
@@ -2559,7 +2544,7 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
             "require_audit_tier",
             "plan-tier availability gate, not a per-user permission check",
         ),
-        // crates/kasirmu-bridge/src/staff.rs:937 -> Store::require_role_assignable
+        // crates/kasirmu-bridge/src/staff.rs:943 -> Store::require_role_assignable
         // (crates/kasirmu-core/src/db/profile/user.rs:517):
         // validates that the role being assigned exists and may be assigned. Data
         // integrity around an authorization change, not the authorization itself.
