@@ -1217,9 +1217,9 @@ rate sync, LAN server), type the credential in again and save. The save goes
 through the typed setter, which encrypts on the way in, so this is a single-key
 targeted conversion with no migration, no batch mutation and no downtime. The five
 setters that do it are `set_sync_api_key`
-(`platform/core/src/settings/typed.rs:413`, the `decrypt_or_fail_closed` call, encrypting at `:391`),
-`set_sync_terminal_secret` (`:416`, `:428`), `set_pg_sync_password` (`:502`, `:513`),
-`set_rate_sync_api_key` (`:628`, `:639`) and `set_lan_server_psk` (`:724`, `:731`) —
+(`platform/core/src/settings/typed.rs:454`, encrypting at `:455`),
+`set_sync_terminal_secret` (`:504`, `:505`), `set_pg_sync_password` (`:596`, `:597`),
+`set_rate_sync_api_key` (`:755`, `:756`) and `set_lan_server_psk` (`:892`, `:901`) —
 and they are the only production call sites of their `encrypt_*` functions, which is
 why following the save is the conversion and no other route is. Re-run
 step 1 afterwards: it is read-only and idempotent, and it is the only evidence that
@@ -1238,14 +1238,14 @@ the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key`
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:415`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :415; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:292`. Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:735`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:872`) have **no production
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:755`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:892`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:705` <!-- dead-ref: ok: verified 2026-12-26; :705 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
-`platform/core/src/settings/typed.rs:850`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:758` <!-- dead-ref: ok: verified 2026-12-29; :758 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:903`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. Debug builds never derive the sync URL from the attested production origin; the loopback auto-provision owns the unconfigured state. If an operator saves sync settings while bootstrap probing/pairing is in flight, the operator configuration wins and bootstrap writes nothing. Credential/body-bearing sync and desktop-link clients ignore environment/system proxies, do not follow redirects, treat 3xx as refusal, and fail closed if the hardened client cannot be built; configure the final origin directly. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
