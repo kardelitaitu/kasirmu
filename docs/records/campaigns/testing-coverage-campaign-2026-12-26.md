@@ -15959,3 +15959,58 @@ Lessons:
   doors stay gate-free, and the bridge contradicts it two lines into the implementation.
 - When a write door fails with a database constraint, the fixture is missing a row the core
   layer assumes — read the INSERT that the door performs before suspecting the door.
+
+## Round 278 — the tablet device-link doors, driven against a loopback origin (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/desktop_link.rs` measured 28/151 lines. Its 64-line test file
+pinned the two guards the doors lean on (`link_store_refused`, `redact_terminal_secret`) and
+proved, in its own words, that the device secret never crosses IPC — but not one of the eight
+doors had ever executed. The reason is honest: every body reads the attested origin and talks to
+the licence server, so a test that drives them looks like a network dependency.
+
+It is not one. `crates/kasirmu-license/src/server_origin.rs:43` defines
+`OZ_LICENSE_SERVER_URL` as the documented seam for pointing a debug build at a local server, and
+`resolve_origin` accepts any `http://` value — so a loopback server plus that variable puts the
+REAL door body on the wire without touching a deployment.
+
+Four cases appended as `mod doors` in `desktop_link_tests.rs` (the env-mutating cases share one
+process-wide lock, because the resolver reads the process environment and two of them at once
+would each see the other's origin):
+
+1. **an unconfigured install refuses both email-link doors** — no stored credential means
+   `link_device_email_request` and `link_device_email_consume` stop before the network, and the
+   error text does not echo the address back.
+2. **the browser-free sign-in doors post to the resolved origin** — one three-response loopback
+   server: `request_email_login_code` (200 sent), `verify_email_login_code` (token `tok-email`),
+   `login_with_email_password` (token `tok-password`). The raw requests are asserted too: the
+   address reaches the first POST, the PASSWORD reaches the third, and the verify request carries
+   neither.
+3. **a pairing session starts and a pending poll carries no terminal** — `start_device_pairing`
+   returns code/QR URL (and its Debug redacts the poll token), then `poll_device_pairing` reports
+   `pending` with `terminal: None`; the server saw the device name and then the poll token.
+4. **a claimed poll strips the device secret before the reply** — a claimed response carrying
+   `terminalId` + `deviceSecret` returns the terminal with `device_secret == None`, the id
+   intact, and `sec-123` absent from its Debug output. The door's `store_earned_credential` side
+   effect runs on the way.
+
+| Before | After |
+|---|---|
+| 28/151 lines (18.5%) | **77/151 (51.0%)** |
+| 6 tests, none touching a door | 10 tests, 4 driving real door bodies |
+
+What is still dark, and why it is not this round: `link_device_google` (23-83) and the two
+`link_device_email_*` bodies past their credential read (113-132). Both need a SEEDED stored
+credential (`Settings` key `license.api_key` — the reader still accepts a legacy plaintext row,
+`crates/kasirmu-bridge/src/license_tests.rs:807`) before they get past
+`stored_credentials`, and `link_device_google` additionally parks for `LINK_WAIT` (300 s) on the
+browser handoff, so its success path needs a consent-URL answer plus a poll, and its failure path
+is the cheap half. Both are queued for the next slice on this file.
+
+Lessons:
+
+- A door that reads a global origin is not untestable — look for the env seam before assuming the
+  body needs a deployment, then look for the guard that keeps the env override loopback-only.
+- A process-environment seam needs a process-wide lock, not a per-test file trick: the resolver
+  reads the environment live on every call.
+- The `Debug` redaction assertions belong on BOTH sides of a door: the value the renderer gets and
+  the value a panic message would print.
