@@ -149,15 +149,20 @@ mod tests;
 
 /// Whether a discovery-snapshot ticket can describe a real ticket: a
 /// positive header count, every line naming this ticket (ingest would
-/// otherwise move a foreign line off its real ticket), and, for
+/// otherwise move a foreign line off its real ticket), no two lines
+/// sharing one id (ingest upserts by id, so a repeat would collapse
+/// to one stored row under a header counting both), and, for
 /// structured lines, each quantity at least 1 with a sum that fits
 /// `i64`. Header-only legacy tickets (no lines) keep their positive
 /// header count. The header count is not required to equal the line
 /// sum: a summary-only item update can legitimately set it
 /// independently of the stored lines.
 pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
+    let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
     order.item_count >= 1
-        && lines.iter().all(|l| l.kds_order_id == order.id)
+        && lines
+            .iter()
+            .all(|l| l.kds_order_id == order.id && line_ids.insert(l.id.as_str()))
         && line_item_count(lines).is_some()
 }
 

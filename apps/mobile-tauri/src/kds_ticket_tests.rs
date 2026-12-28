@@ -329,3 +329,21 @@ fn placed_ticket_with_duplicate_line_ids_is_refused() {
     assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-1", 3)])).is_none());
     assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-2", 3)])).is_some());
 }
+
+#[test]
+fn discovered_ticket_with_duplicate_line_ids_is_refused() {
+    // The discovery twin of the placed-ticket hole: ingest upserts
+    // lines by id, so two lines sharing one id collapse to a single
+    // stored row (the second overwriting the first) while the wire
+    // header count and summary land verbatim -- the queue promises
+    // dishes no stored line can be bumped for. Refused whole, like
+    // every other implausible discovery ticket.
+    assert!(!discovered_ticket_plausible(
+        &discovered(5),
+        &[line("l-1", 2), line("l-1", 3)]
+    ));
+    assert!(discovered_ticket_plausible(
+        &discovered(5),
+        &[line("l-1", 2), line("l-2", 3)]
+    ));
+}
