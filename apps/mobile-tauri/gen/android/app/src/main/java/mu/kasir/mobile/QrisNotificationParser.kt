@@ -112,6 +112,16 @@ object QrisNotificationParser {
         "kamu berhasil mengirim", "anda berhasil mengirim",
         "kamu berhasil kirim", "anda berhasil kirim",
         "kamu berhasil membayar", "anda berhasil membayar",
+        // Plain subject+verb forms with "berhasil" elsewhere in the
+        // text ("Anda membayar Rp 50.000 ke TOKO. Transaksi
+        // berhasil.") matched none of the telah/berhasil-auxiliary
+        // phrases above, so money the owner just paid out read as
+        // money arriving. Subject-anchored like the mengirim forms:
+        // a payer-subject incoming text ("BUDI membayar ..., dana
+        // masuk") still parses.
+        "anda membayar", "kamu membayar",
+        "anda bayar", "kamu bayar",
+        "anda kirim", "kamu kirim",
         "penarikan", "tarik tunai",
         // Non-settled QRIS states. Merchant apps notify awaiting-payment,
         // processing, failed, cancelled, expired, rejected and refunded
