@@ -174,7 +174,15 @@ pub async fn resolve_boot_store(
     // which panics when called from inside a runtime (e.g. `#[tokio::test]`
     // on CI where HOSTNAME is set); eagerly building it for every boot
     // would also waste a D-Bus connection on the common no-binding path.
-    let binding_info: Option<(String, String, String, String)> = {
+    // An empty device id is the unbound boot: the core twin returns the primary
+    // store before it reads anything, so the pre-flight read must not ask
+    // get_terminal_by_device_id, whose exactness rule now REFUSES a blank
+    // identity (it used to answer None). Without this guard a fresh tablet with
+    // no caller id and no HOSTNAME/COMPUTERNAME failed boot with a validation
+    // error instead of resolving to the primary store.
+    let binding_info: Option<(String, String, String, String)> = if device_id.is_empty() {
+        None
+    } else {
         let store = Store::new(&db_guard);
         match store.get_terminal_by_device_id(&device_id)? {
             None => None,
