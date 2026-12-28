@@ -440,7 +440,7 @@ async fn actor_filter_is_exact_and_system_resolves() {
         }
         // Exactness and the `"system"` → SYSTEM_ACTOR mapping are the claims
         // here, and both live behind the gate. The command hands the resolved
-        // actor straight to this read (audit.rs:579-589), so asking the read
+        // actor straight to this read (audit.rs:398-416), so asking the read
         // with the same arguments keeps the mapping tested in this profile too.
         let owner = Store::new(&db)
             .list_audit_entries_export_filtered(
@@ -539,7 +539,7 @@ async fn a_malformed_day_is_rejected_not_silently_ignored() {
         assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
     } else {
         // VACUOUS LEG CLOSED: the tier gate runs BEFORE the date filters are
-        // parsed (`audit.rs:561-562`, then `:570-577`), so in release the
+        // parsed (`audit.rs:381`, then `:388-395`), so in release the
         // end-to-end error is PermissionDenied and asserting `Invalid` here
         // would be a claim about a code path that never ran.
         assert!(
@@ -630,7 +630,7 @@ async fn export_refuses_a_caller_without_audit_export() {
     assert_gate_projection(&db, "premium");
     drop(db);
     // VACUOUS LEG CLOSED (this case was already GREEN in release): tier-then-
-    // permission order (`audit.rs:561-562`) means release denies at the tier
+    // permission order (`audit.rs:381`) means release denies at the tier
     // gate and never consults `audit:export`. Ask the permission gate directly so
     // the claim this case is named for holds in BOTH profiles.
     let direct = require_audit_permission(&ctx, "user-lite", permissions::AUDIT_EXPORT).await;
