@@ -526,7 +526,7 @@ The loopback HTTP API. Desktop-only: there is no tablet handler for any of these
 - **`local_api_rotate_secret_scoped`** [D] — Rotate the per-install signing secret. Every previously minted token stops validating immediately and the operator `X-Admin-Key` changes with it; a running server restarts on the same port with the new secret.
 - **`local_api_set_enabled_scoped`** [D] — Enable or disable the local API server (persisted across restarts). Enabling binds `127.0.0.1:<port>` against the PRIMARY STORE's database; a port conflict returns an error and leaves the setting off. Loopback-only by design.
 - **`local_api_set_port_scoped`** [D] — Change the listen port. When the server is running it is restarted on the new port; a failed restart returns an error and rolls back to the previous port with the old server restored, so a taken port never kills a working API. When stopped, the new port is simply persisted for the next enable/boot.
-- **`local_api_set_store_scoped`** [D] — Choose which store the local API serves. Empty string resets to the primary store. Running servers restart against the new target.
+- **`local_api_set_store_scoped`** [D] — Choose which store the local API serves. Empty string resets to the primary store. The target store's database is proven openable before anything is persisted or restarted, so an unopenable store is refused with the working server and persisted setting untouched; otherwise a running server restarts against the new target.
 - **`local_api_status_scoped`** [D] — Report whether the local API is enabled/running and on which port.
 
 ### `commands::local_payment` (6)
