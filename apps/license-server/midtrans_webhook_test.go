@@ -918,3 +918,59 @@ func TestMidtransWebhook_MutatedSettlementCannotDowngrade(t *testing.T) {
 		t.Errorf("mutated settlement downgraded subscription to %q, want active", subRec.GetString("status"))
 	}
 }
+
+// TestNormalizeMidtransAmount_ExactFraction pins exact-amount semantics:
+// a non-zero fraction or trailing junk must never canonicalize to the
+// whole-rupiah price it merely starts with. Truncating at "." made
+// "149000.99" and "149000.junk" match the 149000 tier/intent, and made
+// clawback amounts "50000.99" vs "50000.00" compare equal — the exact
+// amount checks in the intent, price-map, and refund-confirmation paths
+// all route through this function.
+func TestNormalizeMidtransAmount_ExactFraction(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"149000", "149000"},
+		{"149000.00", "149000"},
+		{" 0149000.000 ", "149000"},
+		{"0", ""},
+		{"0.00", ""},
+		{"", ""},
+		{"149000.99", "149000.99"},
+		{"0149000.990", "149000.99"},
+		{"0.50", "0.5"},
+		{"149000.junk", "149000.junk"},
+		{"149000.", "149000."},
+		{".00", ".00"},
+		{"+149000", "+149000"},
+		{"-149000.00", "-149000.00"},
+		{"149 000", "149 000"},
+	}
+	for _, c := range cases {
+		if got := normalizeMidtransAmount(c.in); got != c.want {
+			t.Errorf("normalizeMidtransAmount(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+	// The money comparisons that consume the canonical form.
+	if normalizeMidtransAmount("50000.99") == normalizeMidtransAmount("50000.00") {
+		t.Error("fractional clawback amount compared equal to whole amount")
+	}
+	if normalizeMidtransAmount("50000.99") == normalizeMidtransAmount("50000.88") {
+		t.Error("distinct fractional amounts compared equal")
+	}
+	// A fractional or junk price-map amount is an operator typo that
+	// must fail loudly at parse time, not silently key the tier by the
+	// truncated whole-rupiah prefix.
+	for _, cfg := range []string{"149000.99:plus:month", "149000.junk:plus:month", "0:plus:month"} {
+		t.Setenv("MIDTRANS_PRICE_TIERS", cfg)
+		if _, err := midtransPriceTiers(); err == nil {
+			t.Errorf("midtransPriceTiers(%q) succeeded, want malformed-entry error", cfg)
+		}
+	}
+	// And a fractional gross_amount resolves to no tier.
+	t.Setenv("MIDTRANS_PRICE_TIERS", "149000:plus:month")
+	if _, ok := midtransPriceForAmount("149000.99"); ok {
+		t.Error("fractional gross_amount resolved to a price tier")
+	}
+	if _, ok := midtransPriceForAmount("149000.00"); !ok {
+		t.Error("whole gross_amount with .00 fraction lost its price tier")
+	}
+}

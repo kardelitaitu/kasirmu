@@ -202,7 +202,13 @@ func midtransPriceTiers() (map[string]string, error) {
 		}
 		amount := normalizeMidtransAmount(parts[0])
 		tier := strings.TrimSpace(parts[1])
-		if amount == "" || tier == "" {
+		// The amount must canonicalize to a whole-rupiah integer: a
+		// fractional or junk amount ("149000.99", "149000.junk") keeps
+		// its non-digit characters through normalizeMidtransAmount, and
+		// keying a tier by it would either never match a real charge or
+		// — before exact normalization — silently match the truncated
+		// prefix. Fail loudly so the operator fixes the map.
+		if amount == "" || tier == "" || strings.IndexFunc(amount, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 			return nil, fmt.Errorf("MIDTRANS_PRICE_TIERS has a malformed entry %q — expected gross_amount:tier_key[:period][:bundle_id] pairs", strings.TrimSpace(pair))
 		}
 		period := "year"
@@ -223,13 +229,37 @@ func midtransPriceTiers() (map[string]string, error) {
 
 // normalizeMidtransAmount canonicalizes Midtrans's gross_amount formatting
 // ("149000.00", "149000", "5539") to the integer form the price map is
-// keyed by.
+// keyed by — EXACTLY. Only an all-zero fraction is dropped: a non-zero
+// fraction is preserved in canonical form ("149000.990" → "149000.99"),
+// and a malformed amount ("149000.junk", "+149000", "-149000.00") is
+// returned trimmed but otherwise untouched. Truncating at "." instead
+// made "149000.99" match the 149000 tier and checkout intent, and made
+// clawback amounts "50000.99" vs "50000.00" compare equal; preserving
+// the fraction/junk means such amounts match no integer price, intent,
+// or different amount, while identical amounts still compare equal.
+// Zero canonicalizes to "" (the pre-existing sentinel), so a zero price
+// can never key a tier.
 func normalizeMidtransAmount(amount string) string {
 	a := strings.TrimSpace(amount)
-	if i := strings.IndexByte(a, '.'); i >= 0 {
-		a = a[:i]
+	intPart, fracPart, hasFrac := strings.Cut(a, ".")
+	if intPart == "" || strings.IndexFunc(intPart, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return a
 	}
-	return strings.TrimLeft(a, "0")
+	if hasFrac && (fracPart == "" || strings.IndexFunc(fracPart, func(r rune) bool { return r < '0' || r > '9' }) >= 0) {
+		return a
+	}
+	intPart = strings.TrimLeft(intPart, "0")
+	if intPart == "" {
+		intPart = "0"
+	}
+	fracPart = strings.TrimRight(fracPart, "0")
+	if fracPart == "" {
+		if intPart == "0" {
+			return ""
+		}
+		return intPart
+	}
+	return intPart + "." + fracPart
 }
 
 // midtransPriceForAmount resolves the price-map entry (tier:period) for a
