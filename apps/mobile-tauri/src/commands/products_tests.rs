@@ -1011,6 +1011,10 @@ async fn the_deprecated_unscoped_doors_still_answer_off_the_global_store() {
     use tauri::Manager as _;
     let conn = fresh_conn();
     conn.execute_batch(PRODUCTS_SEED).unwrap();
+    // The fallback path is the one under test: drop the per-location summary so
+    // the deprecated door has to read the legacy inventory row.
+    conn.execute("DELETE FROM stock_summary WHERE item_id = 'p-latte'", [])
+        .unwrap();
     conn.execute(
         "INSERT INTO inventory (product_id, qty) VALUES ('p-latte', 3)",
         [],
