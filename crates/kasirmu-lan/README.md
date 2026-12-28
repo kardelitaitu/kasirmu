@@ -62,9 +62,11 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   refused whole, keeping the previous snapshot, when a ticket id appears
   twice, one ticket carries a line id twice, or any ticket, line, or
   station id is malformed (empty, whitespace-bearing, or
-  control-character). In the queue-cache refresh, an ambiguous cached
-  entry — a ticket id cached twice, or a cached ticket carrying a line
-  id twice — is a cache miss, never a reuse: it is dropped and re-read
+  control-character). The queue-cache refresh is likewise refused whole,
+  keeping the previous snapshot, when any ticket, line, or station id in
+  the refreshed set is malformed. In the queue-cache refresh, an
+  ambiguous cached entry — a ticket id cached twice, or a cached ticket
+  carrying a line id twice — is a cache miss, never a reuse: it is dropped and re-read
   from the current store.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
