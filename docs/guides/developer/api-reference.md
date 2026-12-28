@@ -225,7 +225,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`print_kasbon_settlement_slip_scoped`** [D+T] — Print a Kasbon (receivable) settlement slip. ADR #7.
 - **`record_receivable_payment_scoped`** [D+T] — Record a payment collected toward a receivable. ADR #7.
 - **`refresh_picker_ticket`** [D+T] — Mint a fresh picker ticket for a caller who already holds a valid session token.
-- **`session_keepalive`** [D+T] — Refresh the current session's TTL so long-lived screens (analytics,
+- **`session_keepalive`** [D+T] — Refresh the current session's TTL so long-lived screens stay signed in. Session resolution on both shells re-checks expiry under the write lock, so a session refreshed between a resolver's fast-path check and its slow path is honoured rather than rejected; a still-expired session is removed and rejected with `InvalidSession`, as is an unknown token.
 - **`staff_check_username`** [D+T] — Check a username before the PIN step (STAFF-06).
 - **`staff_login`** [D+T] — Authenticate a staff member by username and PIN.
 - **`verify_pin`** [D+T] — Verify the current session user's PIN.
@@ -384,7 +384,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`get_build_fingerprint`** [T] — Report this installation's APK signing-certificate fingerprint (ADR #57 §2.1).
 - **`notify_memory_pressure`** [T] — Dispatched when Android OS reports memory pressure (`onTrimMemory` / `onLowMemory`); levels ≥ 10 back background sync off.
 - **`export_diagnostics`** [D+T] — Export comprehensive diagnostic archive (.zip) containing system telemetry, sync status, and sanitized logs.
-- **`get_storage_health`** [D+T] — Check storage capacity and low space warning.
+- **`get_storage_health`** [D+T] — Check storage capacity and low space warning: returns `availableBytes`, `totalBytes`, `thresholdBytes` (500 MiB) and `isLowSpace` (strictly below the threshold; exactly at it is not low) for the volume holding the database. The desktop shell delegates to the bridge decision (`kasirmu_bridge::health::get_storage_health`); the tablet still carries its own copy.
 - **`record_crash_report`** [D+T] — Record fatal frontend or runtime crash telemetry report without sensitive PII.
 
 ### `commands::history` (7)
@@ -697,7 +697,7 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 
-The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`) whose scale would have to be guessed and space-grouped amounts (`Rp 50 000`, `50 500 Rp`) whose captured group is not the amount; a refused notification falls back to manual confirmation.
+The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`, and grouping-whitespace-separated forms such as `Rp 50 rb` with a non-breaking, thin, or narrow non-breaking space before the suffix) whose scale would have to be guessed and space-grouped amounts (`Rp 50 000`, `50 500 Rp`) whose captured group is not the amount; a refused notification falls back to manual confirmation.
 
 ### `commands::refunds` (3)
 
