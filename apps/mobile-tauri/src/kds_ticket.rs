@@ -13,7 +13,7 @@
 //! the unchecked sum also panicked the LAN daemon task in debug builds.
 
 use kasirmu_core::{KdsLineItem, KdsOrder};
-use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled};
+use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled, KdsQueueTicket};
 
 /// The pending ticket row for a placed event, or `None` when its lines
 /// cannot describe a real ticket: no lines at all (the count and
@@ -140,6 +140,52 @@ pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBum
             line = %bump.line_item_id,
             "failed to apply a replicated KDS line bump"
         ),
+    }
+}
+
+/// Apply one discovery queue snapshot to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the batch arm
+/// is testable against a real store without a Tauri app. Each ticket
+/// passes the same plausibility gate as a placed event before ingest.
+///
+/// A ticket id appearing twice in one snapshot refuses both copies:
+/// the snapshot is one capture, so a repeat is wire drift or a forged
+/// cleartext batch, and ingest cannot reconcile two copies -- the
+/// header upsert is last-wins but keeps the first copy's `sale_id`,
+/// while lines and station targets union, leaving a hybrid ticket
+/// whose header counts one copy's dishes over both copies' lines,
+/// routed to stations neither copy alone chose, with a phantom sale
+/// row minted for the losing copy. Refusing both keeps whatever the
+/// board already holds; unambiguous tickets in the batch still apply.
+pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQueueTicket]) {
+    let mut seen = std::collections::HashSet::with_capacity(tickets.len());
+    let mut duplicated = std::collections::HashSet::new();
+    for ticket in tickets {
+        if !seen.insert(ticket.order.id.as_str()) {
+            duplicated.insert(ticket.order.id.as_str());
+        }
+    }
+    let store = kasirmu_core::db::Store::new(db);
+    for ticket in tickets {
+        if duplicated.contains(ticket.order.id.as_str()) {
+            tracing::warn!(
+                order = %ticket.order.id,
+                "refusing a discovered KDS ticket whose id appears twice in one snapshot"
+            );
+            continue;
+        }
+        if !discovered_ticket_plausible(&ticket.order, &ticket.line_items) {
+            tracing::warn!(
+                order = %ticket.order.id,
+                "refusing a discovered KDS ticket with impossible quantities or foreign lines"
+            );
+            continue;
+        }
+        if let Err(e) = store.ingest_kds_order(&ticket.order, &ticket.line_items, &ticket.stations)
+        {
+            tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
+        }
     }
 }
 

@@ -329,31 +329,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             if let Some(queue) = discovery.active_queue {
                                 if let Some(state) = lan_app_handle.try_state::<AppState>() {
                                     let db = state.db.lock().await;
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    for ticket in queue.tickets {
-                                        // Same wire-quantity gate as the
-                                        // placed event above: a snapshot
-                                        // ticket reaches ingest whole, so
-                                        // impossible quantities would land
-                                        // verbatim on the kitchen queue.
-                                        if !crate::kds_ticket::discovered_ticket_plausible(
-                                            &ticket.order,
-                                            &ticket.line_items,
-                                        ) {
-                                            tracing::warn!(
-                                                order = %ticket.order.id,
-                                                "refusing a discovered KDS ticket with impossible quantities or foreign lines"
-                                            );
-                                            continue;
-                                        }
-                                        if let Err(e) = store.ingest_kds_order(
-                                            &ticket.order,
-                                            &ticket.line_items,
-                                            &ticket.stations,
-                                        ) {
-                                            tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
-                                        }
-                                    }
+                                    // Same wire-quantity gate as the placed
+                                    // event above, applied per ticket in
+                                    // `kds_ticket` where it is testable: a
+                                    // snapshot ticket reaches ingest whole,
+                                    // so impossible quantities would land
+                                    // verbatim on the kitchen queue.
+                                    crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
                                 }
                                 crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             }

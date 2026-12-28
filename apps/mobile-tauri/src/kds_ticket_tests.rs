@@ -1,7 +1,10 @@
-use super::{apply_line_bumped, apply_recalled, discovered_ticket_plausible, order_from_placed};
+use super::{
+    apply_discovered_queue, apply_line_bumped, apply_recalled, discovered_ticket_plausible,
+    order_from_placed,
+};
 use kasirmu_core::KdsLineItem;
 use kasirmu_core::KdsOrder;
-use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled};
+use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled, KdsQueueTicket};
 
 fn line(id: &str, qty: i64) -> KdsLineItem {
     KdsLineItem {
@@ -346,4 +349,85 @@ fn discovered_ticket_with_duplicate_line_ids_is_refused() {
         &discovered(5),
         &[line("l-1", 2), line("l-2", 3)]
     ));
+}
+
+fn queue_ticket(
+    id: &str,
+    sale_id: &str,
+    summary: &str,
+    item_count: i64,
+    line_id: &str,
+    qty: i64,
+    station: &str,
+) -> KdsQueueTicket {
+    let mut order = discovered(item_count);
+    order.id = id.into();
+    order.sale_id = sale_id.into();
+    order.items_summary = summary.into();
+    let mut ticket_line = line(line_id, qty);
+    ticket_line.kds_order_id = id.into();
+    KdsQueueTicket {
+        order,
+        line_items: vec![ticket_line],
+        stations: vec![station.into()],
+    }
+}
+
+#[test]
+fn duplicate_ticket_ids_in_one_discovery_batch_are_refused() {
+    // A snapshot is one capture of the queue, so one ticket id can
+    // appear once. Two copies naming different sales, lines and
+    // stations are wire drift or a forged cleartext snapshot, and
+    // ingest cannot reconcile them: the header upsert is last-wins
+    // (but keeps the first copy's sale_id), lines and station
+    // targets union, so the board would show the second copy's
+    // summary/count over both copies' lines -- dishes the header
+    // never counted, routed to a station neither copy alone chose,
+    // with a phantom sale row minted for the losing copy. Neither
+    // copy is trusted; the ticket already on the board and the
+    // unambiguous tickets in the batch are untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-dup", "line-orig");
+    apply_discovered_queue(
+        &db,
+        &[
+            queue_ticket("kds-dup", "sale-1", "2x Soup", 2, "line-a", 2, "grill"),
+            queue_ticket("kds-ok", "sale-ok", "1x Soup", 1, "line-ok", 1, "grill"),
+            queue_ticket("kds-dup", "sale-2", "3x Steak", 3, "line-b", 3, "fryer"),
+        ],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    let kept = store
+        .get_kds_order("kds-dup")
+        .unwrap()
+        .expect("the pre-existing ticket stays");
+    assert_eq!(kept.items_summary, "Soup");
+    assert_eq!(kept.item_count, 1);
+    assert_eq!(kept.sale_id, "sale-kds-dup");
+    let kept_lines: Vec<String> = store
+        .get_kds_order_lines("kds-dup")
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(kept_lines, vec!["line-orig".to_string()]);
+    assert!(
+        store.get_kds_order("kds-ok").unwrap().is_some(),
+        "an unambiguous ticket in the same batch still ingests"
+    );
+}
+
+#[test]
+fn distinct_ticket_ids_in_one_discovery_batch_all_ingest() {
+    let db = kasirmu_core::migrations::fresh_db();
+    apply_discovered_queue(
+        &db,
+        &[
+            queue_ticket("kds-a", "sale-a", "1x Soup", 1, "line-a", 1, "grill"),
+            queue_ticket("kds-b", "sale-b", "1x Soup", 1, "line-b", 1, "fryer"),
+        ],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    assert!(store.get_kds_order("kds-a").unwrap().is_some());
+    assert!(store.get_kds_order("kds-b").unwrap().is_some());
 }
