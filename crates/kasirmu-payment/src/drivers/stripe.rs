@@ -391,6 +391,14 @@ impl StripePaymentProcessor {
         expected_id: Option<&str>,
         expected_amount: Option<&Money>,
     ) -> Result<(), PaymentError> {
+        // A response naming no intent cannot be captured, voided, or
+        // reconciled — the refund cross-check already refuses this
+        // shape; authorize (no expected id) reported it as success.
+        if intent.id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "intent response carries no intent id".into(),
+            ));
+        }
         if let Some(id) = expected_id
             && intent.id != id
         {
