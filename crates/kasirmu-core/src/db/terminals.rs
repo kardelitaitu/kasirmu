@@ -35,10 +35,21 @@ impl Store<'_> {
 
     /// Get a terminal by id.
     ///
+    /// A well-formed id naming no row returns `Ok(None)`. A blank,
+    /// whitespace-padded, or control-bearing id is refused instead:
+    /// mint doors refuse such identities, so a row carrying one is
+    /// legacy/mirrored material, and resolving it would hand every
+    /// blank-id caller the same shared terminal identity — secret
+    /// included. Interior plain space stays allowed so a stored
+    /// legacy id carrying one can still exact-match. Same refusal
+    /// shape as the modules-terminal lookup.
+    ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] for an inexact id and
+    /// [`CoreError::Db`] if the database query fails.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, CoreError> {
+        refuse_inexact_terminal_identity("id", id)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, name, device_id, terminal_secret, is_active,
                     last_seen_at, metadata, created_at, updated_at
@@ -54,13 +65,19 @@ impl Store<'_> {
 
     /// Get a terminal by device_id.
     ///
+    /// Same inexact-identity refusal as [`Store::get_terminal`]: a
+    /// blank/padded/control device identity must never resolve the
+    /// shared legacy row (secret included) that carries one.
+    ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] for an inexact `device_id`
+    /// and [`CoreError::Db`] if the database query fails.
     pub fn get_terminal_by_device_id(
         &self,
         device_id: &str,
     ) -> Result<Option<Terminal>, CoreError> {
+        refuse_inexact_terminal_identity("device_id", device_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, name, device_id, terminal_secret, is_active,
                     last_seen_at, metadata, created_at, updated_at
@@ -178,13 +195,19 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] if the source id or
+    /// `device_id` is blank, padded or control-bearing — a blank
+    /// device identity would match and re-bind the shared legacy row,
+    /// and a blank id would mint the mirror blank callers resolve
+    /// through — and [`CoreError::Db`] if the database query fails.
     pub fn ensure_terminal_addressable(
         &self,
         source: &Terminal,
         tenant_id: &str,
         bound_location_id: Option<&str>,
     ) -> Result<bool, CoreError> {
+        refuse_inexact_terminal_identity("id", &source.id)?;
+        refuse_inexact_terminal_identity("device_id", &source.device_id)?;
         let tx = self.conn.unchecked_transaction()?;
         // TERMINAL-LOOKUP-AMBIGUOUS-OR-01: this was ONE `WHERE id = ?1 OR
         // device_id = ?2 LIMIT 1`. The two arms can match DIFFERENT rows — a
@@ -591,12 +614,20 @@ fn refuse_inexact_terminal_identities(terminal: &Terminal) -> Result<(), CoreErr
         ("name", &terminal.name),
         ("device_id", &terminal.device_id),
     ] {
-        if trimmed_identity_strict_control(Some(value.clone())).is_none_or(|t| t != *value) {
-            return Err(CoreError::Validation {
-                field,
-                message: format!("terminal {field} must be exact, not blank/padded/control"),
-            });
-        }
+        refuse_inexact_terminal_identity(field, value)?;
+    }
+    Ok(())
+}
+
+/// One identity value must round-trip the seam's strict-control trim
+/// exactly: blank, padded, or control-bearing spellings are refused,
+/// interior plain space is part of the value and kept.
+fn refuse_inexact_terminal_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
+    if trimmed_identity_strict_control(Some(value.to_owned())).is_none_or(|t| t != value) {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("terminal {field} must be exact, not blank/padded/control"),
+        });
     }
     Ok(())
 }

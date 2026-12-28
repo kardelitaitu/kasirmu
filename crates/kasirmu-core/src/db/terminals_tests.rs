@@ -956,3 +956,81 @@ fn update_terminal_binding_refuses_inexact_identities_and_keeps_the_binding() {
         "{err:?}"
     );
 }
+
+/// Twin of the modules-terminal lookup refusal: the core doors project
+/// `terminal_secret`, so resolving a blank/padded/control identity hands
+/// every such caller the same shared terminal identity, secret included.
+/// `ensure_terminal_addressable` is the write twin: a blank device identity
+/// would match (and re-bind) that shared row, or mint a blank mirror row
+/// later blank callers resolve through. Interior plain space stays
+/// exact-matchable for a legacy identity carrying one.
+#[test]
+fn core_terminal_lookup_and_mirror_refuse_inexact_identity() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('loc-1', 'Front');
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES
+            ('', 'POS-blank', '', 'shared-secret', 1),
+            ('term-pad', 'POS-padded', ' dev-pad', 'padded-secret', 1),
+            ('term legacy', 'POS-legacy', 'dev legacy', NULL, 1);",
+    )
+    .unwrap();
+    let store = store(&conn);
+
+    for id in ["", "   ", " term-pad", "term-pad ", "term\u{1}pad"] {
+        let err = store.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "id {id:?}: expected Validation on id, got {err:?}"
+        );
+    }
+    for device_id in ["", "   ", " dev-pad", "dev-pad ", "dev\u{1}pad"] {
+        let err = store.get_terminal_by_device_id(device_id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "device_id"),
+            "device_id {device_id:?}: expected Validation on device_id, got {err:?}"
+        );
+    }
+    // Interior-space legacy identities still exact-match.
+    assert_eq!(
+        store.get_terminal("term legacy").unwrap().unwrap().name,
+        "POS-legacy"
+    );
+    assert_eq!(
+        store
+            .get_terminal_by_device_id("dev legacy")
+            .unwrap()
+            .unwrap()
+            .id,
+        "term legacy"
+    );
+
+    // The mirror door refuses instead of binding the shared blank row.
+    let blank_device = make_terminal("term-new", "New POS", "");
+    let err = store
+        .ensure_terminal_addressable(&blank_device, "default", Some("loc-1"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "device_id"),
+        "blank device mirror: expected Validation on device_id, got {err:?}"
+    );
+    let bound: Option<String> = conn
+        .query_row(
+            "SELECT bound_location_id FROM terminals WHERE id = ''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bound, None, "the shared blank row must not be re-bound");
+
+    // ... and refuses to mint a blank-id mirror for a fresh device.
+    let blank_id = make_terminal("", "New POS", "dev-new");
+    let err = store
+        .ensure_terminal_addressable(&blank_id, "default", None)
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+        "blank id mirror: expected Validation on id, got {err:?}"
+    );
+    assert_eq!(store.count_terminals().unwrap(), 3, "no mirror row minted");
+}
