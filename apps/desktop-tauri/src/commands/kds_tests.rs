@@ -745,3 +745,99 @@ async fn a_malformed_identity_refuses_the_queue_cache_refresh() {
         );
     }
 }
+
+/// Twin of the mobile placed-ticket refusal: a cached ticket carrying
+/// a line resident on ANOTHER ticket must not be reused. The shared
+/// snapshot is appended across stores by setup_lan, so the same line
+/// id can arrive under two tickets (parentage rewritten per store),
+/// and a foreign line (its kds_order_id naming the other ticket) can
+/// ride in on one. Either shape publishes one line id on two tickets,
+/// so a peer bump/recall names two rows and can steal the line from
+/// its real ticket. Both are ambiguous cache entries: re-read live.
+#[tokio::test]
+async fn a_cached_ticket_carrying_another_tickets_line_is_re_read_not_reused() {
+    for poison in ["foreign-line", "resident-elsewhere", "foreign-absent"] {
+        let (state, _temp_dir) = kds_state();
+        {
+            let conn = state.db_manager.open_store(KDS_STORE).unwrap();
+            let db = conn.lock().unwrap();
+            db.execute_batch(&format!(
+                r#"INSERT INTO kds_orders (id, sale_id, store_id, target_instance_id, status,
+                                           items_summary, item_count, display_number, kitchen_zone,
+                                           priority, ticket_prefix, received_at)
+                   VALUES ('kds-d', 'sale-kds-1', 'default', '{own}', 'pending',
+                           'Soup x1', 1, 14, 'soup', 0, '', '2026-12-28T10:03:00.000Z');
+                   INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, course,
+                                               line_position, item_status)
+                   VALUES ('kds-ld1', 'kds-d', 'SOUP', 'Soup', 1, 'main', 0, 'pending');"#,
+                own = KDS_INSTANCE,
+            ))
+            .unwrap();
+        }
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 2, "seeded refresh: {guard:?}");
+            let foreign = guard
+                .tickets
+                .iter()
+                .find(|ticket| ticket.order.id == "kds-d")
+                .expect("second ticket seeded")
+                .line_items[0]
+                .clone();
+            let ticket_a = guard
+                .tickets
+                .iter_mut()
+                .find(|ticket| ticket.order.id == "kds-a")
+                .expect("first ticket seeded");
+            ticket_a.line_items[1] = foreign;
+            if poison == "resident-elsewhere" {
+                // Same line id resident on both tickets, parentage
+                // matching each carrier (the multi-store shape).
+                ticket_a.line_items[1].kds_order_id = "kds-a".into();
+            }
+            if poison == "foreign-absent" {
+                // The line's real ticket is not in the snapshot at
+                // all (hidden/served): only the foreign parentage
+                // betrays it, no second carrier exists to collide.
+                ticket_a.line_items[1].id = "kds-lb1".into();
+                ticket_a.line_items[1].kds_order_id = "kds-b".into();
+            }
+        }
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.tickets.len(), 2, "{poison}: {guard:?}");
+        for ticket in &guard.tickets {
+            let line_ids: Vec<&str> = ticket
+                .line_items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect();
+            let expected: Vec<&str> = if ticket.order.id == "kds-a" {
+                vec!["kds-l1", "kds-l2"]
+            } else {
+                vec!["kds-ld1"]
+            };
+            assert_eq!(
+                line_ids, expected,
+                "{poison}: {} must carry only its live lines",
+                ticket.order.id
+            );
+            assert!(
+                ticket
+                    .line_items
+                    .iter()
+                    .all(|item| item.kds_order_id == ticket.order.id),
+                "{poison}: no foreign line on {}",
+                ticket.order.id
+            );
+        }
+    }
+}
