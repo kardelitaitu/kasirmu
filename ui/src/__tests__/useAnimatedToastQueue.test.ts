@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
+import { createElement, StrictMode, type ReactNode } from 'react';
 import { useAnimatedToastQueue } from '@/hooks/useAnimatedToastQueue';
 
 // ── Mocks ──────────────────────────────────────────────────────────
@@ -317,6 +318,138 @@ describe('useAnimatedToastQueue', () => {
       expect(ids).toContain('survivor');
       expect(ids).not.toContain('a');
       expect(ids).not.toContain('b');
+    });
+  });
+
+  // ── unmount ───────────────────────────────────────────────────
+  //
+  // Regression pin: a fade timer fired after the vitest jsdom
+  // environment was torn down (ReferenceError: window is not
+  // defined at the setItems call in the dismiss timer), even
+  // though unmount cleanup already cleared pending timers. The
+  // leak path is a callback retained by an async continuation
+  // (e.g. a save handler calling addToast/removeToast after the
+  // provider unmounted): it scheduled a NEW timer after cleanup
+  // had run, so nothing ever cleared it. Post-unmount calls must
+  // therefore be no-ops that schedule nothing.
+
+  describe('unmount', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('cancels pending fade, auto-dismiss and clearAll timers', () => {
+      const { result, unmount } = renderHook(() =>
+        useAnimatedToastQueue({
+          ...DEFAULT_OPTIONS,
+          getAutoDismissMs: () => 500,
+        }),
+      );
+
+      act(() => {
+        result.current.enqueue(makeItem('a'));
+        result.current.enqueue(makeItem('b'));
+        result.current.enqueue(makeItem('c'));
+      });
+      act(() => {
+        result.current.dismiss('b');
+      });
+      act(() => {
+        result.current.clearAll();
+      });
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+      unmount();
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(() => {
+        vi.advanceTimersByTime(10_000);
+      }).not.toThrow();
+    });
+
+    it('dismiss after unmount schedules no fade timer', () => {
+      const { result, unmount } = renderHook(() =>
+        useAnimatedToastQueue(DEFAULT_OPTIONS),
+      );
+
+      act(() => {
+        result.current.enqueue(makeItem('x'));
+      });
+      const { dismiss } = result.current;
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      dismiss('x');
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(() => {
+        vi.advanceTimersByTime(10_000);
+      }).not.toThrow();
+    });
+
+    it('enqueue after unmount schedules no auto-dismiss timer', () => {
+      const { result, unmount } = renderHook(() =>
+        useAnimatedToastQueue({
+          ...DEFAULT_OPTIONS,
+          getAutoDismissMs: () => 500,
+        }),
+      );
+
+      const { enqueue } = result.current;
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      enqueue(makeItem('late'));
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(() => {
+        vi.advanceTimersByTime(10_000);
+      }).not.toThrow();
+    });
+
+    it('clearAll after unmount schedules no fade timer', () => {
+      const { result, unmount } = renderHook(() =>
+        useAnimatedToastQueue(DEFAULT_OPTIONS),
+      );
+
+      act(() => {
+        result.current.enqueue(makeItem('x'));
+      });
+      const { clearAll } = result.current;
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      clearAll();
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(() => {
+        vi.advanceTimersByTime(10_000);
+      }).not.toThrow();
+    });
+
+    it('still dismisses after a StrictMode remount cycle', () => {
+      const wrapper = ({ children }: { children: ReactNode }) =>
+        createElement(StrictMode, null, children);
+      const { result } = renderHook(
+        () => useAnimatedToastQueue(DEFAULT_OPTIONS),
+        { wrapper },
+      );
+
+      act(() => {
+        result.current.enqueue(makeItem('x'));
+      });
+      act(() => {
+        result.current.dismiss('x');
+      });
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+
+      expect(result.current.items).toHaveLength(0);
     });
   });
 });
