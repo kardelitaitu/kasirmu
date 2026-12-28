@@ -83,8 +83,9 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   PSK (a decrypted discovery response): then the salt is pinned for the
   life of the client process, a different announced salt is refused before
   any Argon2id derivation, and a legitimately re-provisioned store is picked
-  up on client restart. Argon2id therefore runs once per store salt, never
-  per reconnect or per fake-server salt churn.
+  up on client restart. Argon2id therefore runs once per announced salt
+  before proof, and once per store salt thereafter — never per reconnect,
+  and never for fake-server salt churn once a salt is proven.
 - **An undecryptable first Noise frame drops the peer.** In the discovery
   phase, a first frame that fails to decrypt or is not UTF-8 ends the
   connection before any broadcast or replay streaming; a silent peer
