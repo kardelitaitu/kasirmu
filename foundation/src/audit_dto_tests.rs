@@ -382,3 +382,205 @@ fn input_error_display_matches_the_bridge_invalid_arm() {
     assert_eq!(e.clone(), e);
     assert!(format!("{e:?}").contains("Invalid"));
 }
+
+fn checkpoint() -> AuditReviewCheckpoint {
+    AuditReviewCheckpoint {
+        id: "cp-1".into(),
+        store_id: "store-1".into(),
+        reviewer_user_id: "user-1".into(),
+        reviewed_at: "2026-08-02T00:00:00.000Z".into(),
+        reviewed_through_created_at: "2026-08-01T12:00:00.000Z".into(),
+        reviewed_through_id: "a-9".into(),
+    }
+}
+
+#[test]
+fn page_from_entries_maps_items_and_carries_total_and_has_more() {
+    let page = AuditLogPageDto::from_entries(vec![entry()], 7, true);
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].id, "a-1");
+    assert_eq!(page.total, 7);
+    assert!(page.has_more);
+    let empty = AuditLogPageDto::from_entries(Vec::new(), 0, false);
+    assert!(empty.items.is_empty());
+    assert_eq!(empty.total, 0);
+    assert!(!empty.has_more);
+}
+
+#[test]
+fn review_cursor_is_checkpoint_mark_or_epoch() {
+    let cp = checkpoint();
+    assert_eq!(
+        review_cursor(Some(&cp)),
+        ("2026-08-01T12:00:00.000Z", "a-9")
+    );
+    assert_eq!(review_cursor(None), ("1970-01-01T00:00:00.000Z", ""));
+}
+
+#[test]
+fn review_status_new_maps_checkpoint_and_count() {
+    let status = AuditReviewStatusDto::new(Some(checkpoint()), 3);
+    assert_eq!(status.unreviewed_count, 3);
+    let dto = status.checkpoint.expect("checkpoint dto");
+    assert_eq!(dto.id, "cp-1");
+    assert_eq!(dto.reviewed_through_id, "a-9");
+    let none = AuditReviewStatusDto::new(None, 5);
+    assert!(none.checkpoint.is_none());
+    assert_eq!(none.unreviewed_count, 5);
+}
+
+#[test]
+fn build_review_checkpoint_normalizes_mark_and_stamps_identity() {
+    let args = MarkAuditReviewedArgs {
+        reviewed_through_created_at: "2026-08-01T14:00:00+02:00".into(),
+        reviewed_through_id: "a-9".into(),
+    };
+    let cp = build_review_checkpoint(&args, "store-1", "user-1").unwrap();
+    assert_eq!(cp.store_id, "store-1");
+    assert_eq!(cp.reviewer_user_id, "user-1");
+    assert_eq!(cp.reviewed_through_created_at, "2026-08-01T12:00:00.000Z");
+    assert_eq!(cp.reviewed_through_id, "a-9");
+    assert!(uuid::Uuid::parse_str(&cp.id).is_ok(), "{}", cp.id);
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&cp.reviewed_at).is_ok(),
+        "{}",
+        cp.reviewed_at
+    );
+    assert!(cp.reviewed_at.ends_with('Z'), "{}", cp.reviewed_at);
+}
+
+#[test]
+fn build_review_checkpoint_refuses_the_same_marks_as_normalize() {
+    for args in [
+        MarkAuditReviewedArgs {
+            reviewed_through_created_at: "2026-08-01T12:00:00.000Z".into(),
+            reviewed_through_id: "  ".into(),
+        },
+        MarkAuditReviewedArgs {
+            reviewed_through_created_at: "garbage".into(),
+            reviewed_through_id: "a-9".into(),
+        },
+    ] {
+        assert_eq!(
+            build_review_checkpoint(&args, "store-1", "user-1"),
+            Err(normalize_review_mark(&args).unwrap_err())
+        );
+    }
+}
+
+#[test]
+fn export_details_and_handoff_entry_match_the_door_shapes() {
+    assert_eq!(
+        audit_export_details(&Some("success".to_string()), &Some("sale".to_string()), 1),
+        r#"{"outcome":"success","query":"sale","row_count":1}"#
+    );
+    assert_eq!(
+        audit_export_details(&None, &None, 0),
+        r#"{"outcome":null,"query":null,"row_count":0}"#
+    );
+    assert_eq!(
+        security_export_details(
+            &Some("system".to_string()),
+            &Some("2026-08-01".to_string()),
+            &None,
+            2
+        ),
+        r#"{"actions":"security","actor":"system","date_from":"2026-08-01","date_to":null,"row_count":2}"#
+    );
+    let handoff = system_export_entry("user-1".to_string(), "{\"row_count\":1}".to_string());
+    assert_eq!(handoff.user_id, "user-1");
+    assert_eq!(handoff.action, "system.export");
+    assert_eq!(handoff.target_type.as_deref(), Some("audit"));
+    assert_eq!(handoff.target_id, None);
+    assert_eq!(handoff.details, "{\"row_count\":1}");
+    assert_eq!(handoff.outcome, "success");
+}
+
+#[test]
+fn export_dto_new_stamps_generation_time_and_count() {
+    let dto = AuditExportDto::new("csv-body".to_string(), 4, "user-1".to_string());
+    assert_eq!(dto.csv, "csv-body");
+    assert_eq!(dto.row_count, 4);
+    assert_eq!(dto.requested_by, "user-1");
+    assert!(
+        chrono::DateTime::parse_from_rfc3339(&dto.generated_at).is_ok(),
+        "{}",
+        dto.generated_at
+    );
+    assert!(dto.generated_at.ends_with('Z'), "{}", dto.generated_at);
+}
+
+#[test]
+fn security_export_filters_normalize_days_and_exact_actor() {
+    let args = ExportSecurityEventsArgs {
+        actor: Some("system".into()),
+        date_from: Some("2026-08-01".into()),
+        date_to: Some("2026-08-05".into()),
+    };
+    let filters = normalize_security_export_filters(&args).unwrap();
+    assert_eq!(filters.actor.as_deref(), Some("system"));
+    assert_eq!(
+        filters.created_after.as_deref(),
+        Some("2026-08-01T00:00:00.000Z")
+    );
+    assert_eq!(
+        filters.created_before.as_deref(),
+        Some("2026-08-06T00:00:00.000Z")
+    );
+    let open = ExportSecurityEventsArgs {
+        actor: Some("user-9".into()),
+        date_from: None,
+        date_to: None,
+    };
+    let filters = normalize_security_export_filters(&open).unwrap();
+    assert_eq!(filters.actor.as_deref(), Some("user-9"));
+    assert_eq!(filters.created_after, None);
+    assert_eq!(filters.created_before, None);
+    let none = ExportSecurityEventsArgs {
+        actor: None,
+        date_from: None,
+        date_to: None,
+    };
+    assert_eq!(
+        normalize_security_export_filters(&none).unwrap().actor,
+        None
+    );
+}
+
+#[test]
+fn security_export_filters_refuse_bad_days_from_first() {
+    let both_bad = ExportSecurityEventsArgs {
+        actor: None,
+        date_from: Some("garbage-from".into()),
+        date_to: Some("garbage-to".into()),
+    };
+    assert_eq!(
+        normalize_security_export_filters(&both_bad).unwrap_err(),
+        AuditInputError::Invalid(
+            "invalid date filter \"garbage-from\": expected YYYY-MM-DD".to_string()
+        )
+    );
+    let bad_to = ExportSecurityEventsArgs {
+        actor: None,
+        date_from: Some("2026-08-01".into()),
+        date_to: Some("garbage-to".into()),
+    };
+    assert_eq!(
+        normalize_security_export_filters(&bad_to).unwrap_err(),
+        AuditInputError::Invalid(
+            "invalid date filter \"garbage-to\": expected YYYY-MM-DD".to_string()
+        )
+    );
+}
+
+#[test]
+fn audit_tier_denial_names_the_current_tier() {
+    assert_eq!(
+        audit_tier_denial("Free"),
+        "audit log requires the Premium plan or above (current tier: Free)"
+    );
+    assert_eq!(
+        audit_tier_denial("1-Time Perpetual"),
+        "audit log requires the Premium plan or above (current tier: 1-Time Perpetual)"
+    );
+}
