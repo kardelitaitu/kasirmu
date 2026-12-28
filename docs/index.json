@@ -1275,7 +1275,7 @@
    "path": "docs/decisions/2026-08-09-sync-plan-gating.md",
    "class": "claims",
    "title": "ADR: Gate cloud sync behind a paid plan",
-   "lines": 125,
+   "lines": 133,
    "headings": [
     "ADR: Gate cloud sync behind a paid plan",
     "Problem",
@@ -1287,7 +1287,7 @@
     "Follow-ups",
     "Completed follow-up: Stripe subscription webhook wiring"
    ],
-   "keywords": "admin allowlisted api checkout core crates customer daemon deleted endpoint error events free grants harga invoice items kasirmu keep langganan local metadata middleware pelanggan price pro required requires server session set sinkronisasi src store tenant terminal toko v1",
+   "keywords": "admin allowlisted amendment api checkout core crates customer daemon endpoint error event free grants harga invoice items kasirmu langganan mapping metadata middleware pelanggan price pro required requires retry server session set sinkronisasi src store tenant terminal toko v1",
    "audited": "2026-10-11"
   },
   {
