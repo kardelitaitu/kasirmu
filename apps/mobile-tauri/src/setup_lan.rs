@@ -88,7 +88,12 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // bind guard, so the two halves of the handshake cannot
                 // disagree about whether a key exists.
                 let psk = platform_core::settings::Settings::lan_psk_state(&db);
-                let terminal_id = state.terminal_id.lock().await.clone();
+                // Normalize, never verbatim: the cache can hold a
+                // blank/padded legacy provisioning id adopted after
+                // boot, which as device_id would share a blank LAN
+                // identity or never match the trimmed id peers pin.
+                let terminal_id =
+                    crate::state::normalize_terminal_id(state.terminal_id.lock().await.clone());
                 // Stable Noise identity for noise-psk-v2 (the only LAN
                 // transport since v1 removal): generated once, sealed
                 // at rest, presented on every handshake so the desktop

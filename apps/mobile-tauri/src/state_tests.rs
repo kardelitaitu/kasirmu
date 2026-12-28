@@ -777,6 +777,36 @@ fn read_terminal_id_reads_persisted_identity_and_rejects_blank() {
 }
 
 #[test]
+fn normalize_terminal_id_trims_padding_and_rejects_blank() {
+    // The cached identity is not only seeded by read_terminal_id at boot:
+    // the health flow can adopt a legacy provisioning row verbatim into
+    // the cache after boot, so every consumer-facing normalization must
+    // trim padding and read blank as unpaired, never as a shared
+    // blank device identity.
+    assert_eq!(super::normalize_terminal_id(None), None, "unpaired");
+    assert_eq!(
+        super::normalize_terminal_id(Some("android-abc123".to_string())).as_deref(),
+        Some("android-abc123"),
+        "normal id unchanged"
+    );
+    assert_eq!(
+        super::normalize_terminal_id(Some("  android-abc123  ".to_string())).as_deref(),
+        Some("android-abc123"),
+        "padded id trimmed"
+    );
+    assert_eq!(
+        super::normalize_terminal_id(Some("   ".to_string())),
+        None,
+        "whitespace-only is unpaired"
+    );
+    assert_eq!(
+        super::normalize_terminal_id(Some(String::new())),
+        None,
+        "empty is unpaired"
+    );
+}
+
+#[test]
 fn open_store_db_refuses_locked_database_with_operator_message() {
     let dir = scratch_dir("open-locked");
     let db_path = dir.join("kasir.db");

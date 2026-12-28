@@ -541,6 +541,18 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
         .unwrap_or(86400)
 }
 
+/// The one terminal-identity classifier: surrounding whitespace is
+/// paste/legacy noise, and a blank identity is an absent one (unpaired),
+/// never a device id peers can share. Boot seeding (`read_terminal_id`)
+/// and the LAN daemon both go through here, because the cached field is
+/// not only seeded at boot — the health flow can adopt a legacy
+/// provisioning row into the cache verbatim after boot, so a consumer
+/// that trusts the cache verbatim can present a blank/padded identity
+/// that the next boot would read back trimmed or absent.
+pub(crate) fn normalize_terminal_id(id: Option<String>) -> Option<String> {
+    crate::lan_identity::trimmed_lan_value(id)
+}
+
 /// The persisted terminal identity (`device.terminal_id`, written by the
 /// provisioning/health flow), or `None` when this tablet has not been
 /// provisioned yet. Blank is `None`: an empty identity is worse than an
@@ -551,11 +563,11 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
 /// every install despite its doc promising "set once at startup" —
 /// products and the LAN client read an absent identity forever.
 fn read_terminal_id(conn: &Connection) -> Option<String> {
-    kasirmu_core::Settings::get(conn, "device.terminal_id")
-        .ok()
-        .flatten()
-        .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty())
+    normalize_terminal_id(
+        kasirmu_core::Settings::get(conn, "device.terminal_id")
+            .ok()
+            .flatten(),
+    )
 }
 
 /// Per-process picker-ticket HMAC secret: 16 bytes (122 bits) from a
