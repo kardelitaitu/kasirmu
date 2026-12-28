@@ -513,8 +513,16 @@ impl CloudExporter {
         let token = snowflake_session_token(&auth_body)?;
 
         // Step 2: Build INSERT statements in batches (50 rows per batch),
-        // stopping at the first failed batch so later rows are never
-        // written past a failure the operator has not seen.
+        // stopping at the first batch that does not complete so later
+        // rows are never written past an outcome the operator has not
+        // seen. Only HTTP 200 means the statement finished: the SQL
+        // API answers 202 while a statement is still executing past
+        // its synchronous window, and that batch may yet be rejected,
+        // so a 202 is an unknown outcome, never an exported batch.
+        // `exported` counts batches the warehouse confirmed, so a
+        // mid-export failure reports the inserted prefix instead of
+        // inviting a whole-bundle retry that duplicates it.
+        let mut exported: u64 = 0;
         for chunk in ndjson.chunks(50) {
             let sql = snowflake_insert_statement(
                 &config.database,
@@ -533,12 +541,14 @@ impl CloudExporter {
                 .map_err(|e| {
                     ExportError::Internal(format!("Snowflake INSERT request failed: {e}"))
                 })?;
-            if !(200..300).contains(&stmt_status) {
+            if stmt_status != 200 {
                 return Ok(snowflake_insert_failure(
                     &status_label(stmt_status),
                     &stmt_body,
+                    exported,
                 ));
             }
+            exported += chunk.len() as u64;
         }
 
         Ok(CloudExportResult {
@@ -1178,18 +1188,34 @@ fn snowflake_statement_body(
     })
 }
 
-/// Classify a failed Snowflake INSERT response as an export result.
-fn snowflake_insert_failure(status: &str, body: &serde_json::Value) -> CloudExportResult {
+/// Classify a Snowflake INSERT batch that did not complete as an
+/// export result. `rows_exported` is the confirmed prefix from
+/// earlier batches; a 202 batch is still executing, so its outcome
+/// is unknown and a blind retry could duplicate it if it lands.
+fn snowflake_insert_failure(
+    status: &str,
+    body: &serde_json::Value,
+    rows_exported: u64,
+) -> CloudExportResult {
+    let detail = body
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or("unknown error");
+    let message = if status.starts_with("202") {
+        format!(
+            "Snowflake INSERT still executing ({status}): {detail}; outcome unknown after {rows_exported} confirmed rows \u{2014} check the statement before retrying"
+        )
+    } else if rows_exported > 0 {
+        format!(
+            "Snowflake INSERT returned {status}: {detail}; {rows_exported} rows from earlier batches were already exported"
+        )
+    } else {
+        format!("Snowflake INSERT returned {status}: {detail}")
+    };
     CloudExportResult {
         success: false,
-        rows_exported: 0,
-        message: format!(
-            "Snowflake INSERT returned {}: {}",
-            status,
-            body.get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("unknown error")
-        ),
+        rows_exported,
+        message,
     }
 }
 

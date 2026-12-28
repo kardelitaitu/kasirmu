@@ -602,11 +602,12 @@ fn snowflake_statement_body_carries_context_and_timeout() {
     let failure = snowflake_insert_failure(
         "422 Unprocessable Entity",
         &serde_json::json!({"message": "bad bind"}),
+        0,
     );
     assert!(!failure.success);
     assert_eq!(failure.rows_exported, 0);
     assert!(failure.message.contains("bad bind"));
-    let bare = snowflake_insert_failure("500", &serde_json::Value::Null);
+    let bare = snowflake_insert_failure("500", &serde_json::Value::Null, 0);
     assert!(bare.message.contains("unknown error"));
 }
 
@@ -1177,6 +1178,67 @@ fn snowflake_export_stops_at_the_first_failed_batch() {
         2,
         "second batch must not be sent past the failure"
     );
+}
+
+#[test]
+fn snowflake_export_202_batch_is_not_reported_as_exported() {
+    // The SQL API answers 202 when a statement is still executing
+    // after its synchronous window; only 200 means the INSERT
+    // completed. Treating every 2xx as inserted claimed rows the
+    // warehouse might still reject, and sent later batches past an
+    // outcome nobody had seen.
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((
+            202,
+            serde_json::json!({
+                "code": "333334",
+                "message": "Asynchronous execution in progress.",
+            }),
+        )),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let config = snowflake_inner(&sf_config("hunter2"));
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(51),
+        &config,
+    ))
+    .unwrap();
+    assert!(
+        !result.success,
+        "202 must not read as success: {}",
+        result.message
+    );
+    assert_eq!(result.rows_exported, 0);
+    assert!(result.message.contains("202"), "got: {}", result.message);
+    assert_eq!(
+        http.requests().len(),
+        2,
+        "later batches must not be sent past an unfinished batch"
+    );
+}
+
+#[test]
+fn snowflake_export_partial_batch_failure_reports_rows_already_inserted() {
+    // A failure after earlier batches landed must say how many rows
+    // are already in the warehouse: reporting 0 invites a whole-bundle
+    // retry that duplicates the inserted prefix.
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((200, serde_json::json!({}))),
+        Ok((500, serde_json::json!({ "message": "warehouse suspended" }))),
+    ]);
+    let config = snowflake_inner(&sf_config("hunter2"));
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(51),
+        &config,
+    ))
+    .unwrap();
+    assert!(!result.success);
+    assert_eq!(result.rows_exported, 50);
+    assert!(result.message.contains("500"), "got: {}", result.message);
 }
 
 #[test]
