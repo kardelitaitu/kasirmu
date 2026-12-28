@@ -8977,3 +8977,54 @@ fn apply_remote_stock_movement_envelope_applies_both_sides_and_skips_a_replay() 
     queue.apply_remote(&store, &item).unwrap();
     assert_eq!(count(store.conn()), 2, "a replayed envelope adds no row");
 }
+
+/// Out-of-order twin of the finalize/void owed cells: a
+/// `payment.recorded` consumed while its sale was absent writes no
+/// `payments` row (the FK forbids it) but DOES write the effect
+/// receipt (`payment:<id>`). If the sale then lands here, an identical
+/// redelivery under a fresh item id must still land the tender —
+/// the receipt recorded a consumption, not the effect, and the
+/// absent payments row plus the present sale prove the tender is
+/// still owed. Before this pin the redelivery was suppressed by the
+/// receipt and the money never landed on this terminal, while the
+/// sale it paid for stood completed and unpaid.
+#[test]
+fn receipt_consumed_payment_still_lands_when_sale_arrives() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let payload = r#"{"id":"pay-owed-1","sale_id":"sale-owed-pay","method":"CASH","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#;
+
+    // Delivered before its sale: consumed, nothing insertable.
+    let early = OfflineQueueItem::new("payment.recorded", payload);
+    assert!(queue.apply_remote_atomic(&store, &early).unwrap());
+    assert_eq!(payments_row_count(&store), 0, "no sale, no tender row");
+
+    // The sale lands; the same tender is redelivered under a fresh
+    // item id (a re-pull page, a relay) and must apply exactly once.
+    seed_sale_row(&store, "sale-owed-pay", "completed");
+    let redelivery = OfflineQueueItem::new("payment.recorded", payload);
+    assert_ne!(redelivery.id, early.id);
+    assert!(
+        queue.apply_remote_atomic(&store, &redelivery).unwrap(),
+        "the owed tender must apply despite the absent-consume receipt"
+    );
+    assert_eq!(payments_row_count(&store), 1, "the tender lands once");
+    let amount: i64 = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor FROM payments WHERE id = 'pay-owed-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(amount, 1000);
+
+    // A third delivery is a true replay: suppressed, still one row.
+    let replay = OfflineQueueItem::new("payment.recorded", payload);
+    assert!(
+        !queue.apply_remote_atomic(&store, &replay).unwrap(),
+        "once landed, the tender is a benign replay"
+    );
+    assert_eq!(payments_row_count(&store), 1, "exactly one tender row");
+}

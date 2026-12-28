@@ -161,6 +161,11 @@ pub(super) fn refuse_conflicting_complete_sale_lines(
 /// absent (absent-sale refund/payment) have nothing to compare — that
 /// hazard stays pinned for the payload-hash follow-up.
 ///
+/// payment.recorded consumed while its sale was absent is the
+/// money twin: receipted, no payments row. Once the sale lands, a
+/// redelivery is still owed (absent row + present sale) and this
+/// returns true; while the sale is absent the receipt suppresses.
+///
 /// finalize/void have no content to compare, only status: when a
 /// receipt already exists (consumed while the sale was absent) and
 /// the sale has since landed in a status the effect does not
@@ -207,8 +212,24 @@ pub(super) fn refuse_conflicting_redelivery(
         "payment.recorded" => {
             if let Ok(payload) = serde_json::from_str::<PaymentPayload>(&item.payload)
                 && !payload.id.trim().is_empty()
+                && !payment_already_applied(conn, &payload)?
+                && already_receipted
             {
-                payment_already_applied(conn, &payload)?;
+                // The owed twin of finalize/void below: a tender
+                // consumed while its sale was absent wrote the
+                // effect receipt but no payments row (the FK forbids
+                // it). If the sale has since landed, the absent row
+                // plus the present sale prove the tender is still
+                // owed, so the arm runs despite the receipt instead
+                // of the money being suppressed forever. While the
+                // sale is still absent there is nothing to land and
+                // the receipt suppresses as before.
+                let sale_present: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)",
+                    rusqlite::params![payload.sale_id],
+                    |row| row.get(0),
+                )?;
+                return Ok(sale_present);
             }
             Ok(false)
         }
