@@ -449,7 +449,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 - **`link_device_email_consume`** [D+T] — Spend that code and link the device.
 
 - **`login_with_email_password`** [D+T] — Signs in with an email address and the account's password.
-- **`poll_device_pairing`** [D+T] — Polls an active device-code pairing session (ADR #56 §2.5).
+- **`poll_device_pairing`** [D+T] — Polls an active device-code pairing session (ADR #56 §2.5). Poll is the credential-delivery door, so the tenant status is re-checked there, not only at claim: a tenant suspended between claim and poll is refused 403 ("this account is not active") and receives no sync-terminal secret, while the pairing session is left intact so a tenant reactivated inside the session TTL can still poll the same token.
 - **`request_email_login_code`** [D+T] — Emails a 6-digit sign-in code to an address (register-or-login).
 - **`start_device_pairing`** [D+T] — Starts a device-code pairing session (ADR #56 §2.5).
 - **`verify_email_login_code`** [D+T] — Spends an emailed sign-in code, returning the session it proved.

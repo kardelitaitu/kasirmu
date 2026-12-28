@@ -44,6 +44,16 @@ the CLI import's door-local ask is now defence in depth with identical
 semantics rather than the only barrier, and every untrusted lane
 inherits the gate from the funnel instead of re-asking at its door.
 
+**Amendment 2026-12-29 (stamped twin) — the stamped funnel gates it too
+(`a45fe36e5`).** That amendment covered `set_with_policy` only; its
+stamped twin `Settings::set_with_policy_and_stamp` checked the key,
+bounds and capacity but not the typed value, so the sync receiving
+door still admitted values the readers cannot use. Both funnels now
+share one `policy_gated_value` definition: under a filtering policy a
+typed refusal is `Ok(false)`, writes nothing, and does not advance
+the stored stamp; `TrustedLocal` is unchanged and hazard keys still
+refuse at `admits` first, keeping that ordering.
+
 ## Context
 
 Settings rows reach the `settings` table from four lanes: the app itself, the `.ozpkg` package lane (CLI
