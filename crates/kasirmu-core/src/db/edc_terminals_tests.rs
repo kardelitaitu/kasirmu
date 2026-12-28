@@ -579,3 +579,102 @@ fn a_sparse_update_cannot_reactivate_a_disabled_terminal() {
     assert!(!unchanged.is_active, "the terminal must stay switched off");
     assert_eq!(unchanged.name, created.name, "nothing may have landed");
 }
+
+#[test]
+fn update_edc_refuses_inexact_id_and_control_text_and_keeps_the_row() {
+    // The id is matched verbatim, so a padded/blank/control spelling names
+    // no row the caller meant. The free-text fields keep their trim (and
+    // vendor lowercase), but a control character surviving the trim is
+    // garbled material no operator typed on purpose. The refusal lives in
+    // the shared normalize, so create takes it too.
+    let conn = fresh();
+    let store = Store::new(&conn);
+    let created = store.create_edc_terminal(&input()).expect("create");
+
+    let mut valid = input();
+    valid.is_active = Some(true);
+    for bad_id in [
+        format!(" {} ", created.id),
+        "edc\u{7}1".into(),
+        String::new(),
+        "   ".into(),
+    ] {
+        let err = store.update_edc_terminal(&bad_id, &valid).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "{bad_id:?} must refuse as id: {err:?}"
+        );
+    }
+
+    // An exact but unknown id is still NotFound.
+    let err = store.update_edc_terminal("ghost", &valid).unwrap_err();
+    assert!(
+        matches!(&err, CoreError::NotFound { entity, id } if *entity == "edc_terminal" && id == "ghost"),
+        "{err:?}"
+    );
+
+    for (mutate, field) in [
+        (
+            |t: &mut NewEdcTerminal| t.name = "Front\u{7}counter".into(),
+            "name",
+        ),
+        (
+            |t: &mut NewEdcTerminal| t.address = "COM\u{7}3".into(),
+            "address",
+        ),
+        (
+            |t: &mut NewEdcTerminal| t.vendor = Some("ing\u{7}enico".into()),
+            "vendor",
+        ),
+        (
+            |t: &mut NewEdcTerminal| t.model = Some("iPP\u{7}320".into()),
+            "model",
+        ),
+    ] as [(fn(&mut NewEdcTerminal), &str); 4]
+    {
+        let mut bad = valid.clone();
+        mutate(&mut bad);
+        let err = store.update_edc_terminal(&created.id, &bad).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "control text must refuse as {field}: {err:?}"
+        );
+        // Shared normalize: create refuses the same spelling.
+        let err = store.create_edc_terminal(&bad).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "create must refuse as {field}: {err:?}"
+        );
+    }
+
+    let still = store.get_edc_terminal(&created.id).expect("unchanged");
+    assert_eq!(still.name, created.name, "a refused update must not land");
+    assert_eq!(still.address, created.address);
+    assert_eq!(still.vendor, created.vendor);
+    assert_eq!(still.model, created.model);
+    assert_eq!(store.list_edc_terminals().expect("list").len(), 1);
+
+    // Trim/lowercase normalisation is preserved, interior spaces kept.
+    let mut padded = valid.clone();
+    padded.name = "  Front Counter  ".into();
+    padded.address = " COM3 ".into();
+    padded.vendor = Some("  InGeniCo ".into());
+    padded.model = Some("  iPP320 ".into());
+    let updated = store
+        .update_edc_terminal(&created.id, &padded)
+        .expect("padded free text still normalises");
+    assert_eq!(updated.name, "Front Counter");
+    assert_eq!(updated.address, "COM3");
+    assert_eq!(updated.vendor.as_deref(), Some("ingenico"));
+    assert_eq!(updated.model.as_deref(), Some("iPP320"));
+
+    // Blank optional vendor/model still become None, not a refusal.
+    let mut blank = valid;
+    blank.vendor = Some("   ".into());
+    blank.model = Some(String::new());
+    let updated = store
+        .update_edc_terminal(&created.id, &blank)
+        .expect("blank optionals");
+    assert_eq!(updated.vendor, None);
+    assert_eq!(updated.model, None);
+}

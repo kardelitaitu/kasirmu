@@ -6,7 +6,7 @@ findings: clean CRUD + HMAC binding signature for tamper detection; terminal_sec
 next: none | perf: N/A
 */
 
-use foundation::identity::trimmed_identity_strict_control;
+use foundation::identity::{classify_identity, trimmed_identity_strict_control};
 use rusqlite::{OptionalExtension, params};
 
 use crate::Terminal;
@@ -287,18 +287,7 @@ impl Store<'_> {
         // control trim must round-trip; interior spaces (display name,
         // hostname-style device id) are part of the value and kept, so
         // every identity the mint doors produce can be stored exactly.
-        for (field, value) in [
-            ("id", &terminal.id),
-            ("name", &terminal.name),
-            ("device_id", &terminal.device_id),
-        ] {
-            if trimmed_identity_strict_control(Some(value.clone())).is_none_or(|t| t != *value) {
-                return Err(CoreError::Validation {
-                    field,
-                    message: format!("terminal {field} must be exact, not blank/padded/control"),
-                });
-            }
-        }
+        refuse_inexact_terminal_identities(terminal)?;
         // W7-B: the write moved into a transaction so the armed quota verdict
         // (armed by enforce_terminal_quota through the central gate) can be
         // re-checked against the row it just inserted, atomically. Post-insert
@@ -381,16 +370,16 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Validation`] if the name is empty,
-    /// [`CoreError::NotFound`] if no terminal has `terminal.id`, and
-    /// [`CoreError::Db`] on database failure.
+    /// Returns [`CoreError::Validation`] if id, name or `device_id` is
+    /// blank, padded or control-bearing (the same exact guard as
+    /// [`Store::create_terminal`]), [`CoreError::NotFound`] if no terminal
+    /// has `terminal.id`, and [`CoreError::Db`] on database failure.
     pub fn update_terminal(&self, terminal: &Terminal) -> Result<(), CoreError> {
-        if terminal.name.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "name",
-                message: "terminal name must not be empty".into(),
-            });
-        }
+        // The update door must not write what the create door refuses: a
+        // padded device_id would replace the real identity with a phantom
+        // spelling exact-match lookups cannot resolve, and a blank/control
+        // name or id is garbled material no mint door produces.
+        refuse_inexact_terminal_identities(terminal)?;
         let affected = self.conn.execute(
             "UPDATE terminals SET name = ?1, device_id = ?2, terminal_secret = ?3,
                                    is_active = ?4, last_seen_at = ?5, metadata = ?6,
@@ -464,9 +453,11 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::NotFound`] if no terminal has `terminal_id`,
-    /// and [`CoreError::Db`] on database failure (including a foreign-key
-    /// violation when `bound_store_id` names no location).
+    /// Returns [`CoreError::Validation`] if any identity is blank or
+    /// carries whitespace/control characters, [`CoreError::NotFound`] if
+    /// no terminal has `terminal_id`, and [`CoreError::Db`] on database
+    /// failure (including a foreign-key violation when `bound_store_id`
+    /// names no location).
     pub fn update_terminal_binding(
         &self,
         terminal_id: &str,
@@ -474,6 +465,23 @@ impl Store<'_> {
         bound_instance_id: &str,
         binding_signature: &str,
     ) -> Result<(), CoreError> {
+        // Every binding column is matched verbatim at boot, so classify
+        // before SQL: a padded/blank/control spelling can never name the
+        // terminal, store, instance or signature it almost spells, and
+        // storing it would bind the terminal to a phantom.
+        for (field, value) in [
+            ("terminal_id", terminal_id),
+            ("bound_store_id", bound_store_id),
+            ("bound_instance_id", bound_instance_id),
+            ("binding_signature", binding_signature),
+        ] {
+            classify_identity(value).map_err(|_| CoreError::Validation {
+                field,
+                message: format!(
+                    "{field} must not be empty or contain whitespace/control characters"
+                ),
+            })?;
+        }
         let affected = self.conn.execute(
             "UPDATE terminals SET
                 bound_location_id = ?1,
@@ -571,6 +579,26 @@ impl Store<'_> {
             updated_at: row.get("updated_at")?,
         })
     }
+}
+
+/// The exact identity guard shared by the terminal create and update
+/// doors: id, name and `device_id` must round-trip the strict-control
+/// trim unchanged, so blank, padded and control spellings refuse while
+/// interior spaces (display name, hostname-style device id) are kept.
+fn refuse_inexact_terminal_identities(terminal: &Terminal) -> Result<(), CoreError> {
+    for (field, value) in [
+        ("id", &terminal.id),
+        ("name", &terminal.name),
+        ("device_id", &terminal.device_id),
+    ] {
+        if trimmed_identity_strict_control(Some(value.clone())).is_none_or(|t| t != *value) {
+            return Err(CoreError::Validation {
+                field,
+                message: format!("terminal {field} must be exact, not blank/padded/control"),
+            });
+        }
+    }
+    Ok(())
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────

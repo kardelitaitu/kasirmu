@@ -16,6 +16,7 @@ next: commands should take a terminal_id once more than one terminal is configur
 //! port or probes a device; registration builds a driver that records
 //! addressing, and the first real I/O happens on the operation that needs it.
 
+use foundation::identity::classify_identity;
 use rusqlite::{OptionalExtension, params};
 
 use crate::error::CoreError;
@@ -94,17 +95,34 @@ fn tcp_address_has_port(address: &str) -> bool {
     !host.trim().is_empty() && port.parse::<u16>().is_ok_and(|p| p != 0)
 }
 
+/// The validated, normalised row [`NewEdcTerminal::normalize`] hands the
+/// writers, model included so create and update share one refusal seam.
+struct NormalizedEdcTerminal {
+    name: String,
+    connection_type: String,
+    transport: String,
+    address: String,
+    vendor: Option<String>,
+    model: Option<String>,
+}
+
 impl NewEdcTerminal {
     /// Validate the row and normalise the free-text fields.
     ///
     /// Returns the trimmed, lowercased values so the caller stores exactly
     /// what was checked.
-    fn normalize(&self) -> Result<(String, String, String, String, Option<String>), CoreError> {
+    fn normalize(&self) -> Result<NormalizedEdcTerminal, CoreError> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err(CoreError::Validation {
                 field: "name",
                 message: "must not be empty — a terminal needs a label an operator can pick".into(),
+            });
+        }
+        if name.chars().any(char::is_control) {
+            return Err(CoreError::Validation {
+                field: "name",
+                message: "must not contain control characters".into(),
             });
         }
         if name.chars().count() > 120 {
@@ -143,6 +161,12 @@ impl NewEdcTerminal {
                 message: "must not be empty — a transport with nothing to bind".into(),
             });
         }
+        if address.chars().any(char::is_control) {
+            return Err(CoreError::Validation {
+                field: "address",
+                message: "must not contain control characters".into(),
+            });
+        }
         if address.chars().count() > 255 {
             return Err(CoreError::Validation {
                 field: "address",
@@ -169,20 +193,48 @@ impl NewEdcTerminal {
             });
         }
 
-        let vendor = self
+        // Free text keeps its trim (and vendor its lowercase, blank
+        // optionals still become None), but a control character surviving
+        // the trim is garbled material, not a label an operator typed.
+        let vendor = match self
             .vendor
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty())
-            .map(str::to_ascii_lowercase);
+        {
+            Some(v) if v.chars().any(char::is_control) => {
+                return Err(CoreError::Validation {
+                    field: "vendor",
+                    message: "must not contain control characters".into(),
+                });
+            }
+            Some(v) => Some(v.to_ascii_lowercase()),
+            None => None,
+        };
+        let model = match self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+        {
+            Some(m) if m.chars().any(char::is_control) => {
+                return Err(CoreError::Validation {
+                    field: "model",
+                    message: "must not contain control characters".into(),
+                });
+            }
+            Some(m) => Some(m.to_owned()),
+            None => None,
+        };
 
-        Ok((
-            name.to_owned(),
+        Ok(NormalizedEdcTerminal {
+            name: name.to_owned(),
             connection_type,
             transport,
-            address.to_owned(),
+            address: address.to_owned(),
             vendor,
-        ))
+            model,
+        })
     }
 }
 
@@ -208,13 +260,14 @@ impl Store<'_> {
         &self,
         input: &NewEdcTerminal,
     ) -> Result<EdcTerminalConfig, CoreError> {
-        let (name, connection_type, transport, address, vendor) = input.normalize()?;
-        let model = input
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_owned);
+        let NormalizedEdcTerminal {
+            name,
+            connection_type,
+            transport,
+            address,
+            vendor,
+            model,
+        } = input.normalize()?;
         let is_active = input.is_active.unwrap_or(true);
         let id = uuid::Uuid::now_v7().to_string();
 
@@ -287,13 +340,21 @@ impl Store<'_> {
         id: &str,
         input: &NewEdcTerminal,
     ) -> Result<EdcTerminalConfig, CoreError> {
-        let (name, connection_type, transport, address, vendor) = input.normalize()?;
-        let model = input
-            .model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-            .map(str::to_owned);
+        // The id is matched verbatim: a padded/blank/control spelling
+        // names no row the caller meant, so classify before anything
+        // reads or writes. An exact unknown id still reports NotFound.
+        classify_identity(id).map_err(|_| CoreError::Validation {
+            field: "id",
+            message: "id must not be empty or contain whitespace/control characters".into(),
+        })?;
+        let NormalizedEdcTerminal {
+            name,
+            connection_type,
+            transport,
+            address,
+            vendor,
+            model,
+        } = input.normalize()?;
 
         // EDC-UPDATE-SILENTLY-REACTIVATES-01. This is the FULL-replacement door (the doc
         // above says so), so both "absent" cases are caller errors, not defaults:

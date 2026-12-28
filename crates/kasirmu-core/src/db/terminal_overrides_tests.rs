@@ -393,3 +393,43 @@ fn set_override_on_a_missing_terminal_is_a_named_refusal() {
         Err(other) => panic!("expected a named refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn set_override_refuses_inexact_terminal_or_feature_before_existence() {
+    // Both halves of the (terminal_id, feature) key are matched verbatim,
+    // so a padded/blank/control spelling would upsert a phantom row beside
+    // the real override instead of updating it.
+    let conn = fresh();
+    seed_terminal(&conn);
+    let s = store(&conn);
+    s.set_terminal_override("term-1", "card-payment", true)
+        .unwrap();
+
+    for (terminal, feature, field) in [
+        (" term-1 ", "card-payment", "terminal_id"),
+        ("term\u{7}-1", "card-payment", "terminal_id"),
+        ("", "card-payment", "terminal_id"),
+        ("   ", "card-payment", "terminal_id"),
+        ("term-1", " card-payment ", "feature"),
+        ("term-1", "card\u{7}payment", "feature"),
+        ("term-1", "", "feature"),
+        ("term-1", "   ", "feature"),
+        ("term-1", "card payment", "feature"),
+        // Classification precedes the existence check: an inexact feature
+        // on a missing terminal is a feature refusal, not a missing row.
+        ("term-ghost", " card-payment ", "feature"),
+    ] {
+        let err = s
+            .set_terminal_override(terminal, feature, false)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{terminal:?}/{feature:?} must refuse as {field}: {err:?}"
+        );
+    }
+
+    let rows = s.list_terminal_overrides("term-1").unwrap();
+    assert_eq!(rows.len(), 1, "no phantom override row persists");
+    assert_eq!(rows[0].feature, "card-payment");
+    assert!(rows[0].enabled, "a refused upsert must not flip the row");
+}
