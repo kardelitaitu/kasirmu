@@ -363,3 +363,57 @@ fn display_rate_pads_single_digit_fraction() {
     assert_eq!(TaxRate::new("Tax", 101).display_rate(), "1.01%");
     assert_eq!(TaxRate::new("Tax", 5).display_rate(), "0.05%");
 }
+
+#[test]
+fn halfup_overflow_refusal_threshold_is_exactly_divisor_half() {
+    // The historical fail-closed boundary refuses exactly when
+    // `numerator + divisor / 2` would overflow — no earlier. With the
+    // inclusive-extraction divisor shape (10000 + rate_bps, here 10000),
+    // a base at MAX - divisor/2 still divides, and one minor unit past
+    // it refuses. Widening the guard to `+ divisor` would refuse the
+    // first case too, rejecting a computable near-MAX tax base.
+    assert_eq!(
+        RoundingMode::HalfUp.divide(i64::MAX - 5_000, 10_000),
+        Some(922_337_203_685_477)
+    );
+    assert_eq!(RoundingMode::HalfUp.divide(i64::MAX - 4_999, 10_000), None);
+}
+
+#[test]
+fn parse_wire_refuses_whitespace_padded_names() {
+    // The wire name is exact: a padded stored value is garbage the
+    // settings door must reject, not a spelling to silently accept.
+    // Accepting it would persist a rounding mode the operator never
+    // cleanly chose; the fallback reader likewise treats it as unknown.
+    assert_eq!(RoundingMode::parse_wire(" truncate"), None);
+    assert_eq!(RoundingMode::parse_wire("half_up "), None);
+    assert_eq!(
+        RoundingMode::from_wire_or_default(" truncate "),
+        RoundingMode::HalfUp
+    );
+}
+
+#[test]
+fn rounding_mode_serde_names_match_wire_names() {
+    // A serde roundtrip cannot catch the serialized name drifting from
+    // the storage wire name (both directions drift together), yet the
+    // two must agree: a mode written through serde and read back
+    // through `parse_wire` (or vice versa) must not change meaning.
+    for mode in [RoundingMode::HalfUp, RoundingMode::Truncate] {
+        let json = serde_json::to_string(&mode).unwrap();
+        assert_eq!(json, format!("\"{}\"", mode.wire_name()));
+        assert_eq!(RoundingMode::parse_wire(json.trim_matches('"')), Some(mode));
+    }
+}
+
+#[test]
+fn tax_rate_new_leaves_timestamps_unset_and_mints_uuid_id() {
+    // `new` is an unsaved rate: the persistence layer stamps
+    // created_at/updated_at, so a pre-filled timestamp here would be
+    // recorded as if the row already existed. The id is a real UUID,
+    // not merely a non-empty string other rows could collide with.
+    let rate = TaxRate::new("VAT", 2100);
+    assert_eq!(rate.created_at, "");
+    assert_eq!(rate.updated_at, "");
+    assert!(uuid::Uuid::parse_str(&rate.id).is_ok());
+}
