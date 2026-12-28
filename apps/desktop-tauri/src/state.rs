@@ -572,13 +572,13 @@ impl AppState {
 
 /// Copy the newest `tenant_subscription` row to the `'default'` key
 /// when that key is missing. Returns `true` when a row was written.
-///
 /// Extracted from [`AppState::new`] so the decision is testable without
 /// a Tauri handle. Errors propagate: the caller logs them (the repair
 /// is non-fatal at boot, but a silent failure leaves quota readers
 /// locked with nothing in the log to explain why). When `'default'`
 /// already exists — or no row exists at all — this is a no-op and the
-/// existing row is never overwritten.
+/// existing row is never overwritten. The legacy cleartext `api_key`
+/// is not copied: the live key lives sealed in settings only.
 fn reconcile_default_tenant_subscription(conn: &Connection) -> Result<bool, rusqlite::Error> {
     let has_default: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
@@ -590,7 +590,7 @@ fn reconcile_default_tenant_subscription(conn: &Connection) -> Result<bool, rusq
     }
     let written = conn.execute(
         "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
-         SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
+         SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, ''
          FROM tenant_subscription
          ORDER BY updated_at DESC
          LIMIT 1",

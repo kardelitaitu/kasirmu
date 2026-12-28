@@ -1058,6 +1058,43 @@ fn reconcile_default_tenant_subscription_surfaces_db_errors() {
 }
 
 #[test]
+fn reconcile_default_tenant_subscription_does_not_copy_the_cleartext_api_key() {
+    // The live licence key is sealed into the `license.api_key` settings
+    // row and nowhere else; `tenant_subscription` carries quota facts
+    // only, and activation deliberately leaves its `api_key` column at
+    // the empty default rather than writing a second, cleartext copy
+    // for no reader. A legacy server-keyed row may still carry that
+    // cleartext key, so the boot reconcile must not propagate it into
+    // the freshly copied 'default' row -- while the signed entitlement
+    // material quota readers verify (signature + signed_payload) must
+    // still come across.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute("DELETE FROM tenant_subscription", []).unwrap();
+    conn.execute(
+        "INSERT INTO tenant_subscription (tenant_id, tier_key, status, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key, updated_at)
+         VALUES ('tenant-server', 'pro', 'active', 5, 5, '[]', 'sig-server', 'payload-server', 'legacy-cleartext-key', '2026-02-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    assert!(reconcile_default_tenant_subscription(&conn).unwrap());
+    let (tier, signature, signed_payload, api_key): (String, String, String, String) = conn
+        .query_row(
+            "SELECT tier_key, signature, signed_payload, api_key \
+             FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(tier, "pro");
+    assert_eq!(signature, "sig-server");
+    assert_eq!(signed_payload, "payload-server");
+    assert!(
+        api_key.is_empty(),
+        "reconcile must not duplicate the cleartext api_key into 'default'"
+    );
+}
+
+#[test]
 fn retry_bounded_stops_at_first_success_and_at_the_bound() {
     let mut calls = 0;
     let got = retry_bounded(5, Duration::from_millis(0), || {
