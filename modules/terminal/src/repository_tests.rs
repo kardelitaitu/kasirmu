@@ -123,3 +123,44 @@ fn get_terminal_refuses_inexact_identity() {
         "POS-legacy"
     );
 }
+
+/// A blank stored secret is no secret: the register/update doors do not
+/// refuse a blank `terminal_secret`, so such a row is mintable today,
+/// and answering `Some("")` presents the terminal as credentialed with
+/// an empty credential any blank presentation matches. Blank means
+/// absent (the stored-secret seam shape); a padded real secret is an
+/// exact credential and must round-trip verbatim, never trimmed.
+#[test]
+fn get_terminal_blank_stored_secret_reads_as_absent() {
+    let conn = fresh();
+    for (id, secret) in [
+        ("t-empty", ""),
+        ("t-spaces", "   "),
+        ("t-tabs", "\t\n"),
+        ("t-padded", " s3cret "),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, ?3, 1)",
+            rusqlite::params![id, format!("dev-{id}"), secret],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["t-empty", "t-spaces", "t-tabs"] {
+        assert_eq!(
+            repo.get_terminal(id).unwrap().unwrap().terminal_secret,
+            None,
+            "blank stored secret for {id} must read as absent"
+        );
+    }
+    assert_eq!(
+        repo.get_terminal("t-padded")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some(" s3cret "),
+        "a padded real secret is exact credential material, kept verbatim"
+    );
+}
