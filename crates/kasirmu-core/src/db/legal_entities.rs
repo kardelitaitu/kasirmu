@@ -5,6 +5,7 @@
 //! single transaction so a Location cannot be moved to another tenant's
 //! entity through this repository.
 
+use foundation::identity::{classify_identity, trimmed_identity};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{CoreError, LegalEntity, UpdateLegalEntity};
@@ -12,8 +13,11 @@ use crate::{CoreError, LegalEntity, UpdateLegalEntity};
 use super::Store;
 
 fn validate_entity(id: &str, tenant: &str, name: &str, status: &str) -> Result<(), CoreError> {
-    // Identity fields refuse blank/padded (a stored lookalike no other
-    // door names); `name` is display text, so blank-only.
+    // Identity fields are stored and matched verbatim, so they take the
+    // strict classification (`foundation::identity::classify_identity`):
+    // empty, any whitespace (padding or interior) or a control character
+    // names a lookalike no other door can name. `name` is display text,
+    // so blank-only -- presence after the seam's tolerant normalisation.
     let refuse = |field, bad, message: &str| {
         if bad {
             Err(CoreError::Validation {
@@ -24,11 +28,18 @@ fn validate_entity(id: &str, tenant: &str, name: &str, status: &str) -> Result<(
             Ok(())
         }
     };
-    let blank_or_pad = |v: &str| v.is_empty() || v.trim() != v;
-    let identity_msg = "must not be blank/padded";
-    refuse("tenant_id", blank_or_pad(tenant), identity_msg)?;
-    refuse("id", blank_or_pad(id), identity_msg)?;
-    refuse("name", name.trim().is_empty(), "must not be empty")?;
+    let identity_msg = "must not be empty or contain whitespace/control characters";
+    refuse(
+        "tenant_id",
+        classify_identity(tenant).is_err(),
+        identity_msg,
+    )?;
+    refuse("id", classify_identity(id).is_err(), identity_msg)?;
+    refuse(
+        "name",
+        trimmed_identity(Some(name.to_owned())).is_none(),
+        "must not be empty",
+    )?;
     refuse(
         "status",
         !matches!(status, "active" | "inactive"),

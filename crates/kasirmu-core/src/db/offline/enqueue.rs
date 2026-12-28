@@ -9,6 +9,7 @@
 //! never commit — they exist so the queue row is written in the SAME transaction
 //! as the mutation it describes, which is what makes the outbox crash-safe.
 
+use foundation::identity::classify_identity;
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::Store;
@@ -119,25 +120,22 @@ pub fn validate_offline_enqueue(action: &str, payload: &str) -> Result<String, C
     Ok(canonical)
 }
 
-/// Validate an enqueue tenant stamp: non-empty, unpadded, no control
-/// characters. A row stamped with a tenant no push ever lists for
-/// (`""`, `" store-a"`) strands silently, so the stamp is checked
-/// where it is applied rather than discovered at sync time.
+/// Validate an enqueue tenant stamp under the strict identity
+/// classification (`foundation::identity::classify_identity`): the
+/// stamp is matched verbatim when the queue is listed for a push, so
+/// an empty, whitespace-carrying (padded or interior) or
+/// control-carrying spelling (`""`, `" store-a"`, `"store a"`) names
+/// a tenant no push ever lists for and strands silently. The stamp is
+/// checked where it is applied rather than discovered at sync time.
 ///
 /// # Errors
 ///
 /// Returns [`CoreError::Validation`] naming `tenant_id`.
 pub fn validate_offline_tenant_id(tenant_id: &str) -> Result<(), CoreError> {
-    if tenant_id.is_empty()
-        || tenant_id.trim() != tenant_id
-        || tenant_id.chars().any(char::is_control)
-    {
-        return Err(CoreError::Validation {
-            field: "tenant_id",
-            message: format!("not a usable tenant id: {tenant_id:?}"),
-        });
-    }
-    Ok(())
+    classify_identity(tenant_id).map_err(|_| CoreError::Validation {
+        field: "tenant_id",
+        message: format!("not a usable tenant id: {tenant_id:?}"),
+    })
 }
 
 /// Serialise `value` with object keys sorted at every depth, so two

@@ -252,3 +252,35 @@ fn shift_debug_output() {
     assert!(debug.contains("user-1"));
     assert!(debug.contains("500"));
 }
+
+// -- Strict identity classification in the constructor --
+
+#[test]
+#[should_panic(expected = "user_id must not be empty")]
+fn new_shift_panics_on_padded_user() {
+    // A padded user_id is refused, never trimmed into the user it almost
+    // names: the shift row is matched verbatim against the user.
+    Shift::new(" user-1 ", None::<String>, 0);
+}
+
+#[test]
+fn new_shift_panics_on_interior_whitespace_or_control_user() {
+    for bad in ["user 1", "user\t1", "user\u{1}1", "   "] {
+        let result = std::panic::catch_unwind(|| Shift::new(bad, None::<String>, 0));
+        assert!(result.is_err(), "user_id {bad:?} must panic");
+    }
+}
+
+#[test]
+#[should_panic(expected = "terminal_id must not be empty")]
+fn new_shift_panics_on_padded_terminal() {
+    Shift::new("user-1", Some(" term-1 "), 0);
+}
+
+#[test]
+fn new_shift_panics_on_blank_or_garbled_terminal() {
+    for bad in ["", "   ", "term 1", "term\u{1}1"] {
+        let result = std::panic::catch_unwind(|| Shift::new("user-1", Some(bad), 0));
+        assert!(result.is_err(), "terminal_id {bad:?} must panic");
+    }
+}

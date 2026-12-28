@@ -23,6 +23,7 @@ use rusqlite::{OptionalExtension, params};
 
 use crate::memo::{ActiveMemo, DeliveryStatus, Memo, MemoDuration, MemoStatus, NewMemo};
 use crate::{CoreError, Store};
+use foundation::identity::trimmed_identity;
 use foundation::sync_wire::{MemoPushRow, MemoRecipientPush};
 
 /// Current UTC time in the schema's canonical ISO-8601 millisecond form.
@@ -30,16 +31,20 @@ fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-/// Normalize the caller-supplied targeting set: trim each id, drop blanks,
-/// dedupe preserving first-occurrence order. An empty result is an
-/// Organization Memo — the empty set is the organization-wide audience.
+/// Normalize the caller-supplied targeting set: each id takes the seam's
+/// tolerant normalisation (`foundation::identity::trimmed_identity` --
+/// padding is paste noise, a blank element targets nothing, interior
+/// whitespace is kept), then dedupe preserving first-occurrence order.
+/// An empty result is an Organization Memo — the empty set is the
+/// organization-wide audience.
 fn normalize_location_ids(ids: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     for id in ids {
-        let trimmed = id.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
-            out.push(trimmed.to_owned());
+        if let Some(id) = trimmed_identity(Some(id.clone()))
+            && seen.insert(id.clone())
+        {
+            out.push(id);
         }
     }
     out
