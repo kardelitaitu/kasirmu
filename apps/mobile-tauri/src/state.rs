@@ -725,6 +725,34 @@ fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
 // `AppError` at `commands/authz.rs` so the wire shape is untouched. The
 // error seam already existed; this is the half that was missing.
 // ---------------------------------------------------------------------------
+/// Decide which media cache directory `bridge_ctx` may inject.
+/// `None` means no media root: bridge product-image/avatar doors then
+/// refuse instead of reading, writing and evicting files under a
+/// directory relative to the launch CWD. Split from the `AppHandle`
+/// lookup so the refusal paths are testable without mocking Tauri;
+/// mirrors `resolve_image_download_cache_dir` (setup_lan image cycle).
+/// A missing handle stays silent — headless/test is its normal state
+/// and `bridge_ctx` is built per command.
+pub(crate) fn resolve_media_cache_dir<E: std::fmt::Display>(
+    resolved: Option<Result<PathBuf, E>>,
+) -> Option<PathBuf> {
+    match resolved {
+        Some(Ok(dir)) if dir.is_absolute() => Some(dir),
+        Some(Ok(dir)) => {
+            tracing::warn!(
+                cache_dir = %dir.display(),
+                "app cache dir is not absolute; no media root"
+            );
+            None
+        }
+        Some(Err(e)) => {
+            tracing::warn!("resolving app cache dir: {e}");
+            None
+        }
+        None => None,
+    }
+}
+
 impl AppState {
     /// Borrow a headless bridge context for command shims. Cheap: refs +
     /// one `PathBuf` clone + one secret clone. Locks nothing (never
@@ -756,17 +784,10 @@ impl AppState {
         // The media root is a shell concern: `AppHandle`/`Manager` never
         // enter kasirmu-bridge, so `app_cache_dir()` is resolved here and
         // injected as a plain PathBuf. `None` when this shell holds no
-        // handle, and a failed resolution degrades the same way.
-        let media_cache_dir = self
-            .app
-            .as_ref()
-            .and_then(|app| match app.path().app_cache_dir() {
-                Ok(dir) => Some(dir),
-                Err(e) => {
-                    tracing::warn!("resolving app cache dir: {e}");
-                    None
-                }
-            });
+        // handle; a failed or non-absolute resolution degrades the same
+        // way (see `resolve_media_cache_dir`).
+        let media_cache_dir =
+            resolve_media_cache_dir(self.app.as_ref().map(|app| app.path().app_cache_dir()));
 
         kasirmu_bridge::ctx::BridgeCtx {
             db: &self.db,

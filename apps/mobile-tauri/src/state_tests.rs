@@ -1065,3 +1065,46 @@ fn data_dir_parentless_db_path_is_refused() {
         );
     }
 }
+
+// ── Media cache dir resolution (image-download twin) ─────────────────
+
+#[test]
+fn media_cache_dir_missing_handle_is_none() {
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(None),
+        None,
+        "no AppHandle must inject no media root"
+    );
+}
+
+#[test]
+fn media_cache_dir_resolution_failure_is_none() {
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(Some(Err("no cache dir"))),
+        None,
+        "a failed app_cache_dir() must inject no media root"
+    );
+}
+
+#[test]
+fn media_cache_dir_relative_path_is_refused() {
+    // A relative root would make bridge media doors read, write and
+    // evict under the launch CWD instead of the app cache.
+    for dir in [".", "", "images", "../cache"] {
+        assert_eq!(
+            resolve_media_cache_dir::<&str>(Some(Ok(std::path::PathBuf::from(dir)))),
+            None,
+            "relative media cache dir {dir:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn media_cache_dir_absolute_path_is_kept() {
+    let dir = std::env::temp_dir().join("kasirmu-media-cache");
+    assert!(dir.is_absolute());
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(Some(Ok(dir.clone()))),
+        Some(dir)
+    );
+}
