@@ -40,14 +40,18 @@ Three constraints set the sequence, in this priority:
 
 ## Wave entry criteria (all must hold before slice 1 starts, target 2027-01-04)
 
-- Freeze window closed (ends 2026-12-31) and its close criteria recorded in
-  `docs/plans/_active/plan-freeze-window-0.0.42.md` §5 — met, or each unmet item named as
-  an exception. Wave 3 does not silently absorb freeze debt.
+- Freeze closed by maintainer ruling effective 2026-12-26 (superseded ahead of
+  its nominal 2026-12-31 close; successor
+  `docs/plans/_active/plan-january-2027-successor.md` §1) and its §5 close
+  criteria recorded — met, carried into successor §6, or each unmet item named
+  as an exception. Wave 3 does not silently absorb freeze debt.
 - A quiet-tree `bash scripts/check.sh` baseline recorded, so a red gate during Wave 3 is
   attributable to the slice that introduced it.
-- Owner rulings on file for ADR-76 and ADR-77 (both PROPOSED at scheduling time), or their
-  slices are explicitly deferred and the weeks below slide — the plan does not start a
-  money-path slice on a recommendation.
+- Owner rulings on file for ADR-76 and ADR-77 — **met 2026-12-25**: both
+  ACCEPTED (ADR-76 Option A with truncate rounding; ADR-77 Option A, group by
+  currency), status lines flipped in the ADR files and the records index. The
+  plan still does not start a money-path slice on a recommendation; these two
+  are no longer recommendations.
 - Each migration slice has its own ask-first approval (`AGENTS.md` §E6) before its week
   begins; approval for one migration is not approval for the next.
 
@@ -93,8 +97,8 @@ returns per-currency staff analytics totals and renders one line per currency on
 Mixed-currency shifts stay allowed and visible (D4); filtering to a guessed currency is the
 rejected option, not a shortcut.
 
-- **Entry:** owner ruling accepting ADR-77 (PROPOSED at scheduling time). Without it, 1b/2a
-  defer and TOP-PIN-01 (2b) moves up — it needs no ruling, only its week.
+- **Entry:** ADR-77 ACCEPTED 2026-12-25 (Option A); no migration. The
+  defer-and-promote-TOP-PIN fallback recorded at scheduling time is retired.
 - **Pins (ADR-77 D5):** one two-currency shift pins the per-currency drawer rows and their
   sum-of-rows property; one mixed-currency cashier pins per-currency staff totals and asserts
   no field equals the cross-currency sums the defect produced (505000 / 512000).
@@ -166,9 +170,10 @@ note keeps printing in the sale's currency (keeping
 backfilled as store-currency balances; a multi-currency install's reconciliation is logged
 by the migration, never guessed.
 
-- **Entry:** owner ruling accepting ADR-76 (PROPOSED at scheduling time); §E6 migration
-  approval; slice 4 landed or explicitly deferred (schema slices stay serial — if slice 4
-  slips into this week, loyalty slides, it does not stack).
+- **Entry:** ADR-76 ACCEPTED 2026-12-25 (Option A, truncate rounding on
+  conversion); §E6 migration approval still required for this slice; slice 4
+  landed or explicitly deferred (schema slices stay serial — if slice 4 slips
+  into this week, loyalty slides, it does not stack).
 - **Pin:** cross-currency earn→redeem produces the converted value, never 1:1; redemption
   with no rate refuses naming the missing pair. `LOYALTY-POINTS-CROSS-CURRENCY-01` closes
   on that evidence.

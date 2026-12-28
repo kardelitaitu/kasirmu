@@ -2,8 +2,17 @@
 
 > **SUPERSEDED 2026-12-26** by maintainer ruling: the freeze is declared over ahead of
 > its nominal close. Successor: `docs/plans/_active/plan-january-2027-successor.md`
-> (PP 33/2026 first, then Wave 3, then ARCH-01). This file stays in `_active/` until
-> its close criteria are recorded or dropped by name, per successor §6.
+> (PP 33/2026 first, then Wave 3, then ARCH-01; cloud-lane order successor §5).
+> **Disposition:** this file is a historical record, not live scope. It stays in
+> `_active/` only until its §5 close criteria are recorded as met, carried, or
+> dropped by name (successor §6 carries the quiet-tree `check.sh` criterion);
+> then it moves to `_done/` as superseded — the `done-` prefix is not earned by
+> supersession alone (§6) — and it does not stay in `_active/` past January.
+> The decision queue in §3.6 and the successor brief at the end of this file are
+> snapshots as written; outcomes live in the ADR status lines (ADR-76/ADR-77
+> ACCEPTED 2026-12-25) and the successor plan, not by rewriting the queue. The
+> ADR-79 G6.1 pilot cloud-schema freeze is a different freeze and is unaffected
+> by this disposition.
 
 > Successor to `docs/plans/_done/done-plan-next-30-days.md` (archived 2026-12-08 after its
 > own acceptance command ran and passed). That plan ended 2026-12-09; this one covers the
@@ -749,3 +758,13 @@ complete text; the ruling itself remains the maintainer's, before
 - **Sign-off apparatus:** declared date, DECLARED status, 0.0.42
   declaration marked HISTORICAL (0.0.41 precedent), audit stamp, and a
   successor plan or an explicit statement that this plan closes.
+
+**Outcome (recorded 2026-12-28).** The ruling this brief framed was taken as
+closure, not as a successor freeze declaration: the freeze was declared over
+effective 2026-12-26 and January is governed by
+`docs/plans/_active/plan-january-2027-successor.md`, whose §1 records the
+interim disposition for 2026-12-25→26 and what carries forward. Options A–C
+above are therefore historical framing, not an open decision, and no
+successor freeze declaration is owed. What remains owed is only this file's
+disposition under successor §6: record the §5 close criteria as met, carried,
+or dropped by name, then archive this plan as superseded.
