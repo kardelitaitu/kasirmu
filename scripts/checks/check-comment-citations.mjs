@@ -534,7 +534,10 @@ function selfTest() {
 // Lowered 111 -> 108 on 2026-12-27: three citations qualified to real
 // paths (bridge edc, platform manager, bridge locations_tests) during
 // the PR #167 repair, so three rows left the unresolvable set.
-const UNRESOLVED_BASELINE = 108;
+// Lowered 108 -> 107 on 2026-12-28: the PR #170 static-gates repair
+// qualified the resolvable citations and pragma'd the vendored ones, so
+// the set measured 107 at that commit.
+const UNRESOLVED_BASELINE = 107;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with
