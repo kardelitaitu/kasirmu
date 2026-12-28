@@ -15108,3 +15108,57 @@ can execute.
 3. Generated domains now make two whole-module holes per manifest line — inventory in
    round 258, staff here — and both land at ~90%+ with four cases.
 Open objectives: keep improving test coverage.
+
+## Round 260 — the settings writes nobody had driven (2026-12-28, backend)
+
+`apps/desktop-tauri/src/commands/settings.rs` measured **0 / 216 lines** in the pair-256
+report, and it is a HAND-WRITTEN module (no `@generated` header, absent from
+`scripts/shell-shims/manifest.json`), so no generator would ever wire a suite for it —
+yet `settings_tests.rs` existed, was referenced at `settings.rs:318-320`, and held three
+tests. All three are pins: one seeds through `Settings::set` and asserts
+`run_get_setting` refuses `stripe.api_key`, one reads the SOURCE TEXT of
+`get_setting_scoped` with `include_str!`, one reads `app_builder.rs` to prove
+`set_setting` is unregistered. Not one of them entered a command body, which is exactly
+how a module keeps a confident-looking suite on a 0% measurement.
+
+### What the four cases drive
+
+| case | doors | the assertion that makes it a test |
+|---|---|---|
+| `receipt_and_store_settings_round_trip_through_the_shims` | get/set receipt, get/set store | footer, `show_tax`, `margin_top` (receipt) and name, address (store) read back through the getter AFTER the setter, so a writer that drops a field fails |
+| `key_value_gateway_and_deployment_doors_delegate` | `set_setting_scoped`, `get_setting_scoped`, `set_settings_scoped`, `gateway_status`, `get_deployment_info` | single + batch round-trip, an UNWRITTEN key reads `None`, `gateway_status` answers exactly three entries all `configured: false` / `online: false` with no credential stored, `app_version` starts `0.` |
+| `preferences_and_credit_doors_delegate` | get/set user preferences, get/set credit, `list_credit_sales_scoped`, `settle_credit_scoped` | preferences keyed per user, credit limit round-trip, the empty credit ledger, and an unknown sale settling as an error |
+| `hardware_settings_round_trip_and_reload_the_registry` | get/set hardware | `sound_volume`, `dark_mode`, `printer_connection` read back, i.e. the writer persists what it was handed — and `set_hardware_settings_scoped` also derives a `TerminalProfile` and calls `platform_startup::hardware::register_hardware`, which only runs on this path |
+
+### Evidence
+
+| metric | pair-256 (before) | settings260 (after) |
+|---|---|---|
+| lines (max-count rule) | 0 / 133 (0.0%) | 116 / 133 (87.2%) |
+| dark lines | 133 | 17 |
+
+The 17 remaining are the seventeen `#[tauri::command]` attribute/declaration lines of the
+module — macro attributes never count as covered, the same class counted out loud in round
+255. `cargo test -p kasirmu-app --lib commands::settings::tests` → 7 passed.
+
+### Traps
+
+1. `ReceiptSettingsDto`, `StoreSettingsDto` and `CreditSettingsDto` are **not `Clone`** —
+   the first draft wrote `set_x(t.clone(), dto.clone(), ...)` plus a re-read comparison and
+   did not compile (E0599 ×3). Save the expected FIELD values into locals before moving the
+   struct into the setter. `HardwareSettingsDto` IS `Clone`, which is why the same shape
+   compiles in the hardware case; do not generalise from it.
+2. `gateway_status` takes no token and always answers the three known gateways — it is the
+   only settings door without a session, so it belongs in the case that already has the app.
+3. `get_hardware_settings_scoped` derives its base dir from `state.db_path.parent()`, so the
+   fixture's temp dir is what the read uses; no `app_data_dir` mock is needed.
+
+### Lessons
+
+1. A suite that exists and is wired can still be a PINS-ONLY suite; check whether any test
+   calls a command body before trusting the file's presence.
+2. A hand-written command module is the cheapest whole-module hole left — generated
+   domains already have a wiring step that forces the question, and hand-written ones do not.
+3. Four cases covered sixteen doors because the doors are thin delegations; the value is in
+   the ROUND TRIP (write then re-read), not in calling each door.
+Open objectives: keep improving test coverage.
