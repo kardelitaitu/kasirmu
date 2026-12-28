@@ -21,7 +21,7 @@ Public keys are not secret, so this value sits **outside** the sealed
 `lan_server.noise_v2` blob: an operator can read and edit it without the master key. It is
 read once at LAN startup (`apps/desktop-tauri/src/setup_lan.rs`, `apply_pinned_peers`). The auto-provisioned loopback identity adopts the same pin list, so loopback peers are held to the closed list as well. A persisted all-zero static secret is refused as corrupt; the tablet falls back to an ephemeral identity instead of presenting a shared known key.
 
-## Two states
+## States
 
 * **List empty (default, enrolment open).** Any peer holding the passphrase and the salt is
   accepted. The server warns once per process that enrolment is open, and each accepted v2
@@ -42,14 +42,19 @@ read once at LAN startup (`apps/desktop-tauri/src/setup_lan.rs`, `apply_pinned_p
    `LAN noise-psk-v2 peer pinning enabled: only these device keys are accepted` with the
    count, and the once-per-process empty-list warning stops.
 
-**A malformed value is ignored with an error and enrolment stays OPEN.** That is deliberate:
-pinning half the list silently would look like a closed store while accepting an unlisted
-peer. Fix the JSON rather than leaving it broken.
+**A malformed or unreadable value fails closed.** The desktop refuses the LAN identity
+entirely (`apply_pinned_peers`) and records no pending peer for it
+(`record_pending_lan_peer`) — a malformed list is closed enrolment gone wrong, not the
+open enrolment an empty list means, and it must not mint an approvable pending entry or a
+`lan.peer.first_seen` success event. Fix the JSON (array of 32-byte hex keys) and restart.
 
 ## What this does not do yet
 
-* **No pairing UI.** Pinning is an operator step over the settings row; the handshake log is
-  the enrolment channel.
+* **Pairing UI exists.** First-seen unpinned keys are recorded as pending
+  (`lan_server.noise_v2.pending_peers`) and approved or rejected in Settings
+  (`LanPeersSection`, `settings:edit`; approval takes effect on next desktop start). A
+  refused key under a closed list is still recorded pending — that is how a new terminal
+  enrols without reopening enrolment.
 * **A compromised passphrase is still a compromise** — pinning turns it into a detectable
   refusal instead of a silent impersonation, but the attacker's first accepted handshake
   before the list is closed is not prevented.
