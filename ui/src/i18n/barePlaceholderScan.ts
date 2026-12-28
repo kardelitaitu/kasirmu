@@ -37,6 +37,11 @@ export function findBarePlaceholders(
   const hits: Array<{ line: number; ident: string }> = [];
   for (const match of source.matchAll(BARE_PLACEHOLDER)) {
     const ident = match[1]!;
+    // A comment line (column-0 `#`, `##` or `###` in Fluent) renders
+    // nothing, so a bare placeholder MENTIONED there — a translator
+    // documenting `{created}` vs `{ $created }` — is not the defect.
+    const lineStart = source.lastIndexOf('\n', match.index - 1) + 1;
+    if (source[lineStart] === '#') continue;
     if (ids.has(ident)) continue;
     hits.push({ line: source.slice(0, match.index).split('\n').length, ident });
   }
@@ -349,6 +354,12 @@ export function findLocalizedSites(source: string): LocalizedSite[] {
   const sites: LocalizedSite[] = [];
   let idx = 0;
   while ((idx = source.indexOf('<Localized', idx)) !== -1) {
+    // The tag name must END there: `<LocalizedErrorBoundary id="k">` is a
+    // different component whose `id` is an ordinary DOM id, not a Fluent
+    // message id — reading it as a site would charge it that message's
+    // vars/attrs. Member/hyphenated names are likewise not `<Localized>`.
+    const next = source[idx + '<Localized'.length];
+    if (next !== undefined && /[\w$.-]/.test(next)) { idx += '<Localized'.length; continue; }
     const line = source.slice(0, idx).split('\n').length;
     const tagEnd = scanOpeningTagEnd(source, idx);
     if (tagEnd === -1) break;
