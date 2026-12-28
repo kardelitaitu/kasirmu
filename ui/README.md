@@ -121,7 +121,7 @@ ui/src/
 ├── types/
 │   └── domain.ts        # Money, CartId, Sku, LineId, Product, formatMoney
 ├── __tests__/           # Per-screen test files (1020 .test.* files under ui/src —
-├── App.tsx              #   re-measured 2026-12-28 with `find`; entries under this directory,
+├── App.tsx              #   re-measured 2026-12-28 with `find`; 997 entries under this directory,
 ├── main.tsx             #   all of them test files, no .json fixture — a 2026-10-11 reading;
 └── main.mobile.tsx      # Entry for the tablet shell (index.mobile.html)
 ```
