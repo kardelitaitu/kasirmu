@@ -259,3 +259,99 @@ fn valid_pin_list_is_adopted_by_loopback_identity() {
     let config = load_or_create_loopback_psk_v2(&db).expect("valid pin list loads");
     assert_eq!(config.pinned_peers_hex(), vec![pinned]);
 }
+
+fn seed_served_ticket(db: &rusqlite::Connection) {
+    let order = kasirmu_core::kds::KdsOrder {
+        id: "kds-line-recall".to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        store_id: None,
+        target_instance_id: None,
+        status: "served".to_string(),
+        items_summary: "Steak".to_string(),
+        item_count: 1,
+        display_number: Some(7),
+        ticket_prefix: String::new(),
+        received_at: "2026-12-28T09:00:00Z".to_string(),
+        started_at: Some("2026-12-28T09:05:00Z".to_string()),
+        ready_at: Some("2026-12-28T09:20:00Z".to_string()),
+        served_at: Some("2026-12-28T09:25:00Z".to_string()),
+        prep_time_seconds: 900,
+        kitchen_zone: Some("kitchen".to_string()),
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+    };
+    let line = kasirmu_core::kds::KdsLineItem {
+        id: "kds-line-recall-line".to_string(),
+        kds_order_id: "kds-line-recall".to_string(),
+        sku: "STEAK".to_string(),
+        display_name: "Steak".to_string(),
+        qty: 1,
+        course: None,
+        modifiers: Vec::new(),
+        line_position: 0,
+        item_status: "served".to_string(),
+        started_at: Some("2026-12-28T09:05:00Z".to_string()),
+        ready_at: Some("2026-12-28T09:20:00Z".to_string()),
+        served_at: Some("2026-12-28T09:25:00Z".to_string()),
+        created_at: "2026-12-28T09:00:00Z".to_string(),
+    };
+    kasirmu_core::db::Store::new(db)
+        .ingest_kds_order(&order, &[line], &[])
+        .unwrap();
+}
+
+fn recalled_event(line_item_id: Option<&str>) -> crate::lan_server::KdsSyncEvent {
+    crate::lan_server::KdsSyncEvent::Recalled(crate::lan_server::KdsOrderRecalled {
+        kds_order_id: "kds-line-recall".to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        line_item_id: line_item_id.map(str::to_string),
+        stations: Vec::new(),
+        recall_to: "preparing".to_string(),
+        reason: None,
+        occurred_at: "2026-12-28T10:00:00Z".to_string(),
+    })
+}
+
+fn ticket_status(db: &rusqlite::Connection) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order("kds-line-recall")
+        .unwrap()
+        .expect("seeded ticket")
+        .status
+}
+
+#[test]
+fn line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // The wire contract: `line_item_id: Some(..)` recalls ONE line,
+    // `None` recalls the whole ticket. The uplink arm ignored the
+    // field and always ran the whole-ticket recall writer, so a peer
+    // recalling a single dish un-served the entire ticket on this
+    // board — every line back to preparing, served_at cleared.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &recalled_event(Some("kds-line-recall-line")));
+    assert_eq!(
+        ticket_status(&db),
+        "served",
+        "a line-scoped recall must not recall the whole ticket"
+    );
+}
+
+#[test]
+fn blank_line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // `Some("  ")` names no line; it is wire drift, not a whole-ticket
+    // recall (that spelling is `None`).
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &recalled_event(Some("  ")));
+    assert_eq!(ticket_status(&db), "served");
+}
+
+#[test]
+fn whole_ticket_recall_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &recalled_event(None));
+    assert_eq!(ticket_status(&db), "preparing");
+}

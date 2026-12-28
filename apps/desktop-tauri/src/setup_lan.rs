@@ -190,75 +190,12 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
             if trimmed.starts_with(crate::lan_server::KDS_EVENT_TAG_PREFIX) {
                 if let Ok(event) = serde_json::from_str::<crate::lan_server::KdsSyncEvent>(trimmed)
                 {
-                    match &event {
-                        crate::lan_server::KdsSyncEvent::LineItemBumped(bump) => {
-                            for store_id in uplink_db_manager.open_store_ids() {
-                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                                    && let Ok(db) = conn.lock()
-                                {
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    match store.try_apply_remote_kds_line_bump(
-                                        &bump.line_item_id,
-                                        &bump.to_status,
-                                    ) {
-                                        // A refusal is a stale replay the state machine absorbed
-                                        // (`Ok(false)`); only a real failure deserves a log line.
-                                        Ok(_) => {}
-                                        Err(e) => tracing::warn!(
-                                            error = %e,
-                                            line = %bump.line_item_id,
-                                            "failed to apply a replicated KDS line bump"
-                                        ),
-                                    }
-                                }
-                            }
+                    for store_id in uplink_db_manager.open_store_ids() {
+                        if let Ok(conn) = uplink_db_manager.open_store(&store_id)
+                            && let Ok(db) = conn.lock()
+                        {
+                            apply_uplink_kds_event(&db, &event);
                         }
-                        crate::lan_server::KdsSyncEvent::OrderReady(ready) => {
-                            for store_id in uplink_db_manager.open_store_ids() {
-                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                                    && let Ok(db) = conn.lock()
-                                {
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    match store
-                                        .try_apply_remote_kds_status(&ready.kds_order_id, "ready")
-                                    {
-                                        // A refusal is the forward-only machine doing its job on a late
-                                        // or replayed event; only a real failure is worth a log.
-                                        Ok(_) => {}
-                                        Err(e) => tracing::warn!(
-                                            error = %e,
-                                            order = %ready.kds_order_id,
-                                            "failed to apply a replicated KDS ready"
-                                        ),
-                                    }
-                                }
-                            }
-                        }
-                        crate::lan_server::KdsSyncEvent::Recalled(recalled) => {
-                            for store_id in uplink_db_manager.open_store_ids() {
-                                if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                                    && let Ok(db) = conn.lock()
-                                {
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    // KDS-03: route a served ticket through the
-                                    // recall writer; the forward-only writer
-                                    // silently rejected the backward move, so a
-                                    // recall never reached a peer board.
-                                    if let Err(e) = store.apply_remote_kds_recall_at(
-                                        &recalled.kds_order_id,
-                                        &recalled.recall_to,
-                                        Some(recalled.occurred_at.as_str()),
-                                    ) {
-                                        tracing::warn!(
-                                            error = %e,
-                                            order = %recalled.kds_order_id,
-                                            "failed to apply a replicated KDS recall"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        _ => {}
                     }
 
                     // Refresh KDS queue snapshot cache from open store databases
@@ -485,6 +422,76 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+/// Apply one replicated KDS event to one open store database.
+///
+/// Extracted from the uplink closure so the receive arms are testable
+/// against a real store without a Tauri app. `OrderPlaced` is a no-op
+/// here: the desktop is the ticket origin and its queue snapshot is
+/// rebuilt from its own database after every event.
+fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::KdsSyncEvent) {
+    let store = kasirmu_core::db::Store::new(db);
+    match event {
+        crate::lan_server::KdsSyncEvent::LineItemBumped(bump) => {
+            match store.try_apply_remote_kds_line_bump(&bump.line_item_id, &bump.to_status) {
+                // A refusal is a stale replay the state machine absorbed
+                // (`Ok(false)`); only a real failure deserves a log line.
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    line = %bump.line_item_id,
+                    "failed to apply a replicated KDS line bump"
+                ),
+            }
+        }
+        crate::lan_server::KdsSyncEvent::OrderReady(ready) => {
+            match store.try_apply_remote_kds_status(&ready.kds_order_id, "ready") {
+                // A refusal is the forward-only machine doing its job on a late
+                // or replayed event; only a real failure is worth a log.
+                Ok(_) => {}
+                Err(e) => tracing::warn!(
+                    error = %e,
+                    order = %ready.kds_order_id,
+                    "failed to apply a replicated KDS ready"
+                ),
+            }
+        }
+        crate::lan_server::KdsSyncEvent::Recalled(recalled) => {
+            // The wire contract scopes this event by `line_item_id`:
+            // `Some(..)` recalls ONE line, `None` the whole ticket. This
+            // arm used to ignore the field and always run the
+            // whole-ticket writer, so a peer recalling a single dish
+            // un-served the entire ticket here. There is no core
+            // line-recall writer to route to yet (the line writer is
+            // forward-only), so a line-scoped recall is refused loudly
+            // rather than silently escalated to whole-ticket scope;
+            // `Some(blank)` names no line and is refused the same way.
+            if let Some(line_item_id) = &recalled.line_item_id {
+                tracing::warn!(
+                    order = %recalled.kds_order_id,
+                    line = %line_item_id,
+                    "refusing a line-scoped KDS recall: no line-recall writer, not escalating it to a whole-ticket recall"
+                );
+                return;
+            }
+            // KDS-03: route a served ticket through the recall writer; the
+            // forward-only writer silently rejected the backward move, so a
+            // recall never reached a peer board.
+            if let Err(e) = store.apply_remote_kds_recall_at(
+                &recalled.kds_order_id,
+                &recalled.recall_to,
+                Some(recalled.occurred_at.as_str()),
+            ) {
+                tracing::warn!(
+                    error = %e,
+                    order = %recalled.kds_order_id,
+                    "failed to apply a replicated KDS recall"
+                );
+            }
+        }
+        crate::lan_server::KdsSyncEvent::OrderPlaced(_) => {}
+    }
 }
 
 /// Resolve the configured LAN bind host to a socket address.
