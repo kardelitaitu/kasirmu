@@ -606,3 +606,52 @@ fn test_sender_name_never_captures_amount_or_keyword_text() {
         Some("081234567890")
     );
 }
+
+#[test]
+fn test_non_incoming_qris_texts_never_parse_as_payment() {
+    // Twin parity with the Kotlin parser: outgoing, non-settled,
+    // negated-settlement and promo texts carry payment keywords
+    // ("berhasil"/"qris"/"pembayaran") and an amount, so without the
+    // reject phrases money paid out -- or never arrived -- reads as
+    // money arriving and can auto-confirm a pending sale.
+    for text in [
+        "Anda membayar Rp 50.000 ke TOKO MAJU. Transaksi berhasil.",
+        "Kamu membayar Rp 50.000 ke TOKO MAJU, pembayaran berhasil",
+        "Anda bayar QRIS Rp 50.000 ke TOKO MAJU, transaksi berhasil",
+        "Kamu kirim Rp 50.000 ke BUDI, transfer berhasil",
+        "Anda berhasil membayar Rp 50.000 ke TOKO MAJU",
+        "Kamu mengirim Rp 50.000 ke BUDI, transfer berhasil",
+        "Anda telah mengirim Rp 50.000 ke BUDI, transaksi berhasil",
+        "Penarikan tunai Rp 50.000 berhasil",
+        "Pembayaran QRIS Rp 50.000 gagal",
+        "Menunggu pembayaran QRIS Rp 50.000",
+        "Refund QRIS Rp 50.000 berhasil dikembalikan",
+        "Pembayaran QRIS Rp 50.000 belum diterima",
+        "Pembayaran QRIS Rp 50.000 tidak diterima",
+        "Promo pembayaran QRIS Rp 50.000, diskon menanti",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text} must not confirm a payment"
+        );
+    }
+    // Payer-subject incoming text still parses: reject phrases are
+    // anchored on anda/kamu, not on the verb alone.
+    let incoming = parse_notification(
+        "id.dana",
+        None,
+        "BUDI membayar Rp 50.000, dana masuk diterima",
+        1726400000000,
+    )
+    .expect("payer-subject incoming text parses");
+    assert_eq!(incoming.amount_minor, 50_000);
+    // A settled text using "tidak" for something else still parses.
+    let settled = parse_notification(
+        "com.bca",
+        None,
+        "QRIS masuk Rp 50.000 diterima, tidak ada biaya admin",
+        1726400000000,
+    )
+    .expect("settled text parses");
+    assert_eq!(settled.amount_minor, 50_000);
+}
