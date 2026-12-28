@@ -9,33 +9,20 @@
 //! verified back to slice 6 c549f7e5ab), which the old camelCase rename
 //! on both shells silently rejected.
 //!
-//! # ADR #49 status — measured 2026-09-16, `verify-body-parity.py` → **1 / 2**
+//! # ADR #49 status — both doors ported
 //!
-//! **One door is ported.** [`get_local_payment_methods_scoped`](kasirmu_bridge::local_payment::get_local_payment_methods_scoped) delegates to
-//! [`kasirmu_bridge::local_payment::get_local_payment_methods_scoped`]: the bodies
-//! were statement-identical, and the door names a permission
-//! (`SETTINGS_READ`), so the move is ledger-neutral. The twin's argument order
-//! is payload-first, `session_token` last.
-//!
-//! **One door is REFUSED.** [`set_local_payment_methods_scoped`](kasirmu_bridge::local_payment::set_local_payment_methods_scoped) would **gain a
-//! gate**: the twin adds an ADR #47 location-resource check on top of the
-//! session gate — `require_permission_for_session_resource(&session,
-//! SETTINGS_EDIT, ScopeType::Location, location_id)`
-//! (`crates/kasirmu-bridge/src/local_payment.rs:82-88`) — which this shell has never
-//! enforced. §4 forbids adding a gate inside an extraction as plainly as
-//! removing one, so the body stays tablet-native.
-//!
-//! **Correction to the note this file used to carry.** It claimed "no
-//! `BridgeCtx` on tablet yet", which is stale: `AppState::bridge_ctx` exists
-//! (`apps/mobile-tauri/src/state.rs:558`) and is what the ported door above
-//! uses. That paragraph predates the Slice 1+ shims and had already stopped
-//! describing this shell.
+//! Both rail doors delegate to `kasirmu_bridge::local_payment`, so the
+//! tablet enforces the same gates as desktop: `settings:read` for the
+//! read, and `settings:edit` plus the ADR #47 location-resource check
+//! for the write. The write's resource gate landed 2026-12-28 as its
+//! own gating change (it had been refused inside the extraction
+//! because delegating would have added a gate this shell never ran);
+//! a location-scoped assignment can no longer replace a sibling
+//! location's rails from the tablet.
 
-use kasirmu_core::db::payment_methods::{EffectivePaymentRail, NewPaymentRail};
-use kasirmu_core::{Store, permissions};
+use kasirmu_core::db::payment_methods::EffectivePaymentRail;
 use tauri::State;
 
-use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -69,22 +56,10 @@ pub async fn get_local_payment_methods_scoped(
 /// Replace the location's rail list (the card's whole-list write,
 /// transactional) and return the freshly effective surface.
 ///
-/// # ADR #49 NOT APPLIED, deliberately — delegating would ADD a gate
-///
-/// Refused 2026-09-16. This shell gates on the session alone
-/// (`SETTINGS_EDIT`, `require_permission_for_session`). The bridge twin layers
-/// an ADR #47 location-resource check on top —
-/// `require_permission_for_session_resource(&session, SETTINGS_EDIT,
-/// ScopeType::Location, location_id)`
-/// (`crates/kasirmu-bridge/src/local_payment.rs:82-88`) — which has never run on
-/// this shell. §4 forbids adding a gate inside an extraction as plainly as
-/// removing one, and a stricter gate can start refusing writes the shell
-/// accepts today.
-///
-/// This is a **parity gap, not a policy question**: the desktop shell already
-/// delegated this module, so the resource gate *is* desktop's shipped
-/// behaviour. Adopting it is a gating change and must land in its own commit —
-/// not inside an extraction.
+/// Delegates to [`kasirmu_bridge::local_payment::set_local_payment_methods_scoped`]:
+/// `settings:edit` on the session plus the ADR #47 location-resource
+/// check, matching desktop. Argument order follows the twin:
+/// `location_id`, `rails`, then `session_token`.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_local_payment_methods_scoped(
@@ -93,25 +68,15 @@ pub async fn set_local_payment_methods_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<EffectivePaymentRail>, AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    let conn = state.resolve_store(&session_token)?;
-    let submitted: Vec<NewPaymentRail> = rails
-        .into_iter()
-        .map(|r| NewPaymentRail {
-            rail_code: r.rail_code,
-            label: r.label,
-            is_enabled: r.is_enabled,
-            parameters: r.parameters,
-        })
-        .collect();
-    let conn = conn
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&conn);
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    store.replace_local_payment_methods("location", &location_id, &submitted, &now)?;
-    Ok(store.local_payment_methods_for_location(&location_id)?)
+    let ctx = state.bridge_ctx();
+    kasirmu_bridge::local_payment::set_local_payment_methods_scoped(
+        &ctx,
+        &location_id,
+        rails,
+        &session_token,
+    )
+    .await
+    .map_err(Into::into)
 }
 
 pub use kasirmu_bridge::local_payment::{PaymentGatewayConfig, SetPaymentGatewayArgs};

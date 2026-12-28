@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::state::AppState;
+use kasirmu_core::Store;
 use kasirmu_core::migrations;
 use kasirmu_core::regional::ConfigScope;
 use kasirmu_core::session::SessionContext;
@@ -189,4 +190,77 @@ fn rail_args_accept_the_snake_case_wire_the_ui_sends() {
     assert_eq!(rails[0].rail_code, "qris");
     assert!(rails[0].is_enabled);
     assert_eq!(rails[0].parameters, "{}");
+}
+
+/// ADR #47 parity with desktop/bridge: `settings:edit` alone does not
+/// authorise replacing the rails of a location the caller's assignment
+/// does not cover. The covering assignment writes; the same user
+/// re-scoped to a sibling location is denied and the covering write's
+/// rails are preserved.
+#[tokio::test]
+async fn sibling_location_assignment_denies_rail_write_and_preserves_rails() {
+    let conn = migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner', 'role-owner', 'global', 'all', 'all', 'location', 'default')",
+        [],
+    )
+    .unwrap();
+    let state = flow_state(conn);
+    owner_session(&state, "owner-tok");
+    let app = mock_app(state);
+
+    // Control: an assignment covering this location writes normally.
+    let effective = set_local_payment_methods_scoped(
+        "default".into(),
+        vec![LocalPaymentRailArgs {
+            rail_code: "qris".into(),
+            label: "QRIS".into(),
+            is_enabled: true,
+            parameters: "{}".into(),
+        }],
+        "owner-tok".into(),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(effective.len(), 1);
+    assert_eq!(effective[0].rail_code, "qris");
+
+    // Re-scope the same user to a sibling location. The role still
+    // grants settings:edit, so only the resource gate can deny this.
+    {
+        let state_ref = app.state::<AppState>();
+        let db = state_ref.db.lock().await;
+        db.execute(
+            "UPDATE assignments SET scope_id = 'sibling-location' WHERE user_id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let result = set_local_payment_methods_scoped(
+        "default".into(),
+        vec![LocalPaymentRailArgs {
+            rail_code: "va-bca".into(),
+            label: "VA BCA".into(),
+            is_enabled: true,
+            parameters: "{}".into(),
+        }],
+        "owner-tok".into(),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "expected PermissionDenied, got: {result:?}"
+    );
+
+    let again = get_local_payment_methods_scoped("default".into(), "owner-tok".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].rail_code, "qris");
 }
