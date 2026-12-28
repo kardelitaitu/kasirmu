@@ -1083,3 +1083,58 @@ fn currency_with_non_utf8_bytes_refuses_to_serialize() {
     );
     assert_eq!(format!("{corrupt}"), "???");
 }
+
+#[test]
+fn minor_unit_exponent_table_is_exhaustive() {
+    // Every code in the exponent table, not just IDR/JPY/KWD: dropping
+    // any one arm silently rescales that currency 100x in from_major
+    // and format_minor (a VND amount would gain two phantom decimal
+    // places; an OMR amount would lose one). Manual mutation showed
+    // VND/CLP/ISK/HUF/OMR/BHD/JOD/TND each survived removal.
+    for code in ["IDR", "JPY", "KRW", "VND", "CLP", "ISK", "HUF"] {
+        let currency: Currency = code.parse().unwrap();
+        assert_eq!(currency.minor_unit_exponent(), 0, "{code} exponent");
+        assert_eq!(
+            Money::from_major(12, currency).unwrap().minor_units,
+            12,
+            "{code} minor unit is the major unit"
+        );
+        assert_eq!(format_minor(12, currency), "12", "{code} format");
+    }
+    for code in ["KWD", "OMR", "BHD", "JOD", "TND"] {
+        let currency: Currency = code.parse().unwrap();
+        assert_eq!(currency.minor_unit_exponent(), 3, "{code} exponent");
+        assert_eq!(
+            Money::from_major(12, currency).unwrap().minor_units,
+            12_000,
+            "{code} major scales by 1000"
+        );
+        assert_eq!(format_minor(12, currency), "0.012", "{code} format");
+    }
+    // Unlisted codes keep the ISO default of two places.
+    for code in ["USD", "EUR", "SGD", "AUD"] {
+        let currency: Currency = code.parse().unwrap();
+        assert_eq!(currency.minor_unit_exponent(), 2, "{code} exponent");
+        assert_eq!(
+            Money::from_major(12, currency).unwrap().minor_units,
+            1_200,
+            "{code} major scales by 100"
+        );
+    }
+}
+
+#[test]
+fn try_from_minor_preserves_exact_amount_and_currency() {
+    // The ceiling test only asserted is_some/is_none, so zeroing the
+    // amount or substituting USD both survived manual mutation: an
+    // ingest boundary that admits the amount must admit it verbatim.
+    use crate::money::MAX_MINOR_UNITS;
+    let idr: Currency = "IDR".parse().unwrap();
+    for minor in [0, 1, -1, 4_450_000, MAX_MINOR_UNITS, -MAX_MINOR_UNITS] {
+        let money = Money::try_from_minor(minor, idr).unwrap();
+        assert_eq!(money.minor_units, minor, "amount preserved");
+        assert_eq!(money.currency, idr, "currency preserved, not USD");
+    }
+    assert!(Money::try_from_minor(MAX_MINOR_UNITS + 1, idr).is_none());
+    assert!(Money::try_from_minor(-MAX_MINOR_UNITS - 1, idr).is_none());
+}
