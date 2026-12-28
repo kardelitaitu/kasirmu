@@ -1136,6 +1136,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
         return;
       }
+      // Re-entry guard (ref, not state — see handleSaveTableModal). This was
+      // one of the three detail quick actions with no guard and no disabled
+      // state: the panel closes only after the writes resolve, so a double
+      // tap dispatched it again — a SECOND open bill for the seating actions.
+      // Taken after the auth refusal above, which never reaches the finally.
+      if (pendingRef.current) return;
+      pendingRef.current = table.id;
+      setPendingId(table.id);
       const reservationBill = openBills.find((b) => matchesTableBill(b, table.name));
       try {
         if (reservationBill) {
@@ -1256,6 +1264,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
         });
+      } finally {
+        pendingRef.current = null;
+        setPendingId(null);
       }
     },
     [sessionToken, openBills, onSelectTable, l10n, addToast, loadTables, storeCurrency],
@@ -1474,6 +1485,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
         return;
       }
+      // Re-entry guard (ref, not state — see handleSaveTableModal). This was
+      // one of the three detail quick actions with no guard and no disabled
+      // state: the panel closes only after the writes resolve, so a double
+      // tap dispatched it again — a SECOND open bill for the seating actions.
+      // Taken after the auth refusal above, which never reaches the finally.
+      if (pendingRef.current) return;
+      pendingRef.current = table.id;
+      setPendingId(table.id);
       try {
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
         setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
@@ -1489,6 +1508,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
         });
+      } finally {
+        pendingRef.current = null;
+        setPendingId(null);
       }
     },
     [sessionToken, addToast, l10n, loadTables],
@@ -1500,6 +1522,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
         return;
       }
+      // Re-entry guard (ref, not state — see handleSaveTableModal). This was
+      // one of the three detail quick actions with no guard and no disabled
+      // state: the panel closes only after the writes resolve, so a double
+      // tap dispatched it again — a SECOND open bill for the seating actions.
+      // Taken after the auth refusal above, which never reaches the finally.
+      if (pendingRef.current) return;
+      pendingRef.current = table.id;
+      setPendingId(table.id);
       try {
         const customerName = `Walk-in [${partySize}p]`;
         await holdCartScoped(sessionToken, {
@@ -1537,6 +1567,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
         });
+      } finally {
+        pendingRef.current = null;
+        setPendingId(null);
       }
     },
     [sessionToken, addToast, l10n, onSelectTable, loadTables, storeCurrency],
@@ -2285,6 +2318,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                       size="sm"
                       className="tables-primary-action-btn"
                       data-testid="tables-seat-guests-btn"
+                      state={pendingId === selected.id ? 'processing' : 'ready'}
                       onClick={() => void handleSeatReservedGuests(selected)}
                     >
                       <Localized id="tables-seat-guests">
@@ -2335,6 +2369,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                       size="sm"
                       className="tables-mark-cleaned-btn"
                       data-testid="tables-mark-cleaned-btn"
+                      state={pendingId === selected.id ? 'processing' : 'ready'}
                       onClick={() => void handleQuickMarkCleaned(selected)}
                     >
                       <Localized id="tables-mark-cleaned-quick">
@@ -2355,6 +2390,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                             size="sm"
                             className="tables-quick-seat-chip"
                             data-testid={`tables-quick-seat-${size}`}
+                            state={pendingId === selected.id ? 'processing' : 'ready'}
                             onClick={() => void handleQuickSeatWalkin(selected, size)}
                           >
                             {size}p
