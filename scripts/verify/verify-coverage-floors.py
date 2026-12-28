@@ -193,12 +193,33 @@ CRATE_PREFIXES = {
 
 
 def load_floors(path: Path) -> dict[str, float]:
-    """Read the recorded floors, refusing a manifest with none."""
+    """Read the recorded floors, refusing a manifest with none.
+
+    Every floor must be a JSON number in [0, 100]; anything else refuses
+    (ValueError, which main() turns into the documented exit 1) rather
+    than coercing. float() coercion read true as a 1.0% floor and "0" as
+    0.0, a negative floor passed any measurement, and json.loads accepts
+    the NaN literal -- `pct < nan` is False, so a NaN floor graded 0%
+    coverage "ok". null/list/dict values and a non-object document died
+    as bare TypeError/AttributeError tracebacks. 0 and 100 stay
+    legitimate floors (a ratchet may start at nothing / demand all).
+    """
     doc = json.loads(path.read_text(encoding="utf-8"))
-    floors = doc.get("floors") or {}
-    if not floors:
+    floors = doc.get("floors") if isinstance(doc, dict) else None
+    if not isinstance(floors, dict) or not floors:
         raise ValueError(f"{path} declares no floors")
-    return {k: float(v) for k, v in floors.items()}
+    out: dict[str, float] = {}
+    for name, value in floors.items():
+        # type(...) in (int, float), not isinstance: bool is an int
+        # subclass, so isinstance(True, int) would keep the true->1.0 hole.
+        if (type(value) not in (int, float)
+                or not math.isfinite(value)
+                or not 0.0 <= value <= 100.0):
+            raise ValueError(
+                f"{path} floor for {name!r} must be a number in "
+                f"[0, 100] (got {value!r})")
+        out[name] = float(value)
+    return out
 
 
 def load_exemptions(path: Path) -> dict[str, str]:
@@ -622,6 +643,48 @@ def _self_test_manifest_cases(expect) -> None:
             expect("a manifest declaring no floors is refused", False)
         except ValueError:
             expect("a manifest declaring no floors is refused, not read as 'nothing to gate'", True)
+        # Malformed floors must refuse, never coerce (see load_floors):
+        # true/"0"/negative silently widened the gate, a NaN literal
+        # passed 0% coverage, and null/list/dict/non-object shapes died
+        # as tracebacks instead of the documented refusal. Raw text,
+        # because NaN/Infinity arrive as hand-edited literals.
+        bad_floors = (
+            ("true", '{"floors": {"foundation": true}}'),
+            ("string zero", '{"floors": {"foundation": "0"}}'),
+            ("string number", '{"floors": {"foundation": "97"}}'),
+            ("negative", '{"floors": {"foundation": -5}}'),
+            ("NaN literal", '{"floors": {"foundation": NaN}}'),
+            ("Infinity literal", '{"floors": {"foundation": Infinity}}'),
+            ("over 100", '{"floors": {"foundation": 101}}'),
+            ("null", '{"floors": {"foundation": null}}'),
+            ("list value", '{"floors": {"foundation": [97]}}'),
+            ("dict value", '{"floors": {"foundation": {"v": 97}}}'),
+            ("floors not an object", '{"floors": [97]}'),
+            ("document not an object", '[{"floors": {"foundation": 97}}]'),
+        )
+        for label, text in bad_floors:
+            bad = Path(tmp) / "bad-floors.json"
+            bad.write_text(text, encoding="utf-8")
+            try:
+                load_floors(bad)
+                expect(f"floor case {label!r} is refused, not coerced", False)
+            except ValueError:
+                expect(f"floor case {label!r} is refused, not coerced", True)
+        bounds = Path(tmp) / "bounds-floors.json"
+        bounds.write_text(
+            json.dumps({"floors": {"foundation": 0, "platform-sync": 100}}),
+            encoding="utf-8")
+        expect("0 and 100 stay legitimate floors",
+               load_floors(bounds) == {"foundation": 0.0, "platform-sync": 100.0})
+        # Through main(): a NaN floor exits 1 with the documented
+        # refusal, never grades a report against an unfailable floor.
+        nan_root = Path(tmp) / "nan-root"
+        (nan_root / "scripts").mkdir(parents=True)
+        (nan_root / "scripts" / "coverage-floors.json").write_text(
+            '{"floors": {"foundation": NaN}}', encoding="utf-8")
+        with redirect_stderr(io.StringIO()):
+            nan_rc = main([], root=nan_root)
+        expect("main() refuses a NaN floor with exit 1", nan_rc == 1)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
