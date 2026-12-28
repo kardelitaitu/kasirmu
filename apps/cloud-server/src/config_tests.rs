@@ -47,26 +47,57 @@ fn default_port_is_3099() {
     assert!(port > 0);
 }
 
+/// `OZ_LOG_FORMAT=json` is the runbook spelling, but the value arrives
+/// through the same CRLF `.env` / compose shapes as every other string
+/// setting in this file, and the boolean vocabulary already folds case:
+/// a padded or capitalised `json` must still select JSON, not silently
+/// boot plain while the log aggregator waits for structured lines.
 #[test]
-fn log_format_parses_json() {
-    assert_eq!(
-        match "json" {
-            "json" => LogFormat::Json,
-            _ => LogFormat::Plain,
-        },
-        LogFormat::Json
-    );
+fn log_format_parses_json_spellings() {
+    for value in ["json", "JSON", " Json\r"] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_LOG_FORMAT", value),
+        ]))
+        .expect("a json spelling must boot");
+        assert_eq!(config.log_format, LogFormat::Json, "value: {value:?}");
+    }
 }
 
+/// Unset and blank are the documented plain default (blank is the
+/// Docker/compose shape for an absent host variable), and an explicit
+/// `plain` — which boots plain today via the fallthrough — keeps
+/// booting plain under the same trim/case normalisation.
 #[test]
 fn log_format_defaults_to_plain() {
-    assert_eq!(
-        match "text" {
-            "json" => LogFormat::Json,
-            _ => LogFormat::Plain,
-        },
-        LogFormat::Plain
-    );
+    let unset = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ADMIN_KEY", "test-admin-key")]))
+        .expect("unset OZ_LOG_FORMAT must boot");
+    assert_eq!(unset.log_format, LogFormat::Plain);
+    for value in ["", "  ", "plain", "PLAIN", " plain "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_LOG_FORMAT", value),
+        ]))
+        .expect("a plain spelling must boot");
+        assert_eq!(config.log_format, LogFormat::Plain, "value: {value:?}");
+    }
+}
+
+/// A present value outside the vocabulary is a typo the operator meant
+/// to take effect (`jsn`, `jsonl`): silently substituting plain boots
+/// a healthy-looking server whose logs the aggregator cannot parse,
+/// the same typo class `parse_port_via` and `parse_db_pool_size_via`
+/// already refuse. The refusal names the variable.
+#[test]
+fn log_format_garbage_refuses_the_boot() {
+    for value in ["jsn", "jsonl", "text"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_LOG_FORMAT", value),
+        ]))
+        .expect_err("a garbage OZ_LOG_FORMAT must refuse the boot");
+        assert!(err.contains("OZ_LOG_FORMAT"), "value {value:?}: {err}");
+    }
 }
 
 #[test]

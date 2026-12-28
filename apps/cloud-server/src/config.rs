@@ -416,6 +416,9 @@ impl CloudServerConfig {
     /// * `OZ_API_PORT` / `OZ_SMTP_PORT`, when set and non-blank, must be
     ///   usable ports (1-65535); a malformed value refuses the boot
     ///   instead of silently substituting the default.
+    /// * `OZ_LOG_FORMAT`, when set and non-blank, must be `json` or
+    ///   `plain` (trimmed, case-insensitive); anything else refuses
+    ///   the boot instead of silently logging plain.
     /// * `OZ_ADMIN_KEY` is treated as unset when empty (Docker passes `""`
     ///   for absent host variables). It is REQUIRED in every environment
     ///   (ADR-83 D1): a boot without it fails unless `OZ_ALLOW_OPEN_MINT=1`
@@ -498,10 +501,7 @@ impl CloudServerConfig {
 
         let port = parse_port_via(&lookup, "OZ_API_PORT", 3099)?;
 
-        let log_format = match lookup("OZ_LOG_FORMAT").as_deref() {
-            Some("json") => LogFormat::Json,
-            _ => LogFormat::Plain,
-        };
+        let log_format = parse_log_format(lookup("OZ_LOG_FORMAT"))?;
 
         let enforce_plans = env_bool_via(&lookup, "OZ_ENFORCE_PLANS");
         let sync_min_app_version = parse_sync_min_app_version(lookup("OZ_SYNC_MIN_APP_VERSION"))?;
@@ -921,6 +921,35 @@ fn warn_plan_gating_disabled(production: bool, enforce_plans: bool) {
         );
     }
 }
+
+/// Parse `OZ_LOG_FORMAT`: unset or blank is the documented plain
+/// default (blank is the Docker/compose shape for an absent host
+/// variable), and the vocabulary is normalised the way every other
+/// string setting in this file already is — surrounding whitespace
+/// stripped, case folded — so `OZ_LOG_FORMAT=" JSON\r"` from a CRLF
+/// `.env` still selects structured logs. Anything else present
+/// refuses the boot naming the variable: silently substituting plain
+/// would boot a healthy-looking server whose logs the aggregator the
+/// operator configured cannot parse, with no error anywhere — the
+/// same typo class `parse_port_via` already refuses. An explicit
+/// `plain` stays legal: it booted plain through the old fallthrough,
+/// and refusing it would break a deployment that spelled the default.
+fn parse_log_format(raw: Option<String>) -> Result<LogFormat, String> {
+    let Some(value) = raw.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
+        return Ok(LogFormat::Plain);
+    };
+    if value.eq_ignore_ascii_case("json") {
+        Ok(LogFormat::Json)
+    } else if value.eq_ignore_ascii_case("plain") {
+        Ok(LogFormat::Plain)
+    } else {
+        Err(format!(
+            "OZ_LOG_FORMAT must be json or plain, got {value:?}; \
+             refusing to boot on a substituted default"
+        ))
+    }
+}
+
 /// Resolve `OZ_DB_PATH`: unset or blank is the documented default
 /// file, and surrounding whitespace is stripped, matching the other
 /// string settings in this file. Blank is the Docker/compose shape
