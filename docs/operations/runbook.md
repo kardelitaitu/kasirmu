@@ -338,11 +338,7 @@ Tenant isolation ships in two halves; both must be true before multi-tenant
 data is exposed:
 
 1. **Schema side (already shipped):** the generated PG migration enables RLS
-   + a `tenant_isolation` policy on **32** tenant tables (the curated
-   `ARRAY[...]` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`,
-   generated from `RLS_TABLES` in `scripts/db/generate-pg-migration.py`;
-   this line said 15 until 2026-10-11 and 29 until 2026-12-28), and the sync data
-   layer opens every transaction with `SET LOCAL oz.tenant_id`.
+   + a `tenant_isolation` policy on **32** tenant tables (the curated `ARRAY[...]` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`, generated from `RLS_TABLES` in `scripts/db/generate-pg-migration.py`; this line said 15 until 2026-10-11 and 29 until 2026-12-28), and the sync data layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
    `psql "$DATABASE_URL" -f scripts/db/rls-cutover.sql` — it creates the
    restricted `oz_app` role, grants DML (including the non-RLS webhook

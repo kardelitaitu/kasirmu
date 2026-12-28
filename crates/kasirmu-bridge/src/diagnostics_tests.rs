@@ -315,7 +315,7 @@ async fn export_diagnostics_refuses_a_staff_session_that_still_holds_operations(
 //
 // The case the existing helper test does NOT cover is the `log_dir: None`
 // branch (`diagnostics.rs:508-511`). That branch is reachable in production:
-// `apps/desktop-tauri/src/commands/health.rs:149` resolves the directory with
+// `apps/desktop-tauri/src/commands/health.rs:128` resolves the directory with
 // `app_log_dir().ok()`, so any shell where that returns Err passes `None` on
 // EVERY crash. The contract there is a stderr fallback -- a crash report that
 // silently vanishes because its directory could not be resolved is the failure
