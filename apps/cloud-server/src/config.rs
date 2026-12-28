@@ -169,7 +169,8 @@ pub struct CloudServerConfig {
     pub require_tls: bool,
 
     /// Maximum number of connections in the PostgreSQL pool
-    /// (`OZ_DB_POOL_SIZE`, default: `8`). Ignored for SQLite.
+    /// (`OZ_DB_POOL_SIZE`, default: `8`, maximum: `1024`).
+    /// Ignored for SQLite.
     pub db_pool_size: usize,
 
     /// When `true` (default), startup applies the full schema (`PG_INIT`) to
@@ -532,7 +533,7 @@ impl CloudServerConfig {
         let db_path = parse_db_path(lookup("OZ_DB_PATH"));
         let require_tls =
             resolve_require_tls(env_bool_via(&lookup, "OZ_DB_REQUIRE_TLS"), production);
-        let db_pool_size = env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8);
+        let db_pool_size = parse_db_pool_size_via(&lookup)?;
         // Schema application is on by default; only an explicit `0`/`false`/
         // `off` disables it (the opposite of `env_bool`, where unset means
         // false). `OZ_APPLY_SCHEMA=0` is the post-cutover deployment shape.
@@ -934,24 +935,40 @@ fn parse_db_path(raw: Option<String>) -> String {
         .unwrap_or_else(|| "var/kasir.db".into())
 }
 
-/// Parse a positive integer from an injectable lookup.
-///
-/// Returns `default` when the variable is unset, empty, or not a positive
-/// integer — the pool must always have at least one connection.
-fn env_usize_via(lookup: &impl Fn(&str) -> Option<String>, name: &str, default: usize) -> usize {
-    parse_usize(lookup(name).as_deref().unwrap_or(""), default)
-}
+/// Largest legal `OZ_DB_POOL_SIZE`. The pool bound is the only
+/// thing between request load and unbounded PostgreSQL connections,
+/// and each server connection costs megabytes on the database host,
+/// so a value past this is an extra-zero typo, not a deployment
+/// shape: even a large single-instance pool sits far below it.
+const MAX_DB_POOL_SIZE: usize = 1024;
 
-/// Parse a positive integer from a string, falling back to `default`.
+/// Parse `OZ_DB_POOL_SIZE` from an injectable lookup.
 ///
-/// Extracted as a pure helper so the parsing rules are unit-testable
-/// without environment mutation.
-fn parse_usize(s: &str, default: usize) -> usize {
-    s.trim()
-        .parse::<usize>()
-        .ok()
-        .filter(|n| *n > 0)
-        .unwrap_or(default)
+/// Unset or blank (the Docker/compose shape for an absent host
+/// variable) yields the default `8`, and surrounding whitespace is
+/// stripped, matching the other string settings in this file.
+/// Anything else present must be a usable bound: a value that does
+/// not parse, is `0`, or exceeds [`MAX_DB_POOL_SIZE`] refuses the
+/// boot naming the variable. Silently substituting the default
+/// instead would boot a healthy-looking server whose pool the
+/// operator did not choose — a typo meant to raise the pool under
+/// load keeps starving at 8 with no error anywhere — the same typo
+/// class `parse_port_via` already refuses.
+fn parse_db_pool_size_via(lookup: &impl Fn(&str) -> Option<String>) -> Result<usize, String> {
+    let Some(raw) = lookup("OZ_DB_POOL_SIZE") else {
+        return Ok(8);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(8);
+    }
+    match raw.parse::<usize>() {
+        Ok(size) if (1..=MAX_DB_POOL_SIZE).contains(&size) => Ok(size),
+        _ => Err(format!(
+            "OZ_DB_POOL_SIZE must be a whole number between 1 and {MAX_DB_POOL_SIZE}, \
+             got {raw:?}; refusing to boot on a substituted default"
+        )),
+    }
 }
 
 /// Validate production-mode requirements.

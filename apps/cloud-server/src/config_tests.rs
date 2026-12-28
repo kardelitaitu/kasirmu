@@ -109,17 +109,28 @@ fn production_implies_require_tls() {
 }
 
 #[test]
-fn parse_usize_accepts_positive_values() {
-    assert_eq!(parse_usize("32", 20), 32);
-    assert_eq!(parse_usize(" 8 ", 20), 8);
+fn parse_db_pool_size_accepts_positive_values() {
+    let size = |v: &str| parse_db_pool_size_via(&|_| Some(v.to_string()));
+    assert_eq!(size("32"), Ok(32));
+    assert_eq!(size(" 8 "), Ok(8));
+    assert_eq!(size(""), Ok(8), "blank is the compose absent shape");
+    assert_eq!(parse_db_pool_size_via(&|_| None), Ok(8), "unset defaults");
 }
 
 #[test]
-fn parse_usize_falls_back_on_invalid_values() {
-    assert_eq!(parse_usize("0", 20), 20);
-    assert_eq!(parse_usize("-1", 20), 20);
-    assert_eq!(parse_usize("abc", 20), 20);
-    assert_eq!(parse_usize("", 20), 20);
+fn parse_db_pool_size_refuses_invalid_values() {
+    let size = |v: &str| parse_db_pool_size_via(&|_| Some(v.to_string()));
+    for bad in [
+        "0",
+        "-1",
+        "abc",
+        "16x",
+        "1025",
+        "99999999999999999999999999",
+    ] {
+        let err = size(bad).expect_err(&format!("{bad:?} must refuse"));
+        assert!(err.contains("OZ_DB_POOL_SIZE"), "got: {err}");
+    }
 }
 
 /// Run `f` with the given environment variables temporarily set/removed,
@@ -1275,4 +1286,68 @@ fn blank_or_padded_db_path_is_default_or_trimmed() {
     ]))
     .expect(":memory: stays a deliberate choice");
     assert_eq!(memory.db_path, ":memory:");
+}
+
+/// A present-but-unusable `OZ_DB_POOL_SIZE` must refuse the boot, the
+/// same rule `parse_port_via` already applies to ports. Silently
+/// substituting 8 boots a healthy-looking server whose pool the
+/// operator did not choose: a typo meant to raise the pool under
+/// load (`16x`) keeps starving at 8 with no error anywhere, and
+/// `0` reads as "no connections" while meaning 8. Blank stays the
+/// compose pass-through shape and defaults, like every other
+/// setting in this file.
+#[test]
+fn db_pool_size_garbage_or_zero_refuses_startup() {
+    for bad in ["16x", "abc", "-1", "1.5", "0"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_DB_POOL_SIZE", bad),
+        ]))
+        .expect_err(&format!("OZ_DB_POOL_SIZE={bad:?} must refuse the boot"));
+        assert!(
+            err.contains("OZ_DB_POOL_SIZE"),
+            "refusal must name the variable: {err}"
+        );
+    }
+
+    for blank in ["", "  \r\n"] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_DB_POOL_SIZE", blank),
+        ]))
+        .expect("blank OZ_DB_POOL_SIZE boots on the default");
+        assert_eq!(config.db_pool_size, 8);
+    }
+
+    let padded = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_DB_POOL_SIZE", " 16\r"),
+    ]))
+    .expect("padded OZ_DB_POOL_SIZE boots trimmed");
+    assert_eq!(padded.db_pool_size, 16);
+}
+
+/// The pool bound is the only thing between request load and
+/// unbounded PostgreSQL connections: deadpool opens up to
+/// `max_size` server connections, each costing megabytes on the
+/// database host. An extra-zero typo (`8000` for `80`) must refuse
+/// at boot instead of exhausting the database under load.
+#[test]
+fn db_pool_size_huge_refuses_startup() {
+    let err = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_DB_POOL_SIZE", "100000"),
+    ]))
+    .expect_err("an unbounded pool size must refuse the boot");
+    assert!(
+        err.contains("OZ_DB_POOL_SIZE"),
+        "refusal must name the variable: {err}"
+    );
+
+    let at_cap = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_DB_POOL_SIZE", "1024"),
+    ]))
+    .expect("the documented cap itself is legal");
+    assert_eq!(at_cap.db_pool_size, 1024);
 }
