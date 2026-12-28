@@ -28,12 +28,12 @@
 //!
 //! # What is NOT asserted, and why
 //!
-//! `resolve_stock_crdt` is **not idempotent** — it mints a fresh
-//! `uuid::Uuid::now_v7()` per call, so resolving the same pair twice
-//! yields two different winners. That is correct for a delta merge (each
-//! merge is a new row carrying both deltas) and wrong to describe as
-//! idempotent. `crdt_merge_preserves_two_distinct_deltas_rather_than_deduplicating`
-//! pins the behaviour that actually holds.
+//! `resolve_stock_crdt` is **not idempotent in identity** — it mints a
+//! fresh `uuid::Uuid::now_v7()` per call, so resolving the same pair
+//! twice yields two different winner ids. Its *payload* is idempotent:
+//! exact-duplicate leaf deltas collapse, so a self-merge or re-merge
+//! carries each delta once (section 5). Both halves are pinned; neither
+//! may be read as the other.
 //!
 //! Wired from `conflict.rs` via
 //! `#[cfg(test)] #[path = "conflict_proptests.rs"] mod proptests;`.
@@ -386,5 +386,208 @@ proptest! {
 
         let res = resolve_stock_crdt(&local, &remote);
         prop_assert_eq!(res.winner.origin_terminal_id, origin);
+    }
+}
+
+// ── 5. CRDT convergence over the generated space ─────────────────────
+//
+// `conflict_tests.rs` pins commutativity/associativity/self-merge on
+// two or three hand-picked distinct deltas. The space a second terminal
+// actually presents also contains duplicates (the same adjustment
+// re-delivered, or already parked in `extra`) and inputs that are
+// themselves envelopes. These properties range over that space: leaf
+// deltas drawn from a deliberately tiny pool so collisions are common,
+// presented bare or pre-merged into an envelope.
+
+/// One stock leaf from a tiny pool (3 skus x 5 deltas), so generated
+/// pairs collide often — duplicates are the case under test, not an
+/// accident to avoid.
+fn stock_leaf() -> BoxedStrategy<String> {
+    (0usize..3, -2i64..=2)
+        .prop_map(|(sku, delta)| {
+            format!(
+                r#"{{"sku":"{}","delta":{delta},"location_id":"L1"}}"#,
+                ["A", "B", "C"][sku]
+            )
+        })
+        .boxed()
+}
+
+/// A stock payload in a shape the producer writes: a bare leaf, or an
+/// envelope carrying two leaves, or three with the surplus in `extra`.
+fn stock_payload() -> BoxedStrategy<String> {
+    prop_oneof![
+        stock_leaf(),
+        (stock_leaf(), stock_leaf()).prop_map(|(a, b)| format!(
+            r#"{{"merge_type":"crdt_delta","local":{a},"remote":{b}}}"#
+        )),
+        (stock_leaf(), stock_leaf(), stock_leaf()).prop_map(|(a, b, c)| format!(
+            r#"{{"merge_type":"crdt_delta","local":{a},"remote":{b},"extra":[{c}]}}"#
+        )),
+    ]
+    .boxed()
+}
+
+/// The leaf deltas a payload carries, as a sorted MULTISET (duplicates
+/// kept): an output that double-counts a delta must fail against the
+/// deduplicated union expectation, not be masked by deduplicating here.
+/// Written independently of `flatten_stock_deltas` so the property is
+/// not the implementation grading itself.
+fn leaf_multiset(payload: &str) -> Vec<String> {
+    fn walk(value: &Value, out: &mut Vec<String>) {
+        if value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta") {
+            for key in ["local", "remote"] {
+                if let Some(side) = value.get(key) {
+                    walk(side, out);
+                }
+            }
+            if let Some(extra) = value.get("extra") {
+                match extra.as_array() {
+                    Some(extras) => extras.iter().for_each(|side| walk(side, out)),
+                    None => walk(extra, out),
+                }
+            }
+        } else {
+            out.push(value.to_string());
+        }
+    }
+    let value: Value = serde_json::from_str(payload).unwrap_or(Value::Null);
+    let mut leaves = Vec::new();
+    walk(&value, &mut leaves);
+    leaves.sort();
+    leaves
+}
+
+/// The deduplicated union of two payloads' leaves: what a merge of the
+/// two must carry, each fact exactly once.
+fn leaf_union(a: &str, b: &str) -> Vec<String> {
+    let mut leaves = leaf_multiset(a);
+    leaves.extend(leaf_multiset(b));
+    leaves.sort();
+    leaves.dedup();
+    leaves
+}
+
+fn stock_item(payload: String, v: u32, retry_count: i64) -> OfflineQueueItem {
+    let mut it = item(
+        "stock.adjusted".into(),
+        payload,
+        "2026-09-01T00:00:00Z".into(),
+    );
+    it.v = v;
+    it.retry_count = retry_count;
+    it
+}
+
+proptest! {
+    /// Merge commutes and conserves facts: whichever order two
+    /// terminals merge the same pair in, the winner carries exactly
+    /// the deduplicated union of both sides' leaf deltas — nothing
+    /// lost, nothing double-counted — and the order-independent
+    /// metadata (`v`, `retry_count`) converges on the max, never on
+    /// whichever side happened to be local. A lost or doubled delta
+    /// is stock silently wrong on one replica.
+    #[test]
+    fn crdt_merge_commutes_and_carries_the_deduplicated_union(
+        (lp, rp) in (stock_payload(), stock_payload()),
+        (lv, rv) in (0u32..=5, 0u32..=5),
+        (lr, rr) in (0i64..=9, 0i64..=9),
+    ) {
+        let local = stock_item(lp.clone(), lv, lr);
+        let remote = stock_item(rp.clone(), rv, rr);
+        let forward = resolve_stock_crdt(&local, &remote);
+        let backward = resolve_stock_crdt(&remote, &local);
+
+        let want = leaf_union(&lp, &rp);
+        prop_assert_eq!(leaf_multiset(&forward.winner.payload), want.clone());
+        prop_assert_eq!(leaf_multiset(&backward.winner.payload), want);
+        prop_assert_eq!(forward.winner.v, lv.max(rv));
+        prop_assert_eq!(backward.winner.v, lv.max(rv));
+        prop_assert_eq!(forward.winner.retry_count, lr.max(rr));
+        prop_assert_eq!(backward.winner.retry_count, lr.max(rr));
+    }
+
+    /// Re-applying a merge is absorbed: merging a merged envelope with
+    /// itself, or with either original side again (the re-delivery a
+    /// converged replica presents), carries the same leaf multiset —
+    /// `adjust_stock` is not idempotent, so a repeat here is a double
+    /// deduction, not a no-op.
+    #[test]
+    fn crdt_remerge_and_self_merge_are_absorbed(
+        (lp, rp) in (stock_payload(), stock_payload()),
+    ) {
+        let local = stock_item(lp, 1, 0);
+        let remote = stock_item(rp, 1, 0);
+        let merged = resolve_stock_crdt(&local, &remote).winner;
+        let want = leaf_multiset(&merged.payload);
+
+        for again in [
+            resolve_stock_crdt(&merged, &merged).winner,
+            resolve_stock_crdt(&merged, &local).winner,
+            resolve_stock_crdt(&remote, &merged).winner,
+        ] {
+            prop_assert_eq!(leaf_multiset(&again.payload), want.clone());
+        }
+    }
+
+    /// Convergence under arrival order: folding the same leaves into a
+    /// merge in different orders (as-arrived, reversed, rotated — the
+    /// groupings different replicas produce) converges on one leaf
+    /// multiset, and the summed stock delta is conserved: the total
+    /// movement applied is the deduplicated inputs' total, in every
+    /// order.
+    #[test]
+    fn crdt_fold_converges_under_arrival_order_and_conserves_the_sum(
+        leaves in prop::collection::vec(stock_leaf(), 2..=5),
+    ) {
+        let fold = |order: &[String]| {
+            let mut acc = stock_item(order[0].clone(), 1, 0);
+            for leaf in &order[1..] {
+                acc = resolve_stock_crdt(&acc, &stock_item(leaf.clone(), 1, 0)).winner;
+            }
+            acc
+        };
+        let mut reversed = leaves.clone();
+        reversed.reverse();
+        let mut rotated = leaves.clone();
+        rotated.rotate_left(1);
+
+        let mut want: Vec<String> = leaves
+            .iter()
+            .map(|leaf| {
+                serde_json::from_str::<Value>(leaf)
+                    .expect("generated leaf is JSON")
+                    .to_string()
+            })
+            .collect();
+        want.sort();
+        want.dedup();
+        let want_sum: i64 = want
+            .iter()
+            .map(|leaf| {
+                serde_json::from_str::<Value>(leaf)
+                    .expect("leaf is JSON")
+                    .get("delta")
+                    .and_then(|d| d.as_i64())
+                    .expect("leaf carries a delta")
+            })
+            .sum();
+
+        for order in [&leaves, &reversed, &rotated] {
+            let merged = fold(order);
+            let got = leaf_multiset(&merged.payload);
+            prop_assert_eq!(&got, &want);
+            let got_sum: i64 = got
+                .iter()
+                .map(|leaf| {
+                    serde_json::from_str::<Value>(leaf)
+                        .expect("leaf is JSON")
+                        .get("delta")
+                        .and_then(|d| d.as_i64())
+                        .expect("leaf carries a delta")
+                })
+                .sum();
+            prop_assert_eq!(got_sum, want_sum, "stock movement not conserved");
+        }
     }
 }
