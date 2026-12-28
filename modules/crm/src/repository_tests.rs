@@ -228,3 +228,38 @@ fn stored_invalid_contact_projects_absent_not_fatal() {
     assert!(loaded.email.is_none());
     assert!(loaded.phone.is_none());
 }
+
+/// Twin parity with the kasirpkg and bridge import doors, which refuse a
+/// negative customer balance by name: this create door must not plant a
+/// stored negative that every read then has to floor.
+#[test]
+fn create_customer_refuses_negative_loyalty_points() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let mut c = make_customer("cust-neg-points", "NegPoints");
+    c.loyalty_points = -1;
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo.create_customer_tx(&tx, &c).unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "loyalty_points"),
+        "expected Validation on loyalty_points, got {err:?}"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-neg-points").unwrap().is_none());
+}
+
+#[test]
+fn create_customer_refuses_negative_total_spent() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let mut c = make_customer("cust-neg-spent", "NegSpent");
+    c.total_spent_minor = -1;
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo.create_customer_tx(&tx, &c).unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "total_spent_minor"),
+        "expected Validation on total_spent_minor, got {err:?}"
+    );
+    drop(tx);
+    assert!(repo.get_customer("cust-neg-spent").unwrap().is_none());
+}

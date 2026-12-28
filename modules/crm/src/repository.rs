@@ -79,6 +79,27 @@ impl<'a> CrmRepository<'a> {
         tx: &Transaction,
         customer: &Customer,
     ) -> Result<(), CrmError> {
+        // Twin parity with the kasirpkg/bridge import doors, which refuse a
+        // negative customer balance by name: a balance cannot be negative,
+        // and planting one here would store a value every read must floor.
+        if customer.loyalty_points < 0 {
+            return Err(CrmError::validation(
+                "loyalty_points",
+                format!(
+                    "customer {} carries negative loyalty points ({}); a customer balance cannot be negative",
+                    customer.id, customer.loyalty_points
+                ),
+            ));
+        }
+        if customer.total_spent_minor < 0 {
+            return Err(CrmError::validation(
+                "total_spent_minor",
+                format!(
+                    "customer {} carries negative total spent ({}); a customer balance cannot be negative",
+                    customer.id, customer.total_spent_minor
+                ),
+            ));
+        }
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // The transaction is a property of the connection, not this handle: a
         // store over the same transaction writes inside it. We build the store
