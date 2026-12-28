@@ -234,6 +234,20 @@ async fn run_set_port(
     }
     let _op = state.local_api_op.lock().await;
 
+    // Already serving the requested port: persist (aligning a
+    // diverged stored value for the next boot) and report status,
+    // without preflight, stop, or restart — a no-change save must
+    // not drop in-flight clients or turn into a bind race that can
+    // kill a working API, and it must stay available while the
+    // served store is unopenable for a fresh connection. Keyed on
+    // the SERVING port, not the persisted one: persisted-but-not-
+    // serving is the recovery path and still restarts below, as
+    // does a stopped set (which only persists for enable/boot).
+    let serving = state.local_api.lock().await.as_ref().map(|h| h.port);
+    if serving == Some(port) {
+        persist(state, local_api::SETTINGS_PORT, &port.to_string()).await?;
+        return build_status(state).await;
+    }
     // Validate before mutating (same shape as the secret rotation):
     // when the server is running, the change restarts it, so first
     // prove the restart inputs still resolve — persisted port
@@ -243,7 +257,7 @@ async fn run_set_port(
     // API dead while reporting Err. A stopped change needs no
     // preflight: it only persists for the next enable/boot and must
     // stay available while the served store is broken.
-    if state.local_api.lock().await.is_some() {
+    if serving.is_some() {
         prepare(state).await?;
     }
 
@@ -380,7 +394,10 @@ pub async fn local_api_set_enabled_scoped(
     run_set_enabled(&state, image_dir_for(&app)?, enabled).await
 }
 
-/// Change the listen port. When the server is running it is restarted
+/// Change the listen port. Setting the port the server already
+/// serves only re-persists it and reports status — no restart, so
+/// in-flight clients survive a no-change save. Otherwise, when the
+/// server is running it is restarted
 /// on the new port; a failed restart returns an error and rolls back
 /// to the previous port with the old server restored, so a taken port
 /// never kills a working API. When the restart inputs no longer

@@ -264,6 +264,114 @@ async fn set_port_restarts_running_server_on_new_port() {
 }
 
 #[tokio::test]
+async fn set_port_to_serving_port_aligns_persisted_without_restart() {
+    // Re-saving the port the server already serves must not stop and
+    // restart a working API: that drops in-flight clients and turns a
+    // no-change save into a bind race that can leave the API dead.
+    // It still persists, so a diverged persisted value (rollback
+    // restore failure) is aligned back to the serving port for boot.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let diverged = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert_ne!(diverged, port);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_PORT, &diverged.to_string()).unwrap();
+    }
+    // Any restart attempt on the serving port would consume this and
+    // fail; a same-port save must never attempt one.
+    arm_fail_next_start(port);
+
+    let s = run_set_port(&state, image_dir.clone(), port).await.unwrap();
+    assert!(s.running);
+    assert_eq!(s.port, port);
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        take_fail_next_start(port),
+        "same-port save must not attempt a restart"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(port.to_string()),
+        "persisted port must align to the serving port"
+    );
+}
+
+#[tokio::test]
+async fn set_port_to_persisted_but_not_serving_port_restarts_onto_it() {
+    // The no-op is keyed on the SERVING port, not the persisted one:
+    // when persisted and serving have diverged, setting the persisted
+    // value is the recovery path that moves the server onto it.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let new_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert_ne!(new_port, old_port);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_PORT, &new_port.to_string()).unwrap();
+    }
+
+    let s = run_set_port(&state, image_dir.clone(), new_port)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.port, new_port);
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{new_port}/api/v1"))
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{new_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "server must move onto the persisted port"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn set_port_while_stopped_still_persists_same_resolved_port() {
+    // Stopped, there is no serving port to no-op against: an explicit
+    // set of the already-resolved value must still persist it, here
+    // repairing a garbage stored value that merely resolves to it.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_PORT, "garbage").unwrap();
+    }
+
+    let s = run_set_port(&state, image_dir.clone(), local_api::DEFAULT_PORT)
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.port, local_api::DEFAULT_PORT);
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(local_api::DEFAULT_PORT.to_string())
+    );
+}
+
+#[tokio::test]
 async fn set_port_to_taken_port_rolls_back_to_running_server() {
     // A failed restart must not kill a working server: the merchant
     // scripts keep hitting the old port, and the persisted setting
