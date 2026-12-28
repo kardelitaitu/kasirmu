@@ -52,8 +52,7 @@ pub async fn currency_info(code: String) -> Result<CurrencyInfo, AppError> {
 /// least one, so no legitimate caller loses the catalogue, and a
 /// session holding neither no longer reads it on session alone. The
 /// bridge twin is ungated (`ungated-ok: documented split`), so the
-/// gate is enforced here rather than via delegation; the tablet
-/// wrapper still delegates ungated and owes the same gate.
+/// gate is enforced here rather than via delegation.
 pub async fn list_currencies_scoped(
     session_token: String,
     state: State<'_, AppState>,

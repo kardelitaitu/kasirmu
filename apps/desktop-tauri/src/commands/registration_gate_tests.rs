@@ -613,6 +613,7 @@ const GUARD_MARKERS: &[&str] = &[
     "require_customer_permission",
     "require_audit_permission",
     "require_category_permission",
+    "require_queue_read_permission",
     "authorize_topology_write",
 ];
 
@@ -1765,16 +1766,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "subscription::get_subscription_capabilities",
         "unauthenticated-justified",
         "app-start entitlement caps for tier gates; fail-closed Free on tamper",
-    ),
-    (
-        "offline::offline_queue_status_summary_scoped",
-        "session-justified",
-        "queue counts/status only, no payloads",
-    ),
-    (
-        "offline::pending_offline_count_scoped",
-        "session-justified",
-        "queue count only",
     ),
     (
         "settings::gateway_status",

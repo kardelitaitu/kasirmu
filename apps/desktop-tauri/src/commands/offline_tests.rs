@@ -318,14 +318,12 @@ async fn every_queue_door_refuses_a_session_without_sync_manage() {
     assert!(matches!(no_pending, Err(AppError::PermissionDenied(_))));
     let no_all = list_all_offline_scoped(viewer.clone(), state.clone()).await;
     assert!(matches!(no_all, Err(AppError::PermissionDenied(_))));
-    // The summary door is tablet-native and carries NO gate: it resolves the store
-    // scope and reads counts, so a viewer may call it. That is a recorded
-    // divergence from its eight neighbours, not an oversight this suite can fix.
+    // Count/summary gate any-of sales:process|settings:read|sync:manage
+    // in the bridge; the viewer holds only reports:view, so both refuse.
     let summary = offline_queue_status_summary_scoped(viewer.clone(), state.clone()).await;
-    assert!(
-        summary.is_ok(),
-        "the summary door is ungated by design, got {summary:?}"
-    );
+    assert!(matches!(summary, Err(AppError::PermissionDenied(_))));
+    let no_count = pending_offline_count_scoped(viewer.clone(), state.clone()).await;
+    assert!(matches!(no_count, Err(AppError::PermissionDenied(_))));
     let no_delete =
         delete_offline_item_scoped("item-1".into(), viewer.clone(), state.clone()).await;
     assert!(matches!(no_delete, Err(AppError::PermissionDenied(_))));

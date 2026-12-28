@@ -16,8 +16,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use kasirmu_core::session::SessionContext;
 use kasirmu_core::sync_client::{self, SyncConfig};
-
 use kasirmu_core::{OfflineQueueItem, RemoteSyncFailure, Store, SyncPriority};
 
 use foundation::{validate_identity, validate_not_empty};
@@ -259,8 +259,8 @@ pub async fn list_pending_offline_scoped(
     session_token: &str,
 ) -> Result<Vec<OfflineQueueItemDto>, BridgeError> {
     // Wave 5 census: pending rows carry their payloads verbatim (sale and
-    // customer data), so this read is SYNC_MANAGE like list_all; only the
-    // count/summary reads stay session-only.
+    // customer data), so this read is SYNC_MANAGE like list_all; the
+    // count/summary reads carry no payloads and gate any-of below.
     let (session, conn) = ctx.resolve_scope(session_token)?;
     ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
         .await?;
@@ -288,13 +288,37 @@ pub async fn list_all_offline_scoped(
     Ok(dtos)
 }
 
+/// Gate for the count/summary reads: `SALES_PROCESS` (Staff status bar),
+/// `SETTINGS_READ` (Manager/Admin/Auditor settings screens) or
+/// `SYNC_MANAGE` (a custom sync operator). No preset except Owner holds
+/// `SYNC_MANAGE`, so that key alone would refuse every legitimate
+/// manager caller; every preset holds at least one of the three.
+async fn require_queue_status_read(
+    ctx: &BridgeCtx<'_>,
+    session: &SessionContext,
+) -> Result<(), BridgeError> {
+    if ctx
+        .require_session_permission(session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+        && ctx
+            .require_session_permission(session, permissions::SETTINGS_READ)
+            .await
+            .is_err()
+    {
+        ctx.require_session_permission(session, permissions::SYNC_MANAGE)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Get a summary of the offline queue status (scoped).
 pub async fn offline_queue_status_summary_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<OfflineQueueSummaryDto, BridgeError> {
-    // ungated-ok: documented split (module header) - queue-status read
-    let (_session, conn) = ctx.resolve_scope(session_token)?;
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    require_queue_status_read(ctx, &session).await?;
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
@@ -316,8 +340,8 @@ pub async fn pending_offline_count_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<i64, BridgeError> {
-    // ungated-ok: documented split (module header) - count read
-    let (_session, conn) = ctx.resolve_scope(session_token)?;
+    let (session, conn) = ctx.resolve_scope(session_token)?;
+    require_queue_status_read(ctx, &session).await?;
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
