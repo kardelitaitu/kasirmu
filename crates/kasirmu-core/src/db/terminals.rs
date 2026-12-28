@@ -22,7 +22,8 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] if a stored identity is
+    /// inexact and [`CoreError::Db`] if the database query fails.
     pub fn list_terminals(&self) -> Result<Vec<Terminal>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, device_id, terminal_secret, is_active,
@@ -30,7 +31,7 @@ impl Store<'_> {
              FROM terminals ORDER BY name ASC",
         )?;
         let rows = stmt.query_map([], Self::row_to_terminal)?;
-        rows.map(|r| Ok(r?)).collect()
+        rows.map(|r| exact_stored_terminal(r?)).collect()
     }
 
     /// Get a terminal by id.
@@ -46,8 +47,8 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Validation`] for an inexact id and
-    /// [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] for an inexact id or stored
+    /// identity and [`CoreError::Db`] if the database query fails.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, CoreError> {
         refuse_inexact_terminal_identity("id", id)?;
         let mut stmt = self.conn.prepare(
@@ -57,7 +58,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![id], Self::row_to_terminal);
         match result {
-            Ok(t) => Ok(Some(t)),
+            Ok(t) => Ok(Some(exact_stored_terminal(t)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -72,7 +73,7 @@ impl Store<'_> {
     /// # Errors
     ///
     /// Returns [`CoreError::Validation`] for an inexact `device_id`
-    /// and [`CoreError::Db`] if the database query fails.
+    /// or stored identity and [`CoreError::Db`] on query failure.
     pub fn get_terminal_by_device_id(
         &self,
         device_id: &str,
@@ -85,7 +86,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![device_id], Self::row_to_terminal);
         match result {
-            Ok(t) => Ok(Some(t)),
+            Ok(t) => Ok(Some(exact_stored_terminal(t)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -633,6 +634,15 @@ fn refuse_inexact_terminal_identities(terminal: &Terminal) -> Result<(), CoreErr
         refuse_inexact_terminal_identity(field, value)?;
     }
     Ok(())
+}
+
+/// Stored rows project exact identities only: mint doors refuse
+/// blank/padded/control id/`device_id`, so such a row is legacy
+/// material whose projection (secret included) must refuse.
+fn exact_stored_terminal(terminal: Terminal) -> Result<Terminal, CoreError> {
+    refuse_inexact_terminal_identity("id", &terminal.id)?;
+    refuse_inexact_terminal_identity("device_id", &terminal.device_id)?;
+    Ok(terminal)
 }
 
 /// One identity value must round-trip the seam's strict-control trim

@@ -1122,3 +1122,79 @@ fn blank_terminal_secret_is_absent_on_read_and_write_doors() {
         .unwrap();
     assert_eq!(raw, None, "update must not persist a blank secret");
 }
+
+/// Twin of the modules-terminal stored-identity refusal (81fdef90d):
+/// the core argument doors refuse inexact identities, but the stored
+/// row was projected unchecked — `get_terminal` by an exact id handed
+/// back a terminal whose stored `device_id` is the shared blank (or
+/// padded/control) spelling, secret included, so a binding check
+/// against a blank device id passes for anyone; symmetrically
+/// `get_terminal_by_device_id` projected a blank/padded stored id,
+/// and `list_terminals` projected both. The mint doors refuse such
+/// identities, so the row is legacy/mirrored material and every
+/// projection door must refuse it. Interior plain space stays exact.
+#[test]
+fn core_terminal_projection_refuses_stored_inexact_identity() {
+    let conn = fresh();
+    for (id, device) in [
+        ("t-blank-device", ""),
+        ("t-spaces-device", "   "),
+        ("t-padded-device", " dev-1"),
+        ("t-trailing-device", "dev-2 "),
+        ("t-control-device", "dev\u{1}3"),
+        ("", "dev-blank-id"),
+        (" term-padded-id", "dev-padded-id"),
+        ("t-legacy-device", "POS host 1"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', 1)",
+            rusqlite::params![id, device],
+        )
+        .unwrap();
+    }
+    let store = store(&conn);
+
+    for id in [
+        "t-blank-device",
+        "t-spaces-device",
+        "t-padded-device",
+        "t-trailing-device",
+        "t-control-device",
+    ] {
+        let err = store.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "device_id"),
+            "{id}: expected Validation on device_id, got {err:?}"
+        );
+    }
+    for device_id in ["dev-blank-id", "dev-padded-id"] {
+        let err = store.get_terminal_by_device_id(device_id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "{device_id}: expected Validation on id, got {err:?}"
+        );
+    }
+    let err = store.list_terminals().unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id" || *field == "device_id"),
+        "list: expected Validation on a stored identity, got {err:?}"
+    );
+
+    // Interior-space legacy device id still resolves on both doors.
+    assert_eq!(
+        store
+            .get_terminal("t-legacy-device")
+            .unwrap()
+            .unwrap()
+            .device_id,
+        "POS host 1"
+    );
+    assert_eq!(
+        store
+            .get_terminal_by_device_id("POS host 1")
+            .unwrap()
+            .unwrap()
+            .id,
+        "t-legacy-device"
+    );
+}
