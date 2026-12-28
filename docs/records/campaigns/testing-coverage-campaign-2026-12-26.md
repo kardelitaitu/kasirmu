@@ -15659,3 +15659,37 @@ construction and recorded rather than forced: `start_scanner_scoped` cannot succ
   not as a missing role: seed the user, not only the role.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 271 — the tablet variant doors, and a barcode that only refuses emptiness (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/product_variants.rs` measured **0/142 lines** in pair 256. Its
+sibling `product_variants_tests.rs` (231 lines) pins the CORE store calls on a bare connection —
+`Store::create_product_variant`, `list_product_variants`, the DTO serialisations — and never
+opens a door. Two of the five doors are tablet-native bodies with real logic (`create` and
+`update`), which is why this file is not a pure delegation.
+
+Four cases now enter all five:
+
+| Case | What it pins |
+|---|---|
+| blank fields | the three `validate_not_empty` refusals name their field (`parent_sku`, `name`, `sku`), a non-ISO currency is `invalid currency …`, and a whitespace-only barcode is refused — all **before** the permission check; the parent still lists no variants |
+| create → list → get | a priced variant keeps `price`, `barcode` and `sort_order`; a price-less variant leaves `price` unset; `get` returns it and a ghost SKU answers `None` |
+| update patches | only the supplied fields move (name, price, sort_order, `is_active=false`, barcode), a blank SKU is refused first, a ghost SKU answers `variant … not found`, and a blank NAME inside a patch is refused by the same validator |
+| delete + reader | delete empties the parent list and a second delete of the same SKU errors; a `products:read` session may list but is `PermissionDenied` on create, update and delete |
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/product_variants.rs` lines | 0/142 (0.0%) | **130/142 (91.5%)** |
+| true dark lines | 142 | **10** — 5 `#[tauri::command]` attribute lines and 5 block-closing braces |
+
+Tests 23/23 in the file (4 new); report `/Volumes/External/kasirmu-tmp/pv271.json`.
+
+### Lesson
+
+`foundation::Barcode::new` validates **non-emptiness only** — it is format-agnostic by design, so
+`"not a barcode !!!"` is a perfectly valid barcode and the first version of the refusal case
+failed. The arm is reachable only through a whitespace-only value.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.

@@ -16454,7 +16454,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 15662,
+   "lines": 15696,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16747,7 +16747,8 @@
     "Round 267 — the tablet POS shims, and one door with the arguments the other way round (2026-12-28)",
     "Round 268 — the sync shims, and a daemon pair that answers without a server (2026-12-28)",
     "Round 269 — the stock-transfer shims, and a red HEAD the pair caught first (2026-12-28, kasirmu-app)",
-    "Round 270 — the hardware doors, and the sibling suite that was never written (2026-12-28, kasirmu-app)"
+    "Round 270 — the hardware doors, and the sibling suite that was never written (2026-12-28, kasirmu-app)",
+    "Round 271 — the tablet variant doors, and a barcode that only refuses emptiness (2026-12-28, kasirmu-app)"
    ],
    "keywords": "amplop bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk target tmp toko v1 void"
   },

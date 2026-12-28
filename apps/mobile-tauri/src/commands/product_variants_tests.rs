@@ -229,3 +229,323 @@ fn update_product_variant_result_serialize() {
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(json["sku"], "TEA-GREEN");
 }
+
+// ── The five shell doors through a mock app (round 271) ────────────────
+//
+// Everything above pins the CORE store calls on a bare connection. The shell
+// bodies in `product_variants.rs` — the three `validate_not_empty` refusals, the
+// `Money`/`Barcode` parses, the two tablet-native create/update bodies with their
+// permission gates, and the two bridge delegations — measured 0/142 lines in the
+// pair-256 report: no test had ever entered a door.
+
+use kasirmu_core::permissions;
+use kasirmu_core::session::SessionContext;
+use kasirmu_test_support::tempdir;
+use platform_core::StoreDatabaseManager;
+use tauri::Manager as _;
+
+const VA_TOKEN: &str = "tok-variant-owner";
+const VA_VIEWER: &str = "tok-variant-viewer";
+const VA_STORE: &str = "default";
+const PARENT_SKU: &str = "PARENT-1";
+
+fn variant_state() -> (AppState, tempfile::TempDir) {
+    let conn = migrations::fresh_db();
+    migrations::seed_provisioned_baseline(&conn);
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+    }
+    conn.execute_batch(
+        r#"INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+           VALUES ('role-variant-viewer', 'Variant viewer', 'Reads the catalog', '["products:read"]',
+                   '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+           INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+           VALUES ('user-variant', 'variant', 'hash-not-a-real-pin', 'Variant',
+                   'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                  ('user-variant-viewer', 'variant-viewer', 'hash-not-a-real-pin', 'Variant Viewer',
+                   'role-variant-viewer', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"#,
+    )
+    .unwrap();
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(temp_dir.path().to_path_buf(), migrations::ALL);
+    {
+        let store_conn = state.db_manager.open_store(VA_STORE).unwrap();
+        let db = store_conn.lock().unwrap();
+        migrations::seed_provisioned_baseline(&db);
+        db.execute_batch(&format!(
+            r#"INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+               VALUES ('p-parent', '{sku}', 'Parent', 5000, 'IDR',
+                       '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');"#,
+            sku = PARENT_SKU,
+        ))
+        .unwrap();
+    }
+    let mut sessions = state.session_store.write().unwrap();
+    sessions.insert(
+        VA_TOKEN.into(),
+        SessionContext::new(
+            "user-variant".into(),
+            "role-owner".into(),
+            "terminal-1".into(),
+            VA_STORE.into(),
+            "default-store-pos".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    sessions.insert(
+        VA_VIEWER.into(),
+        SessionContext::new(
+            "user-variant-viewer".into(),
+            "role-variant-viewer".into(),
+            "terminal-2".into(),
+            VA_STORE.into(),
+            "default-store-pos".into(),
+            "store-pos".into(),
+            None,
+            0,
+        ),
+    );
+    drop(sessions);
+    (state, temp_dir)
+}
+
+fn variant_app(state: AppState) -> tauri::App<tauri::test::MockRuntime> {
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("mock app")
+}
+
+fn create_args(sku: &str) -> CreateProductVariantArgs {
+    CreateProductVariantArgs {
+        parent_sku: PARENT_SKU.into(),
+        name: "Large".into(),
+        sku: sku.into(),
+        price_minor: Some(6_500),
+        currency: Some("IDR".into()),
+        barcode: Some("4901234567890".into()),
+        sort_order: Some(1),
+        is_active: Some(true),
+    }
+}
+
+fn update_args(sku: &str) -> UpdateProductVariantArgs {
+    UpdateProductVariantArgs {
+        sku: sku.into(),
+        name: None,
+        price_minor: None,
+        currency: None,
+        barcode: None,
+        sort_order: None,
+        is_active: None,
+    }
+}
+
+#[tokio::test]
+async fn create_refuses_each_blank_field_before_it_touches_the_store() {
+    let (state, _temp_dir) = variant_state();
+    let app = variant_app(state);
+    let t = VA_TOKEN.to_string();
+
+    let mut blank_parent = create_args("TEA-L");
+    blank_parent.parent_sku = "  ".into();
+    assert!(matches!(
+        create_product_variant_scoped(t.clone(), blank_parent, app.state()).await,
+        Err(AppError::Invalid(message)) if message.contains("parent_sku")
+    ));
+
+    let mut blank_name = create_args("TEA-L");
+    blank_name.name = String::new();
+    assert!(matches!(
+        create_product_variant_scoped(t.clone(), blank_name, app.state()).await,
+        Err(AppError::Invalid(message)) if message.contains("name")
+    ));
+
+    let mut blank_sku = create_args("TEA-L");
+    blank_sku.sku = String::new();
+    assert!(matches!(
+        create_product_variant_scoped(t.clone(), blank_sku, app.state()).await,
+        Err(AppError::Invalid(message)) if message.contains("sku")
+    ));
+
+    // A price without a parseable currency is refused by the Money parse, and a
+    // malformed barcode by the Barcode parse -- both before the permission check.
+    let mut bad_currency = create_args("TEA-L");
+    bad_currency.currency = Some("NOT-A-CODE".into());
+    assert!(matches!(
+        create_product_variant_scoped(t.clone(), bad_currency, app.state()).await,
+        Err(AppError::Invalid(message)) if message.contains("invalid currency")
+    ));
+
+    let mut bad_barcode = create_args("TEA-L");
+    bad_barcode.barcode = Some("   ".into());
+    assert!(matches!(
+        create_product_variant_scoped(t.clone(), bad_barcode, app.state()).await,
+        Err(AppError::Invalid(_))
+    ));
+
+    // Nothing reached the store: the parent has no variants.
+    let listed = list_product_variants_scoped(t, PARENT_SKU.into(), app.state())
+        .await
+        .expect("list variants");
+    assert!(listed.is_empty());
+}
+
+#[tokio::test]
+async fn create_then_list_and_get_return_the_same_variant() {
+    let (state, _temp_dir) = variant_state();
+    let app = variant_app(state);
+    let t = VA_TOKEN.to_string();
+
+    let created = create_product_variant_scoped(t.clone(), create_args("TEA-L"), app.state())
+        .await
+        .expect("create variant");
+    assert_eq!(created.sku, "TEA-L");
+
+    // price-only variant: the `(None, None)` arm leaves the price unset.
+    let mut bare = create_args("TEA-XL");
+    bare.price_minor = None;
+    bare.currency = None;
+    bare.barcode = None;
+    bare.sort_order = None;
+    create_product_variant_scoped(t.clone(), bare, app.state())
+        .await
+        .expect("create price-less variant");
+
+    let listed = list_product_variants_scoped(t.clone(), PARENT_SKU.into(), app.state())
+        .await
+        .expect("list variants");
+    assert_eq!(listed.len(), 2);
+    // Order follows sort_order, so locate by SKU rather than by index.
+    let large = listed
+        .iter()
+        .find(|v| v.sku == "TEA-L")
+        .expect("TEA-L listed");
+    assert_eq!(
+        large
+            .price
+            .as_ref()
+            .map(|m| (m.minor_units, m.currency.as_str())),
+        Some((6_500, "IDR"))
+    );
+    assert_eq!(large.barcode.as_deref(), Some("4901234567890"));
+    assert_eq!(large.sort_order, 1);
+    let price_less = listed
+        .iter()
+        .find(|v| v.sku == "TEA-XL")
+        .expect("TEA-XL listed");
+    assert!(price_less.price.is_none());
+
+    let one = get_product_variant_scoped(t.clone(), "TEA-L".into(), app.state())
+        .await
+        .expect("get variant");
+    assert_eq!(one.expect("variant present").sku, "TEA-L");
+
+    let ghost = get_product_variant_scoped(t, "TEA-NOPE".into(), app.state())
+        .await
+        .expect("get missing variant");
+    assert!(ghost.is_none());
+}
+
+#[tokio::test]
+async fn update_patches_only_the_supplied_fields_and_refuses_a_ghost() {
+    let (state, _temp_dir) = variant_state();
+    let app = variant_app(state);
+    let t = VA_TOKEN.to_string();
+
+    create_product_variant_scoped(t.clone(), create_args("TEA-L"), app.state())
+        .await
+        .expect("create variant");
+
+    let mut patch = update_args("TEA-L");
+    patch.name = Some("Large Cup".into());
+    patch.price_minor = Some(7_000);
+    patch.currency = Some("IDR".into());
+    patch.sort_order = Some(4);
+    patch.barcode = Some("5901234123457".into());
+    patch.is_active = Some(false);
+    let updated = update_product_variant_scoped(t.clone(), patch, app.state())
+        .await
+        .expect("update variant");
+    assert_eq!(updated.sku, "TEA-L");
+
+    let after = get_product_variant_scoped(t.clone(), "TEA-L".into(), app.state())
+        .await
+        .expect("reread")
+        .expect("variant present");
+    assert_eq!(after.name, "Large Cup");
+    assert_eq!(after.price.as_ref().map(|m| m.minor_units), Some(7_000));
+    assert_eq!(after.sort_order, 4);
+    assert!(!after.is_active);
+    // The patch replaced the barcode the create stored.
+    assert_eq!(after.barcode.as_deref(), Some("5901234123457"));
+
+    // A blank SKU is refused before the lookup; a ghost is refused by it.
+    let mut blank = update_args("TEA-L");
+    blank.sku = String::new();
+    assert!(matches!(
+        update_product_variant_scoped(t.clone(), blank, app.state()).await,
+        Err(AppError::Invalid(message)) if message.contains("sku")
+    ));
+    assert!(matches!(
+        update_product_variant_scoped(t.clone(), update_args("TEA-GHOST"), app.state()).await,
+        Err(AppError::Invalid(message)) if message.contains("not found")
+    ));
+
+    // A blank NAME inside a patch is refused by the same validator.
+    let mut blank_name = update_args("TEA-L");
+    blank_name.name = Some(String::new());
+    assert!(matches!(
+        update_product_variant_scoped(t, blank_name, app.state()).await,
+        Err(AppError::Invalid(message)) if message.contains("name")
+    ));
+}
+
+#[tokio::test]
+async fn delete_removes_the_variant_and_each_write_door_refuses_a_reader() {
+    let (state, _temp_dir) = variant_state();
+    let app = variant_app(state);
+    let t = VA_TOKEN.to_string();
+    let v = VA_VIEWER.to_string();
+
+    create_product_variant_scoped(t.clone(), create_args("TEA-L"), app.state())
+        .await
+        .expect("create variant");
+
+    delete_product_variant_scoped(t.clone(), "TEA-L".into(), app.state())
+        .await
+        .expect("delete variant");
+    let listed = list_product_variants_scoped(t.clone(), PARENT_SKU.into(), app.state())
+        .await
+        .expect("list after delete");
+    assert!(listed.is_empty());
+    assert!(
+        delete_product_variant_scoped(t.clone(), "TEA-L".into(), app.state())
+            .await
+            .is_err()
+    );
+
+    // `products:read` is enough for the two reads and nothing else.
+    assert!(
+        list_product_variants_scoped(v.clone(), PARENT_SKU.into(), app.state())
+            .await
+            .is_ok()
+    );
+    assert!(matches!(
+        create_product_variant_scoped(v.clone(), create_args("TEA-M"), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_product_variant_scoped(v.clone(), update_args("TEA-M"), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        delete_product_variant_scoped(v, "TEA-M".into(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    let _ = permissions::PRODUCTS_READ;
+}
