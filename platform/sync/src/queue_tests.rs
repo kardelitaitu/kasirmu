@@ -8926,3 +8926,55 @@ fn apply_remote_atomic_refuses_interior_whitespace_in_envelope_identities() {
     assert_eq!(inventory_qty(&store, "COFFEE"), 50);
     assert!(!store.is_remote_item_applied("remote-origin-space").unwrap());
 }
+
+/// ADR #6 / SYNC-05: the LEGACY (non-atomic) dispatcher applies BOTH sides of a
+/// CRDT stock-movement envelope in one pass, and replaying an applied item adds
+/// nothing. The mirror is deprecated but still live for old callers, so its
+/// envelope arm carries the same guarantee as the atomic one.
+#[test]
+fn apply_remote_stock_movement_envelope_applies_both_sides_and_skips_a_replay() {
+    let fixture = migrations::fresh_db();
+    let store = setup_store(&fixture);
+    let queue = SyncQueue::new();
+    store
+        .conn()
+        .execute(
+            "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency) \
+             VALUES ('item-remote-1', 'SKU-R1', 'Remote item', 1000, 'IDR')",
+            [],
+        )
+        .unwrap();
+    let side = |id: &str, delta: i64| {
+        format!(
+            concat!(
+                "{{\"id\":\"{}\",\"item_id\":\"item-remote-1\",",
+                "\"delta\":{},\"store_id\":\"store-a\",\"created_at\":\"2026-07-07T10:00:00Z\"}}"
+            ),
+            id, delta
+        )
+    };
+    let payload = format!(
+        "{{\"merge_type\":\"crdt_delta\",\"local\":{},\"remote\":{}}}",
+        side("mv-local-1", 3),
+        side("mv-remote-1", 5)
+    );
+    let item = OfflineQueueItem::new("stock.movement", payload);
+
+    queue.apply_remote(&store, &item).unwrap();
+    let count = |c: &Connection| -> i64 {
+        c.query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = 'item-remote-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        count(store.conn()),
+        2,
+        "both sides of the envelope land in one apply"
+    );
+
+    queue.apply_remote(&store, &item).unwrap();
+    assert_eq!(count(store.conn()), 2, "a replayed envelope adds no row");
+}

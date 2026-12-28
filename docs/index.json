@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 14289,
+   "lines": 14322,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16720,7 +16720,8 @@
     "Round 241 — a fresh UI pair, and the pair rule reaches the UI grader (2026-12-28, UI)",
     "Round 242 — the Redis lane was dark because nobody started it (2026-12-28)",
     "Round 244 — two environment facts before the next ratchet (2026-12-28)",
-    "Round 246 — the Redis pair lands, and five crate floors move (2026-12-28)"
+    "Round 246 — the Redis pair lands, and five crate floors move (2026-12-28)",
+    "Round 247 — a legacy replay test, worth one line and one contract (2026-12-28)"
    ],
    "keywords": "amplop bindings cabang case disabled diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

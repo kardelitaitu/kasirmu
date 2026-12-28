@@ -14286,3 +14286,36 @@ test function's closing brace and nested the new test INSIDE it. cargo compiled 
 complaint and the filter ran `0 tests` -- the tell that the test was not at module level. Reverted
 rather than patched; the test (a legacy `stock.movement` envelope case) is worth redoing at EOF with
 an append, never a splice.
+
+## Round 247 — a legacy replay test, worth one line and one contract (2026-12-28)
+
+`platform-sync` is the weakest remaining crate (93.5%), and `queue/legacy_apply.rs` looked promising:
+its `apply_remote` arm handles the deprecated non-atomic mirror of the CRDT stock-movement envelope.
+A test now pins that contract — both sides of the envelope land in ONE apply, and replaying an
+already-applied item adds no row:
+
+```
+test queue::tests::apply_remote_stock_movement_envelope_applies_both_sides_and_skips_a_replay ... ok
+```
+
+Measured honestly, it is worth **one line**: `legacy_apply.rs` moved 245/268 (91.4%) -> 246/268
+(91.8%) and the crate total stayed 515/551 (93.5%). The envelope path was already exercised by the
+atomic arm's tests through the same applier, which is why the cluster was smaller than the raw dark
+count suggested. The test is kept for the CONTRACT (replay idempotence is the property a daemon
+depends on), not for the point.
+
+### Where the rest of platform-sync's darkness actually is
+
+Measured from the pair's second run, as dark line RANGES rather than file totals:
+
+| file | dark lines | first ranges |
+|---|---|---|
+| `pg_transport.rs` | 103 | 153, 631, 641, 653, 663, 680, 684, 791, 797, 800, 851-852, 868 |
+| `queue.rs` | 63 | 190, 202, 205, 207, 210, 245, 305, 311, 351, 434-435, 460, 495 |
+| `queue/legacy_apply.rs` | 50 | 52, 62, 71, 75, 91-92, 99-100, 108, 121, 123, 136, 138, 140 |
+| `daemon_tick.rs` | 40 | 91, 105-106, 110, 221, 229, 271, 278, 286, 305, 442, 451, 459 |
+| `image_push.rs` | 35 | 43, 47-51, 61-62, 64, 109-110, 114-115, 157, 164, 223-225, 229, 239-240 |
+
+`pg_transport.rs` is dominated by the PG-gated path the three ignored tests would light (rounds
+244-245), so its 103 lines are blocked on the CI-parity decision rather than on new tests. The
+next reachable targets are `queue.rs`'s retry/backoff arms and `daemon_tick.rs`'s timer branches.
