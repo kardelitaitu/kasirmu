@@ -593,8 +593,8 @@ func TestAdminDeleteTenant_Guards(t *testing.T) {
 // an unset OZ_ADMIN_EMAIL does now. It used to refuse EVERY delete, on the
 // premise that an unset variable means the admin identity is unknown — the
 // premise was false: authentication falls back to the compiled
-// defaultAdminEmail (main.go:535, admin_dashboard.go:87, addon_admin.go:278,
-// password_rotation.go:176), so the identity is known and the blanket
+// defaultAdminEmail (main.go:858, admin_dashboard.go:137, addon_admin.go:319,
+// password_rotation.go:190), so the identity is known and the blanket
 // refusal was an outage, not a protection. The guard is now membership in
 // the reserved set, so BOTH halves are asserted: the row at the compiled
 // default is undeletable, and an ordinary churned tenant is still
