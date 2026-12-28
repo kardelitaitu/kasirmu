@@ -35,10 +35,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     ("branding::get_brand_settings", "no_session_resolution"),
     ("data::export_data_without_session", "no_session_resolution"),
-    (
-        "edc::edc_terminal_status_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("staff::bootstrap_owner", "no_session_resolution"),
     ("currencies::currency_info", "no_session_resolution"),
     (
@@ -61,10 +57,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("health::get_local_ip", "no_session_resolution"),
     ("health::get_storage_health", "no_session_resolution"),
     ("health::record_crash_report", "no_session_resolution"),
-    (
-        "hardware::print_edc_settlement_slip_scoped",
-        "resolves_session_names_no_permission",
-    ),
     (
         "settings::get_user_preferences_scoped",
         "resolves_session_names_no_permission",
@@ -198,46 +190,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "memo::acknowledge_memo_scoped",
         "resolves_session_names_no_permission",
     ),
-    (
-        "hardware::print_receipt_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "hardware::list_scanners_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "hardware::start_scanner_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "hardware::stop_scanner_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "hardware::list_displays_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "hardware::display_show_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "hardware::discover_hardware_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "hardware::display_clear_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "scale::read_scale_weight_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "scale::list_scale_devices_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("sync::test_sync_connection", "no_session_resolution"),
 ];
 
@@ -331,7 +283,15 @@ pub const REGISTERED_TOTAL: usize = 497;
 /// shell, tablet never registered them) and `pg_sync_status_scoped`
 /// gated on SYNC_MANAGE in the shell like its start/stop pair.
 /// Partition: 39 + 42 = 81.
-pub const DEBT_CEILING: usize = 81;
+/// 81 -> 69 on 2026-12-28 (BRIDGE-7 hardware batch slices A/B): the
+/// twelve session-only register doors grew named permission gates in
+/// the bridge -- nine hardware (print_receipt, EDC settlement slip,
+/// scanner list/start/stop, display list/show/clear, discover), two
+/// scale (read/list), and edc_terminal_status. Ledger rows regenerated
+/// by the sweep; this ceiling and the class pin below are the pins the
+/// generator does not recompute, moved by hand in the same pass.
+/// Partition: 39 + 30 = 69.
+pub const DEBT_CEILING: usize = 69;
 
 /// Names that never resolve a session at all.
 /// 42: `topology::load_topology` now resolves session (moved to class 2, mirroring
@@ -407,7 +367,9 @@ pub const NO_SESSION_RESOLUTION: usize = 39;
 /// surfaced by the registered-key literal leg, -1 cart deduction paid.
 /// 49 -> 42 on 2026-12-28 (gate-debt slice 3): six dead scoped twins
 /// deleted, pg_sync_status gated on SYNC_MANAGE. See DEBT_CEILING.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 42;
+/// 42 -> 30 on 2026-12-28 (BRIDGE-7 hardware batch): twelve doors in
+/// this class gated in the bridge. See DEBT_CEILING.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 30;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

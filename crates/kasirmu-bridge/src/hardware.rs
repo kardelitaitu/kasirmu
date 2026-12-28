@@ -298,25 +298,26 @@ pub async fn print_sales_receipt(
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
-/// settings read failures ([`BridgeError::Core`]); printer registration /
+/// [`BridgeError::PermissionDenied`] without `sales:process`; settings
+/// read failures ([`BridgeError::Core`]); printer registration /
 /// status / print failures; DTO conversion errors ([`BridgeError::Invalid`]).
 pub async fn print_sales_receipt_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     args: PrintSalesReceiptArgs,
 ) -> Result<PrintSalesReceiptResult, BridgeError> {
-    // ungated-ok: session-auth sufficient for PRINTING (BRIDGE-7, ruled
-    // 2026-11-10). This command prints a sale receipt which contains only
-    // data the operator already processed at the terminal; it carries no
-    // cross-customer PII. The cash-drawer pulse is NOT covered by that
-    // ruling: `args.payments` is caller-supplied, so a receipt that merely
-    // claims a cash tender must not open the drawer — that is exactly the
-    // `payments:cash` gate `open_cash_drawer_scoped` enforces, and routing
-    // around it through the printer would make the gate decorative. The
-    // pulse therefore requires the same permission; printing does not, so
-    // a card-only operator can still hand over the receipt. Any failure
-    // to prove the permission (denied, missing user, DB error) fails
-    // closed for the drawer and never blocks the print.
+    // BRIDGE-7 slice A: printing hard-requires `sales:process` — the Staff
+    // cashier grant that processed the sale. The cash-drawer pulse stays
+    // advisory on top of that: `args.payments` is caller-supplied, so a
+    // receipt that merely claims a cash tender must not open the drawer —
+    // that is exactly the `payments:cash` gate `open_cash_drawer_scoped`
+    // enforces, and routing around it through the printer would make the
+    // gate decorative. Any failure to prove `payments:cash` (denied,
+    // missing user, DB error) therefore fails closed for the drawer and
+    // never blocks the print for a `sales:process` holder.
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SALES_PROCESS)
+        .await?;
     // The terminal id is read OUTSIDE the db lock so the guard never crosses
     // an await point — it selects the terminal-scoped layout row that has the
     // highest precedence in `effective_receipt_format`.
@@ -756,18 +757,27 @@ pub async fn open_cash_drawer_scoped(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`], [`BridgeError::Invalid`] on printer
-/// registration or fault, and HAL errors surfacing as the hardware mirror of
-/// the shell's mapping.
+/// [`BridgeError::InvalidSession`]; [`BridgeError::PermissionDenied`]
+/// without `sales:process` or `reports:view`; [`BridgeError::Invalid`] on
+/// printer registration or fault, and HAL errors surfacing as the hardware
+/// mirror of the shell's mapping.
 pub async fn print_receipt_scoped(
     ctx: &BridgeCtx<'_>,
     args: PrintReceiptArgs,
     session_token: &str,
 ) -> Result<PrintReceiptResult, BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: arbitrary caller-supplied text reaches the
+    // printer, so session-auth alone is not enough. The EOD caller holds
+    // `reports:view`; a cashier holds `sales:process`. Either prints.
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::REPORTS_VIEW)
+            .await?;
+    }
     ctx.resolve_scope(session_token)?;
     let printer = resolve_ready_printer(ctx, None, None).await?;
     let lines: Vec<&str> = args.body.lines().collect();
@@ -816,18 +826,25 @@ fn settlement_currency(
 }
 
 /// Print an EDC settlement slip (scoped — requires valid session).
+///
+/// # Errors
+///
+/// [`BridgeError::InvalidSession`] for an unknown or expired token;
+/// [`BridgeError::PermissionDenied`] without `payments:settle`;
+/// [`BridgeError::Invalid`] on printer registration or a malformed
+/// settlement currency, and HAL errors surfacing as the hardware mirror
+/// of the shell's mapping.
 pub async fn print_edc_settlement_slip_scoped(
     ctx: &BridgeCtx<'_>,
     args: PrintEdcSettlementArgs,
     session_token: &str,
 ) -> Result<PrintSalesReceiptResult, BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate. This
-    // is the settlement-slip printer, in the same class as print_receipt_scoped
-    // and print_sales_receipt_scoped above; EDC settlement still requires a
-    // session (`resolve_scope`), it simply names no permission.
+    // BRIDGE-7 slice A: the slip is a payments-settlement document, so it
+    // names the Staff settlement grant, `payments:settle` — neighbouring
+    // cashier grants (`sales:process`, `payments:cash`) do not substitute.
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::PAYMENTS_SETTLE)
+        .await?;
     ctx.resolve_scope(session_token)?;
     let terminal_id = ctx.terminal_id().await;
     let (config, store_info, store_currency) = {
@@ -924,8 +941,8 @@ pub struct PrintKasbonSettlementArgs {
 /// `receivables:view` — this slip discloses `customer_name`, `customer_phone`,
 /// and three money fields, so any authenticated operator should NOT be able to
 /// reprint another customer's receivable balance (BRIDGE-7 ruling: Option B,
-/// 2026-11-10). The other ten hardware commands in this module remain ungated
-/// because they carry no customer PII beyond what the operator just tendered.
+/// 2026-11-10). The remaining scoped hardware doors in this module name
+/// their own permissions under BRIDGE-7 slice A.
 pub async fn print_kasbon_settlement_slip_scoped(
     ctx: &BridgeCtx<'_>,
     args: PrintKasbonSettlementArgs,
@@ -1116,15 +1133,24 @@ pub fn ids_for_mode(ids: Vec<String>, mode: &str) -> Vec<String> {
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
-/// [`BridgeError::Core`] when the saved scanner setting cannot be read.
+/// [`BridgeError::PermissionDenied`] without `sales:process` or
+/// `inventory:view`; [`BridgeError::Core`] when the saved scanner setting
+/// cannot be read.
 pub async fn list_scanners_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Vec<ScannerInfo>, BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: checkout scanning rides `sales:process`,
+    // warehouse scanning rides `inventory:view`. Either lists.
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::INVENTORY_VIEW)
+            .await?;
+    }
     ctx.resolve_scope(session_token)?;
     let ids = ctx.registry.scanner_ids_ranked().await;
     let (preferred, mode) = saved_scanner_prefs(ctx).await?;
@@ -1153,7 +1179,9 @@ pub async fn list_scanners_scoped(
 /// # Errors
 ///
 /// [`BridgeError::InvalidSession`] for an unknown or expired token;
-/// [`BridgeError::Invalid`] when no scanner is registered under `scanner_id`;
+/// [`BridgeError::PermissionDenied`] without `sales:process` or
+/// `inventory:view`; [`BridgeError::Invalid`] when no scanner is
+/// registered under `scanner_id`;
 /// [`BridgeError::Internal`]`("AppHandle unavailable")` when no event sink is
 /// configured (the headless case — the shell could not emit scan events, so
 /// starting a scanner would be silent).
@@ -1162,10 +1190,18 @@ pub async fn start_scanner_scoped(
     scanner_id: &str,
     session_token: &str,
 ) -> Result<(), BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: same scanner gate as `list_scanners_scoped`
+    // (`sales:process` or `inventory:view`), checked before the running
+    // scanner is cancelled so a denied start disturbs nothing.
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::INVENTORY_VIEW)
+            .await?;
+    }
     ctx.resolve_scope(session_token)?;
     {
         let mut cancel = ctx.scanner_cancel.lock().await;
@@ -1268,15 +1304,25 @@ pub async fn start_scanner_scoped(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`] for an unknown or expired token.
+/// [`BridgeError::InvalidSession`] for an unknown or expired token;
+/// [`BridgeError::PermissionDenied`] without `sales:process` or
+/// `inventory:view`.
 pub async fn stop_scanner_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<(), BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: same scanner gate as `list_scanners_scoped`
+    // (`sales:process` or `inventory:view`), checked before the cancel
+    // slot is touched so a denied stop leaves the scanner running.
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::INVENTORY_VIEW)
+            .await?;
+    }
     ctx.resolve_scope(session_token)?;
     let mut cancel = ctx.scanner_cancel.lock().await;
     if let Some(sender) = cancel.take() {
@@ -1289,15 +1335,17 @@ pub async fn stop_scanner_scoped(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`] for an unknown or expired token.
+/// [`BridgeError::InvalidSession`] for an unknown or expired token;
+/// [`BridgeError::PermissionDenied`] without `sales:process`.
 pub async fn list_displays_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Vec<String>, BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: the pole display is part of the checkout
+    // surface, so listing it rides `sales:process`.
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SALES_PROCESS)
+        .await?;
     ctx.resolve_scope(session_token)?;
     Ok(ctx.registry.display_ids().await)
 }
@@ -1306,18 +1354,20 @@ pub async fn list_displays_scoped(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`], [`BridgeError::Invalid`] when no
-/// display is registered under the id, and HAL errors surfacing as the
-/// hardware mirror of the shell's mapping.
+/// [`BridgeError::InvalidSession`]; [`BridgeError::PermissionDenied`]
+/// without `sales:process`; [`BridgeError::Invalid`] when no display is
+/// registered under the id, and HAL errors surfacing as the hardware
+/// mirror of the shell's mapping.
 pub async fn display_show_scoped(
     ctx: &BridgeCtx<'_>,
     args: DisplayShowArgs,
     session_token: &str,
 ) -> Result<(), BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: caller-supplied lines on the customer display
+    // ride the checkout grant, `sales:process`.
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SALES_PROCESS)
+        .await?;
     ctx.resolve_scope(session_token)?;
     let display = ctx
         .registry
@@ -1344,16 +1394,25 @@ pub async fn display_show_scoped(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`]; [`BridgeError::Internal`] when the USB
-/// probe itself fails (message text verbatim from the shell).
+/// [`BridgeError::InvalidSession`]; [`BridgeError::PermissionDenied`]
+/// without `sales:process` or `settings:read`; [`BridgeError::Internal`]
+/// when the USB probe itself fails (message text verbatim from the shell).
 pub async fn discover_hardware_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Vec<UsbDeviceInfo>, BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: discovery serves checkout device checks
+    // (`sales:process`) and the settings hardware card
+    // (`settings:read`). Either discovers.
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::SETTINGS_READ)
+            .await?;
+    }
     ctx.resolve_scope(session_token)?;
     map_discovery(probe_all())
 }
@@ -1380,18 +1439,20 @@ fn map_discovery(
 ///
 /// # Errors
 ///
-/// [`BridgeError::InvalidSession`], [`BridgeError::Invalid`] when no
-/// display is registered under the id, and HAL errors surfacing as the
-/// hardware mirror of the shell's mapping.
+/// [`BridgeError::InvalidSession`]; [`BridgeError::PermissionDenied`]
+/// without `sales:process`; [`BridgeError::Invalid`] when no display is
+/// registered under the id, and HAL errors surfacing as the hardware
+/// mirror of the shell's mapping.
 pub async fn display_clear_scoped(
     ctx: &BridgeCtx<'_>,
     display_id: &str,
     session_token: &str,
 ) -> Result<(), BridgeError> {
-    // ungated-ok: session-auth sufficient (BRIDGE-7, ruled 2026-11-10). These
-    // commands carry no cross-customer PII; the operator already processed
-    // the data at this terminal. See print_kasbon_settlement_slip_scoped for
-    // the one command in this module that required a permission gate.
+    // BRIDGE-7 slice A: clearing the customer display rides the
+    // checkout grant, `sales:process`, like `display_show_scoped`.
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::SALES_PROCESS)
+        .await?;
     ctx.resolve_scope(session_token)?;
     let display =
         ctx.registry.display(display_id).await.ok_or_else(|| {

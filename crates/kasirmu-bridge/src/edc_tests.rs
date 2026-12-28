@@ -291,13 +291,23 @@ async fn edc_settle_and_inquiry_permission_and_execution() {
     let token_guest = tb
         .token_granting(kasirmu_core::permissions::SETTINGS_READ)
         .await;
+    let token_settler = tb
+        .token_granting(kasirmu_core::permissions::PAYMENTS_SETTLE)
+        .await;
     let ctx = tb.ctx();
 
     let driver = Arc::new(MockEdcTerminal::new());
     driver.set_success();
     ctx.registry.register_terminal("edc-pos1", driver).await;
 
-    // 1. Permission checks
+    // 1. Permission checks: settlement is PAYMENTS_SETTLE alone — a
+    // sales-only custom role (SALES_PROCESS without payments:settle)
+    // must not force-settle the batch.
+    let sales_only_settle = edc_settle(&ctx, &token_cashier, Some("edc-pos1")).await;
+    assert!(
+        matches!(sales_only_settle, Err(BridgeError::PermissionDenied(_))),
+        "SALES_PROCESS alone must not settle: {sales_only_settle:?}"
+    );
     let guest_settle = edc_settle(&ctx, &token_guest, Some("edc-pos1")).await;
     assert!(matches!(
         guest_settle,
@@ -307,8 +317,8 @@ async fn edc_settle_and_inquiry_permission_and_execution() {
     let guest_inq = edc_inquiry(&ctx, &token_guest, "INV-100", Some("edc-pos1")).await;
     assert!(matches!(guest_inq, Err(BridgeError::PermissionDenied(_))));
 
-    // 2. Settle execution
-    let settle = edc_settle(&ctx, &token_cashier, Some("edc-pos1"))
+    // 2. Settle execution (PAYMENTS_SETTLE passes the gate)
+    let settle = edc_settle(&ctx, &token_settler, Some("edc-pos1"))
         .await
         .unwrap();
     assert!(settle.success);
@@ -368,6 +378,9 @@ async fn edc_decline_is_a_result_not_an_error_and_timeout_maps_typed() {
     let cashier = tb
         .token_granting(kasirmu_core::permissions::SALES_PROCESS)
         .await;
+    let settler = tb
+        .token_granting(kasirmu_core::permissions::PAYMENTS_SETTLE)
+        .await;
     let ctx = tb.ctx();
     ctx.registry
         .register_terminal(
@@ -414,7 +427,7 @@ async fn edc_decline_is_a_result_not_an_error_and_timeout_maps_typed() {
         ),
         "timeout must map to Hardware/Timeout: {timed_out:?}"
     );
-    let settle_timeout = edc_settle(&ctx, &cashier, Some("quiet")).await;
+    let settle_timeout = edc_settle(&ctx, &settler, Some("quiet")).await;
     assert!(matches!(
         settle_timeout,
         Err(BridgeError::Hardware {
@@ -779,8 +792,8 @@ async fn s26d_every_scoped_edc_door_rejects_a_bogus_session_first() {
     assert_eq!(calls, 0, "a refused session must never reach the driver");
 }
 
-/// The either/or permission legs: settle falls back to SETTINGS_EDIT
-/// for a manager with no sales right, list succeeds on its primary
+/// The either/or permission legs: settle is PAYMENTS_SETTLE alone
+/// (SETTINGS_EDIT without it is denied), list succeeds on its primary
 /// SETTINGS_READ leg, and a token with neither list right is denied.
 /// Terminal update is SETTINGS_EDIT, like create/delete.
 #[tokio::test]
@@ -795,14 +808,21 @@ async fn s26d_edc_either_or_permission_legs() {
     let refunder = tb
         .token_granting(kasirmu_core::permissions::SALES_REFUND)
         .await;
+    let settler = tb
+        .token_granting(kasirmu_core::permissions::PAYMENTS_SETTLE)
+        .await;
     let ctx = tb.ctx();
     let driver = Arc::new(MockEdcTerminal::new());
     driver.set_success();
     ctx.registry.register_terminal("edc-1", driver).await;
 
-    let settle = edc_settle(&ctx, &manager, Some("edc-1"))
+    assert!(matches!(
+        edc_settle(&ctx, &manager, Some("edc-1")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    let settle = edc_settle(&ctx, &settler, Some("edc-1"))
         .await
-        .expect("SETTINGS_EDIT alone may settle");
+        .expect("PAYMENTS_SETTLE alone may settle");
     assert!(settle.success);
 
     let listed = list_edc_terminals_scoped(&ctx, &reader)
@@ -1159,4 +1179,36 @@ async fn s33a_edc_sync_refuses_blank_invalid_and_simulator_rows() {
             ..
         })
     ));
+}
+
+/// BRIDGE-7: terminal status is SALES_PROCESS or SETTINGS_READ — a
+/// session with neither is refused before the terminal is touched,
+/// and each leg alone passes.
+#[tokio::test]
+async fn edc_terminal_status_requires_sales_process_or_settings_read() {
+    let tb = TestBridge::new();
+    let cashier = tb
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let reader = tb
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let refunder = tb
+        .token_granting(kasirmu_core::permissions::SALES_REFUND)
+        .await;
+    let ctx = tb.ctx();
+    let driver = Arc::new(MockEdcTerminal::new());
+    driver.set_status(Some(TerminalStatus::Ready));
+    ctx.registry.register_terminal("edc-1", driver).await;
+
+    assert!(matches!(
+        edc_terminal_status_scoped(&ctx, &refunder, Some("edc-1")).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    for token in [&cashier, &reader] {
+        let status = edc_terminal_status_scoped(&ctx, token, Some("edc-1"))
+            .await
+            .expect("either leg alone may read terminal status");
+        assert_eq!(status.status, TerminalStatus::Ready);
+    }
 }

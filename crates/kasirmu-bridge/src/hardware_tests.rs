@@ -451,19 +451,7 @@ async fn starting_a_scanner_without_an_event_sink_fails_closed() {
             std::sync::Arc::new(kasirmu_hal::drivers::mock::MockBarcodeScanner::default()),
         )
         .await;
-    bridge.sessions().write().unwrap().insert(
-        "tok".into(),
-        kasirmu_core::session::SessionContext::new(
-            "user-1".into(),
-            "role-1".into(),
-            "terminal-1".into(),
-            "default".into(),
-            "instance-1".into(),
-            "pos".into(),
-            None,
-            0,
-        ),
-    );
+    seed_session(&bridge, "tok");
     let ctx = bridge.ctx();
     let err = crate::hardware::start_scanner_scoped(&ctx, "scanner-1", "tok")
         .await
@@ -523,15 +511,64 @@ fn cash_sales_receipt_args() -> PrintSalesReceiptArgs {
     .unwrap()
 }
 
+/// Seed a session whose role grants exactly `permissions` (the multi-grant
+/// twin of `TestBridge::token_granting`, which seeds a single permission).
+/// The Staff cashier flow needs `sales:process` to print at all plus
+/// `payments:cash` for the advisory drawer pulse, so neither single-grant
+/// fixture can express it. Rows mirror `token_granting`'s columns; the
+/// session shape (store-pin / pos) matches it too.
+async fn token_granting_all(bridge: &TestBridge, slug: &str, permissions: &[&str]) -> String {
+    let role_id = format!("role-pin-{slug}");
+    let user_id = format!("user-pin-{slug}");
+    let token = format!("token-pin-{slug}");
+    let stamp = "2026-07-31T00:00:00.000Z";
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![
+                &role_id,
+                format!("Pin {slug}"),
+                format!("Seeded by token_granting_all for {permissions:?}"),
+                serde_json::to_string(&permissions).unwrap(),
+                stamp,
+                stamp,
+            ],
+        )
+        .expect("seed the multi-grant pin role row");
+        conn.execute(
+            "INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES (?1, ?2, 'hash', ?3, ?4, 1, ?5, ?5)",
+            rusqlite::params![&user_id, format!("pin-{slug}"), format!("Pin user for {slug}"), &role_id, stamp],
+        )
+        .expect("seed the multi-grant pin user row");
+    }
+    bridge.sessions().write().unwrap().insert(
+        token.clone(),
+        kasirmu_core::session::SessionContext::new(
+            user_id,
+            role_id,
+            "terminal-pin".into(),
+            "store-pin".into(),
+            "instance-pin".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    token
+}
+
 #[tokio::test]
 async fn print_sales_receipt_scoped_without_payments_cash_does_not_pulse_drawer() {
     // The drawer door (`open_cash_drawer_scoped`) requires
     // `payments:cash`; printing a receipt that merely CLAIMS a cash
-    // payment must not bypass that gate. Printing itself stays
-    // session-only, so the receipt still prints.
+    // payment must not bypass that gate. Printing hard-requires
+    // `sales:process` (BRIDGE-7 slice A) and the pulse stays advisory:
+    // a sales-only session still prints, drawer shut.
     let bridge = TestBridge::new();
     let token = bridge
-        .token_granting(kasirmu_core::permissions::PAYMENTS_CARD)
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
         .await;
     let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
     bridge
@@ -560,12 +597,19 @@ async fn print_sales_receipt_scoped_without_payments_cash_does_not_pulse_drawer(
 
 #[tokio::test]
 async fn print_sales_receipt_scoped_with_payments_cash_pulses_drawer() {
-    // The legitimate cashier flow is unchanged: a `payments:cash`
-    // session printing a cash receipt still pulses the drawer once.
+    // The legitimate Staff cashier flow is unchanged: a session holding
+    // `sales:process` (to print) and `payments:cash` (for the pulse)
+    // printing a cash receipt still pulses the drawer once.
     let bridge = TestBridge::new();
-    let token = bridge
-        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
-        .await;
+    let token = token_granting_all(
+        &bridge,
+        "staff-cashier",
+        &[
+            kasirmu_core::permissions::SALES_PROCESS,
+            kasirmu_core::permissions::PAYMENTS_CASH,
+        ],
+    )
+    .await;
     let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
     bridge
         .registry()
@@ -919,7 +963,42 @@ fn print_sales_receipt_args_without_adjustments_keep_them_absent() {
 // MockCustomerDisplay has no failure injection, so only its registry
 // refusal and success arms are pinned below rather than mocking fiction.
 
+/// Seed `token` as a Staff cashier session: a real role/user pair in the
+/// global identity DB granting `sales:process`, `payments:cash` and
+/// `payments:settle` — the Staff preset the hardware doors are gated for
+/// (BRIDGE-7 slice A). The device-behaviour cases below exercise the doors
+/// as that legitimate operator; each door's exact gate (and its denial) is
+/// pinned separately by the `bridge7_*` cases at the foot of this file, so
+/// this fixture granting the Staff set cannot mask a swapped gate.
+/// Synchronous like its callers: the global DB lock is uncontended at seed
+/// time, so `try_lock` either takes it or the fixture is misused.
 fn seed_session(bridge: &TestBridge, token: &str) {
+    {
+        let ctx = bridge.ctx();
+        let conn = ctx
+            .db
+            .try_lock()
+            .expect("seed_session: global DB lock must be free at seed time");
+        let stamp = "2026-07-31T00:00:00.000Z";
+        conn.execute(
+            "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES ('role-1', 'Staff cashier (hardware tests)', 'Seeded by seed_session', ?1, ?2, ?2)",
+            rusqlite::params![
+                serde_json::to_string(&[
+                    kasirmu_core::permissions::SALES_PROCESS,
+                    kasirmu_core::permissions::PAYMENTS_CASH,
+                    kasirmu_core::permissions::PAYMENTS_SETTLE,
+                ])
+                .unwrap(),
+                stamp,
+            ],
+        )
+        .expect("seed the Staff role row");
+        conn.execute(
+            "INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES ('user-1', 'hardware-staff', 'hash', 'Hardware Staff', 'role-1', 1, ?1, ?1)",
+            rusqlite::params![stamp],
+        )
+        .expect("seed the Staff user row");
+    }
     bridge.sessions().write().unwrap().insert(
         token.into(),
         kasirmu_core::session::SessionContext::new(
@@ -1227,7 +1306,7 @@ fn settlement_currency_refuses_malformed_explicit_code() {
 }
 
 // ── slice 12a: remaining hardware doors ──────────────────────────────
-// The earlier slices pinned the ungated twins, the drawer pulse rule and
+// The earlier slices pinned the unscoped twins, the drawer pulse rule and
 // the kasbon denial. What was still unexercised: the scoped drawer's own
 // gate, both settlement slips end to end, the inner printer routing, the
 // saved-scanner-preference read through the scoped list, a scanner that
@@ -2212,9 +2291,15 @@ async fn cash_receipt_drawer_pulse_failure_never_fails_the_print() {
     // The tender spelling is the UI's uppercase "CASH" here, so the
     // case-insensitive match is the arm under test.
     let bridge = TestBridge::new();
-    let token = bridge
-        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
-        .await;
+    let token = token_granting_all(
+        &bridge,
+        "staff-cashier",
+        &[
+            kasirmu_core::permissions::SALES_PROCESS,
+            kasirmu_core::permissions::PAYMENTS_CASH,
+        ],
+    )
+    .await;
     let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
     bridge
         .registry()
@@ -2243,9 +2328,15 @@ async fn cash_receipt_drawer_pulse_failure_never_fails_the_print() {
 
     // No drawer registered at all: same printed result, no refusal.
     let bare = TestBridge::new();
-    let bare_token = bare
-        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
-        .await;
+    let bare_token = token_granting_all(
+        &bare,
+        "staff-cashier",
+        &[
+            kasirmu_core::permissions::SALES_PROCESS,
+            kasirmu_core::permissions::PAYMENTS_CASH,
+        ],
+    )
+    .await;
     let bare_printer =
         std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
     bare.registry()
@@ -2645,14 +2736,14 @@ async fn settlement_slips_use_store_currency_terminal_and_registered_target() {
 #[tokio::test]
 async fn discover_hardware_scoped_answers_behind_a_valid_session() {
     // The success arm: real USB enumeration answers (possibly empty on
-    // a headless host) instead of refusing a valid session. The probe
-    // folds enumeration failure into an empty list by design, so Ok is
-    // the contract on every host.
+    // a headless host) instead of refusing an authorised (Staff)
+    // session. The probe folds enumeration failure into an empty list
+    // by design, so Ok is the contract on every host.
     let bridge = TestBridge::new();
     seed_session(&bridge, "tok");
     let devices = discover_hardware_scoped(&bridge.ctx(), "tok")
         .await
-        .expect("a valid session must get the discovery answer");
+        .expect("an authorised session must get the discovery answer");
     for device in &devices {
         assert!(
             device.vid != 0 || device.pid != 0,
@@ -2895,10 +2986,12 @@ fn poison_store(bridge: &TestBridge, store_id: &str) {
 
 #[tokio::test]
 async fn s28a_poisoned_store_lock_refuses_each_scoped_print_door() {
-    // Sales receipt (session store "store-pin" via token_granting).
+    // Sales receipt (session store "store-pin" via token_granting;
+    // sales:process passes the print gate, the advisory payments:cash
+    // pulse check failing closed must not block reaching the lock).
     let bridge = TestBridge::new();
     let token = bridge
-        .token_granting(kasirmu_core::permissions::PAYMENTS_CASH)
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
         .await;
     poison_store(&bridge, "store-pin");
     let err = print_sales_receipt_scoped(&bridge.ctx(), &token, cash_sales_receipt_args())
@@ -3317,4 +3410,293 @@ async fn s28a_stopping_a_scanner_during_connect_cancels_the_attempt() {
     );
     assert!(sink.events("barcode:scanned").is_empty());
     assert!(sink.events("barcode:error").is_empty());
+}
+
+// ── BRIDGE-7 slice A: hardware door permission gates ─────────────────
+// The ten scoped hardware doors that were session-only now name a
+// permission, chosen so the legitimate flows keep working: Staff cashiers
+// hold `sales:process` + `payments:cash`/`payments:settle`, the EOD raw
+// print also answers to `reports:view`, warehouse scanning to
+// `inventory:view`, and hardware discovery to `settings:read`. Each case
+// below pins BOTH arms with single-permission fixtures: a session lacking
+// the named permission (a `sales:view`-only, Auditor-shaped grant unless a
+// neighbouring permission is the sharper counter-example) is refused with
+// `PermissionDenied` before any device side effect, and each satisfying
+// grant still gets through — so a gate swapped to any other permission, or
+// an or-gate collapsed to one arm, turns these red.
+
+#[tokio::test]
+async fn bridge7_print_receipt_requires_sales_process_or_reports_view() {
+    // Arbitrary caller-supplied text to the printer: the EOD caller holds
+    // reports:view, a cashier holds sales:process, sales:view alone is
+    // neither.
+    let bridge = TestBridge::new();
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+    let body = || PrintReceiptArgs {
+        body: "EOD summary".into(),
+    };
+
+    let denied = bridge
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    let err = print_receipt_scoped(&ctx, body(), &denied)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "sales:view alone must not print arbitrary text: {err:?}"
+    );
+    assert!(
+        printer.printed.lock().unwrap().is_empty(),
+        "a denied print must reach no printer"
+    );
+
+    for permission in [
+        kasirmu_core::permissions::REPORTS_VIEW,
+        kasirmu_core::permissions::SALES_PROCESS,
+    ] {
+        let token = bridge.token_granting(permission).await;
+        let ok = print_receipt_scoped(&ctx, body(), &token).await.unwrap();
+        assert_eq!(ok.printed_lines, 1, "{permission} must print");
+    }
+    assert_eq!(printer.printed.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn bridge7_print_sales_receipt_requires_sales_process() {
+    // Printing hard-requires sales:process. Neither neighbouring grant
+    // substitutes: payments:cash (the advisory drawer-pulse permission)
+    // and reports:view (the EOD raw-print arm) both refuse, with nothing
+    // printed and no drawer pulse. The satisfying arms are pinned above:
+    // sales:process alone prints without pulsing, and the Staff
+    // sales:process + payments:cash grant prints and pulses once.
+    let bridge = TestBridge::new();
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let drawer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockCashDrawer::default());
+    bridge
+        .registry()
+        .register_cash_drawer("default", drawer.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    for permission in [
+        kasirmu_core::permissions::PAYMENTS_CASH,
+        kasirmu_core::permissions::REPORTS_VIEW,
+    ] {
+        let token = bridge.token_granting(permission).await;
+        let err = print_sales_receipt_scoped(&ctx, &token, cash_sales_receipt_args())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "{permission} alone must not print a sales receipt: {err:?}"
+        );
+    }
+    assert!(
+        printer.printed_raw.lock().unwrap().is_empty(),
+        "a denied sales print must reach no printer"
+    );
+    assert_eq!(
+        drawer.open_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a denied sales print must not pulse the drawer"
+    );
+}
+
+#[tokio::test]
+async fn bridge7_print_edc_settlement_slip_requires_payments_settle() {
+    // The settlement slip is a payments-settlement document: Staff hold
+    // payments:settle for it. payments:cash and sales:process are the
+    // neighbouring cashier grants and neither substitutes.
+    let bridge = TestBridge::new();
+    let printer = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::default());
+    bridge
+        .registry()
+        .register_printer("default", printer.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    for permission in [
+        kasirmu_core::permissions::PAYMENTS_CASH,
+        kasirmu_core::permissions::SALES_PROCESS,
+    ] {
+        let token = bridge.token_granting(permission).await;
+        let err = print_edc_settlement_slip_scoped(&ctx, edc_args(Some("USD"), Some(100)), &token)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "{permission} alone must not print the EDC settlement slip: {err:?}"
+        );
+    }
+    assert!(
+        printer.printed_raw.lock().unwrap().is_empty(),
+        "a denied settlement slip must reach no printer"
+    );
+
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::PAYMENTS_SETTLE)
+        .await;
+    let ok = print_edc_settlement_slip_scoped(&ctx, edc_args(Some("USD"), Some(100)), &token)
+        .await
+        .unwrap();
+    assert!(ok.printed, "payments:settle must print the slip");
+    assert_eq!(printer.printed_raw.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn bridge7_scanner_doors_require_sales_process_or_inventory_view() {
+    // Checkout scanning rides sales:process; warehouse scanning rides
+    // inventory:view. All three doors (list/start/stop) share the gate,
+    // and a denied start must never connect the driver.
+    let sink = std::sync::Arc::new(Sink19b::default());
+    let bridge = TestBridge::new().with_emitter(sink);
+    let scanner = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockBarcodeScanner::default());
+    bridge
+        .registry()
+        .register_scanner("scanner:hid:bridge7", scanner.clone())
+        .await;
+    let ctx = bridge.ctx();
+
+    let denied = bridge
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    for err in [
+        list_scanners_scoped(&ctx, &denied).await.unwrap_err(),
+        start_scanner_scoped(&ctx, "scanner:hid:bridge7", &denied)
+            .await
+            .unwrap_err(),
+        stop_scanner_scoped(&ctx, &denied).await.unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "sales:view alone must not drive the scanner: {err:?}"
+        );
+    }
+    assert_eq!(
+        scanner
+            .connect_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a denied start must not connect the scanner"
+    );
+
+    for permission in [
+        kasirmu_core::permissions::INVENTORY_VIEW,
+        kasirmu_core::permissions::SALES_PROCESS,
+    ] {
+        let token = bridge.token_granting(permission).await;
+        let listed = list_scanners_scoped(&ctx, &token).await.unwrap();
+        assert_eq!(
+            listed.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["scanner:hid:bridge7"],
+            "{permission} must list scanners"
+        );
+        start_scanner_scoped(&ctx, "scanner:hid:bridge7", &token)
+            .await
+            .unwrap_or_else(|e| panic!("{permission} must start the scanner: {e:?}"));
+        stop_scanner_scoped(&ctx, &token)
+            .await
+            .unwrap_or_else(|e| panic!("{permission} must stop the scanner: {e:?}"));
+    }
+}
+
+#[tokio::test]
+async fn bridge7_display_doors_require_sales_process() {
+    // The customer pole display is part of the checkout surface: list,
+    // show and clear all ride sales:process, and a denied show/clear
+    // must leave the display untouched.
+    let bridge = TestBridge::new();
+    let display = std::sync::Arc::new(kasirmu_hal::drivers::mock::MockCustomerDisplay::default());
+    bridge
+        .registry()
+        .register_display("pole-bridge7", display.clone())
+        .await;
+    let ctx = bridge.ctx();
+    let show = || DisplayShowArgs {
+        display_id: "pole-bridge7".into(),
+        line1: "TOTAL".into(),
+        line2: "Rp15.000".into(),
+    };
+
+    let denied = bridge
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    for err in [
+        list_displays_scoped(&ctx, &denied).await.unwrap_err(),
+        display_show_scoped(&ctx, show(), &denied)
+            .await
+            .unwrap_err(),
+        display_clear_scoped(&ctx, "pole-bridge7", &denied)
+            .await
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "sales:view alone must not drive the display: {err:?}"
+        );
+    }
+    assert_eq!(
+        display.show_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a denied show must not reach the display"
+    );
+    assert_eq!(
+        display
+            .clear_calls
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "a denied clear must not reach the display"
+    );
+    assert!(display.last_content().is_none());
+
+    let token = bridge
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    assert_eq!(
+        list_displays_scoped(&ctx, &token).await.unwrap(),
+        ["pole-bridge7"]
+    );
+    display_show_scoped(&ctx, show(), &token).await.unwrap();
+    assert!(display.last_content().is_some());
+    display_clear_scoped(&ctx, "pole-bridge7", &token)
+        .await
+        .unwrap();
+    assert!(display.last_content().is_none());
+}
+
+#[tokio::test]
+async fn bridge7_discover_hardware_requires_sales_process_or_settings_read() {
+    // USB discovery serves checkout device checks (sales:process) and
+    // the settings hardware card (settings:read); sales:view is neither.
+    let bridge = TestBridge::new();
+    let ctx = bridge.ctx();
+
+    let denied = bridge
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    let err = discover_hardware_scoped(&ctx, &denied).await.unwrap_err();
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "sales:view alone must not discover hardware: {err:?}"
+    );
+
+    for permission in [
+        kasirmu_core::permissions::SETTINGS_READ,
+        kasirmu_core::permissions::SALES_PROCESS,
+    ] {
+        let token = bridge.token_granting(permission).await;
+        discover_hardware_scoped(&ctx, &token)
+            .await
+            .unwrap_or_else(|e| panic!("{permission} must discover hardware: {e:?}"));
+    }
 }

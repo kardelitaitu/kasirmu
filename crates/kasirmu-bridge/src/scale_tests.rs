@@ -75,26 +75,35 @@ use kasirmu_hal::types::DeviceInfo;
 use std::sync::Arc;
 
 /// A bridge with a valid `tok` session and no scale registered.
-fn signed_in(bridge: crate::testing::TestBridge) -> crate::testing::TestBridge {
-    bridge.sessions().write().unwrap().insert(
-        "tok".into(),
-        kasirmu_core::session::SessionContext::new(
-            "user-1".into(),
-            "role-1".into(),
-            "terminal-1".into(),
-            "default".into(),
-            "instance-1".into(),
-            "pos".into(),
-            None,
-            0,
-        ),
-    );
+///
+/// The session grants SALES_PROCESS — the leg both scoped scale doors
+/// accept (read: SALES_PROCESS or INVENTORY_VIEW; list: SETTINGS_READ
+/// or SALES_PROCESS) — seeded as a real role row through
+/// `token_granting`, then aliased to `tok` so call sites keep naming
+/// the fixture token. A session with no user row would now be denied
+/// by both doors, which is the BRIDGE-7 gate working as intended.
+async fn signed_in(bridge: crate::testing::TestBridge) -> crate::testing::TestBridge {
+    let granted = bridge
+        .token_granting(kasirmu_core::permissions::SALES_PROCESS)
+        .await;
+    let session = bridge
+        .sessions()
+        .read()
+        .unwrap()
+        .get(&granted)
+        .expect("token_granting registers its session")
+        .clone();
+    bridge
+        .sessions()
+        .write()
+        .unwrap()
+        .insert("tok".into(), session);
     bridge
 }
 
 /// A signed-in bridge whose registry holds one scale under `id`.
 async fn bridge_with_scale(id: &str) -> crate::testing::TestBridge {
-    let bridge = signed_in(crate::testing::TestBridge::new());
+    let bridge = signed_in(crate::testing::TestBridge::new()).await;
     bridge
         .registry()
         .register_scale(
@@ -126,7 +135,7 @@ async fn a_register_with_no_scale_reports_an_empty_list_not_an_error() {
     // session first (a bad token is still an InvalidSession error) and then
     // reports an empty list, which is what a "no scale configured" UI
     // renders.
-    let bridge = signed_in(crate::testing::TestBridge::new());
+    let bridge = signed_in(crate::testing::TestBridge::new()).await;
     let ctx = bridge.ctx();
     let devices = list_scale_devices_scoped(&ctx, "tok").await.unwrap();
     assert!(devices.is_empty());
@@ -140,7 +149,7 @@ async fn listing_never_silently_omits_a_listed_scale() {
     // no error and no log. The invariant the fixed body holds is that the
     // count matches the snapshot exactly, whatever the registry holds; a
     // silent skip can only ever make it smaller.
-    let bridge = signed_in(crate::testing::TestBridge::new());
+    let bridge = signed_in(crate::testing::TestBridge::new()).await;
     bridge
         .registry()
         .register_scale("default", Arc::new(MockWeightScale::new()))
@@ -244,7 +253,7 @@ async fn s27b_both_read_doors_return_the_default_scales_reading_verbatim() {
     // doors read the register's "default" scale, and the reading —
     // weight and stability alike — passes through unaltered. An
     // unstable reading is still a reading, not an absence.
-    let bridge = signed_in(crate::testing::TestBridge::new());
+    let bridge = signed_in(crate::testing::TestBridge::new()).await;
     let (default_scale, default_calls) = ScriptedScale::reading(1234.5, false);
     let (front_scale, front_calls) = ScriptedScale::reading(999.0, true);
     bridge
@@ -281,7 +290,7 @@ async fn s27b_both_read_doors_return_the_default_scales_reading_verbatim() {
 async fn s27b_scoped_read_no_scale_is_none_and_a_bad_session_never_touches_hardware() {
     // Signed in, nothing bound: the scoped door agrees with the
     // unscoped one that absence is Ok(None), not an error.
-    let bridge = signed_in(crate::testing::TestBridge::new());
+    let bridge = signed_in(crate::testing::TestBridge::new()).await;
     let ctx = bridge.ctx();
     assert!(
         read_scale_weight_scoped(&ctx, "tok")
@@ -292,7 +301,7 @@ async fn s27b_scoped_read_no_scale_is_none_and_a_bad_session_never_touches_hardw
 
     // Unknown token with a scale bound: InvalidSession, and the
     // hardware is never read — scope resolution comes first.
-    let bridge = signed_in(crate::testing::TestBridge::new());
+    let bridge = signed_in(crate::testing::TestBridge::new()).await;
     let (scale, calls) = ScriptedScale::reading(500.0, true);
     bridge
         .registry()
@@ -313,7 +322,7 @@ async fn s27b_a_failing_scale_is_a_hardware_error_on_both_doors_not_none() {
     // Absence and failure stay apart: a bound scale that disconnects
     // mid-read is the driver's Hardware error on both doors, never
     // the Ok(None) a register with no scale reports.
-    let bridge = signed_in(crate::testing::TestBridge::new());
+    let bridge = signed_in(crate::testing::TestBridge::new()).await;
     bridge
         .registry()
         .register_scale("default", Arc::new(ScriptedScale::disconnected()))
@@ -389,4 +398,48 @@ fn s27b_snapshot_mapping_refuses_an_unresolved_id_instead_of_shortening_the_list
     assert_eq!(devices[1].vendor_id, "vendor-f");
     assert_eq!(devices[1].product_id, "model-f");
     assert_eq!(devices[1].device_path, "serial-f");
+}
+
+/// BRIDGE-7: the scoped scale doors are permission-gated. Reading a
+/// weight is SALES_PROCESS or INVENTORY_VIEW; listing devices (which
+/// discloses serials) is SETTINGS_READ or SALES_PROCESS. Each leg
+/// alone passes, and a session holding only the other door's leg is
+/// refused.
+#[tokio::test]
+async fn scoped_scale_doors_require_their_permission_legs() {
+    let bridge = bridge_with_scale("default").await;
+    let settings = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_READ)
+        .await;
+    let inventory = bridge
+        .token_granting(kasirmu_core::permissions::INVENTORY_VIEW)
+        .await;
+    let ctx = bridge.ctx();
+
+    // Read door: SETTINGS_READ alone is refused, INVENTORY_VIEW and
+    // the fixture's SALES_PROCESS pass.
+    assert!(matches!(
+        read_scale_weight_scoped(&ctx, &settings).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(read_scale_weight_scoped(&ctx, &inventory).await.is_ok());
+    assert!(read_scale_weight_scoped(&ctx, "tok").await.is_ok());
+
+    // List door: INVENTORY_VIEW alone is refused (serial disclosure),
+    // SETTINGS_READ and SALES_PROCESS pass.
+    assert!(matches!(
+        list_scale_devices_scoped(&ctx, &inventory).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert_eq!(
+        list_scale_devices_scoped(&ctx, &settings)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        list_scale_devices_scoped(&ctx, "tok").await.unwrap().len(),
+        1
+    );
 }
