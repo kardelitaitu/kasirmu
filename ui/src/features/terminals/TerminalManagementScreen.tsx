@@ -208,7 +208,11 @@ export default function TerminalManagementScreen() {
   const overrideSavingRef = useRef(false);
   /** Same latch for Reset-all: the list (and its button) only clears when the
    *  deletes land, so a second tap mid-flight re-deleted the same rows and
-   *  its failure reported over a reset that worked. */
+   *  its failure reported over a reset that worked. The two latches also
+   *  exclude EACH OTHER (see both handlers): toggle and reset write the same
+   *  list, so interleaving them lets a toggle land after the reset's deletes
+   *  -- or a toggle's refetch/rollback undo a reset -- resurrecting an
+   *  override the operator just cleared. */
   const [overridesResetting, setOverridesResetting] = useState(false);
   const overridesResettingRef = useRef(false);
 
@@ -470,7 +474,7 @@ export default function TerminalManagementScreen() {
     // one that actually refuses the replayed tap. Two flips would write `nextEnabled`
     // twice, and the second's refetch can land BEFORE the first's, pinning the row to the
     // value the operator had already toggled away from.
-    if (overrideSavingRef.current) return;
+    if (overrideSavingRef.current || overridesResettingRef.current) return;
     if (overrideSaving || overridesLoading) return;
     overrideSavingRef.current = true;
     // Two windows must be frozen, not one: the write round-trip AND the
@@ -509,7 +513,7 @@ export default function TerminalManagementScreen() {
 
   const handleResetOverrides = async () => {
     if (!editingId) return;
-    if (overridesResettingRef.current) return;
+    if (overridesResettingRef.current || overrideSavingRef.current) return;
     overridesResettingRef.current = true;
     setOverridesResetting(true);
     try {
@@ -937,7 +941,7 @@ export default function TerminalManagementScreen() {
                                   id={toggleId}
                                   className="terminal-mgmt-toggle-input"
                                   checked={checked}
-                                  disabled={overrideSaving || overridesLoading}
+                                  disabled={overrideSaving || overridesResetting || overridesLoading}
                                   onChange={() =>
                                     handleToggleOverride(
                                       featureKey,
@@ -973,7 +977,7 @@ export default function TerminalManagementScreen() {
             {overrides.length > 0 && (
               <div className="terminal-mgmt-reset-overrides">
                 <Localized id="terminal-reset-overrides">
-                  <Button variant="ghost" size="sm" disabled={overridesResetting} onClick={handleResetOverrides}>
+                  <Button variant="ghost" size="sm" disabled={overridesResetting || overrideSaving} onClick={handleResetOverrides}>
                     Reset all overrides
                   </Button>
                 </Localized>
