@@ -57,8 +57,6 @@ const EN: Record<string, string> = {
   'topology-rev-browser-old-contract': "Recorded under contract version { $version }; today's is { $current }.",
   'topology-rev-browser-diff-summary': '{ $count } changes since this deploy',
   'topology-rev-browser-geometry': '{ $moved } moved, { $rerouted } rerouted',
-  'topology-rev-browser-counts': '{ $nodes } nodes · { $wires } wires',
-  'topology-rev-browser-identical': 'Same configuration as now',
 };
 
 vi.mock('@fluent/react', async () => {

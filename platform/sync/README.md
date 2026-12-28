@@ -113,4 +113,4 @@ owed refunds-row, loyalty, spend, and audit half exactly once without
 re-crediting stock, and redelivery while the sale is still absent stays
 suppressed.
 
-> last audited 2026-12-28 by docs-auditor
+> last audited 28-12-26 by docs-auditor

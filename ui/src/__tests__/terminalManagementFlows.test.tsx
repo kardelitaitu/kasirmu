@@ -68,17 +68,8 @@ vi.mock('@/contexts/SubscriptionContext', () => ({
 }));
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
 
-// The register-limit banner (round 142) reads the subscription caps; hoisted
-// to the top level, where vitest executes it, instead of nested inside the
-// 'stamps' describe it was appended under. caps stay null unless a case sets
-// them, which is what every earlier case already ran against.
-const { capsRef } = vi.hoisted(() => ({
-  capsRef: { caps: null as null | Record<string, unknown> },
-}));
-
-vi.mock('@/contexts/SubscriptionContext', () => ({
-  useSubscription: () => ({ caps: capsRef.caps, state: 'active', loading: false, refresh: vi.fn() }),
-}));
+// capsRef (hoisted above) feeds the register-limit banner cases; caps stay
+// null unless a case sets them.
 
 const bundle = new FluentBundle('en-US');
 const errs = bundle.addResource(new FluentResource(terminalsFtl));

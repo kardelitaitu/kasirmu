@@ -80,14 +80,14 @@ mod doors {
     use kasirmu_core::migrations;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
+    use std::sync::OnceLock;
     use tauri::Manager as _;
 
-    fn env_lock() -> MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
+    async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .await
     }
 
     /// Serve responses in order, one connection each, and hand back the origin
@@ -166,7 +166,7 @@ mod doors {
 
     #[tokio::test]
     async fn the_browser_free_sign_in_doors_post_to_the_resolved_origin() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![
             ("HTTP/1.1 200 OK", r#"{"status":"sent"}"#.to_string()),
             ("HTTP/1.1 200 OK", r#"{"token":"tok-email"}"#.to_string()),
@@ -202,7 +202,7 @@ mod doors {
     }
     #[tokio::test]
     async fn a_pairing_session_starts_and_a_pending_poll_carries_no_terminal() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![
             (
                 "HTTP/1.1 200 OK",
@@ -237,7 +237,7 @@ mod doors {
 
     #[tokio::test]
     async fn a_claimed_poll_strips_the_device_secret_before_the_reply() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![(
             "HTTP/1.1 200 OK",
             r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
@@ -282,7 +282,7 @@ mod doors {
 
     #[tokio::test]
     async fn a_seeded_credential_lets_the_email_link_doors_reach_the_server() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![
             ("HTTP/1.1 200 OK", r#"{"status":"sent"}"#.to_string()),
             (
@@ -329,7 +329,7 @@ mod doors {
 
     #[tokio::test]
     async fn a_refused_link_code_is_the_error_the_wizard_shows() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![(
             "HTTP/1.1 400 Bad Request",
             r#"{"error":"invalid or expired link code"}"#.to_string(),
@@ -352,7 +352,7 @@ mod doors {
     }
     #[tokio::test]
     async fn a_consume_that_earns_nothing_still_returns_the_account() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![(
             "HTTP/1.1 200 OK",
             r#"{"tenantId":"t-2","email":"owner@example.com","verified":true}"#.to_string(),

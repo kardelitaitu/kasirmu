@@ -175,11 +175,11 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
             .iter()
             .filter(|l| l.kds_order_id == ticket.order.id)
         {
-            if let Some(owner) = line_owner.insert(line.id.as_str(), ticket.order.id.as_str()) {
-                if owner != ticket.order.id {
-                    duplicated.insert(owner);
-                    duplicated.insert(ticket.order.id.as_str());
-                }
+            if let Some(owner) = line_owner.insert(line.id.as_str(), ticket.order.id.as_str())
+                && owner != ticket.order.id
+            {
+                duplicated.insert(owner);
+                duplicated.insert(ticket.order.id.as_str());
             }
         }
     }
