@@ -1,5 +1,5 @@
 /*
-findings: exemplary — MONEY-AUDIT-3 fixes verified intact (CartLine::total fails closed on serde-bypassed qty<=0; discount_amount never masks with .or(Some(zero))); fixed discount capped via Money::min; debug_assert currency guards for direct-field mutation.
+findings: exemplary — MONEY-AUDIT-3 fixes verified intact (CartLine::total fails closed on serde-bypassed qty<=0; discount_amount never masks with .or(Some(zero))); fixed discount capped at the payable floored at zero; negative persisted fixed discount reads as none in both total and discount_amount; debug_assert currency guards for direct-field mutation.
 next: none | perf: discount folds lines once
 */
 //! Cart and CartLine — the in-memory sale pipeline.
@@ -395,14 +395,14 @@ impl Cart {
             acc = self.discount_percent.complement_apply_to(acc)?;
         }
         if self.fixed_discount_minor > 0 {
-            // Cap the fixed discount at the payable total. Both amounts are
-            // in `self.currency`, so `Money::min` cannot return `None` here;
-            // the `?` propagates a mismatch the same way `checked_sub` does.
-            let fixed = Money {
-                minor_units: self.fixed_discount_minor,
+            // Cap the fixed discount at the payable total, floored at
+            // zero: the cap must never raise a (corrupt, negative)
+            // payable back toward zero, only lower a positive one.
+            let capped = self.fixed_discount_minor.min(acc.minor_units.max(0));
+            acc = acc.checked_sub(Money {
+                minor_units: capped,
                 currency: self.currency,
-            };
-            acc = acc.checked_sub(fixed.min(acc)?)?;
+            })?;
         }
         Some(acc)
     }
@@ -430,7 +430,14 @@ impl Cart {
             let t = line.total()?;
             subtotal = subtotal.checked_add(t)?;
         }
-        if self.discount_percent.get() == 0 && self.fixed_discount_minor == 0 {
+        // A negative fixed discount reads as no fixed discount, the
+        // same reading `total` gives it: `set_fixed_discount` clamps
+        // to zero, but a persisted cart deserializes past the setter,
+        // and reporting the raw negative here broke the identity
+        // `subtotal == total + discount_amount` (a negative discount
+        // on a cart whose payable never moved).
+        let fixed_minor = self.fixed_discount_minor.max(0);
+        if self.discount_percent.get() == 0 && fixed_minor == 0 {
             return Some(Money::zero(self.currency));
         }
         let discounted = if self.discount_percent.get() > 0 {
@@ -438,16 +445,15 @@ impl Cart {
         } else {
             subtotal
         };
-        let fixed = Money {
-            minor_units: self.fixed_discount_minor,
+        // Cap as `total` caps — at the discounted payable, floored at
+        // zero — so the subtraction cannot underflow. `?` propagates
+        // any overflow as `None` — we deliberately do NOT fall back to
+        // a zero discount here, because a failure means the discount
+        // amount is unknown, not zero.
+        let capped = Money {
+            minor_units: fixed_minor.min(discounted.minor_units.max(0)),
             currency: self.currency,
         };
-        // Both subtractions are on amounts capped by `fixed.min(discounted)`
-        // (which cannot fail here: both operands are in `self.currency`), so
-        // they cannot underflow. `?` propagates any overflow as `None` — we
-        // deliberately do NOT fall back to a zero discount here, because a
-        // failure means the discount amount is unknown, not zero.
-        let capped = fixed.min(discounted)?;
         let total_after_discount = discounted.checked_sub(capped)?;
         subtotal.checked_sub(total_after_discount)
     }
@@ -460,3 +466,7 @@ fn currency_summary(c: Currency) -> String {
 #[cfg(test)]
 #[path = "cart_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cart_proptests.rs"]
+mod proptests;
