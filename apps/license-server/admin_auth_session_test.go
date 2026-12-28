@@ -2,13 +2,13 @@ package main
 
 // The auth-semantics tests for the SESSION half of the admin gate.
 //
-// adminAuth (admin_dashboard.go:64) admits a caller two ways: the
+// adminAuth (admin_dashboard.go:109) admits a caller two ways: the
 // Authorization: Bearer <OZ_ADMIN_KEY> secret (adminKeyOK) or a web session
 // bound to the tenant whose email is OZ_ADMIN_EMAIL. Every pre-existing admin
 // test in this package authenticates with "Bearer secret-admin-key", which
 // returns from adminKeyOK on the first lines of adminAuth and never reaches the
 // second half - the token -> webOtpStore -> tenant lookup -> admin-email
-// comparison at admin_dashboard.go:69-97. That entire branch was exercised by
+// comparison at admin_dashboard.go:128-147. That entire branch was exercised by
 // nothing, so the auth-semantics changes queued behind an operator action would
 // land unguarded.
 //
@@ -64,7 +64,7 @@ const (
 	adminStatsPath   = "/api/v1/admin/stats"
 	adminTenantsPath = "/api/v1/admin/tenants/"
 
-	// noAdminKey pins the bearer secret empty. adminKeyOK (admin_dashboard.go:53)
+	// noAdminKey pins the bearer secret empty. adminKeyOK (admin_dashboard.go:91)
 	// returns false on an empty expected value, so every grant below is the
 	// session branch - and an ambient OZ_ADMIN_KEY on a developer machine cannot
 	// quietly become the authenticator.
@@ -193,7 +193,7 @@ func requireDenied(t *testing.T, label string, rec *httptest.ResponseRecorder) {
 // the thing we intend to change: the gate must produce a decision - 2xx, 401 or
 // 403 - and never a 5xx, a 404 (route gone), or an empty non-response. adminAuth
 // has a live branch that returns false WITHOUT writing anything
-// (admin_dashboard.go:83-85, a session whose tenant row is gone), so "the gate
+// (admin_dashboard.go:134-137, a session whose tenant row is gone), so "the gate
 // answered with a status" is a real property, not a tautology. It cannot regress
 // when the guard lands: it goes red only for a defect, and it logs which way the
 // gate moved so a flip is visible in the run.
@@ -333,7 +333,7 @@ func TestAdminWebSessionNegativeUnverifiedAdminTenantIsNoStrongerThanVerified(t 
 // case 2.
 //
 // t.Setenv(key, "") is the unset case exactly as the gate sees it: adminAuth
-// reads the value with os.Getenv (admin_dashboard.go:137) and nil and "" take the
+// reads the value with os.Getenv (admin_dashboard.go:138) and nil and "" take the
 // same branch.
 //
 // FINDING (a blank env is not a closed gate): the fallback is the literal
@@ -368,7 +368,7 @@ func TestAdminWebSessionNegativeBlankAdminEmailEnvDoesNotAdmitAnyTenant(t *testi
 }
 
 // TestAdminWebSessionNegativeNonAdminTenantSessionIsRefused is negative case 3:
-// the gate's own 403 branch (admin_dashboard.go:146, "account is not an admin"),
+// the gate's own 403 branch (admin_dashboard.go:147, "account is not an admin"),
 // reached with a real signed-in customer on both a read and a write admin route.
 //
 // Fully pinnable - this is already the strict answer, so it is asserted as a
@@ -401,7 +401,7 @@ func TestAdminWebSessionNegativeNonAdminTenantSessionIsRefused(t *testing.T) {
 // TestAdminWebSessionNegativeAdminEmailCaseAndWhitespaceDivergence is negative
 // case 4, and the one that pins a divergence rather than a verdict.
 //
-// FINDING (the gate normalizes only one side): admin_dashboard.go:137 trims the
+// FINDING (the gate normalizes only one side): admin_dashboard.go:138 trims the
 // ENV value and then compares with strings.EqualFold, so the env side gets both
 // TrimSpace and case-folding while the STORED side gets case-folding only. The
 // account-identity path normalizes both sides - normalizeEmail (web_otp.go:1216)
@@ -455,7 +455,7 @@ func TestAdminWebSessionNegativeAdminEmailCaseAndWhitespaceDivergence(t *testing
 		defer app.Cleanup()
 		stubFxForAdminSessionTests(t)
 
-		// The env side carries the padding, which admin_dashboard.go:137 trims.
+		// The env side carries the padding, which admin_dashboard.go:138 trims.
 		t.Setenv("OZ_ADMIN_KEY", noAdminKey)
 		t.Setenv("OZ_ADMIN_EMAIL", "  \t"+adminSessionPathEmail+"  ")
 
@@ -480,7 +480,7 @@ func TestAdminWebSessionNegativeAdminEmailCaseAndWhitespaceDivergence(t *testing
 		paddedRecord.Set("status", "active")
 		paddedRecord.Set("email_verified", true)
 		if saveErr := app.Save(paddedRecord); saveErr != nil {
-			t.Logf("storage rejects a whitespace-padded tenants.email (%v) - the one-sided TrimSpace in admin_dashboard.go:137 is latent today", saveErr)
+			t.Logf("storage rejects a whitespace-padded tenants.email (%v) - the one-sided TrimSpace in admin_dashboard.go:138 is latent today", saveErr)
 			return
 		}
 		adminSessionTokenSeq++

@@ -264,8 +264,9 @@ mod doors {
 
     fn seeded_app() -> tauri::App<tauri::test::MockRuntime> {
         let conn = migrations::fresh_db();
-        // A pre-M3c plaintext row is still accepted by sealed_api_key (bridge
-        // license_tests.rs:807), which is the cheapest way to reach the doors'
+        // A pre-M3c plaintext row is still accepted by sealed_api_key (see
+        // crates/kasirmu-bridge/src/license_tests.rs:807), which is the cheapest
+        // way to reach the doors'
         // post-credential half without standing up an activation.
         kasirmu_core::settings::Settings::set(&conn, "license.api_key", "oz-legacy-key")
             .expect("seed the api key");

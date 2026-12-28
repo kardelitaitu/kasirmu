@@ -958,7 +958,7 @@ async fn pg_sales_stored_row_edges_cross_tenant_status_and_currency() {
     ));
 
     // 'refunded' is storable — the sales CHECK constraint admits it
-    // (20260813_init.pg.sql:2643) — but SaleStatus has no such variant,
+    // (20260813_init.pg.sql:2742) — but SaleStatus has no such variant,
     // so it is the unmapped stored status this build can actually meet.
     let client = pool.get().await.expect("client");
     client
