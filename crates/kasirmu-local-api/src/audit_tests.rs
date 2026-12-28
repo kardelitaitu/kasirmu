@@ -81,7 +81,7 @@ fn sink_with_held_receiver(tag: &str) -> (StoreAuditSink, mpsc::Receiver<AuditMs
 ///
 /// The defect reached the queue with `.lock().map(..).unwrap_or_default()`, so
 /// a poisoned lock silently became an empty queue: the parked event was
-/// dropped, `record`'s "block, never drop" contract at `audit.rs:409-413` was
+/// dropped, `record`'s "block, never drop" contract at `audit.rs:491-495` was
 /// broken, and — unlike every sibling loss path in the file — no
 /// `count_audit_failure` ran, so neither the counter nor the log said a word.
 #[tokio::test]
@@ -853,4 +853,104 @@ async fn writer_waiting_on_an_empty_queue_exits_when_the_sender_drops() {
         shutdown.load(Ordering::Acquire),
         "the exit is a drained exit, flagged as such"
     );
+}
+
+/// THE PIN: the flush window scales with the backlog it queues behind.
+/// A flat window against a 1024-row channel reported a normally
+/// draining saturated queue as "did not drain" — the flake this
+/// scaling removes — while an idle flush keeps the original bound.
+#[test]
+fn flush_window_scales_with_the_backlog() {
+    assert_eq!(flush_window(0), AUDIT_FLUSH_TIMEOUT);
+    assert_eq!(
+        flush_window(900),
+        AUDIT_FLUSH_TIMEOUT + AUDIT_FLUSH_PER_ROW * 900,
+        "a saturated queue gets a per-row allowance, not the idle bound"
+    );
+    assert_eq!(
+        flush_window(usize::MAX),
+        AUDIT_FLUSH_TIMEOUT + AUDIT_FLUSH_PER_ROW * AUDIT_CHANNEL_CAPACITY as u32,
+        "the allowance is capped at the channel capacity: the bound stays a bound"
+    );
+}
+
+/// THE PIN: a batch commit keeps the per-row failure contract. The
+/// middle row of three reuses the first row's id, so its insert fails;
+/// its savepoint rolls back, the neighbours still commit in the one
+/// transaction, and the results line up with the entries.
+#[test]
+fn a_batch_row_failure_rolls_back_only_its_own_savepoint() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-audit-batch");
+    let manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    manager.open_store("default").unwrap();
+    let path = manager.checked_store_db_path("default").unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let target = std::sync::Mutex::new(conn);
+
+    let first = entry_tagged("BATCH-1");
+    let duplicate = first.clone();
+    let third = entry_tagged("BATCH-3");
+    let results = target.insert_batch(&[first, duplicate, third]);
+    assert!(results[0].is_ok(), "first row commits: {:?}", results[0]);
+    assert!(
+        results[1].is_err(),
+        "the duplicate id is refused and counted, not silently absorbed"
+    );
+    assert!(
+        results[2].is_ok(),
+        "the row behind the failure still commits: {:?}",
+        results[2]
+    );
+
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let count: i64 = reader
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE target_id IN ('BATCH-1', 'BATCH-3')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 2, "both good rows are durable, the duplicate is not");
+}
+
+/// THE PIN: the writer drains a pre-filled queue in enqueue order
+/// across batch boundaries, and a flush barrier queued behind the rows
+/// is answered only after every row ahead of it has been written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn writer_batches_a_prefilled_queue_in_order_and_answers_the_barrier_last() {
+    const ROWS: usize = AUDIT_WRITER_BATCH + 44;
+    let (tx, rx) = mpsc::channel::<AuditMsg>(ROWS + 1);
+    // entry_tagged takes &'static str; leak the tags for the test's life.
+    let tags: Vec<&'static str> = (0..ROWS)
+        .map(|i| &*Box::leak(format!("BATCH-ORDER-{i:04}").into_boxed_str()))
+        .collect();
+    for tag in &tags {
+        tx.try_send(AuditMsg::Row(AuditRow(entry_tagged(tag))))
+            .expect("queue a row");
+    }
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    tx.try_send(AuditMsg::Flush(reply_tx))
+        .expect("queue the barrier");
+    let weak = tx.downgrade();
+    let target = RecordingTarget::default();
+    let (writer, failures, _shutdown) = spawn_writer(rx, weak, target.clone());
+
+    tokio::time::timeout(std::time::Duration::from_secs(10), reply_rx)
+        .await
+        .expect("the barrier must be answered")
+        .expect("the barrier reply must not be dropped");
+    assert_eq!(
+        *target.0.lock().unwrap(),
+        tags.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+        "every queued row lands in enqueue order before the barrier replies"
+    );
+    assert_eq!(failures.load(Ordering::Relaxed), 0, "nothing was lost");
+    tokio::time::timeout(std::time::Duration::from_secs(10), writer)
+        .await
+        .expect("the writer exits after the barrier")
+        .expect("the writer must not panic");
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 }

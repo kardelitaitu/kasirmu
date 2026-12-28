@@ -800,46 +800,50 @@ async fn concurrent_audit_events_all_land_with_no_lost_rows() {
 async fn a_full_channel_delays_events_and_still_loses_nothing() {
     use kasirmu_api::api_audit::AuditSink;
 
-    /// Holds the writer on its first row until the gate opens.
+    /// Holds the writer on its first row until the gate opens, then
+    /// delegates to the PRODUCTION connection target. The earlier shape
+    /// opened a fresh connection and committed once per row — a drain
+    /// cost production never pays, and the one that let a saturated
+    /// queue outlast the flush window on a loaded runner. Gating the
+    /// real target keeps the saturation this test exists for while the
+    /// drain it then measures is the drain production performs.
     struct Gated {
         gate: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-        dir: std::path::PathBuf,
+        inner: std::sync::Mutex<Connection>,
     }
 
-    impl AuditTarget for Gated {
-        fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+    impl Gated {
+        fn wait_open(&self) {
             let (lock, cvar) = &*self.gate;
             let mut open = lock.lock().unwrap();
             while !*open {
                 open = cvar.wait(open).unwrap();
             }
-            drop(open); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-            let conn = Connection::open(&self.dir).map_err(|e| e.to_string())?;
-            conn.execute(
-                "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                rusqlite::params![
-                    entry.id,
-                    entry.user_id,
-                    entry.action,
-                    entry.target_type,
-                    entry.target_id,
-                    entry.details,
-                    entry.outcome,
-                    entry.created_at,
-                ],
-            )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        }
+    }
+
+    impl AuditTarget for Gated {
+        fn insert(&self, entry: &kasirmu_core::AuditEntry) -> Result<(), String> {
+            self.wait_open();
+            self.inner.insert(entry)
+        }
+
+        fn insert_batch(&self, entries: &[kasirmu_core::AuditEntry]) -> Vec<Result<(), String>> {
+            self.wait_open();
+            self.inner.insert_batch(entries)
         }
     }
 
     let (tmp, path, _store_scratch) = audit_store("audit-full");
     let gate = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let audit_conn = Connection::open(&path).unwrap();
+    audit_conn
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
     let sink = Arc::new(StoreAuditSink::start_writer(
         Gated {
             gate: gate.clone(),
-            dir: path.clone(),
+            inner: std::sync::Mutex::new(audit_conn),
         },
         "default".to_string(),
     ));
@@ -878,13 +882,19 @@ async fn a_full_channel_delays_events_and_still_loses_nothing() {
     };
     let recorder = tokio::task::spawn_blocking(record_all);
 
-    // Wait until every recording has been accepted: the gated writer holds one
-    // row, so a RECORDED-1 backlog means the producer has finished handing off
-    // and `record` never blocked on a channel it could not fill. Bounded, so a
-    // regression fails with a message instead of hanging the suite.
+    // Wait until every recording has been accepted: the recorder thread
+    // finishing means every `record` returned, and the gated writer can
+    // hold at most one drain batch of the rows it took off the queue, so
+    // the backlog behind it is at least RECORDED minus that batch. (The
+    // earlier RECORDED-1 backlog pin assumed the writer held exactly one
+    // row; batching the drain broke that assumption and the wait could
+    // never be satisfied.) Bounded, so a regression fails with a message
+    // instead of hanging the suite.
     let saturated = tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
-            if sink.backlog() + 1 >= RECORDED {
+            if recorder.is_finished()
+                && sink.backlog() + crate::audit::AUDIT_WRITER_BATCH >= RECORDED
+            {
                 return true;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
