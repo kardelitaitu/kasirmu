@@ -276,12 +276,17 @@ pub async fn list_warehouse_products_at_location(
 }
 
 /// Look up a product by barcode for the store resolved from a session
-/// token. ADR #7 scoped variant. No permission gate — the command body had
-/// none, and inventing one would break legacy callers.
+/// token. ADR #7 scoped variant.
+///
+/// Gated on `products:read`, like [`list_scoped`] and the tablet twin:
+/// the DTO carries cost, supplier and notes, so a session alone must
+/// not suffice to read it.
 ///
 /// # Errors
 ///
-/// Returns [`BridgeError::Invalid`] for an empty barcode and
+/// Returns [`BridgeError::Invalid`] for an empty barcode,
+/// [`BridgeError::InvalidSession`] for an unknown/expired token,
+/// [`BridgeError::PermissionDenied`] without `products:read`, and
 /// [`BridgeError::Internal`] when the store lock is poisoned.
 pub async fn lookup_by_barcode(
     ctx: &BridgeCtx<'_>,
@@ -289,6 +294,9 @@ pub async fn lookup_by_barcode(
     barcode: &str,
 ) -> Result<Option<ProductDto>, BridgeError> {
     validate_not_empty("barcode", barcode).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::PRODUCTS_READ)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -297,11 +305,17 @@ pub async fn lookup_by_barcode(
 }
 
 /// Look up a product by SKU for the store resolved from a session token.
-/// ADR #7 scoped variant. No permission gate — the command body had none.
+/// ADR #7 scoped variant.
+///
+/// Gated on `products:read`, like [`list_scoped`] and the tablet twin:
+/// the DTO carries cost, supplier and notes, so a session alone must
+/// not suffice to read it.
 ///
 /// # Errors
 ///
-/// Returns [`BridgeError::Invalid`] for an empty SKU and
+/// Returns [`BridgeError::Invalid`] for an empty SKU,
+/// [`BridgeError::InvalidSession`] for an unknown/expired token,
+/// [`BridgeError::PermissionDenied`] without `products:read`, and
 /// [`BridgeError::Internal`] when the store lock is poisoned.
 pub async fn lookup_product_by_sku(
     ctx: &BridgeCtx<'_>,
@@ -309,6 +323,9 @@ pub async fn lookup_product_by_sku(
     sku: &str,
 ) -> Result<Option<ProductDto>, BridgeError> {
     validate_not_empty("sku", sku).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::PRODUCTS_READ)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()

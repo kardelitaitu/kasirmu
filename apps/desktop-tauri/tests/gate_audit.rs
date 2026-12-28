@@ -321,9 +321,12 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "PRODUCTS_UPDATE",
         ],
     ),
+    // 13 -> 15 (2026-12-28, gate-debt slice 2): the barcode and SKU
+    // lookup doors in the bridge grew the PRODUCTS_READ gate their
+    // list door and tablet twins already carried. Key set unchanged.
     (
         "products",
-        13,
+        15,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",

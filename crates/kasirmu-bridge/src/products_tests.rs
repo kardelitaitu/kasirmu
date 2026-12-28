@@ -1384,9 +1384,12 @@ async fn slice11_record_product_search_door() {
 #[tokio::test]
 async fn slice11_lookup_doors_refuse_blank_and_resolve_scoped() {
     let bridge = TestBridge::new();
-    // Lookup doors carry no permission gate (legacy callers); an
+    // Lookup doors gate on PRODUCTS_READ like the list door and the
+    // tablet twins: the DTO carries cost, supplier and notes, so a
+    // session without the read grant must be refused, and an
     // unrelated grant is the control that pins that.
     let unrelated = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
     slice11_seed_store_products(&bridge);
     let ctx = bridge.ctx();
 
@@ -1414,24 +1417,33 @@ async fn slice11_lookup_doors_refuse_blank_and_resolve_scoped() {
         Err(BridgeError::InvalidSession)
     ));
 
-    let by_barcode = lookup_by_barcode(&ctx, &unrelated, "8990001")
+    assert!(matches!(
+        lookup_by_barcode(&ctx, &unrelated, "8990001").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        lookup_product_by_sku(&ctx, &unrelated, "BUN").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    let by_barcode = lookup_by_barcode(&ctx, &read, "8990001")
         .await
         .unwrap()
         .expect("seeded barcode resolves");
     assert_eq!(by_barcode.sku, "BURGER");
     assert!(
-        lookup_by_barcode(&ctx, &unrelated, "0000000")
+        lookup_by_barcode(&ctx, &read, "0000000")
             .await
             .unwrap()
             .is_none()
     );
-    let by_sku = lookup_product_by_sku(&ctx, &unrelated, "BUN")
+    let by_sku = lookup_product_by_sku(&ctx, &read, "BUN")
         .await
         .unwrap()
         .expect("seeded sku resolves");
     assert_eq!(by_sku.name, "Burger Bun");
     assert!(
-        lookup_product_by_sku(&ctx, &unrelated, "GHOST")
+        lookup_product_by_sku(&ctx, &read, "GHOST")
             .await
             .unwrap()
             .is_none()
