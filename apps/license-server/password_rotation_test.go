@@ -234,7 +234,26 @@ func TestPasswordRotationHook_SeedsThenStampsOnChange(t *testing.T) {
 	}
 	bindPasswordRotationHook(app)
 
-	su := createRotationSuperuser(t, app, "hookadmin@test.com", "InitialPassw0rd!")
+	su, state, seedSnap := seedRotationStateViaHook(t, app)
+	state = rotatePasswordViaHook(t, app, su, state, seedSnap)
+
+	// A later non-password update must not re-stamp.
+	stamped := state.GetDateTime("password_changed_at").Time()
+	su.Set("verified", true)
+	if err := app.Save(su); err != nil {
+		t.Fatalf("superuser non-password update failed: %v", err)
+	}
+	state, _ = app.FindFirstRecordByData("password_rotation_state", "email", "hookadmin@test.com")
+	if got := state.GetDateTime("password_changed_at").Time(); !got.Equal(stamped) {
+		t.Errorf("non-password update must not move password_changed_at: %s -> %s", stamped, got)
+	}
+}
+
+// seedRotationStateViaHook drives the first superuser update and
+// asserts the seeded snapshot.
+func seedRotationStateViaHook(t *testing.T, app *tests.TestApp) (su, state *core.Record, seedSnap string) {
+	t.Helper()
+	su = createRotationSuperuser(t, app, "hookadmin@test.com", "InitialPassw0rd!")
 
 	// A non-password update with no state yet seeds the snapshot. The
 	// snapshot must be the real password hash — an empty snapshot can
@@ -247,14 +266,20 @@ func TestPasswordRotationHook_SeedsThenStampsOnChange(t *testing.T) {
 	if err != nil || state == nil {
 		t.Fatalf("hook must seed rotation state on first update: %v", err)
 	}
-	seedSnap := state.GetString("password_hash_snap")
+	seedSnap = state.GetString("password_hash_snap")
 	if seedSnap == "" {
 		t.Fatal("seeded password_hash_snap must hold the current password hash, not be empty")
 	}
 	if state.GetDateTime("password_changed_at").Time().IsZero() {
 		t.Fatal("seeded password_changed_at must be backfilled, not zero")
 	}
+	return su, state, seedSnap
+}
 
+// rotatePasswordViaHook changes the password and asserts the stamp,
+// snapshot rotation, and reminder reset.
+func rotatePasswordViaHook(t *testing.T, app *tests.TestApp, su, state *core.Record, seedSnap string) *core.Record {
+	t.Helper()
 	// Age the state and mark a reminder sent, then change the password:
 	// the hook must stamp now, rotate the snapshot, clear the reminder.
 	state.Set("password_changed_at", time.Now().UTC().Add(-200*24*time.Hour).Format(time.RFC3339))
@@ -267,7 +292,7 @@ func TestPasswordRotationHook_SeedsThenStampsOnChange(t *testing.T) {
 	if err := app.Save(su); err != nil {
 		t.Fatalf("superuser password change failed: %v", err)
 	}
-	state, err = app.FindFirstRecordByData("password_rotation_state", "email", "hookadmin@test.com")
+	state, err := app.FindFirstRecordByData("password_rotation_state", "email", "hookadmin@test.com")
 	if err != nil || state == nil {
 		t.Fatalf("rotation state vanished: %v", err)
 	}
@@ -280,17 +305,7 @@ func TestPasswordRotationHook_SeedsThenStampsOnChange(t *testing.T) {
 	if !state.GetDateTime("last_reminder_at").Time().IsZero() {
 		t.Error("password change must clear last_reminder_at (reminder counter reset)")
 	}
-
-	// A later non-password update must not re-stamp.
-	stamped := state.GetDateTime("password_changed_at").Time()
-	su.Set("verified", true)
-	if err := app.Save(su); err != nil {
-		t.Fatalf("superuser non-password update failed: %v", err)
-	}
-	state, _ = app.FindFirstRecordByData("password_rotation_state", "email", "hookadmin@test.com")
-	if got := state.GetDateTime("password_changed_at").Time(); !got.Equal(stamped) {
-		t.Errorf("non-password update must not move password_changed_at: %s -> %s", stamped, got)
-	}
+	return state
 }
 
 // TestPasswordRotationHook_MissingStateCollection: with the state
@@ -324,6 +339,16 @@ func TestSeedAndFindOrCreatePasswordState(t *testing.T) {
 	}
 	defer app.Cleanup()
 
+	checkPasswordStateMissingCollection(t, app)
+	state := seedOldAdminPasswordState(t, app)
+	checkFindOrCreatePasswordState(t, app, state)
+	checkPasswordStateSchemaDrift(t, app)
+}
+
+// checkPasswordStateMissingCollection pins missing-collection errors
+// and idempotent ensure.
+func checkPasswordStateMissingCollection(t *testing.T, app *tests.TestApp) {
+	t.Helper()
 	if err := seedPasswordState(app, "admin@test.com", "hash"); err == nil ||
 		!strings.Contains(err.Error(), "collection not found") {
 		t.Errorf("seed without collection must error, got %v", err)
@@ -340,7 +365,11 @@ func TestSeedAndFindOrCreatePasswordState(t *testing.T) {
 	if err := ensurePasswordRotationStateCollection(app); err != nil {
 		t.Fatalf("second ensure must be a no-op: %v", err)
 	}
+}
 
+// seedOldAdminPasswordState seeds state for a long-created superuser.
+func seedOldAdminPasswordState(t *testing.T, app *tests.TestApp) *core.Record {
+	t.Helper()
 	// Backfill: a superuser created long ago starts the 120-day clock
 	// at account creation, not at first scan.
 	su := createRotationSuperuser(t, app, "oldadmin@test.com", "InitialPassw0rd!")
@@ -359,7 +388,12 @@ func TestSeedAndFindOrCreatePasswordState(t *testing.T) {
 	if got := state.GetDateTime("password_changed_at").Time(); got.Year() != 2020 {
 		t.Errorf("seed must backfill password_changed_at from superuser created, got %s", got)
 	}
+	return state
+}
 
+// checkFindOrCreatePasswordState pins existing/backfill/fresh arms.
+func checkFindOrCreatePasswordState(t *testing.T, app *tests.TestApp, state *core.Record) {
+	t.Helper()
 	// findOrCreate: existing arm returns the same record; a superuser
 	// without state backfills; an unknown email starts the clock now.
 	again, err := findOrCreatePasswordState(app, "oldadmin@test.com")
@@ -386,7 +420,11 @@ func TestSeedAndFindOrCreatePasswordState(t *testing.T) {
 	if got := fresh.GetDateTime("password_changed_at").Time(); time.Since(got) > time.Hour {
 		t.Errorf("unknown email clock must start now, got %s", got)
 	}
+}
 
+// checkPasswordStateSchemaDrift pins save failures under schema drift.
+func checkPasswordStateSchemaDrift(t *testing.T, app *tests.TestApp) {
+	t.Helper()
 	// Schema drift: a new required field makes both creators' saves
 	// fail — the errors must surface, not be swallowed.
 	col, err := app.FindCollectionByNameOrId("password_rotation_state")
@@ -429,112 +467,138 @@ func TestRunScanner_BoundariesAndFailures(t *testing.T) {
 	t.Setenv("OZ_SMTP_USER", "")
 	t.Setenv("OZ_SMTP_PASSWORD", "")
 
-	drain := func() (smtpCapture, bool) {
-		select {
-		case cap := <-captures:
-			return cap, true
-		default:
-			return smtpCapture{}, false
-		}
-	}
-	setAge := func(email string, changedAgo, reminderAgo time.Duration) {
-		t.Helper()
-		rec, err := app.FindFirstRecordByData("password_rotation_state", "email", email)
-		if err != nil || rec == nil {
-			rec = createPasswordState(t, app, email, 0)
-		}
-		rec.Set("password_changed_at", time.Now().UTC().Add(-changedAgo).Format(time.RFC3339))
-		if reminderAgo > 0 {
-			rec.Set("last_reminder_at", time.Now().UTC().Add(-reminderAgo).Format(time.RFC3339))
-		} else {
-			rec.Set("last_reminder_at", nil)
-		}
-		if err := app.Save(rec); err != nil {
-			t.Fatalf("failed to age state for %q: %v", email, err)
-		}
-	}
-	reminderStamped := func(email string) bool {
-		t.Helper()
-		rec, err := app.FindFirstRecordByData("password_rotation_state", "email", email)
-		if err != nil || rec == nil {
-			t.Fatalf("state for %q not found: %v", email, err)
-		}
-		return !rec.GetDateTime("last_reminder_at").Time().IsZero()
-	}
+	checkScannerThresholdArms(t, app, captures)
+	checkScannerZeroAndUnreachableArms(t, app, captures, port)
+	checkScannerAddressArms(t, app, captures)
+	checkScannerSaveFailureArm(t, app, captures)
+}
 
+// drainSMTPCapture returns a captured SMTP message if one arrived.
+func drainSMTPCapture(captures chan smtpCapture) (smtpCapture, bool) {
+	select {
+	case cap := <-captures:
+		return cap, true
+	default:
+		return smtpCapture{}, false
+	}
+}
+
+// setRotationAge ages a rotation state row (creating it if absent).
+func setRotationAge(t *testing.T, app *tests.TestApp, email string, changedAgo, reminderAgo time.Duration) {
+	t.Helper()
+	rec, err := app.FindFirstRecordByData("password_rotation_state", "email", email)
+	if err != nil || rec == nil {
+		rec = createPasswordState(t, app, email, 0)
+	}
+	rec.Set("password_changed_at", time.Now().UTC().Add(-changedAgo).Format(time.RFC3339))
+	if reminderAgo > 0 {
+		rec.Set("last_reminder_at", time.Now().UTC().Add(-reminderAgo).Format(time.RFC3339))
+	} else {
+		rec.Set("last_reminder_at", nil)
+	}
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("failed to age state for %q: %v", email, err)
+	}
+}
+
+// rotationReminderStamped reports whether last_reminder_at is set.
+func rotationReminderStamped(t *testing.T, app *tests.TestApp, email string) bool {
+	t.Helper()
+	rec, err := app.FindFirstRecordByData("password_rotation_state", "email", email)
+	if err != nil || rec == nil {
+		t.Fatalf("state for %q not found: %v", email, err)
+	}
+	return !rec.GetDateTime("last_reminder_at").Time().IsZero()
+}
+
+// checkScannerThresholdArms pins just-under/just-over/interval arms.
+func checkScannerThresholdArms(t *testing.T, app *tests.TestApp, captures chan smtpCapture) {
+	t.Helper()
 	// Just under the threshold (119d23h → 119 whole days): no email.
 	t.Setenv("OZ_ADMIN_EMAIL", "boundary@test.com")
-	setAge("boundary@test.com", 119*24*time.Hour+23*time.Hour, 0)
+	setRotationAge(t, app, "boundary@test.com", 119*24*time.Hour+23*time.Hour, 0)
 	runPasswordRotationScanner(app)
-	if _, ok := drain(); ok {
+	if _, ok := drainSMTPCapture(captures); ok {
 		t.Error("password under 120 days must not trigger a reminder")
 	}
-	if reminderStamped("boundary@test.com") {
+	if rotationReminderStamped(t, app, "boundary@test.com") {
 		t.Error("under-threshold scan must not stamp last_reminder_at")
 	}
 
 	// Just over (120d1h → 120 whole days): reminder sent and stamped.
-	setAge("boundary@test.com", 120*24*time.Hour+time.Hour, 0)
+	setRotationAge(t, app, "boundary@test.com", 120*24*time.Hour+time.Hour, 0)
 	runPasswordRotationScanner(app)
-	cap, ok := drain()
+	cap, ok := drainSMTPCapture(captures)
 	if !ok {
 		t.Fatal("password at 120 days must trigger a reminder")
 	}
 	if len(cap.rcpt) != 1 || cap.rcpt[0] != "boundary@test.com" {
 		t.Errorf("reminder recipient = %v, want boundary@test.com", cap.rcpt)
 	}
-	if !reminderStamped("boundary@test.com") {
+	if !rotationReminderStamped(t, app, "boundary@test.com") {
 		t.Error("sent reminder must stamp last_reminder_at")
 	}
 
 	// Interval elapsed (last reminder 31 days ago): remind again.
-	setAge("boundary@test.com", 200*24*time.Hour, 31*24*time.Hour)
+	setRotationAge(t, app, "boundary@test.com", 200*24*time.Hour, 31*24*time.Hour)
 	runPasswordRotationScanner(app)
-	if _, ok := drain(); !ok {
+	if _, ok := drainSMTPCapture(captures); !ok {
 		t.Error("reminder must repeat once the 30-day interval has elapsed")
 	}
+}
 
+// checkScannerZeroAndUnreachableArms pins zero-date and relay-failure arms.
+func checkScannerZeroAndUnreachableArms(t *testing.T, app *tests.TestApp, captures chan smtpCapture, port string) {
+	t.Helper()
 	// Zero password_changed_at (corrupt/legacy row): skip, never email
 	// a nonsense age.
-	setAge("boundary@test.com", 200*24*time.Hour, 0)
+	setRotationAge(t, app, "boundary@test.com", 200*24*time.Hour, 0)
 	if _, err := app.DB().NewQuery(
 		"UPDATE password_rotation_state SET password_changed_at = '' WHERE email = {:email}",
 	).Bind(map[string]any{"email": "boundary@test.com"}).Execute(); err != nil {
 		t.Fatalf("failed to zero password_changed_at: %v", err)
 	}
 	runPasswordRotationScanner(app)
-	if _, ok := drain(); ok {
+	if _, ok := drainSMTPCapture(captures); ok {
 		t.Error("zero password_changed_at must skip the reminder")
 	}
 
 	// Unreachable relay: the failure must not stamp last_reminder_at,
 	// or the next daily scan would wait a full interval to retry.
-	setAge("boundary@test.com", 200*24*time.Hour, 0)
+	setRotationAge(t, app, "boundary@test.com", 200*24*time.Hour, 0)
 	t.Setenv("OZ_SMTP_PORT", "1")
 	runPasswordRotationScanner(app)
-	if reminderStamped("boundary@test.com") {
+	if rotationReminderStamped(t, app, "boundary@test.com") {
 		t.Error("failed delivery must not stamp last_reminder_at")
 	}
 	t.Setenv("OZ_SMTP_PORT", port)
+}
 
+// checkScannerAddressArms pins spaced/unset OZ_ADMIN_EMAIL arms.
+func checkScannerAddressArms(t *testing.T, app *tests.TestApp, captures chan smtpCapture) {
+	t.Helper()
 	// Whitespace around OZ_ADMIN_EMAIL (a common env-file accident)
 	// must not create a phantom state row or misaddress the reminder.
 	t.Setenv("OZ_ADMIN_EMAIL", "  boundary@test.com  ")
 	runPasswordRotationScanner(app)
-	cap, ok = drain()
+	cap, ok := drainSMTPCapture(captures)
 	if !ok || len(cap.rcpt) != 1 || cap.rcpt[0] != "boundary@test.com" {
 		t.Errorf("spaced OZ_ADMIN_EMAIL must still remind the admin, got ok=%v rcpt=%v", ok, cap.rcpt)
 	}
 
 	// Unset OZ_ADMIN_EMAIL falls back to the compiled default admin.
-	setAge(defaultAdminEmail, 200*24*time.Hour, 0)
+	setRotationAge(t, app, defaultAdminEmail, 200*24*time.Hour, 0)
 	t.Setenv("OZ_ADMIN_EMAIL", "")
 	runPasswordRotationScanner(app)
-	cap, ok = drain()
+	cap, ok = drainSMTPCapture(captures)
 	if !ok || len(cap.rcpt) != 1 || cap.rcpt[0] != defaultAdminEmail {
 		t.Errorf("unset OZ_ADMIN_EMAIL must remind the default admin, got ok=%v rcpt=%v", ok, cap.rcpt)
 	}
+}
 
+// checkScannerSaveFailureArm pins delivery despite a failing state save.
+func checkScannerSaveFailureArm(t *testing.T, app *tests.TestApp, captures chan smtpCapture) {
+	t.Helper()
 	// State save fails after delivery (schema drift): the email still
 	// goes out and the scanner returns normally.
 	col, err := app.FindCollectionByNameOrId("password_rotation_state")
@@ -556,7 +620,7 @@ func TestRunScanner_BoundariesAndFailures(t *testing.T) {
 		t.Fatalf("failed to age state via SQL: %v", err)
 	}
 	runPasswordRotationScanner(app)
-	if _, ok := drain(); !ok {
+	if _, ok := drainSMTPCapture(captures); !ok {
 		t.Error("reminder must still be emailed when the state save will fail")
 	}
 }
