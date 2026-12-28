@@ -1,7 +1,9 @@
-use super::{apply_recalled, discovered_quantities_plausible, order_from_placed};
+use super::{
+    apply_line_bumped, apply_recalled, discovered_quantities_plausible, order_from_placed,
+};
 use kasirmu_core::KdsLineItem;
 use kasirmu_core::KdsOrder;
-use kasirmu_lan::{KdsOrderPlaced, KdsOrderRecalled};
+use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled};
 
 fn line(id: &str, qty: i64) -> KdsLineItem {
     KdsLineItem {
@@ -204,4 +206,75 @@ fn whole_ticket_recall_still_applies() {
     seed_served_ticket(&db);
     apply_recalled(&db, &recalled(None));
     assert_eq!(ticket_status(&db), "preparing");
+}
+
+fn seed_pending_ticket(db: &rusqlite::Connection, order_id: &str, line_id: &str) {
+    let mut order = discovered(1);
+    order.id = order_id.into();
+    order.sale_id = format!("sale-{order_id}");
+    let mut pending_line = line(line_id, 1);
+    pending_line.kds_order_id = order_id.into();
+    kasirmu_core::db::Store::new(db)
+        .ingest_kds_order(&order, &[pending_line], &[])
+        .unwrap();
+}
+
+fn bumped(kds_order_id: &str, line_item_id: &str) -> KdsLineItemBumped {
+    KdsLineItemBumped {
+        kds_order_id: kds_order_id.into(),
+        sale_id: "sale-kds-1".into(),
+        line_item_id: line_item_id.into(),
+        stations: Vec::new(),
+        to_status: "preparing".into(),
+        bumped_by: None,
+        occurred_at: "2026-12-28T10:00:00Z".into(),
+    }
+}
+
+fn line_status(db: &rusqlite::Connection, order_id: &str, line_id: &str) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order_lines(order_id)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == line_id)
+        .expect("seeded line")
+        .item_status
+}
+
+#[test]
+fn line_bump_naming_another_ticket_does_not_bump_this_line() {
+    // The wire contract scopes the event by (kds_order_id, line_item_id):
+    // the producer always names the line's parent ticket. The receive arm
+    // used only line_item_id, so a bump claiming ticket A moved a line on
+    // ticket B — the line-scoped twin of the whole-ticket recall bug.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    seed_pending_ticket(&db, "kds-b", "line-b");
+    apply_line_bumped(&db, &bumped("kds-a", "line-b"));
+    assert_eq!(
+        line_status(&db, "kds-b", "line-b"),
+        "pending",
+        "a bump naming another ticket must not move this ticket's line"
+    );
+    assert_eq!(line_status(&db, "kds-a", "line-a"), "pending");
+}
+
+#[test]
+fn line_bump_naming_its_own_ticket_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    apply_line_bumped(&db, &bumped("kds-a", "line-a"));
+    assert_eq!(line_status(&db, "kds-a", "line-a"), "preparing");
+}
+
+#[test]
+fn line_bump_with_blank_or_unknown_scope_moves_nothing() {
+    // Blank scope names no ticket; an unknown ticket is a bump for a
+    // ticket this board never ingested. Neither may move a line.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    apply_line_bumped(&db, &bumped("", "line-a"));
+    apply_line_bumped(&db, &bumped("kds-a", ""));
+    apply_line_bumped(&db, &bumped("kds-ghost", "line-a"));
+    assert_eq!(line_status(&db, "kds-a", "line-a"), "pending");
 }

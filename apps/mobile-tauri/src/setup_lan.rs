@@ -236,19 +236,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         }
                                     }
                                     kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
-                                        match store.try_apply_remote_kds_line_bump(
-                                            &bump.line_item_id,
-                                            &bump.to_status,
-                                        ) {
-                                            // A refusal is a stale replay the state machine absorbed
-                                            // (`Ok(false)`); only a real failure deserves a log line.
-                                            Ok(_) => {}
-                                            Err(e) => tracing::warn!(
-                                                error = %e,
-                                                line = %bump.line_item_id,
-                                                "failed to apply a replicated KDS line bump"
-                                            ),
-                                        }
+                                        crate::kds_ticket::apply_line_bumped(&db, bump);
                                     }
                                     kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
                                         match store.try_apply_remote_kds_status(

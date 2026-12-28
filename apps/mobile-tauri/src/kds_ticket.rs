@@ -13,7 +13,7 @@
 //! the unchecked sum also panicked the LAN daemon task in debug builds.
 
 use kasirmu_core::{KdsLineItem, KdsOrder};
-use kasirmu_lan::{KdsOrderPlaced, KdsOrderRecalled};
+use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled};
 
 /// The pending ticket row for a placed event, or `None` when its line
 /// quantities cannot describe a real ticket.
@@ -81,6 +81,44 @@ pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecal
             order = %recalled.kds_order_id,
             "failed to apply a replicated KDS recall"
         );
+    }
+}
+
+/// Apply one replicated `kds.line_item_bumped` event to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
+/// is testable against a real store without a Tauri app.
+pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBumped) {
+    let store = kasirmu_core::db::Store::new(db);
+    // The wire contract scopes this event by (kds_order_id, line_item_id):
+    // the producer always names the line's parent ticket. This arm used
+    // only line_item_id, so a bump claiming one ticket moved a line on
+    // another — and a blank or unknown ticket scope moved it too. The
+    // caller holds the db lock across the arm, so the membership check
+    // and the write cannot be split by another LAN event. A line this
+    // board has not ingested under the named ticket is refused loudly
+    // rather than applied wherever the line id happens to live.
+    let belongs = store
+        .get_kds_order_lines(&bump.kds_order_id)
+        .map(|lines| lines.iter().any(|l| l.id == bump.line_item_id))
+        .unwrap_or(false);
+    if !belongs {
+        tracing::warn!(
+            order = %bump.kds_order_id,
+            line = %bump.line_item_id,
+            "refusing a KDS line bump whose line does not belong to the named ticket"
+        );
+        return;
+    }
+    match store.try_apply_remote_kds_line_bump(&bump.line_item_id, &bump.to_status) {
+        // A refusal is a stale replay the state machine absorbed
+        // (`Ok(false)`); only a real failure deserves a log line.
+        Ok(_) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            line = %bump.line_item_id,
+            "failed to apply a replicated KDS line bump"
+        ),
     }
 }
 
