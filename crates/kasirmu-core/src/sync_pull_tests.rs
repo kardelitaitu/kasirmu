@@ -134,7 +134,7 @@ fn snapshot_envelope_sections_are_required_not_defaulted_to_empty() {
         ("products", r#"{"tax_rates":[],"users":[]}"#),
         ("tax_rates", r#"{"products":[],"users":[]}"#),
         ("users", r#"{"products":[],"tax_rates":[]}"#),
-        ("all three", r#"{}"#),
+        ("all three", r"{}"),
     ] {
         let parsed: Result<Snapshot, _> = serde_json::from_str(json);
         assert!(
