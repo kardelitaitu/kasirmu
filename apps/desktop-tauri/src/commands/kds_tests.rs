@@ -548,3 +548,57 @@ async fn the_chit_and_creation_doors_answer_without_a_kitchen_printer() {
         "the fan-out refreshed the snapshot: {snapshot:?}"
     );
 }
+
+/// A per-ticket read failure must refuse the whole refresh, exactly as a
+/// queue-read failure does: publishing the ticket line-less (line read
+/// failed) or broadcast-routed (station resolve failed) would degrade
+/// the snapshot every reconnecting peer is served, so the previous
+/// snapshot stays in place. Sibling of the setup_lan snapshot rebuild,
+/// which already refuses partial rebuilds.
+#[tokio::test]
+async fn a_partial_ticket_read_refuses_the_queue_cache_refresh() {
+    for broken_table in ["kds_line_items", "kds_devices"] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        // Sentinel previous snapshot: known stamp, lines and routing.
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            assert_eq!(guard.tickets[0].line_items.len(), 2);
+            guard.generated_at = "sentinel".into();
+            guard.tickets[0].stations = vec!["grill-1".into()];
+        }
+        // Break only the per-ticket read; the queue query still succeeds.
+        {
+            let conn = state.db_manager.open_store(KDS_STORE).unwrap();
+            let db = conn.lock().unwrap();
+            db.execute_batch(&format!(
+                "ALTER TABLE {broken_table} RENAME TO {broken_table}_gone;"
+            ))
+            .unwrap();
+        }
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, Some("kds-a")).await;
+        }
+        let guard = cache.read().unwrap();
+        assert_eq!(
+            guard.generated_at, "sentinel",
+            "broken {broken_table}: a partial refresh must not replace the snapshot"
+        );
+        assert_eq!(
+            guard.tickets[0].line_items.len(),
+            2,
+            "broken {broken_table}"
+        );
+        assert_eq!(
+            guard.tickets[0].stations,
+            vec!["grill-1".to_string()],
+            "broken {broken_table}: routing must not degrade to broadcast"
+        );
+    }
+}

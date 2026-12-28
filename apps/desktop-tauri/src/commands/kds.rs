@@ -35,10 +35,12 @@ use crate::commands::topology::TOPOLOGY_RUNTIME_SETTING_KEY;
 use kasirmu_core::db::Store;
 
 use kasirmu_bridge::ctx::{BridgeCtx, EventSink};
+use kasirmu_bridge::kds::get_kds_order_lines_scoped as bridge_kds_lines;
 pub use kasirmu_bridge::kds::{
     KdsChitJob, build_kds_chit_jobs, resolve_runtime_kds_plan, runtime_kds_hardware_targets,
     runtime_kds_target_instances, should_create_kds_tickets, try_auto_print_kds_chit_jobs,
 };
+use kasirmu_bridge::kds_routing::resolve_kds_targets;
 
 /// Sink view of a shell `AppHandle`, for the two retained helpers below.
 ///
@@ -114,10 +116,7 @@ async fn refresh_kds_queue_cache(
     // O-H16: Re-use cached line items and station routing for unchanged orders.
     // Each status transition or line bump only fetches what actually changed,
     // avoiding O(active tickets) awaited bridge round-trips on every keystroke.
-    let mut cached_tickets: std::collections::HashMap<
-        String,
-        (Vec<kasirmu_core::KdsLineItem>, Vec<String>),
-    > = cache
+    let mut cached_tickets: std::collections::HashMap<_, _> = cache
         .read()
         .map(|guard| {
             guard
@@ -140,17 +139,18 @@ async fn refresh_kds_queue_cache(
         {
             cached
         } else {
-            let line_items =
-                kasirmu_bridge::kds::get_kds_order_lines_scoped(ctx, session_token, &order.id)
-                    .await
-                    .unwrap_or_default();
-            // Station routing comes from the frozen engine; an empty vec is
-            // the broadcast fallback (Expo semantics), so a resolve failure
-            // degrades to broadcast rather than hiding the ticket.
-            let stations =
-                kasirmu_bridge::kds_routing::resolve_kds_targets(ctx, session_token, &order.id)
-                    .await
-                    .unwrap_or_default();
+            // A failed line or station read refuses the whole refresh:
+            // publishing the ticket line-less, or with empty stations
+            // (the broadcast fallback), would degrade the snapshot for
+            // every reconnecting peer, so the previous one stays.
+            let Ok(line_items) = bridge_kds_lines(ctx, session_token, &order.id).await else {
+                tracing::warn!(order_id = %order.id, "kds-sync line read failed");
+                return;
+            };
+            let Ok(stations) = resolve_kds_targets(ctx, session_token, &order.id).await else {
+                tracing::warn!(order_id = %order.id, "kds-sync station read failed");
+                return;
+            };
             (line_items, stations)
         };
 
