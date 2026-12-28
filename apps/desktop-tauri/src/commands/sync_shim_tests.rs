@@ -53,34 +53,35 @@ fn sync_state() -> (AppState, tempfile::TempDir) {
         let db = store_conn.lock().unwrap();
         migrations::seed_provisioned_baseline(&db);
     }
-    let mut sessions = state.session_store.write().unwrap();
-    sessions.insert(
-        SYNC_TOKEN.into(),
-        SessionContext::new(
-            "user-sync".into(),
-            "role-sync".into(),
-            "terminal-1".into(),
-            STORE.into(),
-            "ws-a-1".into(),
-            "store-pos".into(),
-            None,
-            0,
-        ),
-    );
-    sessions.insert(
-        VIEWER_TOKEN.into(),
-        SessionContext::new(
-            "user-sync-viewer".into(),
-            "role-sync-viewer".into(),
-            "terminal-2".into(),
-            STORE.into(),
-            "ws-a-1".into(),
-            "store-pos".into(),
-            None,
-            0,
-        ),
-    );
-    drop(sessions);
+    {
+        let mut sessions = state.session_store.write().unwrap();
+        sessions.insert(
+            SYNC_TOKEN.into(),
+            SessionContext::new(
+                "user-sync".into(),
+                "role-sync".into(),
+                "terminal-1".into(),
+                STORE.into(),
+                "ws-a-1".into(),
+                "store-pos".into(),
+                None,
+                0,
+            ),
+        );
+        sessions.insert(
+            VIEWER_TOKEN.into(),
+            SessionContext::new(
+                "user-sync-viewer".into(),
+                "role-sync-viewer".into(),
+                "terminal-2".into(),
+                STORE.into(),
+                "ws-a-1".into(),
+                "store-pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
     (state, temp_dir)
 }
 
@@ -255,14 +256,15 @@ async fn the_settings_sink_reemits_the_ui_event_and_tolerates_no_listener() {
         terminal_id: "terminal-9".into(),
     });
 
-    let emitted = sink.emitted.lock().unwrap();
-    assert_eq!(emitted.len(), 1, "one settings event, one emission");
-    let (event, payload) = &emitted[0];
-    assert_eq!(*event, "settings_updated");
-    assert_eq!(payload["terminal_id"], "terminal-9");
-    assert_eq!(payload["changed_keys"][0], "receipt.footer");
-    assert_eq!(payload["changed_keys"][1], "store.name");
-    drop(emitted);
+    {
+        let emitted = sink.emitted.lock().unwrap();
+        assert_eq!(emitted.len(), 1, "one settings event, one emission");
+        let (event, payload) = &emitted[0];
+        assert_eq!(*event, "settings_updated");
+        assert_eq!(payload["terminal_id"], "terminal-9");
+        assert_eq!(payload["changed_keys"][0], "receipt.footer");
+        assert_eq!(payload["changed_keys"][1], "store.name");
+    }
 
     // Headless: the daemons still run with no Tauri handle, and the module doc
     // says that broadcast is a no-op rather than a failure.

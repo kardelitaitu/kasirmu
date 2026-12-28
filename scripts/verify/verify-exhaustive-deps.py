@@ -302,7 +302,7 @@ def self_test() -> int:
                      'react-hooks/exhaustive-deps"\n'
                      'echo "2 problems (0 errors, 2 warnings)"\n'
                      "exit 1\n")
-        os.chmod(os.path.join(bin_dir, "eslint"), 0o755)
+        os.chmod(os.path.join(bin_dir, "eslint"), 0o700)
         try:
             # r194: the scratch tree is passed EXPLICITLY -- the UI-global
             # repointing-and-restoring dance is gone with the contract
@@ -385,7 +385,7 @@ def _shell_ladder_body() -> int:
             else:
                 bin_eslint.write_text(STUB2 if "usage" in argv else STUB, encoding="utf-8")
             try:
-                os.chmod(bin_eslint, 0o755)
+                os.chmod(bin_eslint, 0o700)
             except OSError:
                 pass
             cap = 0 if "cap0" in argv else 2
@@ -436,7 +436,7 @@ def _shell_ladder_body() -> int:
         bin_eslint.parent.mkdir(parents=True, exist_ok=True)
         bin_eslint.write_text(STUB_CMD if os.name == "nt" else STUB, encoding="utf-8")
         try:
-            os.chmod(bin_eslint, 0o755)
+            os.chmod(bin_eslint, 0o700)
         except OSError:
             pass
         (base / "scripts").mkdir(parents=True, exist_ok=True)
