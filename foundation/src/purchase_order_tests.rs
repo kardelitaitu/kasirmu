@@ -8,7 +8,7 @@ fn new_purchase_order() {
     assert_eq!(po.po_number, "PO-001");
     assert_eq!(po.supplier_id, "sup-1");
     assert_eq!(po.status, "draft");
-    assert!(!po.order_date.is_empty());
+    assert_ne!(po.order_date, "");
 }
 
 #[test]
@@ -149,6 +149,6 @@ fn purchase_order_with_lines_empty_lines() {
     let json = serde_json::to_string(&with_lines).unwrap();
     let back: PurchaseOrderWithLines = serde_json::from_str(&json).unwrap();
     assert_eq!(back.order, po);
-    assert!(back.lines.is_empty());
+    assert_eq!(back.lines, []);
     assert_eq!(back.supplier_name, None);
 }

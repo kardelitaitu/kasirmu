@@ -3,7 +3,7 @@
 //
 // Emits `latest-android.json`, the manifest the Android client fetches from
 // `https://github.com/<repo>/releases/latest/download/latest-android.json`
-// (apps/mobile-tauri/src/commands/updater.rs:22-23). That URL 404s today: the
+// (DEFAULT_MANIFEST_URL in apps/mobile-tauri/src/commands/updater.rs). That URL 404s today: the
 // client's whole update path — ABI selection, resumable download, SHA-256
 // verification, pre-update VACUUM INTO backup — was complete and unreachable,
 // because nothing in the tree ever produced this file. A repo-wide search found
@@ -36,7 +36,7 @@
 //
 // ── THE CONTRACT IS OWNED BY THE RUST STRUCT, NOT BY THIS FILE ─────────
 //
-// `AndroidUpdateManifest` (updater.rs:82-99) is what actually parses this
+// `AndroidUpdateManifest` (foundation/src/updater.rs) is what actually parses this
 // output. Its field names ARE the JSON keys (no serde rename anywhere), so
 // `--self-test` reads updater.rs and fails when this script emits a key the
 // struct does not declare, when the struct gains a required field this script
@@ -52,12 +52,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const UPDATER_RS = resolve(ROOT, "apps/mobile-tauri/src/commands/updater.rs");
+const UPDATER_RS = resolve(ROOT, "foundation/src/updater.rs");
 
 /**
  * The ABI keys the client can ask for.
  *
- * Mirrors `detect_device_abi()` (updater.rs:191-208) and
+ * Mirrors `detect_device_abi()` (foundation/src/updater.rs) and
  * `select_platform_asset()` (:211-222), which falls back to
  * `android-universal` when the device's own key is absent. `--self-test`
  * re-reads those functions so this constant cannot rot silently.
@@ -808,7 +808,7 @@ try {
 }
 
 // version_code: explicit flag, else the CLI-written properties file, else refuse.
-// The client parses this field (updater.rs:85-87) even though it does not enforce
+// The client parses this field (foundation/src/updater.rs AndroidUpdateManifest) even though it does not enforce
 // it yet, and a null there would be a manifest that lies about its own build.
 let versionCode;
 if (opts.versionCode !== undefined) {

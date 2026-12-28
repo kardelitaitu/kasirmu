@@ -15,13 +15,17 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 // NOTE ON THE IN-PLACE EMIT: `tsconfig.node.json` is composite with no outDir, so
-// `tsc -b` writes `src/build-id.node.js` + `.d.ts` NEXT TO the source (both
-// gitignored: .gitignore:237-238, next to the same pair for the vite configs). While
-// that artifact exists, a specifier of `@/build-id.node` resolves to the compiled JS
-// and this suite would exercise STALE code while the .ts sits at 0/15 coverage.
-// Measured 2026-12-27: exactly that happened. The files were absent in CI (fresh
-// checkout), present in the dev checkout after a build. If this file ever reports
-// 0% again, delete the emit before suspecting the test.
+// `tsc -b` (the `typecheck` and `build` scripts) writes `src/build-id.node.js` +
+// `.d.ts` NEXT TO the source (both gitignored: .gitignore:237-238, next to the same
+// pair for the vite configs). The emit is load-bearing for the typecheck: this file
+// sits in the app project, `build-id.node.ts` in the referenced node project, and a
+// plain `tsc --noEmit` over the app alone fails TS6305 on a fresh checkout because
+// the referenced project's `.d.ts` has not been built. While that artifact exists,
+// a specifier of `@/build-id.node` would resolve to the compiled JS in Vitest and
+// this suite would exercise STALE code while the .ts sits at 0/15 coverage
+// (measured 2026-12-27: exactly that happened), so the import below names the
+// `.ts` source explicitly and always exercises it. If this file ever reports 0%
+// again, suspect that specifier before suspecting the test.
 
 
 const execFileSync = vi.hoisted(() => vi.fn());
@@ -30,7 +34,7 @@ const execFileSync = vi.hoisted(() => vi.fn());
 // `import { execFileSync }` through the module's default namespace too.
 vi.mock('node:child_process', () => ({ execFileSync, default: { execFileSync } }));
 
-import { computeBuildId, buildIdDefine } from '@/build-id.node';
+import { computeBuildId, buildIdDefine } from '@/build-id.node.ts';
 
 describe('build id from git', () => {
   beforeEach(() => { execFileSync.mockReset(); });
@@ -80,6 +84,6 @@ describe('build id from git', () => {
     const define = buildIdDefine();
     expect(Object.keys(define)).toEqual(['__BUILD_ID__']);
     // The payload is a JSON string literal, because vite substitutes it into source.
-    expect(JSON.parse(define.__BUILD_ID__!)).toBe('def5678');
+    expect(JSON.parse(define.__BUILD_ID__)).toBe('def5678');
   });
 });

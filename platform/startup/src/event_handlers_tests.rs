@@ -640,7 +640,7 @@ fn loyalty_earn_creates_account_and_earns_points() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(!account_id.is_empty());
+    assert_ne!(account_id, "");
 
     // Verify a transaction was recorded.
     let txn_count: i64 = conn

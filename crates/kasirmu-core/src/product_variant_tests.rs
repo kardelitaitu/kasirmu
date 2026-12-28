@@ -19,8 +19,8 @@ fn new_variant_has_generated_id() {
     assert!(v.barcode.is_none());
     assert_eq!(v.sort_order, 0);
     assert!(v.is_active);
-    assert!(v.created_at.is_empty());
-    assert!(v.updated_at.is_empty());
+    assert_eq!(v.created_at, "");
+    assert_eq!(v.updated_at, "");
 }
 
 #[test]

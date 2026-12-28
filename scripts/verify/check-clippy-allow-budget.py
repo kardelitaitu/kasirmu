@@ -40,6 +40,68 @@ SOURCE_PREFIX = "crates/kasirmu-core/src/"
 DEFAULT_BASELINE = REPO / "scripts/verify/clippy-allow-budget-baseline.json"
 
 
+def _parse_diagnostic_line(number: int, line: str) -> dict:
+    try:
+        item = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"diagnostics line {number} is not JSON ({exc}); the stream is "
+            "truncated or corrupt, so its counts would understate the budget"
+        ) from exc
+    if not isinstance(item, dict):
+        raise ValueError(
+            f"diagnostics line {number} is not a Cargo JSON object; refusing "
+            "to guess what measurement it came from"
+        )
+    return item
+
+
+def _is_fresh_core_artifact(item: dict) -> bool:
+    manifest = str(item.get("manifest_path") or "").replace("\\", "/")
+    package = str(item.get("package_id") or "")
+    return item.get("fresh") is False and (
+        manifest.endswith("crates/kasirmu-core/Cargo.toml")
+        or "kasirmu-core" in package
+    )
+
+
+def _clippy_lint_of(number: int, item: dict) -> str | None:
+    message = item.get("message")
+    if not isinstance(message, dict):
+        raise ValueError(f"diagnostics line {number}: compiler-message has no message object")
+    code = message.get("code")
+    lint = code.get("code") if isinstance(code, dict) else None
+    if not isinstance(lint, str) or not lint.startswith("clippy::"):
+        return None
+    return lint
+
+
+def _primary_span_keys(number: int, item: dict, lint: str):
+    spans = item["message"].get("spans")
+    if not isinstance(spans, list):
+        raise ValueError(f"diagnostics line {number}: compiler-message spans is not a list")
+    for span in spans:
+        if not isinstance(span, dict):
+            raise ValueError(f"diagnostics line {number}: span is not an object")
+        if not span.get("is_primary"):
+            continue
+        file_name = str(span.get("file_name") or "").replace("\\", "/")
+        if SOURCE_PREFIX not in file_name:
+            continue
+        # Cargo may print either a relative path or an absolute path.
+        file_name = file_name[file_name.index(SOURCE_PREFIX):]
+        line_number = span.get("line_start")
+        column = span.get("column_start")
+        if (
+            isinstance(line_number, bool) or not isinstance(line_number, int)
+            or isinstance(column, bool) or not isinstance(column, int)
+        ):
+            raise ValueError(
+                f"diagnostics line {number}: span line/column is not an integer"
+            )
+        yield (lint, file_name, line_number, column)
+
+
 def parse_diagnostics(lines: list[str]) -> dict:
     """Return deduplicated per-lint counts and unique source locations."""
     seen: set[tuple[str, str, int, int]] = set()
@@ -50,64 +112,21 @@ def parse_diagnostics(lines: list[str]) -> dict:
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"diagnostics line {number} is not JSON ({exc}); the stream is "
-                "truncated or corrupt, so its counts would understate the budget"
-            ) from exc
-        if not isinstance(item, dict):
-            raise ValueError(
-                f"diagnostics line {number} is not a Cargo JSON object; refusing "
-                "to guess what measurement it came from"
-            )
+        item = _parse_diagnostic_line(number, line)
         if item.get("reason") == "compiler-artifact":
-            manifest = str(item.get("manifest_path") or "").replace("\\", "/")
-            package = str(item.get("package_id") or "")
-            if item.get("fresh") is False and (
-                manifest.endswith("crates/kasirmu-core/Cargo.toml")
-                or "kasirmu-core" in package
-            ):
-                fresh_core_artifact = True
+            fresh_core_artifact = fresh_core_artifact or _is_fresh_core_artifact(item)
             continue
         if item.get("reason") != "compiler-message":
             continue
         compiler_messages += 1
-        message = item.get("message")
-        if not isinstance(message, dict):
-            raise ValueError(f"diagnostics line {number}: compiler-message has no message object")
-        code = message.get("code")
-        lint = code.get("code") if isinstance(code, dict) else None
-        if not isinstance(lint, str) or not lint.startswith("clippy::"):
+        lint = _clippy_lint_of(number, item)
+        if lint is None:
             continue
-        spans = message.get("spans")
-        if not isinstance(spans, list):
-            raise ValueError(f"diagnostics line {number}: compiler-message spans is not a list")
-        for span in spans:
-            if not isinstance(span, dict):
-                raise ValueError(f"diagnostics line {number}: span is not an object")
-            if not span.get("is_primary"):
-                continue
-            file_name = str(span.get("file_name") or "").replace("\\", "/")
-            if SOURCE_PREFIX not in file_name:
-                continue
-            # Cargo may print either a relative path or an absolute path.
-            file_name = file_name[file_name.index(SOURCE_PREFIX):]
-            line_number = span.get("line_start")
-            column = span.get("column_start")
-            if (
-                isinstance(line_number, bool) or not isinstance(line_number, int)
-                or isinstance(column, bool) or not isinstance(column, int)
-            ):
-                raise ValueError(
-                    f"diagnostics line {number}: span line/column is not an integer"
-                )
-            key = (lint, file_name, line_number, column)
+        for key in _primary_span_keys(number, item, lint):
             if key in seen:
                 continue
             seen.add(key)
-            locations.add((file_name, line_number, column))
+            locations.add(key[1:])
             counts[lint] += 1
     if compiler_messages == 0 and not fresh_core_artifact:
         raise ValueError(
@@ -210,6 +229,11 @@ def load_baseline(path: Path) -> dict | None:
     return document
 
 
+def _check(condition, detail="") -> None:
+    if not condition:
+        raise AssertionError(detail)
+
+
 def self_test() -> int:
     def message(lint: str, file_name: str, line: int, primary: bool = True) -> str:
         return json.dumps({
@@ -234,15 +258,15 @@ def self_test() -> int:
         json.dumps({"reason": "compiler-artifact"}),
     ]
     parsed = parse_diagnostics(fixture)
-    assert parsed["counts"] == {"clippy::missing_errors_doc": 1}, parsed
-    assert parsed["total_diagnostics"] == 1, parsed
-    assert parsed["unique_locations"] == 1, parsed
+    _check(parsed["counts"] == {"clippy::missing_errors_doc": 1}, parsed)
+    _check(parsed["total_diagnostics"] == 1, parsed)
+    _check(parsed["unique_locations"] == 1, parsed)
 
     baseline = {"counts": {"a": 2, "b": 1}}
-    assert increases({"counts": {"a": 2, "b": 1}}, baseline) == []
-    assert increases({"counts": {"a": 1, "b": 1}}, baseline) == []
-    assert increases({"counts": {"a": 3, "b": 1}}, baseline) == ["a: 3 > 2 (+1)"]
-    assert increases({"counts": {"a": 2, "b": 1, "c": 1}}, baseline) == ["c: 1 > 0 (+1)"]
+    _check(increases({"counts": {"a": 2, "b": 1}}, baseline) == [])
+    _check(increases({"counts": {"a": 1, "b": 1}}, baseline) == [])
+    _check(increases({"counts": {"a": 3, "b": 1}}, baseline) == ["a: 3 > 2 (+1)"])
+    _check(increases({"counts": {"a": 2, "b": 1, "c": 1}}, baseline) == ["c: 1 > 0 (+1)"])
 
     # Negative cases: a measurement that did not run must refuse, not read as
     # zero findings. Each of these used to pass (or crash) before the guard.
@@ -277,7 +301,7 @@ def self_test() -> int:
         "manifest_path": "/repo/crates/kasirmu-core/Cargo.toml",
         "package_id": "path+file:///repo/crates/kasirmu-core#0.0.44",
     })])
-    assert clean["counts"] == {} and clean["total_diagnostics"] == 0, clean
+    _check(clean["counts"] == {} and clean["total_diagnostics"] == 0, clean)
 
     # Baseline validation: an inflated or foreign ceiling must refuse.
     def baseline_refused(name, document):
@@ -297,16 +321,16 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="clippy-allow-budget-selftest-") as tmp:
         path = Path(tmp) / "baseline.json"
         path.write_text(json.dumps(good), encoding="utf-8")
-        assert load_baseline(path) == good
+        _check(load_baseline(path) == good)
         # main() over an empty diagnostics file refuses rc 2, and
         # --write-baseline from it leaves the existing baseline untouched.
         empty = Path(tmp) / "empty.jsonl"
         empty.write_text("", encoding="utf-8")
-        assert main(["--diagnostics-file", str(empty),
-                     "--baseline-file", str(path)]) == 2
-        assert main(["--diagnostics-file", str(empty), "--write-baseline",
-                     "--baseline-file", str(path)]) == 2
-        assert json.loads(path.read_text(encoding="utf-8")) == good
+        _check(main(["--diagnostics-file", str(empty),
+                     "--baseline-file", str(path)]) == 2)
+        _check(main(["--diagnostics-file", str(empty), "--write-baseline",
+                     "--baseline-file", str(path)]) == 2)
+        _check(json.loads(path.read_text(encoding="utf-8")) == good)
     baseline_refused("string count", {**good, "counts": {"clippy::doc_markdown": "99999"},
                                       "total_diagnostics": 99999})
     baseline_refused("bool count", {**good, "counts": {"clippy::doc_markdown": True},

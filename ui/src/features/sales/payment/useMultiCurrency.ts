@@ -77,8 +77,8 @@ export function useMultiCurrency({
   // three different questions, and any single failure discarded all three. A
   // refused read is an EXPECTED outcome here, not a malfunction: the two rate
   // and default reads require permissions::SETTINGS_READ
-  // (crates/kasirmu-bridge/src/currency.rs:262 and :107), while the picker read
-  // `list_currencies_scoped` requires nothing at all (crates/kasirmu-bridge/src/currency.rs:72-86).
+  // (crates/kasirmu-bridge/src/currency.rs:251 and :96), while the picker read
+  // `list_currencies_scoped` requires nothing at all (crates/kasirmu-bridge/src/currency.rs:61-75).
   // So a cashier who may take a payment and see the currency list is routinely
   // refused the other two. Each arm is settled on its own now.
   const [currenciesUnknown, setCurrenciesUnknown] = useState(false);

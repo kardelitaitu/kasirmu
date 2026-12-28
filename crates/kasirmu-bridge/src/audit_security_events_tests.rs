@@ -103,7 +103,7 @@ fn assert_gate_projection(conn: &rusqlite::Connection, stamped_tier: &str) {
         // Assert form ONLY, never `if FAIL_CLOSED_GATES_LOCKED { .. }`: the
         // const is `false` BECAUSE the gates are locked, so as a condition it
         // silently inverts the claim it pins. This spells the audit tier gate's
-        // own predicate (`Premium | Enterprise`, audit.rs:276) through the const.
+        // own predicate (`Premium | Enterprise`, audit.rs:207) through the const.
         assert_eq!(
             matches!(
                 ent.tier,
@@ -630,7 +630,7 @@ async fn export_refuses_a_caller_without_audit_export() {
     assert_gate_projection(&db, "premium");
     drop(db);
     // VACUOUS LEG CLOSED (this case was already GREEN in release): tier-then-
-    // permission order (`audit.rs:561-562`) means release denies at the tier
+    // permission order (`audit.rs:381`) means release denies at the tier
     // gate and never consults `audit:export`. Ask the permission gate directly so
     // the claim this case is named for holds in BOTH profiles.
     let direct = require_audit_permission(&ctx, "user-lite", permissions::AUDIT_EXPORT).await;

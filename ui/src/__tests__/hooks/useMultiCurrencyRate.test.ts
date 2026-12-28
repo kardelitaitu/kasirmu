@@ -150,8 +150,8 @@ describe('useMultiCurrency — the rate read has three outcomes', () => {
 // answer for three different questions, and a single refusal discarded all
 // three: the picker list went empty, the default fell back to the sale's own
 // currency, and the only record was a toast. The refusals are ordinary here --
-// list_currencies_scoped gates nothing (crates/kasirmu-bridge/src/currency.rs:72-86)
-// while the other two require permissions::SETTINGS_READ (:262 and :107) -- so
+// list_currencies_scoped gates nothing (crates/kasirmu-bridge/src/currency.rs:61-75)
+// while the other two require permissions::SETTINGS_READ (:251 and :96) -- so
 // a cashier who may take a payment in this store is routinely refused both.
 //
 // The two answers a caller can act on: `currenciesUnknown` (the picker is not

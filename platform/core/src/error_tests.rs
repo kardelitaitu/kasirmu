@@ -32,7 +32,7 @@ fn internal_error_display() {
 #[test]
 fn platform_error_debug() {
     let err = PlatformError::Internal("test".into());
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 #[test]

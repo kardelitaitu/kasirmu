@@ -1,17 +1,15 @@
 // Type-checking declarations (tsconfig.admin.json, checkJs): admin-utils.js
-// loads first and installs these helpers as window globals; the bare `var`
-// declarations below only tell the checker their shapes — a no-initializer
-// var never overwrites the installed global at runtime. The helpers this
-// file actually calls are bound from the installed global explicitly, so
-// the binding is visible instead of relying on the shared window scope.
+// loads first and installs these helpers as window globals; each binding
+// below reads the installed global explicitly (the JSDoc tells the checker
+// its shape) instead of relying on the shared window scope.
 /** @type {(key: string) => string} */
-var t;
+var t = (/** @type {any} */ (globalThis)).t;
 /** @type {(btn: HTMLElement | null, seconds: number, fmt: (s: number) => string, restore: () => string) => void} */
-var startLockoutCountdown;
+var startLockoutCountdown = (/** @type {any} */ (globalThis)).startLockoutCountdown;
 /** @type {(node: HTMLElement | null, seconds: number, fmt: (s: number) => string, onEnd?: () => void) => void} */
-var startCountdown;
+var startCountdown = (/** @type {any} */ (globalThis)).startCountdown;
 /** @type {(btn: HTMLElement | null | undefined) => boolean} */
-var isLockoutActive;
+var isLockoutActive = (/** @type {any} */ (globalThis)).isLockoutActive;
 /** @type {(fetchImpl: typeof fetch | undefined, url: string, opts?: RequestInit, timeoutMs?: number) => Promise<Response>} */
 var fetchWithTimeout = /** @type {any} */ (window).fetchWithTimeout;
 /** @type {(res: Response) => Promise<Record<string, any>>} */

@@ -54,14 +54,14 @@ Save the returned `id` (e.g., `repo_...`). Use `external_id` to avoid duplicates
 
 ### Step 2: Sync code
 
-Use the bundled `scripts/sync_repo.sh` script:
+Use the bundled `.agents/skills/sentinel-api/scripts/sync_repo.sh` script:
 
 ```bash
 # Full sync (first time)
-./scripts/sync_repo.sh /path/to/repo <repo_id>
+./.agents/skills/sentinel-api/scripts/sync_repo.sh /path/to/repo <repo_id>
 
 # Incremental sync (subsequent updates)
-./scripts/sync_repo.sh /path/to/repo <repo_id> <base_ref>
+./.agents/skills/sentinel-api/scripts/sync_repo.sh /path/to/repo <repo_id> <base_ref>
 ```
 
 The script creates a git bundle, obtains a signed upload URL, uploads the bundle, and polls until sync completes. It outputs the sync ID on success.
@@ -104,10 +104,10 @@ curl -X POST https://sentinel.deepsource.com/api/v1/analysis \
 
 ### Step 4: Poll for results
 
-Use the bundled `scripts/poll_analysis.sh` script:
+Use the bundled `.agents/skills/sentinel-api/scripts/poll_analysis.sh` script:
 
 ```bash
-RESULT=$(./scripts/poll_analysis.sh <analysis_id>)
+RESULT=$(./.agents/skills/sentinel-api/scripts/poll_analysis.sh <analysis_id>)
 ```
 
 Or poll manually: `GET /analysis/{id}` until `status` is `completed`.
@@ -163,3 +163,5 @@ For detailed endpoint documentation, request/response schemas, pagination, and e
 - **Auto-fix patches are untrusted input.** Never pipe `fix_result.patch` straight into the shared checkout. Read every hunk first, check it does not touch files another lane has dirty, apply it in a separate worktree or only to clean paths, then verify under the repo TDD skill with scoped tests before committing by pathspec. Never push or merge without the owner's explicit order.
 - **Secrets findings:** never paste a suspected secret value into chat, a commit message, or a suppression. Name the file and line, treat the value as compromised until the owner rotates it, and remember a full-history bundle means Sentinel may surface secrets from old commits, not only the current tree.
 - **Report with evidence:** state the refs analysed, issue counts by category, the returned `cost`, which fixes were applied versus rejected and why, and the commit hash of any fix that landed.
+
+> last audited 27-12-26 by skill-drift-guard
