@@ -3218,3 +3218,102 @@ async fn padded_metadata_tenant_resolves_and_records_trimmed() {
         "the customer mapping must record the trimmed tenant"
     );
 }
+
+/// Out-of-order money-back notifications win over a delayed settlement.
+///
+/// Midtrans does not guarantee notification order: a `refund`/`void` can be
+/// delivered (and recorded) before the `settlement` notification for the
+/// same order arrives. The money has gone back to the customer, so the
+/// late settlement must NOT enqueue `finalize_sale` — finalizing would
+/// complete the sale and deduct stock for a payment that was returned.
+/// `refund`/`void` are therefore terminal ledger statuses, like
+/// `settlement` itself. (`partial_refund` deliberately is not: most of
+/// the money stayed, and the sale should still complete.)
+#[tokio::test]
+async fn midtrans_settlement_after_refund_or_void_never_finalizes() {
+    for money_back in ["refund", "void"] {
+        let state = midtrans_state();
+        let order = format!("QRIS-back-{money_back}");
+        issue_order(&state, &order, 15000).await;
+        // Money-back notification first (signed status_code 200, as
+        // Midtrans sends for refund/void).
+        let sig = midtrans_sig(&order, "200", "15000.00", MID_KEY);
+        let resp = notify(
+            state.clone(),
+            serde_json::json!({
+                "order_id": order,
+                "transaction_status": money_back,
+                "status_code": "200",
+                "gross_amount": "15000.00",
+                "signature_type": "sha512",
+                "signature_key": sig,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(queue_depth(&state).await, 0);
+
+        // The delayed settlement notification for the same order.
+        let resp = notify(state.clone(), settlement_body(&order, "15000.00", &sig)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let json: serde_json::Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert_eq!(
+            json["status"], "already_processed",
+            "settlement after {money_back} must be treated as already processed"
+        );
+        assert_eq!(
+            queue_depth(&state).await,
+            0,
+            "settlement after {money_back} must not enqueue finalize_sale"
+        );
+        let l = LedgerDb {
+            db: state.db.clone(),
+            pg: None,
+        };
+        assert_eq!(
+            l.lookup(&order).await.unwrap().unwrap().status,
+            money_back,
+            "the {money_back} record must survive the late settlement"
+        );
+    }
+}
+
+/// The mirror image: `expire` then a signed settlement is a late-paid
+/// order (paid just before expiry, notifications crossed) — the money
+/// DID arrive, so the settlement must still finalize. Pins `expire`
+/// (and by extension `cancel`/`pending`) as non-terminal so the
+/// money-back terminal set cannot grow by accident.
+#[tokio::test]
+async fn midtrans_settlement_after_expire_still_finalizes() {
+    let state = midtrans_state();
+    issue_order(&state, "QRIS-late-paid", 15000).await;
+    let expire_sig = midtrans_sig("QRIS-late-paid", "203", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        serde_json::json!({
+            "order_id": "QRIS-late-paid",
+            "transaction_status": "expire",
+            "status_code": "203",
+            "gross_amount": "15000.00",
+            "signature_type": "sha512",
+            "signature_key": expire_sig,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(queue_depth(&state).await, 0);
+
+    let sig = midtrans_sig("QRIS-late-paid", "200", "15000.00", MID_KEY);
+    let resp = notify(
+        state.clone(),
+        settlement_body("QRIS-late-paid", "15000.00", &sig),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        queue_depth(&state).await,
+        1,
+        "a signed settlement after expire is late-paid money and must finalize"
+    );
+}

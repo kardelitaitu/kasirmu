@@ -21,11 +21,12 @@
 //! because the alternative order would let a transient enqueue failure eat a
 //! paid sale forever.
 //!
-//! **The terminal set is three statuses and lives in exactly two places that
+//! **The terminal set is five statuses and lives in exactly two places that
 //! must agree**: `mark_status`'s SQL guard (Postgres and SQLite arms) and the
 //! webhook's `already_processed` check
-//! (`webhooks/midtrans.rs:352-354`). They are `settlement`, `capture` and
-//! `amount_mismatch`. **`amount_mismatch` is NOT a settled status** — it is an
+//! (`webhooks/midtrans.rs`, `is_terminal_ledger_status`). They are
+//! `settlement`, `capture`, `amount_mismatch`, `refund` and `void`.
+//! **`amount_mismatch` is NOT a settled status** — it is an
 //! INCIDENT status, written when a correctly-signed settlement disagrees with the
 //! amount charged — and it belongs in the set for the opposite reason to the
 //! other two: a settlement must not be downgraded because the money arrived, and a
@@ -33,6 +34,12 @@
 //! Dropping it from either list silently erases an incident record while leaving
 //! the discrepancy in place; that is the defect `16a2f454c` fixed, and this
 //! paragraph exists so the next editor changing one list sees the other.
+//! `refund`/`void` joined the set for the mirror-image reason: notifications
+//! arrive out of order, and a money-back status recorded before the delayed
+//! `settlement` notification must not be overwritten by it — nor may that
+//! settlement enqueue `finalize_sale` for a payment already returned.
+//! `partial_refund` stays non-terminal (most of the money stayed), as do
+//! `expire`/`cancel`/`pending` (a later signed settlement is late-paid).
 
 use std::sync::Arc;
 
@@ -339,7 +346,7 @@ impl LedgerDb {
         status: &str,
     ) -> Result<(), String> {
         let now = now_ms();
-        // The terminal set is THREE statuses, not two. `amount_mismatch` is written
+        // The terminal set is FIVE statuses. `amount_mismatch` is written
         // by the webhook when a correctly-signed settlement disagrees with the amount
         // we charged (`webhooks/midtrans.rs:221`), and that same file treats it as
         // terminal when deciding whether a redelivery is already processed
@@ -348,8 +355,12 @@ impl LedgerDb {
         // `pending` or `expire` follow-up is ordinary — so the flag that exists to
         // make a money discrepancy visible could be erased while the discrepancy
         // itself remained. The two lists are now the same list.
+        // `refund`/`void` are in both for the out-of-order money-back
+        // case: a refund recorded before the delayed settlement
+        // notification must survive it, and that settlement must not
+        // finalize a sale whose payment was returned.
         let sql = "UPDATE midtrans_transactions SET status = $2, updated_at = $3
-             WHERE order_id = $1 AND status NOT IN ('settlement', 'capture', 'amount_mismatch')";
+             WHERE order_id = $1 AND status NOT IN ('settlement', 'capture', 'amount_mismatch', 'refund', 'void')";
         if let Some(pool) = &self.pg {
             let mut client = pool
                 .get()
@@ -371,9 +382,9 @@ impl LedgerDb {
             return Ok(());
         }
         let conn = self.db.lock().await;
-        // SQLite arm: same three-status terminal set as the Postgres arm above.
+        // SQLite arm: same five-status terminal set as the Postgres arm above.
         let sql3 = "UPDATE midtrans_transactions SET status = ?2, updated_at = ?3
-             WHERE order_id = ?1 AND status NOT IN ('settlement', 'capture', 'amount_mismatch')";
+             WHERE order_id = ?1 AND status NOT IN ('settlement', 'capture', 'amount_mismatch', 'refund', 'void')";
         conn.execute(sql3, params![order_id, status, now])
             .map_err(|e| format!("ledger mark: {e}"))?;
         Ok(())

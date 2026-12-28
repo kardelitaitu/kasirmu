@@ -285,7 +285,7 @@ fn the_terminal_status_set_is_defined_once_in_effect() {
     );
 
     // The statuses the webhook treats as already-processed.
-    let webhook_set = ["settlement", "capture", "amount_mismatch"];
+    let webhook_set = ["settlement", "capture", "amount_mismatch", "refund", "void"];
     for status in webhook_set {
         assert!(
             guard_sets[0].contains(&format!("'{status}'")),
@@ -323,6 +323,14 @@ fn the_terminal_status_set_is_defined_once_in_effect() {
         terminal_fn.contains("status == \"amount_mismatch\""),
         "the terminal set no longer includes `amount_mismatch`"
     );
+    for status in ["refund", "void"] {
+        assert!(
+            terminal_fn.contains(&format!("status == \"{status}\"")),
+            "the terminal set no longer includes `{status}`: a settlement \
+             delivered after a money-back notification would finalize a \
+             sale whose payment was returned"
+        );
+    }
     let settlement_fn = webhook
         .split("fn is_settlement_status")
         .nth(1)
