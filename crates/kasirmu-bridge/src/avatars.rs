@@ -33,7 +33,7 @@
 
 use std::path::Path;
 
-use kasirmu_core::{CoreError, db::Store, permissions::STAFF_UPDATE, session::SessionContext};
+use kasirmu_core::{CoreError, db::Store, permissions, session::SessionContext};
 
 use crate::{ctx::BridgeCtx, error::BridgeError};
 use crate::{products_images::ingest_to_store, staff::enforce_staff_scope_policy};
@@ -54,7 +54,7 @@ async fn require_avatar_write(
     user_id: &str,
 ) -> Result<(), BridgeError> {
     if session.user_id != user_id {
-        ctx.require_session_permission(session, STAFF_UPDATE)
+        ctx.require_session_permission(session, permissions::STAFF_UPDATE)
             .await?;
     }
     let db = ctx.lock_global().await;
