@@ -12,13 +12,18 @@
 //! breaker tripped that finishes afterwards is stale evidence about a
 //! previous era, so it can neither close an Open breaker early nor
 //! re-open one under its HalfOpen probe.
+//!
+//! The probe slot is RAII: if the probe caller's future is cancelled
+//! (task abort, an outer timeout, a UI cancel) before any outcome is
+//! recorded, dropping the admission releases the slot so the next
+//! caller becomes the probe instead of every later call failing fast
+//! for the life of the process.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use kasirmu_core::Money;
-use tokio::sync::RwLock;
 
 use crate::error::HalError;
 use crate::traits::edc::{EdcPaymentResult, EdcSettlementResult, EdcTerminal, TerminalStatus};
@@ -103,17 +108,40 @@ struct BreakerState {
 
 /// Token proving when a call was admitted, handed back on completion
 /// so stale concurrent completions can be recognised and ignored.
-#[derive(Debug, Clone, Copy)]
+///
+/// Dropping an unsettled probe admission releases the probe slot: a
+/// cancelled probe recorded no outcome, so the breaker must admit a
+/// replacement probe rather than wedge HalfOpen forever. The
+/// generation check keeps a settled-then-dropped token (whose era
+/// already ended in an open/close generation bump) from clearing a
+/// later probe's slot.
 struct Admission {
     generation: u64,
     probe: bool,
+    settled: bool,
+    breaker: Arc<Mutex<BreakerState>>,
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        if !self.probe || self.settled {
+            return;
+        }
+        let mut guard = self
+            .breaker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.generation == self.generation && guard.state == CircuitState::HalfOpen {
+            guard.probe_in_flight = false;
+        }
+    }
 }
 
 /// Decorator providing circuit-breaking and timeout protection for an [`EdcTerminal`].
 pub struct ResilientEdcTerminal {
     inner: Arc<dyn EdcTerminal>,
     config: ResilientEdcConfig,
-    breaker: RwLock<BreakerState>,
+    breaker: Arc<Mutex<BreakerState>>,
 }
 
 impl ResilientEdcTerminal {
@@ -127,19 +155,29 @@ impl ResilientEdcTerminal {
         Self {
             inner,
             config: config.sanitized(),
-            breaker: RwLock::new(BreakerState {
+            breaker: Arc::new(Mutex::new(BreakerState {
                 state: CircuitState::Closed,
                 consecutive_failures: 0,
                 opened_at: None,
                 probe_in_flight: false,
                 generation: 0,
-            }),
+            })),
         }
+    }
+
+    /// Lock the breaker state. The lock is only ever held for short
+    /// synchronous state transitions, never across an await, so a
+    /// poisoned lock still holds a coherent state and is recovered
+    /// rather than panicking the register.
+    fn lock_breaker(&self) -> MutexGuard<'_, BreakerState> {
+        self.breaker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Current circuit state.
     pub async fn state(&self) -> CircuitState {
-        let mut guard = self.breaker.write().await;
+        let mut guard = self.lock_breaker();
         if guard.state == CircuitState::Open
             && guard
                 .opened_at
@@ -153,8 +191,8 @@ impl ResilientEdcTerminal {
 
     /// Check if request is allowed through the breaker, returning the
     /// admission token its completion must present.
-    async fn allow_request(&self) -> Result<Admission, HalError> {
-        let mut guard = self.breaker.write().await;
+    fn allow_request(&self) -> Result<Admission, HalError> {
+        let mut guard = self.lock_breaker();
         if guard.state == CircuitState::Open
             && guard
                 .opened_at
@@ -167,6 +205,8 @@ impl ResilientEdcTerminal {
             CircuitState::Closed => Ok(Admission {
                 generation: guard.generation,
                 probe: false,
+                settled: false,
+                breaker: Arc::clone(&self.breaker),
             }),
             CircuitState::HalfOpen => {
                 if guard.probe_in_flight {
@@ -176,14 +216,17 @@ impl ResilientEdcTerminal {
                 Ok(Admission {
                     generation: guard.generation,
                     probe: true,
+                    settled: false,
+                    breaker: Arc::clone(&self.breaker),
                 })
             }
             CircuitState::Open => Err(HalError::Timeout(0)),
         }
     }
 
-    async fn record_success(&self, admission: Admission) {
-        let mut guard = self.breaker.write().await;
+    fn record_success(&self, mut admission: Admission) {
+        admission.settled = true;
+        let mut guard = self.lock_breaker();
         if admission.generation != guard.generation {
             // Admitted before the breaker last changed era: this
             // completion says nothing about the terminal now, and must
@@ -210,7 +253,8 @@ impl ResilientEdcTerminal {
     /// clears the breaker exactly like a business decline does: the caller
     /// sees the device's real error instead of a synthetic timeout, and a
     /// probe that got an answer has done its job.
-    async fn record_failure(&self, admission: Admission, is_transient: bool) {
+    fn record_failure(&self, mut admission: Admission, is_transient: bool) {
+        admission.settled = true;
         if !is_transient {
             // NOT a no-op: a HalfOpen probe answered with the terminal's
             // own error must close the breaker AND clear the in-flight flag.
@@ -218,10 +262,10 @@ impl ResilientEdcTerminal {
             // stuck true, so every later call failed fast for the life of
             // the process — the register locked out of a terminal that had
             // just proved it was alive (HAL-PROBEWEDGE-01).
-            self.record_success(admission).await;
+            self.record_success(admission);
             return;
         }
-        let mut guard = self.breaker.write().await;
+        let mut guard = self.lock_breaker();
         if admission.generation != guard.generation {
             // Stale failure from a previous era: counting it could
             // re-open the breaker under its probe or towards a fresh
@@ -263,7 +307,7 @@ impl ResilientEdcTerminal {
 #[async_trait]
 impl EdcTerminal for ResilientEdcTerminal {
     async fn status(&self) -> Result<TerminalStatus, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res =
             match tokio::time::timeout(self.config.timeout_duration, self.inner.status()).await {
                 Ok(inner_res) => inner_res,
@@ -272,14 +316,14 @@ impl EdcTerminal for ResilientEdcTerminal {
                 )),
             };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
 
     async fn authorize(&self, amount: Money, reference: Option<&str>) -> Result<String, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res = match tokio::time::timeout(
             self.config.timeout_duration,
             self.inner.authorize(amount, reference),
@@ -292,14 +336,14 @@ impl EdcTerminal for ResilientEdcTerminal {
             )),
         };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
 
     async fn capture(&self, transaction_id: &str) -> Result<EdcPaymentResult, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res = match tokio::time::timeout(
             self.config.timeout_duration,
             self.inner.capture(transaction_id),
@@ -312,8 +356,8 @@ impl EdcTerminal for ResilientEdcTerminal {
             )),
         };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
@@ -323,7 +367,7 @@ impl EdcTerminal for ResilientEdcTerminal {
         amount: Money,
         reference: Option<&str>,
     ) -> Result<EdcPaymentResult, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res = match tokio::time::timeout(
             self.config.timeout_duration,
             self.inner.sale(amount, reference),
@@ -336,8 +380,8 @@ impl EdcTerminal for ResilientEdcTerminal {
             )),
         };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
@@ -347,7 +391,7 @@ impl EdcTerminal for ResilientEdcTerminal {
         transaction_id: &str,
         amount: Option<Money>,
     ) -> Result<EdcPaymentResult, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res = match tokio::time::timeout(
             self.config.timeout_duration,
             self.inner.refund(transaction_id, amount),
@@ -360,14 +404,14 @@ impl EdcTerminal for ResilientEdcTerminal {
             )),
         };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
 
     async fn void(&self, transaction_id: &str) -> Result<EdcPaymentResult, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res = match tokio::time::timeout(
             self.config.timeout_duration,
             self.inner.void(transaction_id),
@@ -380,14 +424,14 @@ impl EdcTerminal for ResilientEdcTerminal {
             )),
         };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
 
     async fn settle(&self) -> Result<EdcSettlementResult, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res =
             match tokio::time::timeout(self.config.timeout_duration, self.inner.settle()).await {
                 Ok(inner_res) => inner_res,
@@ -396,14 +440,14 @@ impl EdcTerminal for ResilientEdcTerminal {
                 )),
             };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
 
     async fn inquiry(&self, invoice: &str) -> Result<EdcPaymentResult, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res =
             match tokio::time::timeout(self.config.timeout_duration, self.inner.inquiry(invoice))
                 .await
@@ -414,14 +458,14 @@ impl EdcTerminal for ResilientEdcTerminal {
                 )),
             };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
 
     async fn print_receipt(&self, transaction_id: &str) -> Result<Vec<u8>, HalError> {
-        let admission = self.allow_request().await?;
+        let admission = self.allow_request()?;
         let res = match tokio::time::timeout(
             self.config.timeout_duration,
             self.inner.print_receipt(transaction_id),
@@ -434,8 +478,8 @@ impl EdcTerminal for ResilientEdcTerminal {
             )),
         };
         match &res {
-            Ok(_) => self.record_success(admission).await,
-            Err(e) => self.record_failure(admission, Self::is_transient(e)).await,
+            Ok(_) => self.record_success(admission),
+            Err(e) => self.record_failure(admission, Self::is_transient(e)),
         }
         res
     }
