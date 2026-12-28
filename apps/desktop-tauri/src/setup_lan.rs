@@ -554,9 +554,9 @@ const LOOPBACK_PSK_SETTING: &str = "lan_server.loopback_psk";
 /// passphrase).
 const LOOPBACK_NOISE_V2_SETTING: &str = "lan_server.loopback_noise_v2";
 
-/// Auto-provision loopback v2 material: load the sealed random
-/// passphrase, or mint and persist one. Any failure returns None and
-/// the forwarder fails closed.
+/// Auto-provision loopback v2 material: load the sealed random passphrase,
+/// or mint and persist one, then adopt the peer pin list as the operator
+/// identity does. Any failure returns None and the forwarder fails closed.
 fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_lan::PskV2Config> {
     let passphrase = match kasirmu_core::Settings::get(db, LOOPBACK_PSK_SETTING) {
         Ok(Some(sealed)) => match kasirmu_core::crypto::decrypt_lan_psk(&sealed) {
@@ -584,7 +584,8 @@ fn load_or_create_loopback_psk_v2(db: &rusqlite::Connection) -> Option<kasirmu_l
             return None;
         }
     };
-    load_or_create_psk_v2_material(db, &passphrase, LOOPBACK_NOISE_V2_SETTING)
+    let config = load_or_create_psk_v2_material(db, &passphrase, LOOPBACK_NOISE_V2_SETTING)?;
+    apply_pinned_peers(db, config)
 }
 
 /// Adopt the operator's peer pin list

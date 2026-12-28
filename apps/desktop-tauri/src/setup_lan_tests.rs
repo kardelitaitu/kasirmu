@@ -226,3 +226,36 @@ fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
     ));
     assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
 }
+
+#[test]
+fn malformed_pin_list_refuses_loopback_identity() {
+    // The pin list is the operator's closed-enrolment control. The
+    // operator-PSK identity refuses on a malformed list; the loopback
+    // identity must too, or an unreadable operator PSK silently drops
+    // the control and serves an identity with enrolment open.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(
+        &db,
+        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+        "[\"zz\"]",
+    )
+    .unwrap();
+    assert!(
+        load_or_create_loopback_psk_v2(&db).is_none(),
+        "malformed pin list must refuse the loopback LAN identity"
+    );
+}
+
+#[test]
+fn valid_pin_list_is_adopted_by_loopback_identity() {
+    let db = kasirmu_core::migrations::fresh_db();
+    let pinned = hex::encode([9u8; 32]);
+    kasirmu_core::Settings::set(
+        &db,
+        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+        &format!("[\"{pinned}\"]"),
+    )
+    .unwrap();
+    let config = load_or_create_loopback_psk_v2(&db).expect("valid pin list loads");
+    assert_eq!(config.pinned_peers_hex(), vec![pinned]);
+}
