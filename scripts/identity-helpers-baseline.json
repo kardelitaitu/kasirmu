@@ -28,12 +28,6 @@
     },
     {
       "path": "apps/cloud-server/src/sync_store/materialize.rs",
-      "fn": "check_identity",
-      "params": "field,line,id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/materialize.rs",
       "fn": "check_location_id",
       "params": "id",
       "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (control check still missing here)"
@@ -51,40 +45,10 @@
       "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (name/stamp/currency fields beside the id check)"
     },
     {
-      "path": "apps/desktop-tauri/src/setup_lan.rs",
-      "fn": "crdt_batch_belongs_to_store",
-      "params": "store_tenant,item_tenants",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (batch-vs-store tenant comparison; one of two copies)"
-    },
-    {
-      "path": "apps/desktop-tauri/src/setup_lan.rs",
-      "fn": "trimmed_tenant_id",
-      "params": "value",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
-    },
-    {
       "path": "apps/desktop-tauri/src/sync_bootstrap.rs",
       "fn": "should_auto_provision",
       "params": "configured_url,_sync_enabled,_has_api_key",
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank sync URL means unconfigured)"
-    },
-    {
-      "path": "apps/mobile-tauri/src/commands/health.rs",
-      "fn": "normalized_device_id",
-      "params": "id",
-      "reason": "thin wrapper adding a control reject over the LAN trim helper; re-point at the seam's control-rejecting sibling"
-    },
-    {
-      "path": "apps/mobile-tauri/src/lan_identity.rs",
-      "fn": "crdt_batch_belongs_to_store",
-      "params": "store_tenant,item_tenants",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (batch-vs-store tenant comparison; one of two copies)"
-    },
-    {
-      "path": "apps/mobile-tauri/src/lan_identity.rs",
-      "fn": "trimmed_lan_value",
-      "params": "value",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
     },
     {
       "path": "crates/kasirmu-api/src/pg/tax_rates.rs",
@@ -115,12 +79,6 @@
       "fn": "status_for_update",
       "params": "requested,existing",
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank requested status keeps the existing one)"
-    },
-    {
-      "path": "crates/kasirmu-bridge/src/workspaces.rs",
-      "fn": "resolve_boot_device_id",
-      "params": "device_id,lookup",
-      "reason": "weak blank-only seam (padded values pass); recorded for the identity fix slices, then delete this entry"
     },
     {
       "path": "crates/kasirmu-cli/src/seed_demo.rs",
@@ -199,12 +157,6 @@
       "fn": "identity_segment",
       "params": "segment",
       "reason": "scanner id segment extraction with a blank fallback, not a tenant/device door"
-    },
-    {
-      "path": "crates/kasirmu-lan/src/crdt_sync.rs",
-      "fn": "stamped",
-      "params": "tenant",
-      "reason": "weak blank-only seam (padded values pass); recorded for the identity fix slices, then delete this entry (nested in delta_belongs_to_store; no trim)"
     },
     {
       "path": "crates/kasirmu-lan/src/kds_sync.rs",
