@@ -16397,3 +16397,42 @@ Lessons:
 - When two shells agree on argument order the port is a copy plus one import — check that first,
   because the purchasing twin (round 284) differed on five doors and the counts twin (round 285)
   differed on the status machine.
+
+## Round 288 — the desktop edc doors, ported from the tablet (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/edc.rs` measured 0/146 lines in pair 271. It is the generated
+shim of ten doors over `kasirmu_bridge::edc`, and its 517-line `edc_tests.rs` only exercised the
+DTO/registry layer — no door had ever run in the desktop shell.
+
+Round 281 (tablet twin) already had the four door cases, so they were copied into a second module
+`edc_shim_tests.rs`. The port broke on ONE thing, and it is an argument-order difference this
+shell pair has now shown three times: desktop puts `state` BEFORE the args for the three CRUD
+doors (`create_edc_terminal_scoped(token, state, args)`, update, delete), while the tablet puts
+args last. Six compile errors, all at those call sites; the money doors agree.
+
+| Before | After |
+|---|---|
+| 0/146 lines (0.0%) | **136/146 (93.2%)** |
+| suite 13 cases | 17 cases |
+
+The ten dark lines left are the ten `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- The generated shim surface is the reliable zero on BOTH shells: a domain with no `test_modules`
+  entry measures 0.0% and its sibling test file will still be 500 lines of DTO pinning.
+- Argument order is not a shared convention — check every door signature before porting, not just
+  the first one.
+
+### Repair: the seeded summary the deprecated door now reads
+
+Both runs of pair 286 stopped at
+`kasirmu-mobile commands::products::tests::the_deprecated_unscoped_doors_still_answer_off_the_global_store`
+with `left: 15, right: 8` at `products_tests.rs:1037`. The fixture (round 265) reuses
+`PRODUCTS_SEED`, which now also inserts a `stock_summary` row of 10 for `p-latte`; the deprecated
+`Store::adjust_stock` reads that summary first, so the "seeded 3 + 5" assertion was reading a
+number the fixture itself had moved. The case now deletes the summary row before inserting the
+legacy `inventory` row, which is the path it means to pin: 3 + 5 = 8, suite 42/42.
+
+Lesson: a shared fixture constant is shared STATE — when a product refactor changes which table
+a door reads, every test built on that seed changes meaning at once.
