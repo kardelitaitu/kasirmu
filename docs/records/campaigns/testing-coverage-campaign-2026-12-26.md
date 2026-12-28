@@ -15333,3 +15333,48 @@ Also recorded while reading the DTOs: PreviewLineArgs.unit_price_currency is a p
 String, while CartLineData.unit_price_currency (the shortfall reconstruction) is an
 Option<String> — two near-identical shapes that differ in exactly the field a copy-paste
 fixture gets wrong.
+## Round 264 — the kitchen doors, and the snapshot a reconnecting peer reads (2026-12-28, desktop shell)
+
+apps/desktop-tauri/src/commands/kds.rs is the LAN KDS publish seam plus ten
+#[tauri::command] shims over kasirmu_bridge::kds. Its live sibling
+(kds_lan_live_tests.rs) proves station-scoped delivery, offline replay and the
+reconnect snapshot over real sockets through the production publish helper — and its
+module doc says the command wrappers "stay un-invoked" because they need a seeded
+store DB, a session and routing rows. Pair-256 therefore measured kds.rs 210 dark of
+284 lines.
+
+Four #[tokio::test] cases in the new apps/desktop-tauri/src/commands/kds_tests.rs build
+that missing fixture — one sale, three tickets (targeted at this instance / targeted at
+kitchen-2 / legacy untargeted) and two line items — and drive all ten doors:
+
+| case | doors | what it pins |
+|---|---|---|
+| read scoping | list_kds_orders, get_kds_queue, get_kds_order, get_kds_order_lines | a ticket targeted at kitchen-2 is invisible on every read (None, not a refusal detail) while a LEGACY untargeted ticket stays visible; the queue honours the zone filter and drops the served ticket; a ghost id answers None |
+| transitions | update_kds_status | pending -> preparing -> ready -> served each refreshes AppState::kds_queue_cache from the live queue, so the served ticket leaves the reconnect snapshot; served -> preparing takes the RECALL writer (the one backward move) and puts the ticket back; a kitchen-2 ticket and a ghost refuse |
+| line work | update_kds_line_item_status, update_kds_order_items | a bump stamps started_at and re-reads the DIRTY order only; replacing the item list re-derives the summary from the rows (and the count is the total QUANTITY, 2 + 1 = 3, not the row count); a blank summary and an empty replacement list are both refused |
+| chits and fan-out | print_kds_chit, print_kds_chit_for_order, try_auto_print_kds_chits, create_kds_order_from_sale | an empty hardware registry answers false rather than erroring; a sale with no kitchen line fans out to NO ticket and leaves the snapshot alone; a sale with one restaurant line creates the grill ticket, publishes OrderPlaced for it and refreshes the snapshot once |
+
+EVIDENCE (targeted cargo llvm-cov nextest -p kasirmu-app --all-features -E
+"test(commands::kds::tests)", report /Volumes/External/kasirmu-tmp/kds264b.json):
+kds.rs **74 / 284 (26.1 %) -> 264 / 284 (93.0 %)**, dark lines 210 -> 41. The 41 are
+nine #[tauri::command] attribute lines, sixteen .await continuation lines llvm-cov
+attributes to the next line, the defensive arms listed below, and the sink arm. Four tests
+pass.
+
+Recorded as DEAD / unreachable rather than untested:
+
+* the sink_for Some(app) arm (kds.rs:51-53) and HandleSink::emit (:80) — these helpers
+  take Option<&tauri::AppHandle>, i.e. the WRY runtime, while a mock app carries
+  MockRuntime, so a test cannot build the sink at all; it takes a real app build.
+* :108-110, the active-queue failure in refresh_kds_queue_cache, and :169, the poisoned
+  snapshot write — both need a lock/DB fault that the fixture cannot inject without
+  reaching into private state.
+* :433 / :437, the line-bump parent-missing arms — the bump itself already required the
+  parent order to be VISIBLE to this instance, and a deleted parent takes its lines with
+  it through the FK cascade.
+
+Fixture facts worth keeping: the kds_orders uniqueness key is (sale_id, kitchen_zone), so
+two tickets for ONE sale need two zones (grill / cold) or a second sale; visibility is
+"no kds_order_targets rows AND (target_instance_id IS NULL OR = :iid)" OR an explicit
+target row; and derive_kds_summary prints "Name x2" for qty 2 but just "Name" for qty 1
+while item_count sums quantities.

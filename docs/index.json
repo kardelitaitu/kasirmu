@@ -16453,7 +16453,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 15336,
+   "lines": 15381,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16739,7 +16739,8 @@
     "Round 260 — the settings writes nobody had driven (2026-12-28, backend)",
     "Round 261 — the product catalog doors, and the sibling file that was never written (2026-12-28, backend)",
     "Round 262 — the workspace doors, and the register quota that made create reachable (2026-12-28, backend)",
-    "Round 263 — the POS doors, driven in the order a till drives them (2026-12-28, desktop shell)"
+    "Round 263 — the POS doors, driven in the order a till drives them (2026-12-28, desktop shell)",
+    "Round 264 — the kitchen doors, and the snapshot a reconnecting peer reads (2026-12-28, desktop shell)"
    ],
    "keywords": "already amplop bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
