@@ -21,30 +21,6 @@
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (operator acquirer name from env)"
     },
     {
-      "path": "apps/cloud-server/src/outbound_webhooks.rs",
-      "fn": "validate_tenant_id",
-      "params": "tenant_id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/materialize.rs",
-      "fn": "check_location_id",
-      "params": "id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (control check still missing here)"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/materialize.rs",
-      "fn": "check_sale_id",
-      "params": "sale_id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (control check still missing here)"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/materialize.rs",
-      "fn": "validate_location_payload",
-      "params": "payload",
-      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (name/stamp/currency fields beside the id check)"
-    },
-    {
       "path": "apps/desktop-tauri/src/sync_bootstrap.rs",
       "fn": "should_auto_provision",
       "params": "configured_url,_sync_enabled,_has_api_key",
@@ -55,18 +31,6 @@
       "fn": "validate_tax_rate_identity",
       "params": "name,rate_bps",
       "reason": "domain validation: blank tax-rate name plus rate bounds, not an identity door"
-    },
-    {
-      "path": "crates/kasirmu-api/src/routes/terminals.rs",
-      "fn": "valid_terminal_id",
-      "params": "id",
-      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (terminal charset and 64-byte cap; callers pass pre-trimmed ids)"
-    },
-    {
-      "path": "crates/kasirmu-api/src/routes/validate.rs",
-      "fn": "valid_tenant",
-      "params": "tenant",
-      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (tenant charset and 64-byte cap)"
     },
     {
       "path": "crates/kasirmu-bridge/src/pos/checkout/replay.rs",
@@ -135,18 +99,6 @@
       "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (GCP project-id charset and length rules)"
     },
     {
-      "path": "crates/kasirmu-hal/src/bootstrap.rs",
-      "fn": "normalized_id",
-      "params": "id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
-    },
-    {
-      "path": "crates/kasirmu-hal/src/drivers/edc/loopback.rs",
-      "fn": "require_id",
-      "params": "name,id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (blank-only after trim; padded ids pass)"
-    },
-    {
       "path": "crates/kasirmu-hal/src/drivers/receipt.rs",
       "fn": "present",
       "params": "value",
@@ -157,12 +109,6 @@
       "fn": "identity_segment",
       "params": "segment",
       "reason": "scanner id segment extraction with a blank fallback, not a tenant/device door"
-    },
-    {
-      "path": "crates/kasirmu-lan/src/kds_sync.rs",
-      "fn": "subscription_from_wire",
-      "params": "station_ids,device_id",
-      "reason": "weak blank-only seam (padded values pass); recorded for the identity fix slices, then delete this entry (blank device_id dropped, padded kept)"
     },
     {
       "path": "crates/kasirmu-logging/src/retention.rs",
