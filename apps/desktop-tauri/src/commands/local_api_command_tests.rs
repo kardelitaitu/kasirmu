@@ -540,6 +540,57 @@ async fn rotate_secret_with_unopenable_served_store_keeps_server_and_old_secret(
 }
 
 #[tokio::test]
+async fn set_port_with_unopenable_served_store_keeps_server_and_old_port() {
+    // Port change is the one running-server setter without a restart
+    // preflight (rotate/store both validate before mutating): it
+    // persists the new port, stops the working server, and only then
+    // discovers the restart inputs no longer resolve — the rollback
+    // restart hits the same failure, so a reported Err leaves the API
+    // dead. A failed port change must leave server and setting
+    // untouched, exactly as a failed rotation does.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let new_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert_ne!(new_port, old_port);
+
+    // Make the served store ("default") unopenable for a fresh
+    // connection: move its file aside and put a directory in its place.
+    // The running server keeps its already-open handle.
+    let store_file = image_dir.parent().unwrap().join("store-default.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+
+    let err = run_set_port(&state, image_dir.clone(), new_port).await;
+    assert!(err.is_err(), "unopenable served store must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must stay up after failed port change"
+    );
+    assert_eq!(s.port, old_port, "persisted port must not move");
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{old_port}/api/v1"))
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(old_port.to_string())
+    );
+}
+
+#[tokio::test]
 async fn rotate_secret_restart_failure_restores_old_secret_and_server() {
     // Bind-race residue: preflight passes and the new secret persists,
     // then the restart bind fails (another process grabbed the port in

@@ -234,6 +234,19 @@ async fn run_set_port(
     }
     let _op = state.local_api_op.lock().await;
 
+    // Validate before mutating (same shape as the secret rotation):
+    // when the server is running, the change restarts it, so first
+    // prove the restart inputs still resolve — persisted port
+    // readable, served store openable. Persisting first and
+    // restarting into the failure would stop the working server and
+    // the rollback restart would hit the same failure, leaving the
+    // API dead while reporting Err. A stopped change needs no
+    // preflight: it only persists for the next enable/boot and must
+    // stay available while the served store is broken.
+    if state.local_api.lock().await.is_some() {
+        prepare(state).await?;
+    }
+
     let previous = {
         let db = state.db.lock().await;
         let previous = local_api::resolve_port(&db).map_err(AppError::Internal)?;
@@ -370,8 +383,11 @@ pub async fn local_api_set_enabled_scoped(
 /// Change the listen port. When the server is running it is restarted
 /// on the new port; a failed restart returns an error and rolls back
 /// to the previous port with the old server restored, so a taken port
-/// never kills a working API. When stopped, the new port is simply
-/// persisted for the next enable/boot.
+/// never kills a working API. When the restart inputs no longer
+/// resolve (e.g. the served store became unopenable), the change is
+/// refused before the persisted port or the running server is
+/// touched. When stopped, the new port is simply persisted for the
+/// next enable/boot.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_set_port_scoped(
