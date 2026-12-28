@@ -80,7 +80,7 @@ fn sync_state() -> (AppState, tempfile::TempDir) {
             0,
         ),
     );
-    drop(sessions);
+    drop(sessions); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     (state, temp_dir)
 }
 
@@ -262,7 +262,7 @@ async fn the_settings_sink_reemits_the_ui_event_and_tolerates_no_listener() {
     assert_eq!(payload["terminal_id"], "terminal-9");
     assert_eq!(payload["changed_keys"][0], "receipt.footer");
     assert_eq!(payload["changed_keys"][1], "store.name");
-    drop(emitted);
+    drop(emitted); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Headless: the daemons still run with no Tauri handle, and the module doc
     // says that broadcast is a no-op rather than a failure.

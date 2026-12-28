@@ -853,7 +853,7 @@ async fn topology_reads_require_topology_read_or_write() {
             [],
         )
         .unwrap();
-        drop(conn);
+        drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
         slice8_preset_token(&bridge, "role-zero-topo", "zero-reader").await
     };
     for denied_token in [staff, zero] {

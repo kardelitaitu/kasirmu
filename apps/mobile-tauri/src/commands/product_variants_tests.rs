@@ -309,7 +309,7 @@ fn variant_state() -> (AppState, tempfile::TempDir) {
             0,
         ),
     );
-    drop(sessions);
+    drop(sessions); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     (state, temp_dir)
 }
 
