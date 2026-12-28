@@ -16310,3 +16310,65 @@ Lessons:
   shell adds nothing, and a failed assertion is the cheapest way to find where it does.
 - Port the door cases, drop the helper cases the target file does not expose; an emulated helper
   would test the test.
+
+## Round 286 — the loyalty doors, and a red HEAD the pair walked into (2026-12-28, kasirmu-app)
+
+### The loyalty surface
+
+apps/desktop-tauri/src/commands/loyalty.rs measured 0/125: eight generated doors, no sibling
+suite, no test_modules entry — and the generated file even carried "Retained for the sibling
+test module" comments for a loyalty_tests.rs that does not exist.
+
+Four cases in a new loyalty_shim_tests.rs (owner plus a loyalty:view viewer, store seeded with a
+customer, the baseline bronze tier and four completed sales):
+
+1. the tier doors list and update the ladder — read the baseline bronze tier, rename and recolour
+   it, reread; a ghost tier refuses. Learned the hard way: the ladder may not lose its zero-point
+   floor ("at least one tier must start at zero points"), so the update moves only the
+   presentation fields.
+2. accounts read, create and list — nothing before, get_or_create seeds a zero-point account on
+   the baseline tier, the read carries details, the listing contains it, and a customer id with
+   no customers row refuses (the FK is real).
+3. earning is bound to the sale row and redeeming spends the balance — a forged total refuses
+   ("earn total ... does not match the sale total"), the real total earns, a replay returns the
+   ORIGINAL award, the balance matches, one point is one minor unit, a redemption of 10 leaves the
+   balance minus 10, and an overdraft, a negative redemption and a negative conversion each refuse.
+   The redeem door reads the sale too, so every redemption needs its own completed sale row.
+4. a viewer reads and every write refuses — view-gated doors pass (tiers, account touch, points
+   value), earn/redeem/update-tier return PermissionDenied; the retained
+   require_loyalty_permission adapter is called directly and refuses the viewer at loyalty:manage.
+
+| Before | After |
+|---|---|
+| 0/125 lines (0.0%) | **117/125 (93.6%)** |
+| no shell suite | 4 door cases |
+
+The eight dark lines left are the eight #[tauri::command] attribute lines.
+
+### The red HEAD the pair found
+
+The confirming pair rustpair285 (launched 20:35 on HEAD 3a79161fd) exited 100 on BOTH runs at the
+same test: apps/mobile-tauri/src/commands/workspaces_tests.rs:328,
+resolve_boot_store_returns_primary_store, panicking with
+
+    validation error on device_id: terminal device_id must be exact, not blank/padded/control
+
+Root cause: a new exactness rule inside Store::get_terminal_by_device_id now REFUSES a blank id
+(it used to answer None). The tablet resolve_boot_store pre-flight read calls that door
+unconditionally, while its own resolve_boot_store_core twin returns the primary store first when
+device_id.is_empty(). So a fresh tablet with no caller id and no HOSTNAME/COMPUTERNAME failed boot
+with a validation error instead of resolving to the primary store — a real product defect, not a
+stale fixture.
+
+Repair: the pre-flight read is skipped when the resolved device id is empty, matching the core
+twin (fix(mobile) commit). The same suite then passes 8/8 under --all-features.
+
+Lessons:
+
+- A pair that exits 100 twice at one test is a red HEAD, and the fix belongs in the product when
+  the new rule and the old fallback disagree about the empty value; re-pinning the test would
+  have locked the regression in.
+- On the loyalty surface the redeem door reads the sale row, so a redemption fixture needs a
+  completed sale per redemption — the error names the sale, not the points.
+- A generated file keeps dead adapters alive for a sibling suite that may not exist; calling the
+  adapter from the suite you DO write is what turns it from dead code into a covered gate.
