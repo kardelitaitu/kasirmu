@@ -94,8 +94,8 @@ pub(crate) async fn start_and_store(
     }
     let (configured_port, secret, api_db, api_db_path, store_id) = prepare(state).await?;
     let port = if port == 0 { configured_port } else { port };
-    let sink = local_api::StoreAuditSink::new(api_db.clone(), store_id);
-    let handle = local_api::start_with_audit(
+    let sink = local_api::StoreAuditSink::new(api_db.clone(), store_id.clone());
+    let mut handle = local_api::start_with_audit(
         api_db,
         api_db_path,
         image_dir,
@@ -105,6 +105,7 @@ pub(crate) async fn start_and_store(
     )
     .await
     .map_err(AppError::Internal)?;
+    handle.store_id = Some(store_id);
     *state.local_api.lock().await = Some(handle);
     Ok(())
 }
@@ -342,6 +343,18 @@ async fn run_set_store(
         };
         (target, previous)
     };
+    // Already serving the requested store: persist (aligning a
+    // diverged stored value for the next boot) and report status,
+    // without preflight, stop, or restart — a no-change save must
+    // not drop in-flight clients, turn into a bind race, or error
+    // reopening a store the running server already holds. Keyed on
+    // the SERVING store, not the persisted one: persisted-but-not-
+    // serving is the recovery path and still restarts below, as
+    // does a stopped set (which only persists for enable/boot).
+    if state.local_api_serves(&target).await {
+        persist(state, local_api::SETTINGS_STORE, store_id).await?;
+        return build_status(state).await;
+    }
     // Validate before mutating: a registered store whose database
     // cannot be opened must be refused here, while the working
     // server and the persisted setting still describe each other.
@@ -451,7 +464,10 @@ async fn authorize_set_store_target(
 }
 
 /// Choose which store the local API serves. Empty string resets to the
-/// primary store. Running servers restart against the new target; a
+/// primary store. Setting the store already served only re-persists
+/// it and reports status — no restart, so in-flight clients survive
+/// a no-change save. Otherwise running servers restart against the
+/// new target; a
 /// target whose database cannot be opened is refused before the
 /// persisted setting or the running server is touched, and a restart
 /// failure restores the previous selection + old server.

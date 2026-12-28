@@ -337,6 +337,17 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// True when the running local API server serves `store_id`.
+    /// Keyed on the serving store recorded on the handle, never the
+    /// persisted selection, which may have diverged from it.
+    pub async fn local_api_serves(&self, store_id: &str) -> bool {
+        self.local_api
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|h| h.serves(store_id))
+    }
+
     /// Open the DB at `<app_data_dir>/kasir.db`, run migrations, and
     /// create the empty driver registry.
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {

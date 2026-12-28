@@ -1666,6 +1666,7 @@ async fn stop_async_aborts_a_serve_task_that_ignores_shutdown() {
     let handle = LocalApiHandle {
         port: 0,
         base_url: "http://127.0.0.1:0/api/v1".to_string(),
+        store_id: None,
         shutdown,
         task,
     };

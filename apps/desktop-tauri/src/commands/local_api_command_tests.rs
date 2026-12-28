@@ -491,6 +491,139 @@ async fn set_store_restarts_server_against_new_target() {
     // `_scratch` drops here and removes the whole tree after the store switch completed.
 }
 
+#[tokio::test]
+async fn set_store_to_serving_store_aligns_persisted_without_restart() {
+    // Re-saving the store the server already serves must not stop and
+    // restart a working API (drops in-flight clients, turns a
+    // no-change save into a bind race), nor error via the target
+    // preflight while the running server is fine. It still persists,
+    // so a diverged persisted value is aligned back to the serving
+    // store for the next boot. Keyed on the SERVING store, not the
+    // persisted one (see the persisted-but-not-serving twin below).
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+    // Diverge the persisted selection from the serving store.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    // Make the serving store unopenable for a fresh connection: the
+    // running server keeps its already-open handle, so a same-store
+    // save must not need to reopen it.
+    let store_file = image_dir.parent().unwrap().join("store-default.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+    // Any restart attempt on the serving port would consume this and
+    // fail; a same-store save must never attempt one.
+    arm_fail_next_start(port);
+
+    // Empty = primary store, which is the serving store here.
+    let s = run_set_store(&state, image_dir.clone(), "").await.unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "default");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        take_fail_next_start(port),
+        "same-store save must not attempt a restart"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some(String::new()),
+        "persisted store must align to the serving store"
+    );
+}
+
+#[tokio::test]
+async fn set_store_to_persisted_but_not_serving_store_restarts_onto_it() {
+    // The no-op is keyed on the SERVING store, not the persisted one:
+    // when persisted and serving have diverged, setting the persisted
+    // value is the recovery path that moves the server onto it.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+
+    let s = run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-b");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        image_dir
+            .parent()
+            .unwrap()
+            .join("store-store-b.sqlite")
+            .exists(),
+        "server must move onto the persisted store"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn set_store_while_stopped_still_persists_explicit_store() {
+    // Stopped, there is no serving store to no-op against: an explicit
+    // set must still persist for the next enable/boot.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let s = run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.store_id, "store-b");
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string())
+    );
+}
+
 /// Argument-trust residual: the served store is caller-supplied, so a
 /// branch-scoped `settings:edit` holder must not point the local API at
 /// a store outside their assignment branches — including via the empty

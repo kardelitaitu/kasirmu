@@ -111,11 +111,22 @@ pub struct LocalApiHandle {
     pub port: u16,
     /// Base URL for scripts, e.g. `http://127.0.0.1:3099/api/v1`.
     pub base_url: String,
+    /// Store whose database this server serves, when the caller knows
+    /// it (the desktop lifecycle sets it; bare `start` does not).
+    /// Lets a same-store save no-op against the SERVING store rather
+    /// than the persisted selection, which may have diverged.
+    pub store_id: Option<String>,
     shutdown: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl LocalApiHandle {
+    /// True when this server is serving `store_id` (unknown serving
+    /// store — bare `start` — serves nothing by this test).
+    pub fn serves(&self, store_id: &str) -> bool {
+        self.store_id.as_deref() == Some(store_id)
+    }
+
     /// Signal graceful shutdown and abort the task without waiting.
     /// Used by `AppState::drop` (sync context); prefer [`Self::stop_async`]
     /// when an await point is available — it guarantees the listener
@@ -748,6 +759,7 @@ pub async fn start_with_audit(
     Ok(LocalApiHandle {
         port: bound_port,
         base_url,
+        store_id: None,
         shutdown: shutdown_tx,
         task,
     })
