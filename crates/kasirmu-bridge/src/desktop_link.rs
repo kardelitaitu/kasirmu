@@ -6,8 +6,11 @@
 //! URI, then accept until a request actually carries the code or the failure reason.
 //!
 //! Key items: [`LoopbackListener`](crate::desktop_link::LoopbackListener) and [`LinkCallback`](crate::desktop_link::LinkCallback).
-//! The pure half — callback shapes, browser pages, query parsing — lives in
-//! `foundation::desktop_link`; this module keeps the socket, the wait and the doors.
+//! The pure half — callback shapes, browser pages, query parsing, and the
+//! bind/deadline/response/retry policy — lives in
+//! `foundation::desktop_link`; this module keeps the socket, the wait, the
+//! threads and the doors, mapping every foundation refusal onto the exact
+//! `BridgeError` arm it carried before the move.
 //!
 //! Invariants: the query is parsed and never reflected (the failure sentence is chosen from a
 //! fixed list of the server's own reason tokens, so a crafted `link_error` cannot inject markup
@@ -25,7 +28,12 @@ use std::time::{Duration, Instant};
 
 use crate::error::BridgeError;
 
-use foundation::desktop_link::{failure_page, parse_callback_target, shown_reason, success_page};
+use foundation::desktop_link::{
+    CONSUME_MAX_ATTEMPTS, MAX_CONCURRENT_CALLBACK_CONNECTIONS, MAX_REQUEST_LINE_BYTES,
+    callback_code, callback_deadline, callback_io_timeout, callback_response, consume_retry_delay,
+    consume_settle_delay, http_response, is_transient_accept_error, parse_callback_target,
+    request_line_too_long, validate_loopback_bind,
+};
 
 /// The callback shape and browser handoff live in
 /// `foundation::desktop_link` (pure data, no IO); re-exported here so
@@ -34,21 +42,9 @@ use foundation::desktop_link::{failure_page, parse_callback_target, shown_reason
 pub use foundation::desktop_link::{BrowserHandoff, LinkCallback};
 
 #[cfg(test)]
-use foundation::desktop_link::{constant_time_eq, decode_component, failure_sentences};
-
-/// Largest request line the callback listener will buffer. The real
-/// redirect is `GET /?link_code=<code> HTTP/1.1` — well under a kilobyte;
-/// 8 KiB leaves generous room for a long code while refusing a peer that
-/// streams bytes with no newline.
-const MAX_REQUEST_LINE_BYTES: u64 = 8 * 1024;
-
-/// How long one callback connection may take to deliver its request line
-/// (or accept the response) before it is dropped as a slowloris.
-const CALLBACK_IO_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Callback connections served at once. The browser needs one (plus a
-/// favicon fetch); the cap bounds thread growth under a local flood.
-const MAX_CONCURRENT_CALLBACK_CONNECTIONS: usize = 16;
+use foundation::desktop_link::{
+    constant_time_eq, decode_component, failure_page, failure_sentences, shown_reason, success_page,
+};
 
 /// A bound loopback listener waiting for one device-link redirect.
 pub struct LoopbackListener {
@@ -129,16 +125,8 @@ impl LoopbackListener {
         expected_state: &str,
         local_addr: fn(&TcpListener) -> std::io::Result<SocketAddr>,
     ) -> Result<Self, BridgeError> {
-        if expected_state.is_empty() {
-            return Err(BridgeError::Invalid(
-                "the device-link state must not be empty".to_string(),
-            ));
-        }
-        if !addr.ip().is_loopback() {
-            return Err(BridgeError::Invalid(
-                "the device-link listener must bind loopback only".to_string(),
-            ));
-        }
+        validate_loopback_bind(expected_state, addr.ip())
+            .map_err(|refusal| BridgeError::Invalid(refusal.message().to_string()))?;
         let listener = TcpListener::bind(addr).map_err(|e| {
             BridgeError::Internal(format!("could not bind the loopback listener: {e}"))
         })?;
@@ -161,7 +149,7 @@ impl LoopbackListener {
     /// The literal loopback address, not `localhost`: the server accepts only the literal,
     /// and it is the form a hosts file or DNS cannot re-point at another host.
     pub fn redirect_uri(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        foundation::desktop_link::redirect_uri(self.port)
     }
 
     /// Waits for the redirect, answers the browser, and returns what it carried.
@@ -245,18 +233,6 @@ impl LoopbackListener {
     }
 }
 
-/// The wait's deadline, saturated instead of panicking:
-/// `Instant::now() + timeout` overflows (and panics) for an absurd
-/// caller-supplied duration, which through `spawn_blocking` would
-/// kill the whole link flow. A year is effectively forever for a
-/// sign-in redirect, and the per-connection io timeout still bounds
-/// every served socket.
-fn callback_deadline(timeout: Duration) -> Instant {
-    Instant::now()
-        .checked_add(timeout)
-        .unwrap_or_else(|| Instant::now() + Duration::from_secs(365 * 24 * 60 * 60))
-}
-
 /// The bound port, or the bind door's `Internal` fault naming the
 /// address read. Split over the `io::Result` so the fault arm is
 /// reachable in a test: a successfully bound listener's
@@ -300,22 +276,6 @@ fn accept_step(result: std::io::Result<(TcpStream, SocketAddr)>) -> AcceptStep {
             "loopback accept failed: {e}"
         ))),
     }
-}
-
-/// Whether an `accept` failure is a per-connection event rather than
-/// a listener failure. A client that resets before its connection is
-/// accepted (`ConnectionAborted`) or a signal interrupting the call
-/// (`Interrupted`) says nothing about the listener's health, and
-/// aborting the wait for either lets one junk connection kill a
-/// sign-in the browser is about to complete. `WouldBlock` is the
-/// non-blocking listener's ordinary no-connection-yet signal.
-fn is_transient_accept_error(kind: std::io::ErrorKind) -> bool {
-    matches!(
-        kind,
-        std::io::ErrorKind::WouldBlock
-            | std::io::ErrorKind::Interrupted
-            | std::io::ErrorKind::ConnectionAborted
-    )
 }
 
 /// Answers one request; `Some` when it carried the code or the reason.
@@ -364,9 +324,7 @@ fn serve_with(
     // Socket timeouts, not just the wait deadline: a peer that connects and
     // then trickles (or never reads the response) must release its thread
     // promptly instead of pinning it for the whole sign-in window.
-    let io_timeout = remaining
-        .min(CALLBACK_IO_TIMEOUT)
-        .max(Duration::from_millis(1));
+    let io_timeout = callback_io_timeout(remaining);
     let _ = stream.set_read_timeout(Some(io_timeout));
     let _ = stream.set_write_timeout(Some(io_timeout));
     let mut request_line = String::new();
@@ -378,18 +336,12 @@ fn serve_with(
         let mut reader = BufReader::new(clone).take(MAX_REQUEST_LINE_BYTES + 1);
         let _ = reader.read_line(&mut request_line);
     }
-    if request_line.len() as u64 > MAX_REQUEST_LINE_BYTES && !request_line.ends_with('\n') {
+    if request_line_too_long(&request_line) {
         let _ = write_response(&mut stream, "414 URI Too Long", "");
         return None;
     }
     let outcome = parse_callback_target(&request_line, expected_state);
-    // The page states the outcome it actually has: a failed flow gets its reason and no
-    // "return to the app" line, because the app is about to say the sign-in did not go through.
-    let (status, body) = match &outcome {
-        Some(LinkCallback::Code(_)) => ("200 OK", success_page(handoff)),
-        Some(LinkCallback::Error(reason)) => ("200 OK", failure_page(reason)),
-        None => ("404 Not Found", String::new()),
-    };
+    let (status, body) = callback_response(outcome.as_ref(), handoff);
     // A browser that vanished before the response must not lose a callback
     // it already delivered.
     let _ = write_response(&mut stream, status, &body);
@@ -398,10 +350,7 @@ fn serve_with(
 
 /// Writes a minimal HTTP/1.1 response and closes the connection.
 fn write_response(stream: &mut TcpStream, status: &str, body: &str) -> Result<(), BridgeError> {
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
+    let response = http_response(status, body);
     stream
         .write_all(response.as_bytes())
         .map_err(|e| BridgeError::Internal(format!("loopback response: {e}")))?;
@@ -433,19 +382,6 @@ fn spawn_callback_wait(
     tokio::task::spawn_blocking(move || listener.wait_for_callback(timeout))
 }
 
-/// The code a completed callback carried, or the refusal the
-/// wizard explains. A failure the server reported through the
-/// redirect is `Invalid`, never a code to spend.
-fn callback_code(outcome: LinkCallback) -> Result<String, BridgeError> {
-    match outcome {
-        LinkCallback::Code(code) => Ok(code),
-        LinkCallback::Error(reason) => Err(BridgeError::Invalid(format!(
-            "the sign-in was not completed ({})",
-            shown_reason(&reason)
-        ))),
-    }
-}
-
 /// Exchanges the callback's code for the linked account, retrying
 /// transport failures: on mobile the OS network policy may take a
 /// moment to restore outbound socket permissions after the browser
@@ -462,14 +398,15 @@ async fn consume_after_callback(
 
     // Give the operating system a moment to transition the app window back to the
     // foreground and unfreeze network egress before calling consume.
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(consume_settle_delay()).await;
 
-    // Retry consume_desktop_link up to 4 times on transport/network errors, because on
-    // mobile the OS network policy may take a moment to restore outbound socket permissions.
+    // Retry on transport/network errors (attempt count and spacing are
+    // foundation policy), because on mobile the OS network policy may
+    // take a moment to restore outbound socket permissions.
     let mut last_err = None;
-    for attempt in 0..4 {
+    for attempt in 0..CONSUME_MAX_ATTEMPTS {
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
+            tokio::time::sleep(consume_retry_delay(attempt)).await;
         }
         match consume_desktop_link(base_url, api_key, machine_id, code).await {
             Ok(account) => return Ok(account),
@@ -486,12 +423,13 @@ async fn consume_after_callback(
             }
         }
     }
-    // INVARIANT: the loop above iterates 0..4, so its body runs at least once and always
+    // INVARIANT: the loop above iterates 0..CONSUME_MAX_ATTEMPTS (non-zero), so its
+    // body runs at least once and always
     // either returns Ok or returns early on Validation — every remaining path assigns to
     // last_err. The Option is therefore Some here; the expect documents that, and cannot
     // fire. (ADR #33 requires the invariant be stated, not merely true.)
     Err(BridgeError::from(last_err.expect(
-        "the 0..4 loop always assigns last_err before falling through",
+        "the consume loop always assigns last_err before falling through",
     )))
 }
 
@@ -576,7 +514,7 @@ where
 
     // The wait blocks; parking it keeps the caller's runtime free.
     let outcome = await_callback(spawn_callback_wait(listener, timeout)).await?;
-    let code = callback_code(outcome)?;
+    let code = callback_code(outcome).map_err(BridgeError::Invalid)?;
     consume_after_callback(base_url, api_key, machine_id, &code).await
 }
 #[cfg(test)]

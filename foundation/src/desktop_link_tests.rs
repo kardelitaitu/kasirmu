@@ -219,3 +219,234 @@ fn callback_and_handoff_shapes_are_plain_data() {
     assert_ne!(handoff, BrowserHandoff::CloseWindow);
     assert!(format!("{:?}", BrowserHandoff::CloseWindow).contains("CloseWindow"));
 }
+
+#[test]
+fn validate_loopback_bind_refuses_empty_state_and_non_loopback_in_order() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    assert_eq!(validate_loopback_bind("state", loopback), Ok(()));
+    assert_eq!(
+        validate_loopback_bind("state", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        Ok(())
+    );
+    // Empty state is refused even on loopback, and wins over a
+    // non-loopback address: the open-door reason is reported first.
+    for ip in [loopback, IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))] {
+        let refusal = validate_loopback_bind("", ip).expect_err("empty state refuses");
+        assert_eq!(refusal, LoopbackBindRefusal::EmptyState);
+        assert_eq!(refusal.message(), "the device-link state must not be empty");
+    }
+    for ip in [
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)),
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+    ] {
+        let refusal = validate_loopback_bind("state", ip).expect_err("non-loopback refuses");
+        assert_eq!(refusal, LoopbackBindRefusal::NonLoopback);
+        assert_eq!(
+            refusal.message(),
+            "the device-link listener must bind loopback only"
+        );
+    }
+}
+
+#[test]
+fn redirect_uri_is_the_literal_loopback_address() {
+    assert_eq!(redirect_uri(49152), "http://127.0.0.1:49152");
+    assert_eq!(redirect_uri(0), "http://127.0.0.1:0");
+}
+
+#[test]
+fn callback_deadline_saturates_instead_of_panicking() {
+    let now = Instant::now();
+    assert_eq!(callback_deadline_from(now, Duration::ZERO), now);
+    assert_eq!(
+        callback_deadline_from(now, Duration::from_secs(5)),
+        now + Duration::from_secs(5)
+    );
+    let saturated = callback_deadline_from(now, Duration::MAX);
+    assert_eq!(saturated, now + Duration::from_secs(365 * 24 * 60 * 60));
+    assert!(callback_deadline(Duration::MAX) > now);
+    assert!(callback_deadline(Duration::ZERO) <= Instant::now());
+}
+
+#[test]
+fn transient_accept_errors_are_exactly_the_per_connection_kinds() {
+    use std::io::ErrorKind;
+    for kind in [
+        ErrorKind::WouldBlock,
+        ErrorKind::Interrupted,
+        ErrorKind::ConnectionAborted,
+    ] {
+        assert!(is_transient_accept_error(kind), "{kind:?} is transient");
+    }
+    for kind in [
+        ErrorKind::ConnectionRefused,
+        ErrorKind::ConnectionReset,
+        ErrorKind::PermissionDenied,
+        ErrorKind::AddrInUse,
+        ErrorKind::TimedOut,
+        ErrorKind::Other,
+    ] {
+        assert!(!is_transient_accept_error(kind), "{kind:?} is fatal");
+    }
+}
+
+#[test]
+fn callback_io_timeout_is_capped_and_floored() {
+    assert_eq!(CALLBACK_IO_TIMEOUT, Duration::from_secs(5));
+    assert_eq!(
+        callback_io_timeout(Duration::from_secs(60)),
+        CALLBACK_IO_TIMEOUT
+    );
+    assert_eq!(
+        callback_io_timeout(Duration::from_secs(2)),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        callback_io_timeout(Duration::ZERO),
+        Duration::from_millis(1)
+    );
+}
+
+#[test]
+fn request_line_too_long_only_past_the_cap_without_a_newline() {
+    assert_eq!(MAX_REQUEST_LINE_BYTES, 8 * 1024);
+    assert_eq!(MAX_CONCURRENT_CALLBACK_CONNECTIONS, 16);
+    let cap = usize::try_from(MAX_REQUEST_LINE_BYTES).expect("cap fits usize");
+    let at_cap = "x".repeat(cap);
+    assert!(!request_line_too_long(&at_cap));
+    let over = "x".repeat(cap + 1);
+    assert!(request_line_too_long(&over));
+    assert!(!request_line_too_long(&format!("{over}\n")));
+    assert!(!request_line_too_long("GET / HTTP/1.1\n"));
+    assert!(!request_line_too_long(""));
+}
+
+#[test]
+fn callback_response_states_the_outcome_it_has() {
+    let (status, body) = callback_response(
+        Some(&LinkCallback::Code("abc".to_string())),
+        BrowserHandoff::CloseWindow,
+    );
+    assert_eq!(status, "200 OK");
+    assert!(body.contains("close this window"), "{body}");
+    let (status, body) = callback_response(
+        Some(&LinkCallback::Error("busy".to_string())),
+        BrowserHandoff::DeepLink("kasirmu://return"),
+    );
+    assert_eq!(status, "200 OK");
+    assert!(body.contains("Sign-in was not completed"), "{body}");
+    assert!(!body.contains("kasirmu://return"), "{body}");
+    // A crafted reason never reaches the page.
+    let (_, body) = callback_response(
+        Some(&LinkCallback::Error(
+            "<script>alert(1)</script>".to_string(),
+        )),
+        BrowserHandoff::CloseWindow,
+    );
+    assert!(!body.contains("script"), "{body}");
+    let (status, body) = callback_response(None, BrowserHandoff::CloseWindow);
+    assert_eq!(status, "404 Not Found");
+    assert!(body.is_empty());
+}
+
+#[test]
+fn http_response_frames_bytes_not_characters() {
+    let framed = http_response("200 OK", "héllo");
+    assert_eq!(
+        framed,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+         Content-Length: 6\r\nConnection: close\r\n\r\nhéllo"
+    );
+    assert!(
+        http_response("404 Not Found", "")
+            .ends_with("Content-Length: 0\r\nConnection: close\r\n\r\n")
+    );
+}
+
+#[test]
+fn callback_code_passes_a_code_and_refuses_a_reason_without_reflecting_it() {
+    assert_eq!(
+        callback_code(LinkCallback::Code("abc".to_string())).expect("a code passes"),
+        "abc"
+    );
+    assert_eq!(
+        callback_code(LinkCallback::Error("busy".to_string())).expect_err("a reason refuses"),
+        "the sign-in was not completed (busy)"
+    );
+    let err = callback_code(LinkCallback::Error("<script>".to_string()))
+        .expect_err("a crafted reason refuses");
+    assert_eq!(err, "the sign-in was not completed (unknown)");
+}
+
+#[test]
+fn consume_retry_policy_is_four_attempts_with_linear_spacing() {
+    assert_eq!(CONSUME_MAX_ATTEMPTS, 4);
+    assert_eq!(consume_settle_delay(), Duration::from_millis(600));
+    assert_eq!(consume_retry_delay(1), Duration::from_millis(600));
+    assert_eq!(consume_retry_delay(2), Duration::from_millis(1200));
+    assert_eq!(consume_retry_delay(3), Duration::from_millis(1800));
+}
+
+#[test]
+fn link_store_refused_judges_the_recorded_binding() {
+    // Bound: only the same tenant, trimmed, may store.
+    assert!(!link_store_refused(
+        Some("tenant-a"),
+        true,
+        true,
+        Some("tenant-a")
+    ));
+    assert!(!link_store_refused(
+        Some(" tenant-a "),
+        false,
+        false,
+        Some("tenant-a")
+    ));
+    assert!(link_store_refused(
+        Some("tenant-a"),
+        true,
+        true,
+        Some("tenant-b")
+    ));
+    assert!(link_store_refused(Some("tenant-a"), true, true, None));
+    assert!(link_store_refused(Some("tenant-a"), true, true, Some("  ")));
+    // Unbound: first link accepted unless users plus a credential
+    // already exist with no binding to prove sameness.
+    assert!(!link_store_refused(None, false, false, Some("tenant-a")));
+    assert!(!link_store_refused(None, true, false, Some("tenant-a")));
+    assert!(!link_store_refused(None, false, true, Some("tenant-a")));
+    assert!(link_store_refused(None, true, true, Some("tenant-a")));
+    assert!(link_store_refused(Some("  "), true, true, Some("tenant-a")));
+}
+
+#[test]
+fn tenant_binding_to_record_only_learns_on_an_unbound_install() {
+    assert_eq!(
+        tenant_binding_to_record(None, Some(" tenant-a ")),
+        Some("tenant-a")
+    );
+    assert_eq!(
+        tenant_binding_to_record(Some("  "), Some("tenant-a")),
+        Some("tenant-a")
+    );
+    assert_eq!(
+        tenant_binding_to_record(Some("tenant-a"), Some("tenant-a")),
+        None
+    );
+    assert_eq!(
+        tenant_binding_to_record(Some("tenant-a"), Some("tenant-b")),
+        None
+    );
+    assert_eq!(tenant_binding_to_record(None, None), None);
+    assert_eq!(tenant_binding_to_record(None, Some("   ")), None);
+    assert_eq!(normalized_tenant(Some(" x ")), Some("x"));
+    assert_eq!(normalized_tenant(Some("")), None);
+    assert_eq!(normalized_tenant(None), None);
+    assert_eq!(
+        LINK_STORE_REFUSED_MESSAGE,
+        "this device is already linked to a different account; \
+         unlinking or switching accounts requires the owner"
+    );
+}

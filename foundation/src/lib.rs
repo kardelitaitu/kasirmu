@@ -71,7 +71,7 @@ live work.
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
 //! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
-//! - [`desktop_link`] — device-link callback shapes, browser pages and redirect parsing
+//! - [`desktop_link`] — device-link callback shapes, browser pages, redirect parsing and link policy
 //! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
 //! - [`rate_limiter`] — sliding-window login PIN rate limiter
 //! - [`topology`] — semantic validation for the topology graph

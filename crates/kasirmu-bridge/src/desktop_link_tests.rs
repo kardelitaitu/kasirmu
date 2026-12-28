@@ -2383,23 +2383,20 @@ fn s31a_shown_reason_and_callback_code_never_reflect_a_crafted_reason() {
         assert_eq!(shown_reason(crafted), "unknown", "for {crafted:?}");
     }
 
-    // The callback verdict: a code passes through to be spent, a
-    // reason refuses as Invalid naming only the shown token.
+    // The callback verdict (foundation policy; the bridge door maps
+    // the sentence onto BridgeError::Invalid unchanged): a code
+    // passes through to be spent, a reason refuses naming only the
+    // shown token.
     assert_eq!(
         callback_code(LinkCallback::Code("abc".into())).expect("a code passes"),
         "abc"
     );
     let err = callback_code(LinkCallback::Error("busy".into())).expect_err("a reason refuses");
-    assert!(
-        matches!(&err, BridgeError::Invalid(m)
-            if m == "the sign-in was not completed (busy)"),
-        "got {err:?}"
-    );
+    assert_eq!(err, "the sign-in was not completed (busy)");
     let err = callback_code(LinkCallback::Error("<script>".into()))
         .expect_err("a crafted reason refuses");
     assert!(
-        matches!(&err, BridgeError::Invalid(m)
-            if m.contains("(unknown)") && !m.contains("script")),
+        err.contains("(unknown)") && !err.contains("script"),
         "got {err:?}"
     );
 }
