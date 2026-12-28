@@ -1431,6 +1431,19 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
 
     await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
     expect(document.body.textContent).not.toContain('database is locked');
+    // The optimistic reshape must be taken back: the server still holds a
+    // circle at 8x8, so the inspector must not keep showing the refused
+    // rectangle (16 wide) as if it had landed.
+    await waitFor(() =>
+      expect(screen.getByTestId('tables-arrange-shape-circle').className).toContain('active'),
+    );
+    expect(screen.getByTestId('tables-arrange-shape-rectangle').className).not.toContain(
+      'active',
+    );
+    const dims = Array.from(document.querySelectorAll('.tables-arrange-dim')).map(
+      (el) => el.textContent,
+    );
+    expect(dims).toEqual(['8%', '8%']);
   });
 
   it('reports a refused size step the same way', async () => {
@@ -1441,6 +1454,18 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     await userEvent.click(screen.getByTestId('tables-arrange-height-inc'));
 
     await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
+    // Rolled back to the persisted 10x10, so the retry the toast invites
+    // steps from 10 to 12 — not from the refused 12 to 14.
+    const dims = () =>
+      Array.from(document.querySelectorAll('.tables-arrange-dim')).map((el) => el.textContent);
+    await waitFor(() => expect(dims()).toEqual(['10%', '10%']));
+    mockUpdateTable.mockClear();
+    await userEvent.click(screen.getByTestId('tables-arrange-height-inc'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', width: 10, height: 12 }),
+      ),
+    );
   });
 
   it('moves the active chip when the section under it is renamed', async () => {

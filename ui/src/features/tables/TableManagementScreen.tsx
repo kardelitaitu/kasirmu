@@ -1436,6 +1436,27 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     resizeOriginDim.current = null;
   }, [resizingTableId, sessionToken, addToast, l10n]);
 
+  // TAKE A REFUSED INSPECTOR EDIT BACK. The shape/size steppers below write
+  // optimistically, like the drag and resize gestures — but unlike those
+  // (handlePointerUpTable / handlePointerUpResize) their catch only toasted,
+  // so a refused write left the floor plan showing geometry the server never
+  // accepted, and the next step built on the phantom (a refused 10->12 made
+  // the retry send 14). Restore only the geometry fields, and only while the
+  // row still carries THIS edit's values, so a newer edit that landed while
+  // the refused write was in flight is not clobbered by the rollback.
+  const rollbackArrangeGeometry = useCallback((before: Table, optimistic: Table) => {
+    const restore = (item: Table): Table =>
+      item.id === optimistic.id &&
+      item.shape === optimistic.shape &&
+      item.width === optimistic.width &&
+      item.height === optimistic.height
+        ? { ...item, shape: before.shape, width: before.width, height: before.height }
+        : item;
+    setTables((prev) => prev.map(restore));
+    setTablePool((prev) => prev.map(restore));
+    tablesRef.current = tablesRef.current.map(restore);
+  }, []);
+
   const handleUpdateArrangeShape = useCallback(async (newShape: string) => {
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
@@ -1459,9 +1480,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     try {
       await updateTableScoped(sessionToken, updated);
     } catch (err) {
+      rollbackArrangeGeometry(currentTable, updated);
       addToast({ message: l10nErrorMessage(err, l10n, 'tables-action-error'), type: 'error' });
     }
-  }, [sessionToken, arrangeSelectedTableId, addToast, l10n]);
+  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry]);
 
   const handleAdjustArrangeSize = useCallback(async (deltaW: number, deltaH: number) => {
     if (!sessionToken || !arrangeSelectedTableId) return;
@@ -1480,9 +1502,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     try {
       await updateTableScoped(sessionToken, updated);
     } catch (err) {
+      rollbackArrangeGeometry(currentTable, updated);
       addToast({ message: l10nErrorMessage(err, l10n, 'tables-action-error'), type: 'error' });
     }
-  }, [sessionToken, arrangeSelectedTableId, addToast, l10n]);
+  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry]);
 
   const handleQuickMarkCleaned = useCallback(
     async (table: Table) => {
