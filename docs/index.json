@@ -2858,7 +2858,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr apps assignment bindings blank both caller cancel card cart cashier check configured count create delete desktop device dinamis entity every gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed local lokasi loyalitas name opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan process produk profile quota read receipt refused registered requires resolved resume retur returns row sale sales scoped sections server session set sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko transfer update url user variant workspace write",
+   "keywords": "account active adr apps assignment bindings blank both caller cancel card cart cashier check count create delete desktop device dinamis entity every gift instance jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed local lokasi loyalitas name opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan process produk profile quota read receipt refused registered requires resolved resume retur returns row sale sales scoped sections server session set sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko transfer update url user variant workspace write",
    "audited": "2026-10-11"
   },
   {
