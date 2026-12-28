@@ -29,11 +29,13 @@ next: none | perf: 64-byte reads; a 13-char barcode is one read() not thirteen
 //!   returned (trimmed); with nothing accumulated the poll yields `None`.
 //!   Unchanged from the byte-at-a-time loop.
 //! - **Empty and garbage frames are not barcodes.** A frame that trims to
-//!   nothing (whitespace only) or is not valid UTF-8 (line noise at the
-//!   wrong baud) is discarded and scanning continues with the bytes behind
-//!   it, exactly like a leading terminator. It must never surface as an
-//!   empty `Barcode` or a lossy-decoded replacement-character string that
-//!   a product lookup then fails on opaquely.
+//!   nothing (whitespace only), is not valid UTF-8 (line noise at the
+//!   wrong baud), or carries an interior control character other than
+//!   tab (the USB HID driver's data separator) is discarded and scanning
+//!   continues with the bytes behind it, exactly like a leading
+//!   terminator. It must never surface as an empty `Barcode`, a
+//!   lossy-decoded replacement-character string, or a code carrying an
+//!   ESC/GS command prefix into every downstream consumer.
 //! - **Bounded.** At most [`MAX_BARCODE_LEN`] bytes are held for a code, plus
 //!   at most one read chunk of retained remainder, so a silent port cannot
 //!   grow the buffer.
@@ -238,13 +240,15 @@ impl BarcodeReader {
 
     /// Take the accumulated bytes as a barcode, if they are one.
     ///
-    /// `None` — with the bytes discarded — when they trim to nothing or
-    /// are not valid UTF-8. Valid multibyte UTF-8 is preserved.
+    /// `None` — with the bytes discarded — when they trim to nothing,
+    /// are not valid UTF-8, or carry an interior control character
+    /// other than tab. Valid multibyte UTF-8 is preserved.
     fn take_current(&mut self) -> Option<Barcode> {
         let code = std::str::from_utf8(&self.current)
             .ok()
             .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .filter(|s| !s.chars().any(|c| c.is_control() && c != '\t'));
         self.current.clear();
         code.map(Barcode::new)
     }
