@@ -40,7 +40,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     let derive_db = app.state::<AppState>().db.clone();
     platform_startup::spawn_once("server origin attestation", async move {
         let nonce = kasirmu_core::attestation::generate_nonce();
-        match kasirmu_core::attestation::resolve_attested_origin(&nonce).await {
+        let attested = kasirmu_core::attestation::resolve_attested_origin(&nonce).await;
+        match &attested {
             Some(resolved) => tracing::info!(
                 origin = %resolved.url,
                 source = resolved.source.as_str(),
@@ -60,9 +61,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // public endpoint and enabling sync without a working
         // credential would draw a green pill over failing pushes.
         // `derive_sync_url_if_unset` leaves an operator's URL alone.
+        // Only an origin that actually attested may be persisted: when
+        // the cascade resolves nothing (offline first boot, both names
+        // unreachable), `resolved_origin()` would hand back the env
+        // override or the compiled MAIN default, and storing either
+        // would freeze it as the sync URL — the env override would
+        // outlive the process that set it, and a stored MAIN would
+        // block a later boot's attested FALLBACK from ever deriving,
+        // which is the exact migration ADR #55 exists for.
         let conn = derive_db.lock().await;
-        let origin = kasirmu_core::attestation::resolved_origin().url;
-        if let Err(e) = kasirmu_core::derive_sync_url_if_unset(&conn, &origin) {
+        let attested_url = attested.as_ref().map(|resolved| resolved.url.as_str());
+        if let Err(e) = derive_sync_url_from_attested_origin(&conn, attested_url) {
             tracing::warn!(
                 error = %e,
                 "could not derive the sync server URL from the attested origin;                          sync settings left untouched"
@@ -105,3 +114,25 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 
     Ok(())
 }
+
+/// Persist the sync server URL from the boot attestation cascade.
+///
+/// `Some(origin)` is an origin that proved it holds the license
+/// keypair this boot; it is stored only when no sync URL is
+/// configured yet. `None` — nothing attested — stores nothing, so a
+/// later boot that does attest (possibly the fallback name) can
+/// still derive, and a transient env override is never frozen into
+/// settings. Returns whether a URL was written.
+fn derive_sync_url_from_attested_origin(
+    conn: &rusqlite::Connection,
+    attested_origin: Option<&str>,
+) -> Result<bool, kasirmu_core::CoreError> {
+    match attested_origin {
+        Some(origin) => kasirmu_core::derive_sync_url_if_unset(conn, origin),
+        None => Ok(false),
+    }
+}
+
+#[cfg(test)]
+#[path = "setup_cloud_tests.rs"]
+mod setup_cloud_tests;
