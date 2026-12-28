@@ -16459,7 +16459,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 16865,
+   "lines": 16891,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16784,7 +16784,8 @@
     "Round 299 - the nine location doors, on both shells at once",
     "Round 300 - the nine shift doors, and the drawer that only closes once",
     "Round 301 - the desktop promotion doors, ported from the tablet suite",
-    "Round 302 - the desktop receipt-format doors, ported from the tablet suite"
+    "Round 302 - the desktop receipt-format doors, ported from the tablet suite",
+    "Round 303 - the desktop history doors, ported from the tablet suite"
    ],
    "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

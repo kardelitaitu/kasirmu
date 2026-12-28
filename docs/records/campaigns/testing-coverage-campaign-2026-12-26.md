@@ -16862,3 +16862,29 @@ apps/desktop-tauri/src/commands/receipt_format.rs 0/48 (0.0%) -> 45/48 (93.8%), 
 2. The generated-shim manifest is not the only mount: modules with no domain entry mount their suite through the tail block, so grep the desktop file for a tests tail before touching the generator.
 
 Commit: test(coverage): port the receipt-format doors to the desktop shell.
+## Round 303 - the desktop history doors, ported from the tablet suite
+
+Goal round 41. history.rs was 0/82 instrumented lines in the desktop shell while the tablet suite (910 lines, 8 tokio door cases plus DTO pins) was mounted and green on the mobile side. The desktop file is a Wave F shim whose doc comment names the sibling: the port is a copy, two adaptations, and the tail mount.
+
+### What the port needed
+
+- The tablet's history_tests.rs built SaleListItem with seven fields; the DESKTOP re-export is kasirmu_reporting::history::SaleListItem, which has since grown display_code and faktur_pajak. Both literals in the ported suite now carry the two None fields. (The tablet side compiles because its own history.rs still declares a LOCAL SaleListItem with the older shape - the port is not a rename, it crosses two DTO generations.)
+- The tablet file already declares its imports mid-file, just above history_state; my first copy prepended a second set at the top and hit E0252 twice (migrations, StoreDatabaseManager). Only the Store line belongs at the top, because use super::* no longer brings it on desktop.
+
+### What the suite pins
+
+- four gate cases: list_sales and get_sale need sales:view, export_daily_summary and export_sales_by_hour need reports:export - deny leg first, refusal text checked for leaked token/pin/row values, allow leg with the identical fixture one role apart.
+- the EOD report never sums across currencies: the headline is one currency's slice (IDR 500 000 beats USD 5 000), and two known-hazard legs pin that daily totals count voided sales as revenue while the EOD header and payment breakdown use different day boundaries.
+- two Faktur Pajak doors added by this round (the tablet suite never drove them): stamp_faktur_pajak_scoped and create_faktur_pengganti_scoped both refuse a session with no permissions before any sale or DJP config is read.
+
+### Measured
+
+apps/desktop-tauri/src/commands/history.rs 0/82 (0.0%) -> 75/82 (91.5%), 21/21 green. Report /Volumes/External/kasirmu-tmp/hist41b.json (cargo llvm-cov -p kasirmu-app --lib -- 'history::').
+
+### Lessons
+
+1. A tablet suite that mounts cleanly is not proof it ports: it resolves super::* against the TABLET production file, which may declare local DTOs of an older shape than the bridge type the desktop shim re-exports.
+2. Duplicate imports in a ported file fail at the mid-file block, not the head - the original file may carry use statements anywhere Rust allows them.
+3. The two Faktur doors stayed dark in the tablet suite for a reason (they need a stamped-sale fixture); their GATE refusal is still worth two cases because it is the leg a missing check cannot pass.
+
+Commit: test(coverage): port the history doors to the desktop shell.
