@@ -6,8 +6,7 @@
 //! the registered IPC surface and the serialized error shape are unchanged; it
 //! borrows a `BridgeCtx` from `AppState`, calls the bridge, and maps
 //! `BridgeError` back to `AppError` variant-for-variant. The DTOs moved with
-//! the bodies and are re-exported so `use super::*` in `customers_tests.rs`
-//! still resolves them, and the two module helpers stay here as thin
+//! the bodies and are re-exported, and the two module helpers stay here as thin
 //! `AppError`-returning adapters under the extraction contract.
 //!
 //! The mixed gate shapes are deliberately unchanged: the session-scoped
@@ -17,18 +16,6 @@
 //! The five legacy caller-named-`user_id` bridge doors were deleted in the
 //! Wave5 IPC residuals; no shell ever registered them.
 
-// Retained for the sibling test module, which reaches these through
-// `use super::*`; the command bodies themselves no longer name them.
-#[allow(unused_imports)]
-use foundation::validate_not_empty;
-#[allow(unused_imports)]
-use kasirmu_core::Customer;
-#[allow(unused_imports)]
-use kasirmu_core::db::Store;
-#[allow(unused_imports)]
-use kasirmu_core::permissions;
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::error::AppError;

@@ -220,3 +220,46 @@ async fn a_role_without_tables_edit_can_neither_claim_nor_release_a_lease() {
         "a role without tables:edit must not clear a lease, got {release:?}"
     );
 }
+
+/// Identity seam: a blank/padded tab id or table name must refuse at the
+/// door instead of minting a phantom lease no peer can match, and a padded
+/// release must not broadcast a phantom LockReleased.
+#[tokio::test]
+async fn lease_doors_refuse_inexact_identities() {
+    let (state, token) = state_with_owner();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            claim_table_lease_scoped,
+            release_table_lease_scoped
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = app.state::<AppState>();
+    for (tab_id, table_number) in [
+        ("", Some("Table 7".to_string())),
+        (" sale-42 ", Some("Table 7".to_string())),
+        ("sale-42", Some("".to_string())),
+        ("sale-42", Some(" Table 7 ".to_string())),
+    ] {
+        let err =
+            claim_table_lease_scoped(token.clone(), tab_id.into(), table_number, state.clone())
+                .await
+                .unwrap_err();
+        assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    }
+    assert!(
+        state
+            .inner()
+            .table_lease_tracker
+            .read()
+            .unwrap()
+            .active_leases(now_epoch_ms())
+            .is_empty(),
+        "refused claims must not record a lease"
+    );
+    let err = release_table_lease_scoped(token, " sale-42 ".into(), state.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+}
