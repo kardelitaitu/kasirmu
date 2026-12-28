@@ -1198,3 +1198,138 @@ fn core_terminal_projection_refuses_stored_inexact_identity() {
         "t-legacy-device"
     );
 }
+
+/// The non-projection identity doors are the auth chain
+/// (`resolve_terminal_row_id` -> bound location -> binding in bridge
+/// session creation) plus the receipt index/code read. The projection
+/// doors refuse blank/padded/control stored identity, but these doors
+/// resolved and returned it verbatim: a padded claim exact-matched the
+/// padded stored device, an exact device claim handed back a padded
+/// row id as the session terminal identity, and blank/padded stored
+/// binding columns came back as a usable binding (the session check
+/// compares store/instance only, so a blank pair matches a blank
+/// claim). Every door must refuse inexact claimed and stored identity
+/// with the same Validation shape; blank resolve identity stays the
+/// pinned absent spelling, and interior-space legacy identity stays
+/// exact-matchable.
+#[test]
+fn core_terminal_nonprojection_doors_refuse_inexact_identity() {
+    let conn = fresh();
+    // Legacy/mirrored material: seed past the FK the mint doors enforce.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO locations (id, name) VALUES ('loc-1', 'Front');
+         INSERT INTO terminals (id, name, device_id, is_active, tenant_id,
+                                bound_location_id, bound_instance_id,
+                                binding_signature, index_id) VALUES
+            ('term-ok', 'POS', 'dev-ok', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 1),
+            (' term-pad-id', 'POS', 'dev-pad-id', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 2),
+            ('term-pad-device', 'POS', ' dev-pad', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 3),
+            ('term-blank-device', 'POS', '', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 4),
+            ('term-pad-bound', 'POS', 'dev-pad-bound', 1, 'default', ' loc-1 ', 'inst-1', 'sig-1', 5),
+            ('term-blank-binding', 'POS', 'dev-blank-binding', 1, 'default', '', '', '', 6),
+            ('term-tenant-pad', 'POS', 'dev-tenant-pad', 1, ' default ', 'loc-1', 'inst-1', 'sig-1', 7),
+            ('term legacy', 'POS', 'dev legacy', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 8);
+         PRAGMA foreign_keys = ON;",
+    )
+    .unwrap();
+    let store = store(&conn);
+    let validation = |err: CoreError, field: &str| {
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+    };
+
+    // Resolve: inexact claim, inexact tenant, and inexact stored row.
+    validation(
+        store
+            .resolve_terminal_row_id("default", " dev-pad")
+            .unwrap_err(),
+        "identity",
+    );
+    validation(
+        store
+            .resolve_terminal_row_id(" default ", "dev-tenant-pad")
+            .unwrap_err(),
+        "tenant_id",
+    );
+    validation(
+        store
+            .resolve_terminal_row_id("default", "dev-pad-id")
+            .unwrap_err(),
+        "id",
+    );
+    validation(
+        store
+            .resolve_terminal_row_id("default", "term-pad-device")
+            .unwrap_err(),
+        "device_id",
+    );
+    // Blank identity stays absent; interior-space legacy still resolves.
+    assert_eq!(
+        store.resolve_terminal_row_id("default", "  ").unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .resolve_terminal_row_id("default", "dev legacy")
+            .unwrap(),
+        Some("term legacy".to_string())
+    );
+
+    // Bound location: inexact claim, stored bound, and stored device.
+    validation(
+        store.get_terminal_bound_location(" term-ok").unwrap_err(),
+        "id",
+    );
+    validation(store.get_terminal_bound_location("").unwrap_err(), "id");
+    validation(
+        store
+            .get_terminal_bound_location("term-pad-bound")
+            .unwrap_err(),
+        "bound_location_id",
+    );
+    validation(
+        store
+            .get_terminal_bound_location("term-blank-device")
+            .unwrap_err(),
+        "device_id",
+    );
+    assert_eq!(
+        store.get_terminal_bound_location("term-ok").unwrap(),
+        Some("loc-1".to_string())
+    );
+
+    // Binding: inexact claim and blank stored binding columns.
+    validation(store.get_terminal_binding(" term-ok").unwrap_err(), "id");
+    validation(
+        store
+            .get_terminal_binding("term-blank-binding")
+            .unwrap_err(),
+        "bound_location_id",
+    );
+    validation(
+        store.get_terminal_binding("term-blank-device").unwrap_err(),
+        "device_id",
+    );
+    assert_eq!(
+        store.get_terminal_binding("term-ok").unwrap(),
+        Some((
+            "loc-1".to_string(),
+            "inst-1".to_string(),
+            "sig-1".to_string()
+        ))
+    );
+
+    // Index/code: inexact claim and inexact stored device.
+    validation(store.get_terminal_index_id(" term-ok").unwrap_err(), "id");
+    validation(store.get_terminal_code("").unwrap_err(), "id");
+    validation(
+        store
+            .get_terminal_index_id("term-blank-device")
+            .unwrap_err(),
+        "device_id",
+    );
+    assert_eq!(store.get_terminal_index_id("term-ok").unwrap(), Some(1));
+}

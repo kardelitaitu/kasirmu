@@ -57,11 +57,7 @@ impl Store<'_> {
              FROM terminals WHERE id = ?1",
         )?;
         let result = stmt.query_row(params![id], Self::row_to_terminal);
-        match result {
-            Ok(t) => Ok(Some(exact_stored_terminal(t)?)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        projected_terminal(result)
     }
 
     /// Get a terminal by device_id.
@@ -85,11 +81,7 @@ impl Store<'_> {
              FROM terminals WHERE device_id = ?1",
         )?;
         let result = stmt.query_row(params![device_id], Self::row_to_terminal);
-        match result {
-            Ok(t) => Ok(Some(exact_stored_terminal(t)?)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        projected_terminal(result)
     }
 
     /// Resolve the `terminals.id` ROW id behind an identity string a session
@@ -117,7 +109,12 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] for a padded/control
+    /// `tenant_id` or identity, or a stored row whose id/`device_id`
+    /// is inexact (the projection doors refuse that row, so resolving
+    /// it would hand back a usable identity they withhold), and
+    /// [`CoreError::Db`] if the database query fails. A blank identity
+    /// stays the absent spelling and resolves to `None`.
     pub fn resolve_terminal_row_id(
         &self,
         tenant_id: &str,
@@ -126,15 +123,23 @@ impl Store<'_> {
         if identity.trim().is_empty() {
             return Ok(None);
         }
+        refuse_inexact_terminal_identity("tenant_id", tenant_id)?;
+        refuse_inexact_terminal_identity("identity", identity)?;
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM terminals
+            "SELECT id, device_id FROM terminals
              WHERE tenant_id = ?1 AND (id = ?2 OR device_id = ?2)
              ORDER BY (id = ?2) DESC
              LIMIT 1",
         )?;
-        let result = stmt.query_row(params![tenant_id, identity], |r| r.get::<_, String>(0));
+        let result = stmt.query_row(params![tenant_id, identity], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        });
         match result {
-            Ok(id) => Ok(Some(id)),
+            Ok((id, device_id)) => {
+                refuse_inexact_terminal_identity("id", &id)?;
+                refuse_inexact_terminal_identity("device_id", &device_id)?;
+                Ok(Some(id))
+            }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -148,17 +153,27 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] for an inexact `id`, stored
+    /// `device_id`, or stored bound location, and [`CoreError::Db`]
+    /// if the database query fails.
     pub fn get_terminal_bound_location(&self, id: &str) -> Result<Option<String>, CoreError> {
-        let found: Option<Option<String>> = self
+        refuse_inexact_terminal_identity("id", id)?;
+        let found: Option<(Option<String>, String)> = self
             .conn
             .query_row(
-                "SELECT bound_location_id FROM terminals WHERE id = ?1",
+                "SELECT bound_location_id, device_id FROM terminals WHERE id = ?1",
                 params![id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        Ok(found.flatten())
+        let Some((bound, device_id)) = found else {
+            return Ok(None);
+        };
+        refuse_inexact_terminal_identity("device_id", &device_id)?;
+        if let Some(bound) = &bound {
+            refuse_inexact_terminal_identity("bound_location_id", bound)?;
+        }
+        Ok(bound)
     }
 
     /// Make a terminal that was registered in ANOTHER database addressable to
@@ -367,17 +382,23 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] for an inexact `terminal_id`
+    /// or stored `device_id`, and [`CoreError::Db`] on query failure.
     pub fn get_terminal_index_id(&self, terminal_id: &str) -> Result<Option<i64>, CoreError> {
-        let mut stmt = self
+        refuse_inexact_terminal_identity("id", terminal_id)?;
+        let found: Option<(Option<i64>, String)> = self
             .conn
-            .prepare("SELECT index_id FROM terminals WHERE id = ?1")?;
-        let result = stmt.query_row(params![terminal_id], |row| row.get(0));
-        match result {
-            Ok(idx) => Ok(idx),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+            .query_row(
+                "SELECT index_id, device_id FROM terminals WHERE id = ?1",
+                params![terminal_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((index_id, device_id)) = found else {
+            return Ok(None);
+        };
+        refuse_inexact_terminal_identity("device_id", &device_id)?;
+        Ok(index_id)
     }
 
     /// Read a terminal's Base62 code (e.g. "01", "02", "100").
@@ -419,13 +440,7 @@ impl Store<'_> {
                 terminal.id,
             ],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound {
-                entity: "terminal",
-                id: terminal.id.clone(),
-            });
-        }
-        Ok(())
+        terminal_write_result(affected, &terminal.id)
     }
 
     /// Update a terminal's last_seen_at timestamp.
@@ -441,13 +456,7 @@ impl Store<'_> {
              WHERE id = ?1",
             params![id],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound {
-                entity: "terminal",
-                id: id.to_owned(),
-            });
-        }
-        Ok(())
+        terminal_write_result(affected, id)
     }
 
     /// Delete a terminal by id.
@@ -460,13 +469,7 @@ impl Store<'_> {
         let affected = self
             .conn
             .execute("DELETE FROM terminals WHERE id = ?1", params![id])?;
-        if affected == 0 {
-            return Err(CoreError::NotFound {
-                entity: "terminal",
-                id: id.to_owned(),
-            });
-        }
-        Ok(())
+        terminal_write_result(affected, id)
     }
 
     /// Update a terminal's device binding (store + instance).
@@ -520,13 +523,7 @@ impl Store<'_> {
                 terminal_id
             ],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound {
-                entity: "terminal",
-                id: terminal_id.to_owned(),
-            });
-        }
-        Ok(())
+        terminal_write_result(affected, terminal_id)
     }
 
     /// Read a terminal's device binding columns.
@@ -536,32 +533,45 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::NotFound`] if no terminal has `terminal_id`,
-    /// and [`CoreError::Db`] on database failure.
+    /// Returns [`CoreError::Validation`] for an inexact `terminal_id`,
+    /// stored `device_id`, or stored binding column (a blank binding
+    /// pair would match a blank session claim, which compares
+    /// store/instance only), [`CoreError::NotFound`] if no terminal
+    /// has `terminal_id`, and [`CoreError::Db`] on database failure.
     pub fn get_terminal_binding(
         &self,
         terminal_id: &str,
     ) -> Result<Option<(String, String, String)>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT bound_location_id, bound_instance_id, binding_signature
-             FROM terminals WHERE id = ?1",
-        )?;
-        let result = stmt.query_row(params![terminal_id], |row| {
-            let store: Option<String> = row.get(0)?;
-            let instance: Option<String> = row.get(1)?;
-            let sig: Option<String> = row.get(2)?;
-            match (store, instance, sig) {
-                (Some(s), Some(i), Some(g)) => Ok(Some((s, i, g))),
-                _ => Ok(None),
-            }
-        });
-        match result {
-            Ok(r) => Ok(r),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Err(CoreError::NotFound {
+        refuse_inexact_terminal_identity("id", terminal_id)?;
+        type BindingRow = (Option<String>, Option<String>, Option<String>, String);
+        let found: Option<BindingRow> = self
+            .conn
+            .query_row(
+                "SELECT bound_location_id, bound_instance_id, binding_signature, device_id
+                 FROM terminals WHERE id = ?1",
+                params![terminal_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((store, instance, sig, device_id)) = found else {
+            return Err(CoreError::NotFound {
                 entity: "terminal",
                 id: terminal_id.to_owned(),
-            }),
-            Err(e) => Err(e.into()),
+            });
+        };
+        refuse_inexact_terminal_identity("device_id", &device_id)?;
+        match (store, instance, sig) {
+            (Some(s), Some(i), Some(g)) => {
+                for (field, value) in [
+                    ("bound_location_id", &s),
+                    ("bound_instance_id", &i),
+                    ("binding_signature", &g),
+                ] {
+                    refuse_inexact_terminal_identity(field, value)?;
+                }
+                Ok(Some((s, i, g)))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -581,13 +591,7 @@ impl Store<'_> {
              WHERE id = ?1",
             params![terminal_id],
         )?;
-        if affected == 0 {
-            return Err(CoreError::NotFound {
-                entity: "terminal",
-                id: terminal_id.to_owned(),
-            });
-        }
-        Ok(())
+        terminal_write_result(affected, terminal_id)
     }
 
     fn row_to_terminal(row: &rusqlite::Row) -> rusqlite::Result<Terminal> {
@@ -609,6 +613,18 @@ impl Store<'_> {
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })
+    }
+}
+
+/// A terminal write that touched no row names a terminal that does
+/// not exist; every id-keyed write door reports it identically.
+fn terminal_write_result(affected: usize, id: &str) -> Result<(), CoreError> {
+    match affected {
+        0 => Err(CoreError::NotFound {
+            entity: "terminal",
+            id: id.to_owned(),
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -634,6 +650,16 @@ fn refuse_inexact_terminal_identities(terminal: &Terminal) -> Result<(), CoreErr
         refuse_inexact_terminal_identity(field, value)?;
     }
     Ok(())
+}
+
+/// One optional terminal projection: no row is `None`, a stored
+/// inexact identity refuses, a database failure propagates.
+fn projected_terminal(result: rusqlite::Result<Terminal>) -> Result<Option<Terminal>, CoreError> {
+    match result {
+        Ok(t) => Ok(Some(exact_stored_terminal(t)?)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Stored rows project exact identities only: mint doors refuse
