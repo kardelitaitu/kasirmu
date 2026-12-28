@@ -14546,3 +14546,21 @@ command's status, so a failing preflight would have started both runs anyway. Th
 preflight unpiped and the pair only on its success. The pair itself is ~50 minutes of wall clock for
 two runs, which is why a red pin suite found by the preflight is worth far more than one found at
 minute 40 of run A.
+
+### The retail screen's cart-creation toast
+
+One more statement fell out of the retail screen the same round: `RetailPosScreen.tsx:1495`, the
+catch of `ensureCart()` — the only writer of `cartId`. Nothing in the suite had ever made
+`startSaleScoped` fail: the shared mock resolves `{ cartId: 'cart-1' }`, so every case already had a
+cart and the failure path had never been typed.
+
+The case renders a MANAGER session (`isManager: true`, delivered through a hoisted flag the
+`AuthContext` mock reads — its default is false, so the other 72 cases keep their cashier), seeds one
+cart line, rejects `startSaleScoped` once, clicks the line's `Override price for …` control (the only
+caller of `onEnsureCart` on its happy path) and asserts the `Failed to create sale cart` toast plus
+that `addLineScoped` never ran. Measured: `:1495` and `:1496` 0 → 1.
+
+The trap worth keeping: the cart panel renders the POS-state mock's `lines`, not the screen's own
+cart, so clicking a product tile cannot put anything in it. Seed the line through
+`createUsePosStateMock({ lines: [...] })` — the first draft of this case clicked a tile and found no
+override button at all.

@@ -156,10 +156,13 @@ vi.mock('@/api/customers', async () => {
   return createRetailCustomersApiMock();
 });
 
+// The default cashier session hides the cart's price-override control; the
+// ensureCart case needs a manager, and every other case must keep the cashier.
+const authFlags = vi.hoisted(() => ({ manager: false }));
 vi.mock('@/contexts/AuthContext', async () => {
   const { createAuthContextMock } = await import('@/__tests__/test-utils/mocks/contexts');
   return {
-    useAuth: createAuthContextMock(),
+    useAuth: () => ({ ...createAuthContextMock()(), isManager: authFlags.manager }),
   };
 });
 
@@ -2307,6 +2310,35 @@ describe('RetailPosScreen — sidebar navigation, modifier fallback and hue fall
       expect(toast.textContent).toMatch(/pos-toast-no-modifiers|no modifiers/i);
     });
     expect(document.querySelector('.modifier-modal')).toBeNull();
+  });
+
+  it('reports a sale cart it could not create', async () => {
+    authFlags.manager = true;
+    const posState = await import('@/features/sales/usePosState');
+    vi.mocked(posState.usePosState).mockReturnValue(createUsePosStateMock({
+      lines: [
+        { id: 'line-1' as LineId, sku: 'SKU-001' as Sku, name: 'Indomie Goreng', category: 'cat-food', qty: 1, unit_price: { minor_units: 3500, currency: 'IDR' } },
+      ],
+      total: { minor_units: 3500, currency: 'IDR' },
+      subtotal: { minor_units: 3500, currency: 'IDR' },
+    }));
+    const salesApi = await import('@/api/sales');
+    vi.mocked(salesApi.startSaleScoped).mockRejectedValueOnce(new Error('basket bus down'));
+    try {
+      await renderWithProviders(<RetailPosScreen />, salesFtl, productsFtl, tablesFtl, catFtl);
+
+      // ensureCart() is the only writer of cartId. The override control calls it on
+      // a manager's behalf, and its catch is the only place that says the basket
+      // never opened; without the toast the operator sees a line that will not save.
+      const override = await screen.findByRole('button', { name: 'Override price for Indomie Goreng' });
+      await userEvent.click(override);
+
+      expect(await screen.findByText('Failed to create sale cart')).toBeTruthy();
+      expect(salesApi.startSaleScoped).toHaveBeenCalledTimes(1);
+      expect(salesApi.addLineScoped).not.toHaveBeenCalled();
+    } finally {
+      authFlags.manager = false;
+    }
   });
 
   it('paints a product with no category with the fallback hue', async () => {
