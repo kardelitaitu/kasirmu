@@ -597,6 +597,20 @@ pub const ALL: &[Migration] = &[
         id: "20261227_staff_assignment_backfill.sql",
         sql: include_str!("../migrations/20261227_staff_assignment_backfill.sql"),
     },
+    // Owner ruling (2026-12-28): Staff preset grants `products:read` for
+    // register barcode/SKU lookup. The preset change alone reaches only
+    // fresh installs and explicit reseeds — nothing reseeds roles on
+    // startup, and the authoritative global identity DB is never
+    // reseeded on an existing install — so this data-only migration
+    // appends the grant to the existing `role-staff` row. Exact-id
+    // predicate: authored custom roles are untouched. No table, index
+    // or trigger — the schema surface pins are unchanged, and the PG
+    // twin regenerates from final SQLite state (the generator drops
+    // DML, correct here: a fresh PG schema seeds roles from presets).
+    Migration {
+        id: "20261228_staff_products_read_grant.sql",
+        sql: include_str!("../migrations/20261228_staff_products_read_grant.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

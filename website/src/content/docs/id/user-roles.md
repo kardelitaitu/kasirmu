@@ -33,7 +33,7 @@ Halaman ini sendiri adalah tampilan layar penuh dengan tiga tab — **Staf**,
 | Diskon (terapkan)                  | ✓    | ✓       | —       | ✓     | ✓       |
 | Lampirkan pelanggan & loyalitas di kasir | ✓ | ✓ | —    | ✓     | ✓       |
 | Shift (buka, tutup)                | ✓    | ✓       | lihat   | ✓     | ✓       |
-| Produk & katalog                   | —    | ✓       | baca    | ✓     | ✓       |
+| Produk & katalog                   | baca | ✓       | baca    | ✓     | ✓       |
 | Ubah biaya produk                  | —    | ✓       | —       | ✓     | ✓       |
 | Inventaris (sesuaikan, transfer, opname) | — | ✓ | baca | ✓   | ✓       |
 | Pelanggan & loyalitas (kelola)     | —    | ✓       | baca    | ✓     | ✓       |
@@ -61,10 +61,12 @@ daftar yang berwenang:
 - **Staf adalah peran operasional kasir.** Ia mempertahankan tindakan di
   register — memproses penjualan, pembayaran, diskon di keranjang,
   melampirkan pelanggan dan loyalitas, membuka dan menutup shift — plus
-  ruang kerja yang ditugaskan. Setiap permukaan manajemen (produk,
-  inventaris, pelanggan, promosi, staf, pengaturan, laporan, audit,
-  terminal) membutuhkan **manajer ke atas**, dan void, refund, serta
-  tindakan sensitif harga juga manajer ke atas.
+  ruang kerja yang ditugaskan. Staf juga memegang `products:read` agar
+  kasir dapat mencari produk lewat barcode dan SKU di register; penulisan
+  produk dan pengubahan biaya tetap manajer ke atas. Setiap permukaan
+  manajemen lain (inventaris, pelanggan, promosi, staf, pengaturan,
+  laporan, audit, terminal) membutuhkan **manajer ke atas**, dan void,
+  refund, serta tindakan sensitif harga juga manajer ke atas.
 - **Pemilik** disemai dengan wildcard global. **Admin** bersifat global
   kecuali transfer kepemilikan, penagihan, dan tindakan tak dapat
   dibatalkan seperti penghapusan staf. **Auditor** bersifat global dan
@@ -121,7 +123,9 @@ Empat celah dalam rencana telah ditutup:
   KDS, dan perpindahan ruang kerja — dan tidak yang lain. `sales:void`,
   `sales:refund`, `payments:refund`, `products:*`, `staff:*`, `reports:*`,
   `audit:*`, `terminals:*`, `inventory:*`, dan `promotions:*` dihapus,
-  dengan tes terkunci yang diperbarui ke model baru.
+  dengan tes terkunci yang diperbarui ke model baru. (`products:read`
+  kemudian diberikan kembali tersendiri agar kasir dapat mencari produk
+  lewat barcode/SKU di register; penulisan produk tetap manajer ke atas.)
 - **Semua layar manajemen dibatasi eksplisit.** Pelanggan, Riwayat
   Penjualan, dan kedua layar Dasbor kini menyatakan `requiredRole:
   'manager'`, dan pintu `'manager'` tidak lagi menerima Staf di mana pun.

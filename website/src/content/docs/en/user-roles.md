@@ -33,7 +33,7 @@ a full-screen view with three tabs — **Staff**, **Roles**, and **Trash** — r
 | Discounts (apply)                 | ✓     | ✓       | —       | ✓     | ✓     |
 | Attach customer & loyalty at checkout | ✓ | ✓       | —       | ✓     | ✓     |
 | Shifts (open, close)              | ✓     | ✓       | view    | ✓     | ✓     |
-| Products & catalog                | —     | ✓       | read    | ✓     | ✓     |
+| Products & catalog                | read  | ✓       | read    | ✓     | ✓     |
 | Edit product cost                 | —     | ✓       | —       | ✓     | ✓     |
 | Inventory (adjust, transfer, count) | —   | ✓       | read    | ✓     | ✓     |
 | Customers & loyalty (manage)      | —     | ✓       | read    | ✓     | ✓     |
@@ -61,7 +61,9 @@ authoritative list:
 - **Staff is a checkout-operations role.** It keeps the actions performed at
   the register — processing sales, payments, in-cart discounts, attaching
   customers and loyalty, opening and closing shifts — plus the workspaces
-  assigned to it. Every management surface (products, inventory, customers,
+  assigned to it. Staff also holds `products:read` so a cashier can resolve
+  barcode and SKU lookups at the register; product writes and cost editing
+  stay manager+. Every other management surface (inventory, customers,
   promotions, staff, settings, reports, audit, terminals) requires **manager
   or above**, and voids, refunds, and price-sensitive actions are manager+
   as well.
@@ -114,7 +116,9 @@ The four gaps in the plan have been closed:
   workspace switching — and nothing else. `sales:void`, `sales:refund`,
   `payments:refund`, `products:*`, `staff:*`, `reports:*`, `audit:*`,
   `terminals:*`, `inventory:*`, and `promotions:*` were removed, with pinned
-  tests updated to the new model.
+  tests updated to the new model. (`products:read` was later granted back
+  on its own so cashiers can resolve barcode/SKU lookups at the register;
+  product writes remain manager+.)
 - **All management screens are explicitly gated.** Customers, Sales History,
   and both Dashboard screens now declare `requiredRole: 'manager'`, and the
   `'manager'` gate no longer admits Staff anywhere.

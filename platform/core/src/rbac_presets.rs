@@ -168,7 +168,7 @@ pub const ROLE_PRESETS: &[RolePreset] = &[
     RolePreset {
         id: builtin_roles::STAFF,
         name: "Staff",
-        description: "Checkout-operations role — processes sales, payments, discounts, customers and loyalty at the register, opens and closes shifts, and operates assigned workspaces (including KDS). No management access.",
+        description: "Checkout-operations role — processes sales, payments, discounts, customers and loyalty at the register, looks up products by barcode or SKU, opens and closes shifts, and operates assigned workspaces (including KDS). No management access.",
         permissions: &[
             permissions::SALES_PROCESS,
             permissions::SALES_VIEW,
@@ -187,6 +187,17 @@ pub const ROLE_PRESETS: &[RolePreset] = &[
             // wider surface is the accepted cost of 9C-A, not a reason
             // to keep the grant past 9C-B.
             permissions::SALES_OVERRIDE_PRICE,
+            // Owner ruling (2026-12-28): Staff holds PRODUCTS_READ so a
+            // cashier can resolve barcode/SKU lookups at the register
+            // (the lookup doors gate on it since 653342de4). The lookup
+            // DTO carries cost, supplier and notes; that visibility is
+            // the accepted cost of the grant, chosen over a cost-free
+            // POS lookup DTO. Product writes and cost editing
+            // (PRODUCTS_CREATE/UPDATE/DELETE/EDIT_COST) stay manager+.
+            // Existing installs receive the grant from migration
+            // 20261228_staff_products_read_grant.sql, because nothing
+            // reseeds roles on startup.
+            permissions::PRODUCTS_READ,
             permissions::PAYMENTS_CASH,
             permissions::PAYMENTS_CARD,
             permissions::PAYMENTS_SETTLE,

@@ -57,7 +57,7 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 | Owner | Full access — `*`, every feature and setting |
 | Admin | Global scope — everything except ownership transfer, billing, and irreversible org actions |
 | Manager | Staff management, reporting, inventory |
-| Staff | Checkout operations only — sales, payments, discounts, shifts, assigned workspaces including KDS |
+| Staff | Checkout operations only — sales, payments, discounts, product lookup (read), shifts, assigned workspaces including KDS |
 | Auditor | Global read-only — views operational data and the audit log, never manages or sees sensitive profile fields |
 
 ## Shift Management
