@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use tauri::Manager;
+use tokio::sync::Mutex;
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
@@ -66,18 +67,10 @@ async fn persist_enabled(state: &AppState, enabled: bool) -> Result<LocalApiStat
 /// id is resolved on the GLOBAL DB (`local_api.store_id` override,
 /// else `locations.is_primary`), never the store DB. `image_dir`
 /// is injected by the caller (command or test).
-async fn prepare(
-    state: &AppState,
-) -> Result<
-    (
-        u16,
-        String,
-        Arc<tokio::sync::Mutex<Connection>>,
-        PathBuf,
-        String,
-    ),
-    AppError,
-> {
+/// (port, secret, served-store connection, served-store path, store id).
+type PreparedStart = (u16, String, Arc<Mutex<Connection>>, PathBuf, String);
+
+async fn prepare(state: &AppState) -> Result<PreparedStart, AppError> {
     let (port, secret, store_id) = {
         let db = state.db.lock().await;
         let port = local_api::resolve_port(&db).map_err(AppError::Internal)?;
@@ -167,8 +160,7 @@ async fn run_set_enabled(
     let _op = state.local_api_op.lock().await;
 
     if !enabled {
-        let running = take_running(state).await;
-        if let Some(handle) = running {
+        if let Some(handle) = take_running(state).await {
             handle.stop_async().await;
         }
         return persist_enabled(state, false).await;
@@ -240,6 +232,24 @@ async fn run_rotate_secret(
     image_dir: PathBuf,
 ) -> Result<LocalApiStatus, AppError> {
     let _op = state.local_api_op.lock().await;
+
+    // Validate before mutating (same shape as the store switch): when
+    // the server is running, rotation restarts it, so first prove the
+    // restart inputs still resolve — persisted port readable, served
+    // store openable. Rotating first and restarting into the failure
+    // would kill the working API AND silently change the credential
+    // while reporting Err: old tokens/admin key dead, server down.
+    // Stopped rotation needs no preflight: it is also the recovery
+    // path for a leaked secret and must not depend on store health.
+    if state.local_api.lock().await.is_some() {
+        let store_id = {
+            let db = state.db.lock().await;
+            local_api::resolve_port(&db).map_err(AppError::Internal)?;
+            local_api::resolve_store_id(&db)
+        };
+        local_api::open_api_store_connection(&state.db_manager, &store_id)
+            .map_err(AppError::Internal)?;
+    }
 
     {
         let db = state.db.lock().await;
@@ -392,7 +402,9 @@ pub async fn local_api_set_store_scoped(
 /// the merchant before calling. When the server is running it restarts
 /// on the same port with the new secret (the secret lives in the serve
 /// state, not the socket); minted tokens must be regenerated from the
-/// panel afterwards.
+/// panel afterwards. When the restart inputs no longer resolve (e.g.
+/// the served store became unopenable), rotation is refused before the
+/// persisted secret or the running server is touched.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_rotate_secret_scoped(

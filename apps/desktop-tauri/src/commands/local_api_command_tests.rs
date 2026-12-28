@@ -478,3 +478,46 @@ async fn set_store_to_unopenable_store_keeps_running_server() {
         "persisted setting must not point at the dead store"
     );
 }
+
+#[tokio::test]
+async fn rotate_secret_with_unopenable_served_store_keeps_server_and_old_secret() {
+    // Rotation persists the new secret BEFORE restarting today: if the
+    // restart then fails (served store became unopenable since boot),
+    // the working server is killed AND the credential silently changed
+    // even though the command reported Err — old tokens/admin key dead,
+    // API down. A failed rotation must leave both untouched.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+
+    // Make the served store ("default") unopenable for a fresh
+    // connection: move its file aside and put a directory in its place.
+    // The running server keeps its already-open handle.
+    let store_file = image_dir.parent().unwrap().join("store-default.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+
+    let err = run_rotate_secret(&state, image_dir.clone()).await;
+    assert!(err.is_err(), "unopenable served store must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "old server must stay up after failed rotation");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        local_api::load_or_create_secret(&db).unwrap(),
+        old_secret,
+        "failed rotation must not change the persisted secret"
+    );
+}
