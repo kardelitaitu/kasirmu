@@ -340,3 +340,50 @@ describe('TerminalManagementScreen table recovery states', () => {
   });
 });
 
+describe('TerminalManagementScreen register form arms', () => {
+  it('trims name and device id and sends empty secret and metadata as null', async () => {
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const name = await waitFor(() => {
+      const el = document.querySelector('#terminal-field-name');
+      expect(el).not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    const device = document.querySelector('#terminal-field-device-id') as HTMLInputElement;
+    await userEvent.type(name, '  Back Counter  ');
+    await userEvent.type(device, '  dev-777  ');
+    await userEvent.click(screen.getByRole('button', { name: /^register$/i }));
+    await waitFor(() =>
+      expect(api.register).toHaveBeenCalledWith('tok-1', {
+        name: 'Back Counter',
+        deviceId: 'dev-777',
+        terminalSecret: null,
+        metadata: null,
+      }),
+    );
+  });
+
+  it('keeps Register disarmed for whitespace-only name or device id', async () => {
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const name = await waitFor(() => {
+      const el = document.querySelector('#terminal-field-name');
+      expect(el).not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    const device = document.querySelector('#terminal-field-device-id') as HTMLInputElement;
+    const save = screen.getByRole('button', { name: /^register$/i }) as HTMLButtonElement;
+    await userEvent.type(name, '   ');
+    await userEvent.type(device, 'dev-777');
+    expect(save.disabled).toBe(true);
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Back Counter');
+    await userEvent.clear(device);
+    await userEvent.type(device, '   ');
+    expect(save.disabled).toBe(true);
+    expect(api.register).not.toHaveBeenCalled();
+  });
+});
+
