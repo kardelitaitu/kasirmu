@@ -6498,3 +6498,96 @@ async fn s32c_sync_pull_backup_failure_applies_nothing() {
     };
     assert_eq!(pulled, 0, "the snapshot was not applied without its backup");
 }
+
+/// Blank is unconfigured at the token door too: a whitespace-only
+/// stored server URL must answer "No server URL configured", never
+/// be handed to the token request as a nonsense base (the twin of
+/// the conflict doors' whitespace-URL verdict).
+#[tokio::test]
+async fn blank_sync_url_reads_unconfigured_at_token_door() {
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_server_url(&db, "   ").unwrap();
+    }
+    let token = request_sync_token_scoped(&bridge.ctx(), &manage)
+        .await
+        .unwrap();
+    assert!(!token.ok, "{token:?}");
+    assert!(token.token.is_none());
+    assert_eq!(token.status, "No server URL configured");
+}
+
+/// Blank is unconfigured for the conflict bearer: a whitespace-only
+/// stored API key must send no Authorization header at all (never
+/// `Bearer    `), while a padded real key is still presented.
+#[tokio::test]
+async fn blank_sync_key_sends_no_bearer_at_conflict_doors() {
+    let (url, server) = s17_server(vec![
+        (200, r#"{"conflicts":[]}"#.to_string()),
+        (200, "{}".to_string()),
+    ])
+    .await;
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, "   ").unwrap();
+    }
+    assert!(
+        list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-blank-key".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(
+            !request.to_ascii_lowercase().contains("authorization:"),
+            "whitespace key must send no auth header: {request}"
+        );
+    }
+
+    // A padded real key is a credential, not blank: still presented.
+    let (url, server) = s17_server(vec![(200, r#"{"conflicts":[]}"#.to_string())]).await;
+    {
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &url).unwrap();
+        Settings::set_sync_api_key(&global, " pad-key ").unwrap();
+    }
+    assert!(
+        list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let requests = server.await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0].to_ascii_lowercase().contains("authorization:"),
+        "padded real key must still be presented: {}",
+        requests[0]
+    );
+    assert!(
+        requests[0].contains("pad-key"),
+        "padded real key must reach the wire: {}",
+        requests[0]
+    );
+}

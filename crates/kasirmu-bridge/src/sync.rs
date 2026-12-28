@@ -151,7 +151,7 @@ pub async fn store_linked_terminal(
         server_url
     };
 
-    if !server_url.is_empty() {
+    if !server_url.trim().is_empty() {
         let token_resp =
             sync_client::request_token_client_credentials(&server_url, terminal_id, device_secret)
                 .await;
@@ -428,7 +428,7 @@ pub async fn request_sync_token_scoped(
     let resolved = {
         let conn = open_store_conn(ctx, &session.store_id)?;
         let db = lock_store_db(&conn)?;
-        Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty())
+        Settings::get_sync_server_url(&db)?.filter(|s| !s.trim().is_empty())
     }; // conn + db dropped here — std::sync::MutexGuard is not Send
     match resolved {
         Some(u) => {
@@ -876,6 +876,7 @@ async fn sync_server_credentials(
             (url, key)
         }
     };
+    let key = key.filter(|k| !k.trim().is_empty());
     Ok(foundation::sync_dto::normalize_sync_server_base(url).map(|url| (url, key)))
 }
 
