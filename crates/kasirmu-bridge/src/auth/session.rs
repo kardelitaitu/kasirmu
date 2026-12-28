@@ -214,8 +214,7 @@ pub async fn check_username(
     {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
-        let user = store.get_user_by_username(&username)?;
-        match &user {
+        match &store.get_user_by_username(&username)? {
             Some(u) => tracing::debug!(
                 username = %username,
                 is_active = u.is_active,
@@ -248,9 +247,7 @@ pub async fn check_username(
 pub async fn list_organizations(
     ctx: &BridgeCtx<'_>,
 ) -> Result<Vec<OrganizationSummary>, BridgeError> {
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    let orgs = store
+    let orgs = Store::new(&*ctx.lock_global().await)
         .list_legal_entities("default")?
         .into_iter()
         .map(|le| OrganizationSummary {
@@ -272,9 +269,7 @@ pub async fn list_organizations(
 ///
 /// Returns [BridgeError::Core] when the user list fails.
 pub async fn has_users(ctx: &BridgeCtx<'_>) -> Result<HasUsersResult, BridgeError> {
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    let users = store.list_users()?;
+    let users = Store::new(&*ctx.lock_global().await).list_users()?;
     Ok(HasUsersResult {
         has_users: !users.is_empty(),
     })
@@ -668,9 +663,9 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
 ///
 /// Returns [BridgeError::InvalidSession] for a dead operator token,
 /// [BridgeError::PermissionDenied] for a missing capability or a target
-/// outside the operator's tenant scope, [BridgeError::Invalid] for an empty or
-/// unknown target, [BridgeError::Internal] with the shell's exact poisoned-lock
-/// text, and [BridgeError::Core] on DB errors.
+/// outside the operator's tenant scope, [BridgeError::Invalid] for an empty,
+/// unknown or non-live target, [BridgeError::Internal] with the shell's exact
+/// poisoned-lock text, and [BridgeError::Core] on DB errors.
 pub async fn impersonate_user_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -709,26 +704,33 @@ pub(super) async fn impersonate_user_scoped_with_clock(
 
     // 4. Resolve the target user and enforce tenant isolation within a single
     //    DB lock.
-    let target = {
+    let (target_id, target_username, target_role_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
 
-        let target = store
-            .get_user(target_user_id)?
-            .ok_or_else(|| BridgeError::Invalid(format!("no such user: {target_user_id}")))?;
+        // Dead = missing (the verify_pin / switch_organization posture):
+        // get_user selects no deleted_at and verify_instance_access checks
+        // is_active only, so a trashed-but-active target would otherwise
+        // mint a session resolve_session honours on first use. Refuse
+        // here, before the audit event and the mint, exactly as the
+        // unknown-target arm does.
+        let target: (String, String, String) = rusqlite::OptionalExtension::optional(db.query_row(
+            "SELECT id, username, role_id FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
+            rusqlite::params![target_user_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ))?.ok_or_else(|| BridgeError::Invalid(format!("no such user: {target_user_id}")))?;
 
         // Tenant-isolation guard: the target must be reachable from the
         // operator's authorized store/instance. Impersonation never crosses a
         // tenant boundary.
         if !store.verify_instance_access(
-            &target.role_id,
-            &target.id,
+            &target.2,
+            &target.0,
             &operator.instance_id,
             &operator.store_id,
         )? {
             tracing::warn!(
                 operator = %operator.user_id,
-                target = %target.id,
+                target = %target.0,
                 operator_instance = %operator.instance_id,
                 operator_store = %operator.store_id,
                 "impersonation denied — target outside operator tenant scope"
@@ -748,7 +750,6 @@ pub(super) async fn impersonate_user_scoped_with_clock(
                 .into(),
         ));
     };
-    let expires_at = Some(now_ts + IMPERSONATION_SESSION_TTL_SECONDS);
 
     // 5. Record the start event (actor = operator, subject = target). The
     //    produced session reuses the operator's scope with the target's
@@ -764,14 +765,17 @@ pub(super) async fn impersonate_user_scoped_with_clock(
             .get_user(&operator.user_id)?
             .map(|u| u.username)
             .unwrap_or_else(|| operator.user_id.clone());
-        let event = SecurityEvent::impersonate_start(
-            operator.user_id.clone(),
-            operator_username,
-            target.id.clone(),
-            target.username.clone(),
-            Some(operator.terminal_id.clone()),
+        record_security_event(
+            &store,
+            &SecurityEvent::impersonate_start(
+                operator.user_id.clone(),
+                operator_username,
+                target_id.clone(),
+                target_username,
+                Some(operator.terminal_id.clone()),
+            ),
+            ctx.debug_upgrade,
         );
-        record_security_event(&store, &event, ctx.debug_upgrade);
     }
 
     // 6. Insert the target-scoped session through the shared mint primitive
@@ -779,19 +783,19 @@ pub(super) async fn impersonate_user_scoped_with_clock(
     //    the short impersonation lifetime.
     let token = insert_session_at(
         ctx,
-        &target.id,
-        &target.role_id,
+        &target_id,
+        &target_role_id,
         &operator.terminal_id,
         &operator.store_id,
         &operator.instance_id,
         &operator.type_key,
         now_ts,
-        expires_at,
+        Some(now_ts + IMPERSONATION_SESSION_TTL_SECONDS),
     )?;
 
     tracing::info!(
         operator = %operator.user_id,
-        target = %target.id,
+        target = %target_id,
         ttl_seconds = %IMPERSONATION_SESSION_TTL_SECONDS,
         "impersonation session started"
     );
@@ -799,8 +803,8 @@ pub(super) async fn impersonate_user_scoped_with_clock(
     Ok(CreateSessionResult {
         session_token: token,
         context: SessionContextDto {
-            user_id: target.id,
-            role_id: target.role_id,
+            user_id: target_id,
+            role_id: target_role_id,
             store_id: operator.store_id,
             instance_id: operator.instance_id,
             type_key: operator.type_key,

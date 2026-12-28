@@ -3853,22 +3853,72 @@ async fn s19a_impersonate_refuses_dead_blank_unknown_and_out_of_scope() {
     assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
 
     // A target the operator's instance does not reach — a lite user
-    // with no workspace assignment, and a deactivated owner — is a
-    // tenant-scope denial, and neither mints a session.
-    for target in ["user-lite", "user-off"] {
-        let err = impersonate_user_scoped(&app.ctx(), "op-tok", target)
-            .await
-            .expect_err("an out-of-scope target must be denied");
-        assert!(
-            matches!(err, BridgeError::PermissionDenied(_)),
-            "{target}: got {err:?}"
-        );
-    }
+    // with no workspace assignment — is a tenant-scope denial.
+    let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-lite")
+        .await
+        .expect_err("an out-of-scope target must be denied");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+
+    // A deactivated target is dead, and dead reads as missing (the
+    // verify_pin / switch_organization posture), not as a scope denial.
+    let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-off")
+        .await
+        .expect_err("a deactivated target must be refused");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
     assert_eq!(
         app.sessions().read().unwrap().len(),
         1,
         "only the operator session exists; refusals mint nothing"
     );
+}
+
+#[tokio::test]
+async fn impersonate_refuses_a_dead_target_and_records_nothing() {
+    // get_user selects no deleted_at and verify_instance_access checks
+    // is_active only, so a trashed-but-active target used to mint a
+    // session resolve_session would honour on first use (its account
+    // revalidation skips the first resolve). Dead must read as missing
+    // before the audit event and the mint, for both death shapes.
+    let app = s30a_impersonate_app().await;
+    impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+        .await
+        .expect("the live target impersonates first (control)");
+
+    for (case, kill) in [
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = 'user-target'",
+        ),
+        (
+            "deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = 'user-target'",
+        ),
+    ] {
+        let app = s30a_impersonate_app().await;
+        {
+            let db = app.ctx().lock_global().await;
+            db.execute(kill, []).unwrap();
+        }
+        let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+            .await
+            .expect_err("a dead target must not be impersonated");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{case}: got {err:?}"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            1,
+            "{case}: only the operator session exists; the refusal minted nothing"
+        );
+        assert!(
+            audit_rows(&app).await.is_empty(),
+            "{case}: a refused impersonation records no impersonate.start event"
+        );
+    }
 }
 
 #[tokio::test]
