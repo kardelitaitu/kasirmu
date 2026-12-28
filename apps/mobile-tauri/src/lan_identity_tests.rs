@@ -126,3 +126,67 @@ fn padded_tenant_ids_match_after_trimming() {
         Some("tenant a".to_string())
     );
 }
+
+#[test]
+fn crdt_batch_mixed_with_another_tenants_item_is_refused() {
+    // The gate judged only the first item, then the whole batch was
+    // inserted into this store's outbox: a batch led by this store's
+    // own item smuggled another tenant's mutations in behind it.
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["tenant-a", "tenant-b"]
+    ));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["tenant-a", "tenant-a", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_blank_first_item_does_not_smuggle_another_tenant() {
+    // Blank is unstamped and applies on its own, so a blank first item
+    // waved the rest of the batch through unjudged.
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["", "tenant-b"]
+    ));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["  ", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_mixing_two_tenants_is_refused_for_unstamped_store() {
+    // An unstamped store keeps the legacy apply for a single tenant's
+    // batch, but a batch naming two tenants cannot belong to one store.
+    assert!(!crdt_batch_belongs_to_store(None, ["tenant-a", "tenant-b"]));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("  "),
+        ["tenant-a", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_padded_same_tenant_applies() {
+    assert!(crdt_batch_belongs_to_store(
+        Some(" tenant-a "),
+        [" tenant-a", "tenant-a ", ""]
+    ));
+}
+
+#[test]
+fn crdt_batch_single_other_tenant_item_is_refused() {
+    assert!(!crdt_batch_belongs_to_store(Some("tenant-a"), ["tenant-b"]));
+}
+
+#[test]
+fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
+    assert!(crdt_batch_belongs_to_store(Some("tenant-a"), ["", "  "]));
+    assert!(crdt_batch_belongs_to_store(None, ["tenant-a"]));
+    assert!(crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        std::iter::empty()
+    ));
+    assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
+}

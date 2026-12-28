@@ -8,7 +8,9 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
-use crate::lan_identity::{load_or_create_noise_static, trimmed_lan_value};
+use crate::lan_identity::{
+    crdt_batch_belongs_to_store, load_or_create_noise_static, trimmed_lan_value,
+};
 use crate::state::AppState;
 use platform_core::settings::LanPskState;
 use tauri::{Emitter, Manager};
@@ -303,22 +305,26 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 // An unstamped store or batch keeps applying — the legacy
                                 // behaviour — so replication does not stop on installs that
                                 // were never stamped.
-                                // Trim both sides of the exact-match tenant
-                                // gate: a padded stored/wire tenant
-                                // mismatched the same tenant unpadded and
-                                // every delta was skipped; blank is
-                                // unstamped, not a tenant named spaces.
-                                let batch_tenant = trimmed_lan_value(
-                                    delta.batch.first().map(|item| item.tenant_id.clone()),
-                                );
+                                // Judge EVERY item, not just the first:
+                                // apply_crdt_delta_batch inserts the whole
+                                // batch into this store's outbox, so a
+                                // batch led by this store's item (or a
+                                // blank one) smuggled another tenant's
+                                // mutations in behind it. Blank items are
+                                // unstamped and keep the legacy apply; a
+                                // batch mixing two stamped tenants
+                                // belongs to no single store. Trimming
+                                // both sides keeps a padded stored/wire
+                                // tenant matching the same tenant
+                                // unpadded.
                                 let store_tenant = trimmed_lan_value(
                                     kasirmu_core::Settings::get(&db, "license.tenant_id")
                                         .ok()
                                         .flatten(),
                                 );
-                                if !kasirmu_lan::crdt_sync::delta_belongs_to_store(
+                                if !crdt_batch_belongs_to_store(
                                     store_tenant.as_deref(),
-                                    batch_tenant.as_deref(),
+                                    delta.batch.iter().map(|item| item.tenant_id.as_str()),
                                 ) {
                                     tracing::debug!(
                                         "skipping a replicated CRDT delta for another tenant"
