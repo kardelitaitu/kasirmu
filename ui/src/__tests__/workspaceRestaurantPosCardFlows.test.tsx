@@ -65,7 +65,16 @@ const testL10n = {
   areBundlesEmpty: () => true,
   parseMarkup: (str: string) => [{ nodeName: '#text', textContent: str } as unknown as Node],
   getElement: (sourceElement: ReactElement) => sourceElement,
-  getString: (id: string) => id,
+  getString: (id: string) => {
+    const defaults: Record<string, string> = {
+      'workspace-pos-printer-heading': 'Printer',
+      'workspace-resto-kitchen-printer-heading': 'Kitchen Printer',
+      'workspace-resto-table-heading': 'Table Management',
+      'settings-save-error': 'Failed to save settings. Please try again.',
+      'save': 'Save',
+    };
+    return defaults[id] ?? id;
+  },
   reportError: () => {},
   getBundle: () => null,
   getChildren: (str: string) => str,
@@ -173,7 +182,7 @@ beforeEach(() => {
   box.setSettingsScoped.mockReset().mockResolvedValue(undefined);
 });
 
-const saveButton = () => screen.getByRole('button', { name: 'save' });
+const saveButton = () => screen.getByRole('button', { name: 'Save' });
 
 describe('WorkspaceRestaurantPosSettings — course firing', () => {
   it('turns the switch on and reveals the sequence hint', async () => {
@@ -325,8 +334,8 @@ describe('WorkspaceRestaurantPosSettings — printer fields', () => {
   it('cards the whole printer section out when the shell reports no terminal', async () => {
     renderCard({ terminalId: '' });
     await waitFor(() => expect(box.getSettingScoped).toHaveBeenCalled());
-    expect(screen.queryByText('workspace-pos-printer-heading')).toBeNull();
-    expect(screen.queryByText('workspace-resto-kitchen-printer-heading')).toBeNull();
+    expect(screen.queryByText('Printer')).toBeNull();
+    expect(screen.queryByText('Kitchen Printer')).toBeNull();
   });
 });
 
@@ -366,7 +375,7 @@ describe('WorkspaceRestaurantPosSettings — failures and save', () => {
     fireEvent.click(document.getElementById('resto-table-mgmt') as HTMLInputElement);
     await waitFor(() => expect(saveButton()).toBeEnabled());
     fireEvent.click(saveButton());
-    await waitFor(() => expect(screen.getByText('settings-save-error')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Failed to save settings. Please try again.')).toBeInTheDocument());
     expect(box.markSettingsUpdated).not.toHaveBeenCalled();
     expect(saveButton()).toBeEnabled();
   });
@@ -417,7 +426,7 @@ describe('WorkspaceRestaurantPosSettings — failures and save', () => {
     await waitFor(() => expect(box.getSettingScoped).toHaveBeenCalled());
     // The hardware hook's currency argument is optional; a settings load that has
     // not produced a store bucket yet must not crash the card.
-    expect(screen.getByText('workspace-resto-table-heading')).toBeInTheDocument();
+    expect(screen.getByText('Table Management')).toBeInTheDocument();
     expect(box.getSettingScoped).toHaveBeenCalledWith('tok', 'restaurant.course_firing');
   });
 
