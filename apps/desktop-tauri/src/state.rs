@@ -96,6 +96,25 @@ pub(crate) use db_open::{shm_path_for, sqlite_header_uses_wal};
 const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
 const HOSTNAME_ENV: &str = "HOSTNAME";
 
+/// Device id the multi-terminal startup lookup names this machine by:
+/// `COMPUTERNAME` when it names one, else `HOSTNAME`, else none.
+///
+/// Pure decision inner for [`AppState::new`], split from the env reads
+/// so the precedence is testable without mutating process env. Each
+/// candidate goes through the foundation identity seam's
+/// strict-control classifier -- the same one the bridge boot/health
+/// doors use -- so a blank or control-carrying value is no id at all
+/// and must not shadow the next name (an environment exporting
+/// `COMPUTERNAME=` would otherwise leave a bound terminal unpinned at
+/// startup: `terminal_id` stays `None`, so inventory pub/sub and sale
+/// attribution lose the terminal the `HOSTNAME` row names), and a
+/// padded value looks up the trimmed terminal it names instead of
+/// missing the exact-match row.
+fn startup_device_id(computername: Option<String>, hostname: Option<String>) -> Option<String> {
+    foundation::identity::trimmed_identity_strict_control(computername)
+        .or_else(|| foundation::identity::trimmed_identity_strict_control(hostname))
+}
+
 /// Default session TTL when `session.ttl_seconds` is missing,
 /// unparseable, or negative: 24 hours. Missing must never mean
 /// "never expires" — that is an explicit operator choice (exactly
@@ -452,10 +471,11 @@ impl AppState {
         let terminal_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let reg = kasirmu_core::Settings::load_features(&conn).unwrap_or_default();
         if reg.is_enabled(kasirmu_core::Feature::MultiTerminal) {
-            let device_id = std::env::var(COMPUTERNAME_ENV)
-                .or_else(|_| std::env::var(HOSTNAME_ENV))
-                .unwrap_or_default();
-            if !device_id.is_empty() {
+            let device_id = startup_device_id(
+                std::env::var(COMPUTERNAME_ENV).ok(),
+                std::env::var(HOSTNAME_ENV).ok(),
+            );
+            if let Some(device_id) = device_id {
                 let store = kasirmu_core::db::Store::new(&conn);
                 if let Ok(Some(terminal)) = store.get_terminal_by_device_id(&device_id) {
                     *terminal_id.blocking_lock() = Some(terminal.id.clone());

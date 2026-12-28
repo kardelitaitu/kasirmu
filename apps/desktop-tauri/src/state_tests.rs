@@ -1044,3 +1044,37 @@ fn store_db_dir_parentless_db_path_is_refused() {
         );
     }
 }
+
+#[test]
+fn startup_device_id_blank_computername_does_not_shadow_hostname() {
+    // A present-but-blank COMPUTERNAME (an environment exporting it
+    // empty) used to win over HOSTNAME, so the startup terminal
+    // lookup never ran and a bound terminal stayed unpinned.
+    assert_eq!(
+        startup_device_id(Some(String::new()), Some("pos-host".into())),
+        Some("pos-host".to_string())
+    );
+    // Whitespace-only is blank too, and padding on the winning name
+    // is trimmed so the exact-match terminal row is found.
+    assert_eq!(
+        startup_device_id(Some("   ".into()), Some("  pos-host\n".into())),
+        Some("pos-host".to_string())
+    );
+    // A control-carrying name is garbled material, not an identity:
+    // it falls through instead of missing every terminal row.
+    assert_eq!(
+        startup_device_id(Some("pos\u{7}host".into()), Some("pos-host".into())),
+        Some("pos-host".to_string())
+    );
+    // COMPUTERNAME still wins when it actually names a machine.
+    assert_eq!(
+        startup_device_id(Some("  pos-computer ".into()), Some("pos-host".into())),
+        Some("pos-computer".to_string())
+    );
+    // Neither name naming a machine is no id, never a shared blank one.
+    assert_eq!(startup_device_id(None, None), None);
+    assert_eq!(
+        startup_device_id(Some("  ".into()), Some("\u{7}".into())),
+        None
+    );
+}
