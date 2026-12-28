@@ -313,20 +313,18 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // One batch belongs to one store: applying it to every
                             // open store let store A's deltas land in store B and
                             // carried the wire's tenant into B's outbox.
-                            let batch_tenant = delta
-                                .batch
-                                .first()
-                                .map(|item| item.tenant_id.clone())
-                                .filter(|tenant| !tenant.is_empty());
+                            let batch_tenant = trimmed_tenant_id(
+                                delta.batch.first().map(|item| item.tenant_id.clone()),
+                            );
                             for store_id in uplink_db_manager.open_store_ids() {
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                                     && let Ok(db) = conn.lock()
                                 {
-                                    let store_tenant =
+                                    let store_tenant = trimmed_tenant_id(
                                         kasirmu_core::Settings::get(&db, "license.tenant_id")
                                             .ok()
-                                            .flatten()
-                                            .filter(|tenant| !tenant.is_empty());
+                                            .flatten(),
+                                    );
                                     if !kasirmu_lan::crdt_sync::delta_belongs_to_store(
                                         store_tenant.as_deref(),
                                         batch_tenant.as_deref(),
@@ -516,6 +514,18 @@ fn resolve_lan_bind_addr(bind: &str, has_operator_psk: bool) -> String {
         return LOOPBACK.to_string();
     }
     std::net::SocketAddr::new(ip, 9180).to_string()
+}
+
+/// Normalize a stored/wire tenant id before the exact-match CRDT
+/// tenant gate compares it: surrounding whitespace is operator paste
+/// noise (a padded stored `license.tenant_id` or wire tenant
+/// mismatched the same tenant unpadded and every replicated delta
+/// was skipped), and a blank value is unstamped, not a tenant named
+/// spaces. Mirrors the mobile shell's `trimmed_lan_value`.
+fn trimmed_tenant_id(value: Option<String>) -> Option<String> {
+    value
+        .map(|tenant| tenant.trim().to_string())
+        .filter(|tenant| !tenant.is_empty())
 }
 
 /// Setting that holds the sealed noise-psk-v2 material for this terminal:
