@@ -16060,3 +16060,52 @@ Lessons:
   of this case asserted the wrong one).
 - A test that passes by exhausting a 300 s timeout is a five-minute tax on every later run;
   remove it and record why, rather than keeping the green.
+
+## Round 280 — the tablet terminal doors, and the binding that needs a keyring (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/terminals.rs` had 44 tests and they were all of one kind: plain
+`Store` calls on a bare `Connection`. The twelve `#[tauri::command]` doors — session resolve, the
+four `TERMINALS_*` gates, the store handoff, the device-binding mirror — had never run, so a gate
+regression or a swapped argument order would have left the file green.
+
+A `term_state()` fixture (fresh db + provisioned baseline + seeded roles, a real
+`StoreDatabaseManager` over a tempdir with `store-a` opened and seeded, and owner/viewer sessions
+where the viewer holds exactly `terminals:read`) drives five cases:
+
+1. **the read doors list and get what the register door created** — a padded name refuses before
+   the gate; a valid register answers an id; the listing carries the assigned code `01`; get by id
+   answers, a ghost answers `None`, a blank id refuses before the store read.
+2. **the write doors update ping and delete** — name/device/secret/active/metadata all move, a
+   reread confirms them, a ping stamps `last_seen_at`, a ghost update and a ghost ping refuse, and
+   the delete empties the listing.
+3. **the override doors round trip through the store** — set true then false, list one row with
+   `enabled: false`, delete it, list empty; an override on a ghost terminal refuses and a blank
+   feature refuses before the store.
+4. **a viewer reads but cannot register update or delete** — listing, get, ping and override reads
+   answer for a `terminals:read` session; register, update, delete and override write each return
+   `PermissionDenied`.
+5. **the device-binding doors answer for an unbound and a ghost terminal** — get reports
+   `bounded: false` with no store/instance, clearing an unbound terminal is a no-op, and binding a
+   ghost terminal refuses before the global lock.
+
+| Before | After |
+|---|---|
+| 336/438 lines (76.7%) | **385/438 (87.9%)** |
+| 44 core-helper tests | 49 tests, 5 driving the command doors |
+
+What stays dark, and why: the binding write path past its permission gate (281-291) needs an OS
+keyring to sign the binding — `default_keyring()` is host state, not a seam, and the refusal arm
+is what a headless runner sees; the two optional-field arms of register (`terminal_secret`,
+`metadata`, 487/490) were not exercised; and the quota line at 516 was already covered by the
+list/create pair. The rest is `#[tauri::command]` attribute lines and block-closing braces.
+
+Lessons:
+
+- A big test file is not a covered surface: 44 tests of one kind can leave every DOOR dark, and
+  the ranking shows it as a single cluster of lines rather than a scattered set of arms.
+- Fixtures that need a *signed* subscription (register validates the tenant subscription) pass on
+  `migrations::seed_provisioned_baseline` — the baseline row is what the quota gate verifies.
+- The register door assigns a base62 terminal code on write; a case that expects `code: None` on a
+  freshly registered terminal is asserting the wrong thing.
+- Close braces inside `Store` helper regions read dark in the JSON even when the surrounding
+  statements run hot; that is the max-count rule again, not a gap.
