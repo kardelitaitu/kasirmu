@@ -15924,6 +15924,8 @@ re-export private imports, so the module imports `migrations`, `SessionContext`,
    (correction found on the way: the reads are NOT gate-free. `list_tables_scoped` gates on
    `sales:process` AND `sales:view` in the bridge — `crates/kasirmu-bridge/src/tables.rs:26,30`
    — so the viewer role carries both before the read half can be asserted).
+   Correction (2026-12-28 docs audit): the bridge gate is `sales:process` OR
+   `sales:view` (fallback), not AND; the api-reference states it correctly.
 
 | Before | After |
 |---|---|

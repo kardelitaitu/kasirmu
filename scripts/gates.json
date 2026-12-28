@@ -749,7 +749,7 @@
       "id": "scoped-coverage",
       "label": "Scoped coverage (H-1)",
       "status": "required",
-      "_note": "Added 0.0.37. scripts/verify/verify-scoped-coverage.sh enforces H-1/H-2 -- every registered Tauri command has a _scoped variant or an allowlist entry -- and is the check.sh step IMMEDIATELY AFTER no-raw-params, which has been catalogued all along. One of three adjacent verification gates that were simply never recorded; the others are ipc-parity and topology-parity. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh; not in the pre-commit hook. Also grades value-identical top-level const copies; colocated `*.test.*`/`*.spec.*` files are never production corpus for either pass. (Corrected 2026-09-20, closing the note half of GI-1.)",
+      "_note": "Added 0.0.37. scripts/verify/verify-scoped-coverage.sh enforces H-1/H-2 -- every registered Tauri command has a _scoped variant or an allowlist entry -- and is the check.sh step IMMEDIATELY AFTER no-raw-params, which has been catalogued all along. One of three adjacent verification gates that were simply never recorded; the others are ipc-parity and topology-parity. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh; not in the pre-commit hook. (Corrected 2026-09-20, closing the note half of GI-1.)",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
@@ -948,7 +948,7 @@
       "id": "test-shadow-copies",
       "label": "Test shadow copies",
       "status": "required",
-      "_note": "Added 0.0.37. scripts/verify/verify-test-shadow-copies.py fails when a test file redeclares a top-level production function it does not import AND the two bodies are similar (Jaccard >= 0.50 on non-keyword tokens). Five such suites were removed in 1c153ef7, 80216a2e, b270aba2, 314b7783, a695d3af and 314b7783's was the proof this is not cosmetic: its copied in-flight guard keyed on order.status where production keys on order.id, the author annotated the difference 'simplified', and the test named for that guard passed against a rule the app never had. Ships with --self-test (four cases, including an empty-corpus case that refuses to report clean) because a static gate with no liveness case is indistinguishable from one that passes. Pure python with no toolchain deps. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. (Corrected 2026-09-20, closing the note half of GI-1.)",
+      "_note": "Added 0.0.37. scripts/verify/verify-test-shadow-copies.py fails when a test file redeclares a top-level production function it does not import AND the two bodies are similar (Jaccard >= 0.50 on non-keyword tokens). Five such suites were removed in 1c153ef7, 80216a2e, b270aba2, 314b7783, a695d3af and 314b7783's was the proof this is not cosmetic: its copied in-flight guard keyed on order.status where production keys on order.id, the author annotated the difference 'simplified', and the test named for that guard passed against a rule the app never had. Ships with --self-test (four cases, including an empty-corpus case that refuses to report clean) because a static gate with no liveness case is indistinguishable from one that passes. Pure python with no toolchain deps. Runs in dev-ci.yml#static-gates and locally via scripts/check.sh. Also grades value-identical top-level const copies; colocated `*.test.*`/`*.spec.*` files are never production corpus for either pass. (Corrected 2026-09-20, closing the note half of GI-1.)",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",

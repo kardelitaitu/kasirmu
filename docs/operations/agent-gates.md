@@ -53,7 +53,7 @@ file it created but cannot ENUMERATE `C:\WINDOWS` — the documented Windows san
 
 **Do not read a red build here as a code failure, and do not edit the UI to chase it.** The
 signals that do work in this environment, and that exercise the same sources:
-`npx tsc --noEmit -p tsconfig.json`, `npx eslint`, `npx vitest run`, and the docs gates. A bundle
+`npm run typecheck` (`tsc -b`, which builds the referenced `tsconfig.node` project first — bare `tsc --noEmit` fails TS6305 on a fresh checkout), `npx eslint`, `npx vitest run`, and the docs gates. A bundle
 build belongs where `C:\WINDOWS` is readable — CI, or a host without the sandbox.
 
 Measured 2026-10-27. `ui/dist` is left stale and has no `index.html` after a failed run, so a
