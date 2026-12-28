@@ -10,7 +10,7 @@ import type { Promotion } from '@/api/promotions';
  * applies them against the post-tax sale at checkout (percentage, fixed
  * amount, and buy-x-get-y alike), so there is no longer a
  * `not-applicable-type` bucket — only the min-order gate (and the
- * percentage value backstop) remain.
+ * value backstop) remain.
  */
 export type PromotionEligibility =
   | { promo: Promotion; kind: 'eligible' }
@@ -47,7 +47,15 @@ export function evaluatePromotionEligibility(
     if (!promo.active) {
       return { promo, kind: 'inactive' as const };
     }
-    if (promo.promo_type === 'percentage' && (promo.value_minor < 1 || promo.value_minor > 100)) {
+    // The engine refuses a negative value_minor for every type, so the
+    // backstop cannot be percentage-only: a negative fixed/BXGY row would
+    // be offered here and refused at checkout. The 1..=100 bound stays
+    // percentage-only (fixed values are minor units, BXGY over 100 is
+    // capped by the engine rather than refused).
+    if (
+      promo.value_minor < 0
+      || (promo.promo_type === 'percentage' && (promo.value_minor < 1 || promo.value_minor > 100))
+    ) {
       return { promo, kind: 'invalid-value' as const };
     }
     const startsAt = promo.starts_at === null ? null : Date.parse(promo.starts_at);
