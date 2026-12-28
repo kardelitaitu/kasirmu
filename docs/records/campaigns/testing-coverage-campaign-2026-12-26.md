@@ -16926,3 +16926,20 @@ The assertion now reads 3 with the entitlement wording (the ids printed are defa
 One behavioural change lands on every door that reads the same list: grep the baseline count ("five instances", listed.len()) across BOTH shell suites before calling an entitlement change done.
 
 Commit: fix(test): re-anchor the picker suite to the Free entitlement.
+## Round 306 - the first full desktop-lib coverage baseline, and the ranking it bought
+
+Goal round 43. Three filtered probes had measured only the files they touched, so the campaign had no denominator for apps/desktop-tauri. This round ran the whole desktop lib suite under llvm-cov once: cargo llvm-cov -p kasirmu-app --lib --json --output-path /Volumes/External/kasirmu-tmp/app43full.json.
+
+### Baseline
+
+83 files, 6,257 / 9,932 instrumented lines (63.0%). Top dark files by uncovered lines: setup_lan.rs 289/642, setup_daemons.rs 206/224, state.rs 147/505, app_setup.rs 130/144, then sixteen 0.0% command shims: receivables 106, customers 105, subscription 100, fiscal 92, health 90, memo 83, exchange_rates 79, kds_device 73, bundles 71, audit 71, products_images 60, product_variants 60, payables 60, setup 55, categories 50, refunds 47 (all instrumented-line counts). The three files this campaign already ported now read 45/48, 75/82 and 83/89 - they no longer appear in the dark ranking, which is the check that the port rounds were real.
+
+### What the ranking immediately found
+
+apps/desktop-tauri/src/commands/receivables.rs ranked 0/106 with a COMMITTED 344-line door suite sitting unmounted beside it (receivables_tests.rs, 4950e5fbb) - the generator's mount was lost because the receivables domain in scripts/shell-shims/manifest.json had no test_modules entry. Before this lane could land the manifest fix, the certify lane's 6c1863064 (fix(certify): clear mobile clippy/rustdoc, scoped-auth and shell-shim reds) mounted it; the measurement now reads receivables.rs 98/106 (92.5%) with 4/4 green (cargo llvm-cov -p kasirmu-app --lib -- 'receivables::', report /Volumes/External/kasirmu-tmp/rec43.json). The eight remaining dark lines are the per-door decorator/signature lines, the same shape every ported shim shows (16, 30, 50, 64, 82, 96, 110, 124).
+
+### Lesson
+
+A full-lib baseline is worth its ten minutes: it separates "a suite is missing" from "a suite exists and is not mounted", and the second class is a one-line manifest fix rather than a test-writing project. Two lanes hitting the same manifest line in the same hour is also the shared-tree reality - check git log for the path before assuming the diff is yours.
+
+Commit: docs(testing): record the desktop-lib coverage baseline.
