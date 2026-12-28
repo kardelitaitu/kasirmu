@@ -37,3 +37,5 @@ Review duplicates monthly — the same regular under two spellings splits their 
 ## Where kasir.mu Fits
 
 Customer records in kasir.mu are store-scoped with search, history, and loyalty summary, gated by customer permissions. Today the app runs as an unsigned pilot on macOS (Apple Silicon); Windows and Android are coming soon. Records are the foundation under our [loyalty points guide](/en/guides/loyalty-points-small-shop/) and [gift cards guide](/en/guides/gift-cards-small-shop/); see [pricing](/en/pricing/) for plan details.
+
+For credit sales to regulars, see our [customer credit (kasbon) guide](/en/guides/customer-credit-kasbon-receivables/).
