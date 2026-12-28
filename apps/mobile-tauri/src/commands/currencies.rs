@@ -19,8 +19,10 @@
 use tauri::State;
 use tauri::command;
 
+use kasirmu_core::permissions;
 use modules_currency::commands::CurrencyDto;
 
+use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 
@@ -36,10 +38,25 @@ pub async fn currency_info(code: String) -> Result<CurrencyInfo, AppError> {
 #[command]
 #[specta::specta]
 /// List currencies resolved from a session token. ADR #7.
+///
+/// Requires `SALES_PROCESS` (payment UI, Staff) or `SETTINGS_READ`
+/// (settings screens, Manager/Admin/Auditor): every preset holds at
+/// least one, so no legitimate caller loses the catalogue, and a
+/// session holding neither no longer reads it on session alone. The
+/// bridge twin is ungated (`ungated-ok: documented split`), so the
+/// gate is enforced here rather than via delegation, mirroring the
+/// desktop wrapper.
 pub async fn list_currencies_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<CurrencyDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
+    }
     let ctx = state.bridge_ctx();
     kasirmu_bridge::currency::list_currencies_scoped(&ctx, &session_token)
         .await
@@ -86,3 +103,7 @@ pub async fn set_default_currency_scoped(
 #[cfg(test)]
 #[path = "currencies_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "currencies_shim_tests.rs"]
+mod shim_tests;
