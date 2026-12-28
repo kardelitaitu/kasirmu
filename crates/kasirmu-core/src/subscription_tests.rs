@@ -336,6 +336,85 @@ fn compute_max_ledger_timestamp_prefers_recent_over_older() {
     assert!(ts.contains("2025-07-01"), "expected July, got: {ts}");
 }
 
+/// The ledger maximum is an INSTANT maximum, not a string maximum.
+///
+/// `created_at` is free text and more than one spelling reaches these
+/// tables: local producers write `...T...Z`, but a synced/imported row
+/// can carry a numeric offset. `2026-12-28T10:00:00+07:00` is 03:00Z —
+/// EARLIER than `2026-12-28T05:00:00.000Z` — yet it sorts after it as a
+/// string (`10` > `05`), so a string MAX understates the anti-rollback
+/// floor by hours and a clock rolled back into that gap passes
+/// `validate_clock_rollback` despite a later sale existing.
+#[test]
+fn compute_max_ledger_timestamp_compares_instants_not_strings() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+
+    // Two sales rows: the offset spelling is the string maximum but the
+    // earlier instant; the Z spelling is the true ledger maximum.
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-offset', 'completed', 1000, 'USD', 1, '2026-12-28T10:00:00+07:00', '2026-12-28T10:00:00+07:00')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-zulu', 'completed', 1000, 'USD', 1, '2026-12-28T05:00:00.000Z', '2026-12-28T05:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let ts = TenantSubscription::compute_max_ledger_timestamp(&conn).unwrap();
+    let instant = chrono::DateTime::parse_from_rfc3339(&ts)
+        .unwrap_or_else(|e| panic!("ledger timestamp {ts:?} must parse as RFC3339: {e}"))
+        .with_timezone(&chrono::Utc);
+    assert_eq!(
+        instant,
+        chrono::DateTime::parse_from_rfc3339("2026-12-28T05:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        "the floor is the latest instant (05:00Z), not the largest string (10:00+07:00 = 03:00Z)"
+    );
+}
+
+/// The SQLite space spelling (`YYYY-MM-DD HH:MM:SS`, UTC — the
+/// `CURRENT_TIMESTAMP` shape `stamp_is_newer` in `db/locations.rs`
+/// already accepts) must count by its instant too: as a string it
+/// sorts below every `T`-spelled stamp on the same day, and alone it
+/// does not parse as RFC3339 at all, which used to fail every licence
+/// verdict closed on a perfectly readable ledger.
+#[test]
+fn compute_max_ledger_timestamp_reads_the_space_spelling_by_instant() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-early', 'completed', 1000, 'USD', 1, '2026-12-28T01:00:00.000Z', '2026-12-28T01:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO audit_log (id, action, user_id, created_at)
+         VALUES ('a-late', 'login', 'user-1', '2026-12-28 23:00:00')",
+        [],
+    )
+    .unwrap();
+
+    let ts = TenantSubscription::compute_max_ledger_timestamp(&conn).unwrap();
+    let instant = chrono::DateTime::parse_from_rfc3339(&ts)
+        .unwrap_or_else(|e| panic!("ledger timestamp {ts:?} must parse as RFC3339: {e}"))
+        .with_timezone(&chrono::Utc);
+    assert_eq!(
+        instant,
+        chrono::DateTime::parse_from_rfc3339("2026-12-28T23:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        "the 23:00 space-spelled audit row is the latest instant"
+    );
+}
+
 // ── Offline Grace Period ──────────────────────────────
 
 #[test]
