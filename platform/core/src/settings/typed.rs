@@ -623,15 +623,28 @@ impl Settings {
 
     /// Get the Redis cache TTL in seconds.
     ///
-    /// Returns an error if the stored value cannot be parsed as a u64.
+    /// Returns an error if the stored value cannot be parsed as a u64,
+    /// or exceeds one day: this TTL is the only bound on stale
+    /// product-price/inventory cache entries (sync-applied changes
+    /// never invalidate Redis), so an absurd admitted value would
+    /// cache money/stock effectively forever. Refusing matches the
+    /// unparseable case — the desktop caller falls back to 300s.
     pub fn get_redis_cache_ttl(conn: &Connection) -> Result<u64, PlatformError> {
         let val = Self::get(conn, keys::REDIS_CACHE_TTL)?;
-        val.as_deref().unwrap_or("300").parse().map_err(|_| {
+        let ttl: u64 = val.as_deref().unwrap_or("300").parse().map_err(|_| {
             PlatformError::Internal(format!(
                 "invalid redis cache TTL: {}",
                 val.as_deref().unwrap_or("(missing)")
             ))
-        })
+        })?;
+        if ttl > 86_400 {
+            return Err(PlatformError::Internal(format!(
+                "invalid redis cache TTL: {} exceeds one day ({})",
+                ttl,
+                keys::REDIS_CACHE_TTL
+            )));
+        }
+        Ok(ttl)
     }
 
     /// Set the Redis cache TTL in seconds.
