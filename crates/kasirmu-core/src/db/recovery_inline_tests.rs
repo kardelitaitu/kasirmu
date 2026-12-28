@@ -862,9 +862,12 @@ fn recovery_restore_into_a_missing_directory_rolls_back_to_absent() {
 
     let err = restore_from(&candidate, &live).unwrap_err();
     let msg = err.to_string();
+    // Staging runs before anything is touched, so a destination directory
+    // that does not exist fails there — no swap is attempted and no
+    // rollback is needed; the error names the staging failure honestly.
     assert!(
-        msg.contains("removed as it was before"),
-        "the rollback outcome must be reported honestly: {msg}"
+        msg.contains("failed to stage"),
+        "the staging failure must be reported honestly: {msg}"
     );
     assert!(!live.exists(), "nothing may be left at the destination");
     assert!(
@@ -979,4 +982,34 @@ fn recovery_blocked_wal_sidecar_aborts_before_the_swap() {
     );
     std::fs::remove_dir(sidecar_path(&live, "-wal")).unwrap();
     assert_eq!(marker(&live), "live");
+}
+
+// ── restoring FROM the pre-restore snapshot (the undo path) ───────────
+
+/// The pre-restore snapshot is the operator recovery point, so the natural
+/// undo is `restore -i live.db.pre-restore.db`. The snapshot step writes to
+/// that very path: when it ran BEFORE the candidate was staged, it overwrote
+/// the candidate with a copy of the live database, the staged "candidate"
+/// was then the live content, and the restore reported success while the
+/// undo copy was destroyed and nothing was restored.
+#[test]
+fn recovery_restoring_from_the_pre_restore_snapshot_restores_it() {
+    let scratch = Scratch::new("restore-from-snapshot");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+    let snapshot = pre_restore_snapshot_path(&live);
+    live_db(&snapshot, "undo");
+
+    restore_from(&snapshot, &live).unwrap();
+
+    assert_eq!(
+        marker(&live),
+        "undo",
+        "restoring from the pre-restore snapshot must install its content"
+    );
+    assert_eq!(
+        marker(&snapshot),
+        "live",
+        "the snapshot path must then hold the database that was replaced"
+    );
 }
