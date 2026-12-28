@@ -3461,6 +3461,122 @@ async fn s16_user_preferences_scoped_round_trip_and_isolation() {
     );
 }
 
+/// The preferences doors are own-session by design, not gated: identity
+/// comes only from the resolved session (neither door accepts a user id),
+/// so a session holding NO settings permission still reads/writes its own
+/// rows, another user's write to the same key cannot move them, and
+/// blank/expired tokens refuse before any store work. Batch bounds are
+/// enforced at the door, whole-batch, with nothing written on refusal.
+#[tokio::test]
+async fn s16_user_preferences_own_session_only_no_permission_no_spoof() {
+    let tb = TestBridge::new();
+    // SALES_VIEW only: no settings:read/edit grant on this session.
+    let mine = tb.token_granting(permissions::SALES_VIEW).await;
+    let theirs = tb.token_granting(permissions::SETTINGS_READ).await;
+    let ctx = tb.ctx();
+    let entry = |key: &str, value: &str| UserPrefEntry {
+        key: key.into(),
+        value: value.into(),
+    };
+
+    set_user_preferences_scoped(&ctx, &mine, vec![entry("theme", "dark")])
+        .await
+        .unwrap();
+    assert_eq!(
+        get_user_preferences_scoped(&ctx, &mine)
+            .await
+            .unwrap()
+            .get("theme")
+            .map(String::as_str),
+        Some("dark"),
+        "a permissionless own session must keep its preference flow"
+    );
+
+    // Cross-user write isolation: same store, same key, other session.
+    set_user_preferences_scoped(&ctx, &theirs, vec![entry("theme", "light")])
+        .await
+        .unwrap();
+    assert_eq!(
+        get_user_preferences_scoped(&ctx, &mine)
+            .await
+            .unwrap()
+            .get("theme")
+            .map(String::as_str),
+        Some("dark"),
+        "another user's write must not move my preferences"
+    );
+    assert_eq!(
+        get_user_preferences_scoped(&ctx, &theirs)
+            .await
+            .unwrap()
+            .get("theme")
+            .map(String::as_str),
+        Some("light")
+    );
+
+    for blank in ["", "   "] {
+        assert!(matches!(
+            get_user_preferences_scoped(&ctx, blank).await,
+            Err(BridgeError::InvalidSession)
+        ));
+        assert!(matches!(
+            set_user_preferences_scoped(&ctx, blank, vec![entry("theme", "x")]).await,
+            Err(BridgeError::InvalidSession)
+        ));
+    }
+
+    tb.sessions().write().unwrap().insert(
+        "expired-pref-token".into(),
+        kasirmu_core::session::SessionContext::new(
+            "expired-user".into(),
+            "role-pin".into(),
+            "terminal-pin".into(),
+            "store-pin".into(),
+            "instance-pin".into(),
+            "pos".into(),
+            Some(1),
+            0,
+        ),
+    );
+    assert!(matches!(
+        get_user_preferences_scoped(&ctx, "expired-pref-token").await,
+        Err(BridgeError::InvalidSession)
+    ));
+    assert!(matches!(
+        set_user_preferences_scoped(&ctx, "expired-pref-token", vec![entry("theme", "x")]).await,
+        Err(BridgeError::InvalidSession)
+    ));
+
+    // Bounds at the door: refused whole, nothing written.
+    let oversize: Vec<_> = (0..65).map(|i| entry(&format!("k{i}"), "v")).collect();
+    assert!(
+        set_user_preferences_scoped(&ctx, &mine, oversize)
+            .await
+            .is_err()
+    );
+    assert!(
+        set_user_preferences_scoped(
+            &ctx,
+            &mine,
+            vec![entry("must-not-land", "v"), entry("", "v")],
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        set_user_preferences_scoped(&ctx, &mine, vec![entry(&"k".repeat(129), "v")])
+            .await
+            .is_err()
+    );
+    let after = get_user_preferences_scoped(&ctx, &mine).await.unwrap();
+    assert_eq!(
+        after.len(),
+        1,
+        "refused batches must write nothing: {after:?}"
+    );
+    assert_eq!(after.get("theme").map(String::as_str), Some("dark"));
+}
+
 /// The generic scoped single-write door: an ordinary key round-trips
 /// through the scoped reader, a secret key already in the store is
 /// redacted on read, and a managed-key write is refused with nothing
