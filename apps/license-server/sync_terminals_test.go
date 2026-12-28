@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -168,5 +169,71 @@ func TestEmailConsumeAlsoRegistersATerminal(t *testing.T) {
 	terminal, _ := body["terminal"].(map[string]any)
 	if terminal == nil || terminal["issued"] != true || terminal["deviceSecret"] != "ds-2" {
 		t.Fatalf("the email door must issue the same credential: %v", body)
+	}
+}
+
+func TestRegisterSyncTerminalDoesNotForwardAdminKeyOnRedirect(t *testing.T) {
+	// The admin key is a credential for the CONFIGURED sync service only.
+	// Go's default redirect policy copies custom headers from the initial
+	// request to the redirect target (it strips only sensitive standard
+	// headers such as Authorization cross-host), so following a redirect
+	// would hand x-admin-key — and, on 307/308, the registration body —
+	// to whatever origin the Location header names. A sync service that
+	// answers with a redirect is misconfigured (OZ_SYNC_API_URL must name
+	// the canonical address); registration must refuse, not follow.
+	var targetHits int
+	var targetKey string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		targetKey = r.Header.Get("x-admin-key")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"terminal_id":"mach-1","device_secret":"ds-redirected"}`)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+syncTerminalPath, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+	t.Setenv("OZ_SYNC_API_URL", redirector.URL)
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	credential, err := registerSyncTerminal("mach-1", "tenant-1")
+	if err == nil {
+		t.Errorf("a redirect from the sync service must be refused, got credential %+v", credential)
+	} else if !strings.Contains(err.Error(), "307") {
+		t.Errorf("error should name the redirect status so the misconfiguration is diagnosable: %v", err)
+	}
+	if targetHits != 0 {
+		t.Errorf("redirect target was contacted %d time(s) with x-admin-key %q; the admin key must never leave the configured origin", targetHits, targetKey)
+	}
+}
+
+func TestRegisterSyncTerminalDoesNotEchoUpstreamErrorBody(t *testing.T) {
+	// The failure reason is returned to the linking caller
+	// (terminalPayloadForLink) and logged. The upstream body is not ours
+	// to relay: it can carry internal detail or secrets, so only the
+	// status may surface.
+	const sentinel = "upstream-secret-sentinel"
+	stub, _ := syncStub(t, http.StatusInternalServerError, `{"error":"`+sentinel+`"}`)
+	defer stub.Close()
+	t.Setenv("OZ_SYNC_API_URL", stub.URL)
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	if _, err := registerSyncTerminal("mach-1", "tenant-1"); err == nil {
+		t.Fatal("a 500 from the sync service cannot issue a credential")
+	} else {
+		if strings.Contains(err.Error(), sentinel) {
+			t.Errorf("error echoes the upstream body: %v", err)
+		}
+		if !strings.Contains(err.Error(), "500") {
+			t.Errorf("error should still name the status: %v", err)
+		}
+	}
+	payload := terminalPayloadForLink("mach-1", "tenant-1")
+	if payload["issued"] != false {
+		t.Fatalf("payload = %v, want issued=false", payload)
+	}
+	if reason, _ := payload["reason"].(string); strings.Contains(reason, sentinel) {
+		t.Errorf("caller-visible reason echoes the upstream body: %q", reason)
 	}
 }
