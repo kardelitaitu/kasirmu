@@ -7,7 +7,7 @@
 //! like fiscal/payment entity-layer authoring. Layout (presentational)
 //! is writable at the workspace layer of the session's store db.
 //!
-//! Read: `settings:read`. Write: `settings:edit` + the ADR #47
+//! Read: `settings:read` + ADR #47 on named locations. Write: `settings:edit` + ADR #47
 //! location-resource gate (the workspace layer is keyed by the session's
 //! primary location id).
 //!

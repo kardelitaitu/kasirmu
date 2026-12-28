@@ -386,7 +386,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // row added at the round-14 review, count measured from source.
     ("qris_auto", 1, &["SALES_PROCESS"]),
     ("qris_listener", 3, &["SALES_PROCESS"]),
-    ("receipt_format", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 5 -> 6: the read door grew the ADR #47 location-resource gate
+    // (one call site covering the named workspace / terminal-bound
+    // location), so a sibling location's format no longer reads on
+    // `settings:read` alone. Key set unchanged.
+    ("receipt_format", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 7 -> 8 by the same 160734e90 as the payables row: the aging export spans
     // both ledgers, one new gated call each side.
     (
