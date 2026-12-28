@@ -203,3 +203,98 @@ describe('TerminalManagementScreen reset overrides latch', () => {
     );
   });
 });
+
+describe('TerminalManagementScreen binding selector branches', () => {
+  it('shows a tampered signature and no instance for a store-only binding', async () => {
+    api.getBinding.mockResolvedValue({
+      bounded: true,
+      boundStoreId: 'store-1',
+      boundInstanceId: null,
+      signatureValid: false,
+    });
+    api.locations.mockResolvedValue([
+      { id: 'store-1', name: 'Main', is_primary: true },
+      { id: 'store-2', name: 'Branch', is_primary: false },
+    ]);
+    renderScreen();
+    await openEdit();
+
+    // The operator must see the claim is untrusted, not a plain "bound"
+    // state: a tampered binding signature is exactly what this line exists
+    // to surface.
+    await waitFor(() =>
+      expect(screen.getByText(/invalid \/ tampered/i)).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/instance:/i)).toBeNull();
+    // Already bound, so the write is an update; and with no instance chosen
+    // it stays disarmed until the operator picks one.
+    const update = screen.getByRole('button', { name: /update binding/i });
+    expect((update as HTMLButtonElement).disabled).toBe(true);
+    const store = document.querySelector('#bind-store') as HTMLSelectElement;
+    expect(store.value).toBe('store-1');
+    const options = Array.from(store.options).map((o) => o.textContent);
+    expect(options).toContain('Main (Primary)');
+    expect(options).toContain('Branch');
+  });
+
+  it('clears a stale instance selection when the store changes, and reports a failed instance read', async () => {
+    api.getBinding.mockResolvedValue(BOUND);
+    api.locations.mockResolvedValue([
+      { id: 'store-1', name: 'Main', is_primary: true },
+      { id: 'store-2', name: 'Branch', is_primary: false },
+      { id: 'store-3', name: 'Depot', is_primary: false },
+    ]);
+    workspaces.mockImplementation((_tok: string, storeId: string) =>
+      storeId === 'store-3'
+        ? Promise.reject(new Error('ipc down'))
+        : Promise.resolve([
+            { instance_id: 'inst-1', name: 'Register', type_key: 'pos' },
+          ]),
+    );
+    renderScreen();
+    await openEdit();
+
+    const instance = document.querySelector('#bind-instance') as HTMLSelectElement;
+    await waitFor(() => expect(instance.value).toBe('inst-1'));
+
+    // Store-2 offers the same instance id, so the selection survives...
+    const store = document.querySelector('#bind-store') as HTMLSelectElement;
+    fireEvent.change(store, { target: { value: 'store-2' } });
+    await waitFor(() => expect(workspaces).toHaveBeenCalledWith('tok-1', 'store-2'));
+    await waitFor(() => expect(instance.value).toBe('inst-1'));
+
+    // ...but a store whose instance read fails must not keep the previous
+    // store's instance armed for Bind, and must say why the list is empty.
+    fireEvent.change(store, { target: { value: 'store-3' } });
+    await waitFor(() =>
+      expect(
+        screen.getByText(/failed to load this store's workspace instances/i),
+      ).toBeInTheDocument(),
+    );
+    expect(instance.value).toBe('');
+    expect(
+      (screen.getByRole('button', { name: /update binding/i }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('disarms the instance picker when the store selection is cleared', async () => {
+    api.getBinding.mockResolvedValue(BOUND);
+    renderScreen();
+    await openEdit();
+    const instance = document.querySelector('#bind-instance') as HTMLSelectElement;
+    await waitFor(() => expect(instance.value).toBe('inst-1'));
+
+    const store = document.querySelector('#bind-store') as HTMLSelectElement;
+    fireEvent.change(store, { target: { value: '' } });
+    await waitFor(() => expect(instance.value).toBe(''));
+    expect(instance.disabled).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: /update binding/i }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    // Clearing the picker is not clearing the binding: the stored claim and
+    // its Clear control stay until the operator actually clears it.
+    expect(screen.getByRole('button', { name: /clear binding/i })).toBeInTheDocument();
+  });
+});

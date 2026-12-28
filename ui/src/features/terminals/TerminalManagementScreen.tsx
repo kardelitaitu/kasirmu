@@ -374,6 +374,11 @@ export default function TerminalManagementScreen() {
       } catch {
         if (!cancelled) {
           setBindingInstances([]);
+          // Clear the selection too, like the success arm does for an
+          // instance the new store does not offer: emptying the option list
+          // only blanks the DOM value, so Bind stayed armed with the
+          // PREVIOUS store's instance id against the newly chosen store.
+          setSelectedInstanceId('');
           setInstancesError(l10n.getString('terminal-error-instances-load'));
         }
       }
