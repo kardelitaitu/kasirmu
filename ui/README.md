@@ -27,9 +27,9 @@ React 19 + TypeScript + Vite 8 + Tauri v2 webview.
 npm install            # one-time
 npm run dev            # vite dev server on http://localhost:1420
 npm run check:all      # chained validation: lint → typecheck → test → i18n → E2E*
-npm run typecheck      # tsc -b (builds the referenced node project first)
+npm run typecheck      # tsc -b (builds the referenced tsconfig.node project first)
 npm run lint           # eslint .
-npm run test           # vitest run (821 .test.* files under ui/src — re-measured 2026-10-19 with
+npm run test           # vitest run (1020 .test.* files under ui/src — re-measured 2026-12-28 with
                        #   `find ui/src -name '*.test.*'`; the 672/749 pair below was a 2026-10-11 reading — see Testing)
 npm run build          # tsc -b && vite build
 npm run e2e            # Full E2E suite: Docker → Vite → Playwright → cleanup
@@ -120,8 +120,8 @@ ui/src/
 │                        #   (`ls ui/src/test-utils*` → ui/src/test-utils.tsx only)
 ├── types/
 │   └── domain.ts        # Money, CartId, Sku, LineId, Product, formatMoney
-├── __tests__/           # Per-screen test files (821 .test.* files under ui/src —
-├── App.tsx              #   re-measured 2026-10-19 with `find`; 813 entries under this directory,
+├── __tests__/           # Per-screen test files (1020 .test.* files under ui/src —
+├── App.tsx              #   re-measured 2026-12-28 with `find`; 997 entries under this directory,
 ├── main.tsx             #   all of them test files, no .json fixture — a 2026-10-11 reading;
 └── main.mobile.tsx      # Entry for the tablet shell (index.mobile.html)
 ```
@@ -158,7 +158,7 @@ ui/src/
 - Each feature screen has a `__tests__/<Screen>.test.tsx` file
 - IPC is mocked via `vi.hoisted()` → `vi.mock('@tauri-apps/api/core')`
 - Fluent strings are provided inline via `FluentBundle` + `FluentResource`
-- Run: `npm run test` (**821** `.test.*` files under `ui/src` — re-measured 2026-10-19 with
+- Run: `npm run test` (**1020** `.test.*` files under `ui/src` — re-measured 2026-12-28 with
   `find ui/src -name '*.test.*' | wc -l`; the tree held 714 at the 2026-10-11 commit, when the
   page's globstar-off `ls` reported 672 and its globstar-on run 749). The count depends on whether
   the shell expands `**`, which is why this figure has been wrong in both directions: the command

@@ -967,6 +967,157 @@ fn checkout_restaurant_product_with_recipe_shortfalls_on_ingredient() {
     assert_eq!(remaining_ing, 0, "available ingredient stock deducted");
 }
 
+/// Twin-parity with the inventory handler's conservation pin: planned
+/// deductions inside one checkout must COMPOSE. Two different dishes
+/// sharing one ingredient each fit the shelf alone (8 of 10), but
+/// together they need 16. Phase 1 used to check each line against the
+/// untouched DB stock, plan -8 + -8, and let `adjust_stock_batch`
+/// refuse the whole sale with InsufficientStockAtLocation — blocking a
+/// menu order the kitchen contract says must proceed with a warning
+/// (deduct what is available, warn on the deficit).
+#[test]
+fn checkout_two_dishes_sharing_ingredient_deducts_available_and_warns() {
+    let conn = fresh();
+    let s = store(&conn);
+
+    let ing_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'RAW-CHEESE', 'Cheese', 100, 'USD', 'retail')",
+        rusqlite::params![ing_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, 'Default', 'store')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 10)",
+        rusqlite::params![ing_id, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+
+    for (sku, name) in [("DISH-A", "Dish A"), ("DISH-B", "Dish B")] {
+        let dish_id = uuid::Uuid::now_v7().to_string();
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+             VALUES (?1, ?2, ?3, 1000, 'USD', 'restaurant')",
+            rusqlite::params![dish_id, sku, name],
+        )
+        .unwrap();
+        s.set_recipe(
+            &dish_id,
+            &[crate::recipe::RecipeIngredientInput {
+                ingredient_product_id: ing_id.clone(),
+                quantity_required: 2,
+                unit: "pcs".to_string(),
+            }],
+        )
+        .expect("set_recipe must succeed");
+    }
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("DISH-A"), 4, price(1000)))
+        .unwrap();
+    cart.add_line(CartLine::new(Sku::new("DISH-B"), 4, price(1000)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    let result = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &tender(8000),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+        .expect("shared-ingredient shortfall must warn, not block the menu order");
+
+    assert_eq!(
+        result.stock_warnings.len(),
+        1,
+        "{:?}",
+        result.stock_warnings
+    );
+    let warning = &result.stock_warnings[0];
+    assert_eq!(warning.sku, "RAW-CHEESE");
+    assert_eq!(warning.requested_qty, 8);
+    assert_eq!(
+        warning.qty_available, 2,
+        "second dish sees stock net of the first dish's planned deduction"
+    );
+    assert_eq!(warning.deficit, 6);
+
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+            rusqlite::params![ing_id, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        remaining, 0,
+        "all 10 available cheese deducted exactly once"
+    );
+    assert_eq!(sale_count(&conn), 1);
+}
+
+/// Same composition rule on the retail arm: duplicate lines for one SKU
+/// (6 + 6 against 10 on hand) must aggregate into the shortfall dialog
+/// a single line of 12 would produce, not slip Phase 1 line-by-line and
+/// die in `adjust_stock_batch` with a bare InsufficientStockAtLocation
+/// the cashier cannot resolve. Stock stays untouched either way.
+#[test]
+fn checkout_duplicate_retail_lines_aggregate_into_shortfall() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "RETAIL-DUP");
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("RETAIL-DUP"), 6, price(1000)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    let mut second = sale.lines[0].clone();
+    second.id = uuid::Uuid::now_v7().to_string();
+    second.line_position = 2;
+    sale.lines.push(second);
+    sale.total = price(12000);
+
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &tender(12000),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+        .expect_err("6 + 6 against 10 on hand must refuse");
+    let CoreError::Validation { field, message } = err else {
+        panic!("expected PartialStockResult validation, got {err:?}");
+    };
+    assert_eq!(field, "stock");
+    let partial: serde_json::Value = serde_json::from_str(&message).unwrap();
+    assert_eq!(partial["requiresResolution"], true);
+    let shortfalls = partial["shortfalls"].as_array().unwrap();
+    assert_eq!(shortfalls.len(), 1, "{partial}");
+    assert_eq!(shortfalls[0]["sku"], "RETAIL-DUP");
+    assert_eq!(shortfalls[0]["requestedQty"], 6);
+    assert_eq!(shortfalls[0]["primaryQtyAvailable"], 4);
+    assert_eq!(shortfalls[0]["deficit"], 2);
+
+    let remaining: i64 = conn
+        .query_row("SELECT qty FROM stock_summary", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remaining, 10, "refused checkout leaves stock untouched");
+    assert_eq!(sale_count(&conn), 0);
+}
+
 #[test]
 fn checkout_snapshots_bom_cost_for_recipe_product() {
     let conn = fresh();

@@ -590,16 +590,13 @@ impl TenantSubscription {
         self.verify_signature()
     }
 
-    /// Compute the maximum ledger timestamp across all domain tables
-    /// in the given database connection.
-    ///
-    /// Queries `MAX(created_at)` from the `sales` and `audit_log` tables.
-    /// The effective time is the maximum of these values (or `Utc::now()`
-    /// if all tables are empty). This prevents users from rolling back
-    /// their OS clock to bypass subscription expiration.
-    ///
-    /// In multi-store mode (Phase 2), this would iterate all store
-    /// databases and return the global maximum.
+    /// Maximum ledger timestamp across `sales` and `audit_log`, as a
+    /// canonical RFC3339 UTC string (`Utc::now()` if both are empty).
+    /// This is the anti-rollback floor for subscription expiry, and
+    /// it is an INSTANT maximum, not a string maximum: `created_at`
+    /// spellings (offset, space, `Z`) rank differently as strings
+    /// than as instants. Parsing and candidate choice live in
+    /// `foundation::ledger_stamp`; the SQL stays here.
     pub fn compute_max_ledger_timestamp(conn: &rusqlite::Connection) -> Result<String, CoreError> {
         // MSL-32: both reads propagate. `.unwrap_or(None)` mapped every
         // `rusqlite::Error` to `None`, and `(None, None)` below is defined as
@@ -609,32 +606,54 @@ impl TenantSubscription {
         // against itself and pass, and the fail-closed grace/tier callers would
         // credit the subscription rather than degrade it. A failed read is not
         // an empty ledger.
-        let max_sales: Option<String> =
-            conn.query_row("SELECT MAX(created_at) FROM sales", [], |row| row.get(0))?;
+        let sales = Self::ledger_table_max(conn, "sales")?;
+        let audit = Self::ledger_table_max(conn, "audit_log")?;
+        Ok(foundation::ledger_stamp::choose_ledger_max(sales, audit)
+            .unwrap_or_else(|| chrono::Utc::now().to_rfc3339()))
+    }
 
-        // Get the most recent timestamp from audit_log.
-        let max_audit: Option<String> =
-            conn.query_row("SELECT MAX(created_at) FROM audit_log", [], |row| {
+    /// One table's ledger candidate. `table` is an internal
+    /// constant, never caller input.
+    fn ledger_table_max(
+        conn: &rusqlite::Connection,
+        table: &str,
+    ) -> Result<Option<foundation::ledger_stamp::LedgerCandidate>, CoreError> {
+        use foundation::ledger_stamp::{ledger_window_threshold, parse_ledger_stamp};
+        let string_max: Option<String> =
+            conn.query_row(&format!("SELECT MAX(created_at) FROM {table}"), [], |row| {
                 row.get(0)
             })?;
-
-        // Pick the maximum of the two ledger timestamps.
-        let ledger_max = match (max_sales, max_audit) {
-            (Some(a), Some(b)) => {
-                if a > b {
-                    a
-                } else {
-                    b
-                }
-            }
-            (Some(v), None) | (None, Some(v)) => v,
-            (None, None) => {
-                // No ledger data — use current time.
-                return Ok(chrono::Utc::now().to_rfc3339());
-            }
+        let Some(string_max) = string_max else {
+            return Ok(None);
         };
-
-        Ok(ledger_max)
+        let Some(string_max_instant) = parse_ledger_stamp(&string_max) else {
+            // Newest-spelled row unparseable: surface raw, fail closed.
+            return Ok(Some((None, string_max)));
+        };
+        // The instant maximum can hide below the string maximum (an
+        // offset spelling), but only within the window
+        // `ledger_window_threshold` proves; scan it through the
+        // `created_at` index instead of sorting the whole table on
+        // every licence door. `unixepoch` parses these spellings;
+        // garbage yields NULL and sorts last.
+        let Some(threshold) = ledger_window_threshold(&string_max) else {
+            return Ok(Some((Some(string_max_instant), string_max)));
+        };
+        let window_max: Option<String> = conn.query_row(
+            &format!("SELECT created_at FROM {table} WHERE created_at >= ?1 ORDER BY unixepoch(created_at, 'subsec') DESC LIMIT 1"),
+            params![threshold],
+            |row| row.get(0),
+        )?;
+        // `unixepoch` and `parse_ledger_stamp` accept slightly
+        // different spellings, so trust neither alone: take the
+        // later parsed instant of the two candidates.
+        let best = window_max
+            .and_then(|raw| parse_ledger_stamp(&raw).map(|i| (i, raw)))
+            .filter(|(i, _)| *i > string_max_instant);
+        Ok(Some(
+            best.map(|(i, raw)| (Some(i), raw))
+                .unwrap_or((Some(string_max_instant), string_max)),
+        ))
     }
 
     /// Validate that the system clock has not been rolled back.
@@ -681,15 +700,38 @@ impl TenantSubscription {
         self.is_within_grace_period_at(chrono::Utc::now())
     }
 
-    /// Check if the subscription is within grace evaluated against the database's monotonic ledger time.
+    /// Effective "now" for licence verdicts: the LATER of the wall clock
+    /// and the maximum ledger timestamp.
     ///
-    /// Computes the maximum ledger timestamp across domain tables (`compute_max_ledger_timestamp`),
-    /// protecting against local clock rollback or tampering while offline.
+    /// The ledger is a floor, not a freeze. Taking the ledger alone
+    /// (the previous reading) held time at the last sale/audit row: a
+    /// till idle since before expiry stayed "within grace" — paid tier,
+    /// POS writable — indefinitely past the grace deadline, until some
+    /// write happened to advance the ledger. Taking the wall clock
+    /// alone would reopen the rollback bypass the ledger exists to
+    /// close. The maximum keeps both directions honest: a rolled-back
+    /// clock cannot go below the ledger, and a stale ledger cannot
+    /// hold back a clock that has honestly moved on.
+    ///
+    /// `None` when the ledger cannot be read or parsed — callers fail
+    /// closed, never substitute the wall clock alone (MSL-32).
+    /// [`Self::validate_clock_rollback`] deliberately does NOT use
+    /// this: it needs the raw ledger value to compare against the wall.
+    fn effective_now(conn: &rusqlite::Connection) -> Option<chrono::DateTime<chrono::Utc>> {
+        let ts = Self::compute_max_ledger_timestamp(conn).ok()?;
+        let ledger = chrono::DateTime::parse_from_rfc3339(&ts)
+            .ok()?
+            .with_timezone(&chrono::Utc);
+        Some(ledger.max(chrono::Utc::now()))
+    }
+
+    /// Check if the subscription is within grace evaluated against the
+    /// effective licence time (see `effective_now`):
+    /// max(wall clock, monotonic ledger time), protecting against local
+    /// clock rollback or tampering while offline without freezing
+    /// grace at the last ledger write.
     pub fn is_within_grace_period_for_connection(&self, conn: &rusqlite::Connection) -> bool {
-        match Self::compute_max_ledger_timestamp(conn) {
-            Ok(ts) => self.is_within_grace_period_with_timestamp(&ts),
-            Err(_) => false,
-        }
+        Self::effective_now(conn).is_some_and(|now| self.is_within_grace_period_at(now))
     }
 
     /// Check if the subscription is within grace evaluated against a specific RFC3339 timestamp.
@@ -981,12 +1023,11 @@ impl TenantSubscription {
         self.effective_tier_at(chrono::Utc::now())
     }
 
-    /// Determine the effective subscription tier evaluated against the database's monotonic ledger time.
+    /// Determine the effective subscription tier evaluated against the
+    /// effective licence time (max of wall clock and monotonic ledger
+    /// time; see `effective_now`).
     pub fn effective_tier_for_connection(&self, conn: &rusqlite::Connection) -> SubscriptionTier {
-        match Self::compute_max_ledger_timestamp(conn) {
-            Ok(ts) => self.effective_tier_with_timestamp(&ts),
-            Err(_) => SubscriptionTier::Free,
-        }
+        Self::effective_now(conn).map_or(SubscriptionTier::Free, |now| self.effective_tier_at(now))
     }
 
     /// Determine the effective subscription tier evaluated against a specific RFC3339 timestamp.
@@ -1123,12 +1164,11 @@ impl TenantSubscription {
         self.pos_read_only_at(chrono::Utc::now())
     }
 
-    /// Whether POS runtime is locked to a read-only state evaluated against the database's monotonic ledger time.
+    /// Whether POS runtime is locked to a read-only state evaluated
+    /// against the effective licence time (max of wall clock and
+    /// monotonic ledger time; see `effective_now`).
     pub fn pos_read_only_for_connection(&self, conn: &rusqlite::Connection) -> bool {
-        match Self::compute_max_ledger_timestamp(conn) {
-            Ok(ts) => self.pos_read_only_with_timestamp(&ts),
-            Err(_) => true,
-        }
+        Self::effective_now(conn).is_none_or(|now| self.pos_read_only_at(now))
     }
 
     /// Whether POS runtime is locked to a read-only state evaluated against a specific RFC3339 timestamp.
@@ -1145,23 +1185,21 @@ impl TenantSubscription {
     /// Enforce [`Self::pos_read_only`] — returns
     /// [`CoreError::SubscriptionReadOnly`] when the register is locked.
     pub fn enforce_pos_writable(&self) -> Result<(), CoreError> {
-        if self.pos_read_only() {
-            return Err(CoreError::SubscriptionReadOnly(
-                "The offline grace window has expired. This register is read-only: ".to_string()
-                    + "sales and order changes are locked until the subscription is verified online. "
-                    + "Data export and viewing remain available.",
-            ));
-        }
-        Ok(())
+        Self::enforce_pos_writable_when(self.pos_read_only())
     }
 
     /// Enforce [`Self::pos_read_only_for_connection`] — returns
-    /// [`CoreError::SubscriptionReadOnly`] when the register is locked against monotonic ledger time.
+    /// [`CoreError::SubscriptionReadOnly`] when the register is locked
+    /// against the effective licence time.
     pub fn enforce_pos_writable_for_connection(
         &self,
         conn: &rusqlite::Connection,
     ) -> Result<(), CoreError> {
-        if self.pos_read_only_for_connection(conn) {
+        Self::enforce_pos_writable_when(self.pos_read_only_for_connection(conn))
+    }
+
+    fn enforce_pos_writable_when(read_only: bool) -> Result<(), CoreError> {
+        if read_only {
             return Err(CoreError::SubscriptionReadOnly(
                 "The offline grace window has expired. This register is read-only: ".to_string()
                     + "sales and order changes are locked until the subscription is verified online. "

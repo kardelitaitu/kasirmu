@@ -51,8 +51,11 @@ migrations — the drift the loyalty work exposed):
 
    * a guarded column-reconciliation ``DO`` block covering every column
      of every table (add the column when the table pre-exists without it;
-     promote to NOT NULL only when no row is NULL). Generated from the
-     same final SQLite state as the DDL, so it cannot rot.
+     converge a legacy column TYPE onto the declared one for the lossless
+     pairs the block names -- BOOLEAN flags to BIGINT, TIMESTAMPTZ
+     timestamps to ISO-8601 TEXT, integer/real widenings -- and promote
+     to NOT NULL only when no row is NULL). Generated from the same final
+     SQLite state as the DDL, so it cannot rot.
    * guarded ``DROP INDEX IF EXISTS`` for ``OBSOLETE_PG_INDEXES`` —
      indexes an earlier revision emitted and a later migration removed,
      which an existing database would otherwise keep forever.
@@ -1031,6 +1034,39 @@ def _self_test_reconciliation_gate() -> None:
     print("ok: reconciliation gate self-test (fail-closed in both directions, both kinds)")
 
 
+def _self_test_type_convergence() -> None:
+    """The reconcile block must keep every lossless legacy-type conversion.
+
+    PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01: without the boolean ->
+    BIGINT branch an existing database cannot boot (42883 at the partial
+    indexes), and no fresh-database test can see the branch go missing.
+    The executing proof is the Rust case
+    pg_init_converges_legacy_boolean_flags_and_timestamptz_columns in
+    apps/cloud-server/tests/pg_init_reconciliation.rs; this pin stops the
+    SQL half being edited away underneath it. Each fragment is checked
+    separately so a failure names the conversion that vanished.
+    """
+    fragments = [
+        ("boolean flag -> bigint", "(%I::int)::bigint"),
+        ("integer widening -> bigint", "'smallint', 'integer'"),
+        ("real/integer -> double precision", "%I::double precision"),
+        ("varchar/uuid/integer -> text", "%I::text"),
+        ("timestamptz -> ISO-8601 text", "AT TIME ZONE ''UTC''"),
+        ("timestamp -> ISO-8601 text", "timestamp without time zone"),
+        ("legacy default dropped before the type change", "DROP DEFAULT"),
+        ("serial nextval default preserved", "nextval(%"),
+        ("predicate index dropped with a warning", "dropping index %"),
+        ("unknown pair warns instead of guessing", "no lossless conversion"),
+    ]
+    for case, fragment in fragments:
+        if fragment not in RECONCILE_TEMPLATE:
+            raise SystemExit(
+                f"error: type-convergence self-test: {case} missing "
+                f"({fragment!r} not in RECONCILE_TEMPLATE)"
+            )
+    print("ok: type-convergence self-test (every lossless legacy pair pinned)")
+
+
 def _self_test_rls_gate() -> None:
     """Exercise the coverage gate's fail directions on synthetic sets."""
     check_rls_coverage({"a", "b"}, {"a"}, {"b": "pending write path"})
@@ -1343,17 +1379,30 @@ RECONCILE_TEMPLATE = """\
 -- as the CREATE TABLE statements, so it cannot rot: a column added to an
 -- existing table in any future migration is picked up automatically.
 --
+-- It also converges column TYPES for the lossless legacy pairs named in
+-- the CASE below. That half was missing until 2026-12-28
+-- (PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01): a database provisioned
+-- by the earlier hand-ported generation kept `tax_rates.is_default
+-- boolean` (likewise products/users flags and TIMESTAMPTZ timestamps),
+-- the declared schema says BIGINT/TEXT, and the three tax_rates partial
+-- indexes compare the flag to the integer 1 -- SQLSTATE 42883
+-- `operator does not exist: boolean = integer`, the whole batch_execute
+-- rolls back, and the service cannot boot on its own existing database.
+-- CI cannot see it (its Postgres service is always fresh); the shared
+-- dev container could. A type pair with no lossless conversion declared
+-- here is left alone and named in a WARNING, never guessed at.
+--
 -- Two deliberate limits:
 --   * It runs BEFORE the DDL, so every action is guarded on the table
 --     already existing. On a fresh database it is a no-op and the
 --     CREATE TABLE statements below create everything.
---   * It restores COLUMNS and NOT NULL, never FOREIGN KEY / PRIMARY KEY /
---     UNIQUE / CHECK. Those can be unsatisfiable on legacy rows, and a
---     failure here aborts the whole migration (batch_execute is one
---     implicit transaction) — i.e. it would re-create the very outage
---     this block exists to end. A migrated database therefore differs
---     from a fresh one by the absence of the foreign keys named in the
---     scoping migrations; that gap is tracked, not hidden.
+--   * It restores COLUMNS, TYPES and NOT NULL, never FOREIGN KEY /
+--     PRIMARY KEY / UNIQUE / CHECK. Those can be unsatisfiable on legacy
+--     rows, and a failure here aborts the whole migration (batch_execute
+--     is one implicit transaction) — i.e. it would re-create the very
+--     outage this block exists to end. A migrated database therefore
+--     differs from a fresh one by the absence of the foreign keys named
+--     in the scoping migrations; that gap is tracked, not hidden.
 --
 -- A NOT NULL column is added NULLABLE and promoted only when no row is
 -- NULL, so a legacy row can never be invented into compliance. When the
@@ -1363,32 +1412,117 @@ DO $oz_reconcile$
 DECLARE
     r RECORD;
     n_null BIGINT;
+    using_expr TEXT;
+    idx RECORD;
 BEGIN
     FOR r IN
-        SELECT * FROM (VALUES
+        SELECT v.tbl, v.col, v.typ, v.dflt, v.nn,
+               (t.table_name IS NOT NULL) AS table_exists,
+               c.data_type AS existing_type,
+               c.column_default AS existing_default,
+               c.is_nullable AS existing_nullable
+          FROM (VALUES
 __ROWS__
-        ) AS v(tbl, col, typ, dflt, nn)
+               ) AS v(tbl, col, typ, dflt, nn)
+          LEFT JOIN information_schema.tables t
+            ON t.table_schema = 'public' AND t.table_name = v.tbl
+          LEFT JOIN information_schema.columns c
+            ON c.table_schema = 'public' AND c.table_name = v.tbl
+           AND c.column_name = v.col
     LOOP
-        IF EXISTS (SELECT 1 FROM information_schema.tables
-                    WHERE table_schema = 'public' AND table_name = r.tbl)
-           AND NOT EXISTS (SELECT 1 FROM information_schema.columns
-                    WHERE table_schema = 'public' AND table_name = r.tbl
-                      AND column_name = r.col)
-        THEN
+        IF r.table_exists AND r.existing_type IS NULL THEN
             EXECUTE format('ALTER TABLE public.%I ADD COLUMN %I %s%s',
                            r.tbl, r.col, r.typ,
                            CASE WHEN r.dflt IS NULL THEN ''
                                 ELSE ' DEFAULT ' || r.dflt END);
+            r.existing_type := lower(r.typ);
+            r.existing_nullable := 'YES';
+        END IF;
+
+        -- Type convergence (see the header): only the lossless pairs
+        -- named here convert; anything else warns and stays, so a later
+        -- DDL failure at least names the column that caused it.
+        IF r.existing_type IS NOT NULL AND r.existing_type <> lower(r.typ) THEN
+            using_expr := CASE
+                WHEN r.existing_type = 'boolean' AND r.typ = 'BIGINT'
+                    THEN format('(%I::int)::bigint', r.col)
+                WHEN r.existing_type IN ('smallint', 'integer')
+                     AND r.typ = 'BIGINT'
+                    THEN format('%I::bigint', r.col)
+                WHEN r.existing_type IN ('smallint', 'integer', 'bigint', 'real')
+                     AND r.typ = 'DOUBLE PRECISION'
+                    THEN format('%I::double precision', r.col)
+                WHEN r.existing_type IN ('character varying', 'character',
+                                         'uuid', 'smallint', 'integer', 'bigint')
+                     AND r.typ = 'TEXT'
+                    THEN format('%I::text', r.col)
+                WHEN r.existing_type = 'timestamp with time zone'
+                     AND r.typ = 'TEXT'
+                    THEN format('to_char(%I AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', r.col)
+                WHEN r.existing_type = 'timestamp without time zone'
+                     AND r.typ = 'TEXT'
+                    THEN format('to_char(%I, ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', r.col)
+                WHEN r.existing_type = 'date' AND r.typ = 'TEXT'
+                    THEN format('to_char(%I, ''YYYY-MM-DD'')', r.col)
+                ELSE NULL
+            END;
+            IF using_expr IS NULL THEN
+                RAISE WARNING 'oz schema reconcile: %.% stays % (declared %); no lossless conversion is declared for that pair',
+                    r.tbl, r.col, r.existing_type, lower(r.typ);
+            ELSE
+                -- A predicate/expression index over the column blocks
+                -- ALTER COLUMN TYPE (its expression is typed against the
+                -- old generation, e.g. WHERE is_default = true). Drop
+                -- those indexes -- never constraint-backed ones -- and
+                -- let the DDL below recreate the declared set; each drop
+                -- is named in a WARNING, never silent.
+                FOR idx IN
+                    SELECT DISTINCT i.relname AS index_name
+                      FROM pg_index x
+                      JOIN pg_class i ON i.oid = x.indexrelid
+                      JOIN pg_class tbl ON tbl.oid = x.indrelid
+                      JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+                      JOIN pg_attribute a
+                        ON a.attrelid = tbl.oid AND a.attname = r.col
+                      JOIN pg_depend d
+                        ON d.classid = 'pg_class'::regclass AND d.objid = i.oid
+                       AND d.refclassid = 'pg_class'::regclass
+                       AND d.refobjid = tbl.oid AND d.refobjsubid = a.attnum
+                     WHERE ns.nspname = 'public' AND tbl.relname = r.tbl
+                       AND (x.indpred IS NOT NULL OR x.indexprs IS NOT NULL)
+                       AND NOT EXISTS (SELECT 1 FROM pg_constraint con
+                                        WHERE con.conindid = i.oid)
+                LOOP
+                    RAISE WARNING 'oz schema reconcile: dropping index % on %.% so its type can converge % -> %; declared indexes are recreated below',
+                        idx.index_name, r.tbl, r.col, r.existing_type, lower(r.typ);
+                    EXECUTE format('DROP INDEX IF EXISTS public.%I', idx.index_name);
+                END LOOP;
+                -- The legacy default (true/false, now()) cannot be cast
+                -- to the declared type, so it goes first and the declared
+                -- default replaces it. A nextval default is the one
+                -- exception: it is a serial sequence, not a legacy value,
+                -- and dropping it would break inserts on a converged
+                -- integer primary key.
+                EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I DROP DEFAULT',
+                               r.tbl, r.col);
+                EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I TYPE %s USING %s',
+                               r.tbl, r.col, r.typ, using_expr);
+                IF r.dflt IS NOT NULL THEN
+                    EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I SET DEFAULT %s',
+                                   r.tbl, r.col, r.dflt);
+                ELSIF r.existing_default LIKE 'nextval(%' THEN
+                    EXECUTE format('ALTER TABLE public.%I ALTER COLUMN %I SET DEFAULT %s',
+                                   r.tbl, r.col, r.existing_default);
+                END IF;
+                RAISE WARNING 'oz schema reconcile: %.% type converged % -> %',
+                    r.tbl, r.col, r.existing_type, lower(r.typ);
+            END IF;
         END IF;
 
         -- Only ever touched while the catalog still says NULLABLE: on a
         -- converged database this branch is not entered, so no boot pays
         -- for a COUNT(*) over every NOT NULL column.
-        IF r.nn
-           AND EXISTS (SELECT 1 FROM information_schema.columns
-                        WHERE table_schema = 'public' AND table_name = r.tbl
-                          AND column_name = r.col AND is_nullable = 'YES')
-        THEN
+        IF r.nn AND r.existing_nullable = 'YES' THEN
             EXECUTE format('SELECT count(*) FROM public.%I WHERE %I IS NULL',
                            r.tbl, r.col) INTO n_null;
             IF n_null = 0 THEN
@@ -1778,6 +1912,7 @@ def main(argv: list[str]) -> int:
         _self_test_rls_exempt_reasons()
         _self_test_trigger_gate()
         _self_test_reconciliation_gate()
+        _self_test_type_convergence()
         _self_test_registry_ids()
         return 0
     body, n_tables, n_indexes, n_seeds, skipped = render()

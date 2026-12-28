@@ -347,8 +347,9 @@ Install the Tauri Linux prerequisites (see the table at the top of this file). T
 
 **PR CI is Linux-only except the CLI.** Every `dev-ci.yml` job runs on
 `ubuntu-latest` except `cli-build`, which builds `kasirmu-cli` in release mode and
-runs its black-box suite on ubuntu/macos/windows (merge-gated via the
-`cli-build-gate` aggregator, "CLI Build" context). Desktop-app Windows/macOS
+runs its black-box suite on ubuntu/macos/windows (advisory only, no
+aggregator, since the owner ruling of 2026-12-28 after repeated macOS
+runner-queue abandonments; the ruleset requires 20 contexts, no CLI). Desktop-app Windows/macOS
 failures are still caught only in `release.yml` on `v*` tags, never on a PR — a
 green Dev CI run is not proof the desktop app works on the platform you ship to.
 If you hit one, reproduce it locally on that OS and say so in the PR.

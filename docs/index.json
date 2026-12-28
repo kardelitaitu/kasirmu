@@ -99,7 +99,7 @@
    "path": "docs/architecture/module-namespace-firewall.md",
    "class": "claims",
    "title": "Module namespace firewall — completion criteria",
-   "lines": 215,
+   "lines": 214,
    "headings": [
     "Module namespace firewall — completion criteria",
     "1. One table, one owner",
@@ -111,7 +111,7 @@
     "7. What is NOT yet true",
     "8. Gate index"
    ],
-   "keywords": "above baseline bridge check crates declared dependency fails file files foreign gates grant inventory json kasirmu kernel manifest map modules opname ownership path phase platform ratchet runs scripts shell size src stock stok verify write",
+   "keywords": "above baseline bridge buffer check crates dependency file foreign gates grant growth inventory json kasirmu kernel lines live manifest map measured modules opname ownership path raise ratchet scripts shell size src stock stok verify write",
    "audited": "2026-10-19"
   },
   {
@@ -626,7 +626,7 @@
    "path": "docs/decisions/2026-07-18-multi-location-inventory.md",
    "class": "claims",
    "title": "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
-   "lines": 1723,
+   "lines": 1731,
    "headings": [
     "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
     "Context",
@@ -1992,7 +1992,7 @@
    "path": "docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
    "class": "claims",
    "title": "ADR #57: Client Tamper Resistance Without Play Integrity",
-   "lines": 1200,
+   "lines": 1209,
    "headings": [
     "ADR #57: Client Tamper Resistance Without Play Integrity",
     "1. Context",
@@ -2733,7 +2733,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 388,
+   "lines": 389,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2755,7 +2755,7 @@
     "Drift guard reports findings on day 1",
     "Where to go next"
    ],
-   "keywords": "agents any app below cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
+   "keywords": "advisory agents any app cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
    "audited": "2026-12-09"
   },
   {
@@ -2787,7 +2787,7 @@
    "lines": 1066,
    "headings": [
     "API Reference — kasir.mu",
-    "commands::' docs/guides/developer/api-reference.md = 54 sections,",
+    "Identity exactness",
     "commands::analytics (7)",
     "commands::audit (8)",
     "commands::auth (13)",
@@ -2858,7 +2858,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted port print produk profile quota rate read receipt record registered requires resolved resume retur return row sale sales scoped server session set sinkronisasi specta src status stock stok store struk summary table tablet tauri tenant token toko transfer update user variant workspace",
+   "keywords": "active adr apps bindings both caller cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted process produk profile quota rate read receipt record registered requires resolved resume retur row sale sales scoped sections server session set sinkronisasi specta src status stock stok store struk summary table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -3441,7 +3441,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 949,
+   "lines": 956,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -3543,7 +3543,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce enforced every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
+   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -3983,14 +3983,14 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment commit coverage deploy dev dispatch dmg docker drift every fails file fmt github guard ipc json key kuota list live main manifest migration needs never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment commit coverage deploy dev dispatch dmg docker drift every fails file fmt github guard ipc json key kuota leg list live main manifest migration never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
    "path": "docs/operations/docker-deployment.md",
    "class": "claims",
    "title": "Docker Deployment Guide — Full-Stack kasir.mu",
-   "lines": 674,
+   "lines": 678,
    "headings": [
     "Docker Deployment Guide — Full-Stack kasir.mu",
     "Architecture Overview",
@@ -4029,7 +4029,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth binary both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host kasirmu licence lisensi migrate min missing msys must name needs network never open ops ozpos parse password pengguna pocketbase pos private project rate read secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
+   "keywords": "adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host kasirmu licence lisensi migrate min missing msys must name needs network never open ops ozpos password pengguna pocketbase pos private project rate read secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
    "audited": "2026-10-11"
   },
   {
@@ -4069,7 +4069,7 @@
    "path": "docs/operations/go-live-checklist.md",
    "class": "claims",
    "title": "kasir.mu Go-Live — Northflank Env Checklist",
-   "lines": 217,
+   "lines": 218,
    "headings": [
     "kasir.mu Go-Live — Northflank Env Checklist",
     "0. Current state (probed 2026-08-17 against https://license.ozpos.my.id)",
@@ -4080,7 +4080,7 @@
     "4. Post-deploy verification",
     "5. Remaining go-live items outside Northflank (pointers)"
    ],
-   "keywords": "api boot brevo cashier checkout code configured default disabled enabled endpoint fails false group harga ids key licence lisensi midtrans mode pos price sandbox secret sender server service set smtp tiers tokens true url v1 verified webhook yml",
+   "keywords": "api boot brevo cashier checkout code configured default disabled enabled endpoint fails false group harga host ids key licence lisensi midtrans mode port pos price sandbox secret sender server set smtp tiers true url v1 verified webhook yml",
    "audited": "2026-12-08"
   },
   {
@@ -4120,16 +4120,16 @@
    "path": "docs/operations/lan-noise-pinning.md",
    "class": "claims",
    "title": "LAN peer pinning (noise-psk-v2)",
-   "lines": 71,
+   "lines": 76,
    "headings": [
     "LAN peer pinning (noise-psk-v2)",
     "The setting",
-    "Two states",
+    "States",
     "How to pin",
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted announces any array closed crates desktop device empty enrolment handshake hex identity json kasirmu key list log loopback open passphrase pinned public read refused salt server src static store tablet toko v1 value",
+   "keywords": "accepted any apply array byte closed crates desktop device empty enrolment handshake hex identity json kasirmu key list logs loopback open passphrase pending pinned public read refused salt server src static v1 value",
    "audited": "2026-12-26"
   },
   {
@@ -4202,7 +4202,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1990,
+   "lines": 1992,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4269,7 +4269,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default derive dev directory dispatch docker drops edit either email empty envelope exactly false function github grep holds host image init itself job json kasirmu keep licence license limiter line lisensi local longer means measured mobile must name names needs none note nothing open origin outlet paddle password path pembayaran permission platform probe production push rather read records recovery refuses registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume warning web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default derive dev dispatch docker drops edit either email empty envelope exactly false function github grep holds host image init itself job json kasirmu keep licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pembayaran permission platform probe production push rather read records recovery refuses registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume warning web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -16459,7 +16459,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 15774,
+   "lines": 16280,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16755,9 +16755,20 @@
     "Round 270 — the hardware doors, and the sibling suite that was never written (2026-12-28, kasirmu-app)",
     "Round 271 — the tablet variant doors, and a barcode that only refuses emptiness (2026-12-28, kasirmu-app)",
     "Round 272 — the ten stock-count doors, and the one that disagrees with the bridge on purpose (2026-12-28, kasirmu-app)",
-    "Round 273 — the confirming pair that pays for the shim campaign (2026-12-28, floors)"
+    "Round 273 — the confirming pair that pays for the shim campaign (2026-12-28, floors)",
+    "Round 274 — the EDC shims, and a transport that only accepts its own pairing (2026-12-28, kasirmu-app)",
+    "Round 275 — the desktop twin of the EDC doors (2026-12-28, kasirmu-app)",
+    "Round 276 — the offline queue doors, and a summary that does not ask for the grant (2026-12-28, kasirmu-app)",
+    "Round 277 — the floor-plan doors, and the sale row a table cannot sit without (2026-12-28, kasirmu-app)",
+    "Round 278 — the tablet device-link doors, driven against a loopback origin (2026-12-28, kasirmu-app)",
+    "Round 279 — the half of the device-link doors that needs a credential (2026-12-28, kasirmu-app)",
+    "Round 280 — the tablet terminal doors, and the binding that needs a keyring (2026-12-28, kasirmu-app)",
+    "Round 281 — the license doors, and the probe that answers instead of erroring (2026-12-28, kasirmu-app)",
+    "Round 282 — the tablet floor-plan service doors (2026-12-28, kasirmu-app)",
+    "Round 283 — the purchasing doors, and a list gated harder than the read (2026-12-28, kasirmu-app)",
+    "Round 284 — the tablet twin of the purchasing doors (2026-12-28, kasirmu-app)"
    ],
-   "keywords": "amplop bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk target tmp toko v1 void"
+   "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
@@ -17560,7 +17571,7 @@
     "DESKTOP-GATE-CENSUS-PIN-DRIFT-01 - a scoped-read gate landed without its census pin, turning the shell suite red (FIXED 2026-12-27 round 115, testing lane, da2335c7d)",
     "SESSION-CLOCK-SEAM-NON-SEND-01 - the shared clock seam stopped both Tauri shells compiling under --all-features (FIXED 2026-12-27 round 156, testing lane, 3c0ab99d3)",
     "PROFILE-PHONE-15-DIGIT-TEST-STALE-01 - the E.164 ceiling moved to 15 digits and the older crate kept pinning 14 (FIXED 2026-12-27 round 156, testing lane, 807cb7213)",
-    "PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)"
+    "PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (FIXED 2026-12-28, 2bfe54427; found round 114, testing lane)"
    ],
    "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk toko tsx v1 v2 v4 v7 verify why",
    "audited": "2026-09-29"
@@ -19390,7 +19401,7 @@
     "Smoke Test",
     "Release"
    ],
-   "keywords": "cargo cashier dmg gate json pos run scripts tag version yml",
+   "keywords": "cargo cashier check dmg json pos run scripts tag version yml",
    "audited": "2026-12-18"
   },
   {
@@ -20172,7 +20183,7 @@
    "path": "docs/security/data-residency-and-retention.md",
    "class": "claims",
    "title": "Data Residency & Retention Policy — kasir.mu",
-   "lines": 252,
+   "lines": 253,
    "headings": [
     "Data Residency & Retention Policy — kasir.mu",
     "1. Where data lives (deployment topology)",
@@ -20182,7 +20193,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete device email exists hashes kasirmu key langganan licence license lisensi log memos metrics operator opname pengguna pos postgres purge refund retur rows server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
+   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete device email exists hashes kasirmu key langganan licence license lisensi log memos metrics never operator opname pengguna pos postgres purge rows server sinkronisasi src stock stok subscription sweep tenant tier users v1",
    "audited": "2026-10-11"
   },
   {

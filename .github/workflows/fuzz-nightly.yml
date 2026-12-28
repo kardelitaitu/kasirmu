@@ -115,6 +115,19 @@ jobs:
       - name: Install cargo-fuzz (pinned)
         # Pinned deliberately; bump as its own change so a cargo-fuzz
         # release cannot silently change sanitizer/coverage behaviour.
+        # Install with STABLE, overriding the job-wide nightly for this
+        # step only: the cargo-fuzz binary itself needs no nightly
+        # features (only the fuzz-target build/run steps below do, via
+        # the job env), and building the tool on floating nightly is
+        # what broke every leg on 2026-12-27 (run 52094935574,
+        # FUZZ-NIGHTLY-CI-01): 0.13.1's locked rustix 0.36.5 enables
+        # its rustc_attrs cfg on nightly and emits
+        # rustc_layout_scalar_valid_range_*, which the 1.103 nightly
+        # removed, so all ten legs died in this install step before
+        # building any target. On stable that cfg stays off and the
+        # pinned --locked graph builds as published.
+        env:
+          RUSTUP_TOOLCHAIN: stable
         run: cargo install --locked --version 0.13.1 cargo-fuzz
       - name: Build ${{ matrix.target }}
         env:

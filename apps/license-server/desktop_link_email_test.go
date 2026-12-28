@@ -8,6 +8,7 @@ package main
 import (
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/tests"
 )
@@ -112,4 +113,39 @@ func tenantHasVerifiedEmail(t *testing.T, app *tests.TestApp, tenantID string) b
 		t.Fatalf("find tenant: %v", err)
 	}
 	return record.GetBool("email_verified")
+}
+
+// TestDesktopLinkEmailConsumeSuccessClearsSharedLockout: the link door
+// shares the login lockout counter on failure, so a success there must
+// clear it exactly as web OTP/password success does — otherwise a proven
+// inbox owner stays escalated against the web login for failures the
+// link flow itself recorded.
+func TestDesktopLinkEmailConsumeSuccessClearsSharedLockout(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	_, apiKey := seedLinkDevice(t, app)
+	var sent string
+	restore := stubOTPEmail(t, &sent)
+	defer restore()
+	if rec := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/email/request", "Bearer "+apiKey,
+		`{"machine_id":"mach-1","email":"owner@example.com"}`); rec.Code != http.StatusOK {
+		t.Fatalf("request: %d %s", rec.Code, rec.Body.String())
+	}
+	// Prior failures, cooldown already served.
+	loginLockoutTrackerInst.mu.Lock()
+	loginLockoutTrackerInst.entries[loginLockoutKey("owner@example.com")] = &loginFailures{
+		count: 3, lastAttempt: time.Now().Add(-time.Minute), lockoutUntil: time.Now().Add(-time.Second),
+	}
+	loginLockoutTrackerInst.mu.Unlock()
+
+	body := `{"machine_id":"mach-1","code":"` + sent + `"}`
+	if rec := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/email/consume", "Bearer "+apiKey, body); rec.Code != http.StatusOK {
+		t.Fatalf("consume: %d %s", rec.Code, rec.Body.String())
+	}
+	loginLockoutTrackerInst.mu.Lock()
+	_, kept := loginLockoutTrackerInst.entries[loginLockoutKey("owner@example.com")]
+	loginLockoutTrackerInst.mu.Unlock()
+	if kept {
+		t.Error("successful link consume must clear the shared login lockout")
+	}
 }

@@ -20,7 +20,6 @@ package main
 //	POST /api/v1/desktop/link/consume         — loopback code in, linked account out
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -30,6 +29,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,7 +96,16 @@ func loopbackRedirect(redirectURI string) bool {
 	if host != "127.0.0.1" && host != "::1" {
 		return false
 	}
-	return u.Port() != ""
+	// The callback concatenates "?link_code=...&state=..." onto this
+	// value, so a query or fragment already present would swallow the
+	// one-time code where the listener never parses it; userinfo has no
+	// business on a loopback handoff; and the port must be one a
+	// browser will actually dial.
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port >= 1 && port <= 65535
 }
 
 // pkceChallenge derives the S256 challenge for a verifier, matching newOAuthState.
@@ -108,7 +117,7 @@ func pkceChallenge(verifier string) string {
 // generateLinkCode mints the single-use handoff value (48 hex, like the F1 code).
 func generateLinkCode() (string, error) {
 	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := randRead(b); err != nil {
 		return "", fmt.Errorf("could not generate a link code: %w", err)
 	}
 	return hex.EncodeToString(b), nil

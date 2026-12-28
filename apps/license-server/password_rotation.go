@@ -98,7 +98,11 @@ func bindPasswordRotationHook(app core.App) {
 		if email == "" {
 			return e.Next()
 		}
-		newHash := e.Record.GetString("passwordHash")
+		// PocketBase exposes the auth password hash as "password:hash"
+		// (core.FieldNamePassword+":hash"); there is no "passwordHash"
+		// field, and reading one silently yields "" — which made every
+		// snapshot empty and every change undetectable.
+		newHash := e.Record.GetString(core.FieldNamePassword + ":hash")
 
 		state, err := e.App.FindFirstRecordByData("password_rotation_state", "email", email)
 		if err != nil || state == nil {
@@ -148,15 +152,22 @@ func seedPasswordState(app core.App, email, hash string) error {
 
 // ── Daily scheduler ───────────────────────────────────────────────
 
+// nextPasswordRotationRun returns the next daily 08:00 UTC scanner
+// slot strictly after now (a start exactly at 08:00 waits for the
+// following day, matching the scheduler's original semantics).
+func nextPasswordRotationRun(now time.Time) time.Time {
+	now = now.UTC()
+	today8AM := time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, time.UTC)
+	if now.Before(today8AM) {
+		return today8AM
+	}
+	return today8AM.AddDate(0, 0, 1)
+}
+
 // startPasswordRotationScheduler runs the password rotation scanner daily
 // at 08:00 UTC. Blocks forever (intended as a goroutine from OnServe).
 func startPasswordRotationScheduler(app core.App) {
-	now := time.Now().UTC()
-	next8AM := time.Date(now.Year(), now.Month(), now.Day()+1, 8, 0, 0, 0, time.UTC)
-	if now.Hour() < 8 {
-		next8AM = time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, time.UTC)
-	}
-	time.Sleep(time.Until(next8AM))
+	time.Sleep(time.Until(nextPasswordRotationRun(time.Now())))
 
 	runPasswordRotationScanner(app)
 	ticker := time.NewTicker(24 * time.Hour)
@@ -173,7 +184,10 @@ func runPasswordRotationScanner(app core.App) {
 		return
 	}
 
-	adminEmail := os.Getenv("OZ_ADMIN_EMAIL")
+	// Trim like every other env read in this file: a spaced value from
+	// an env file must not create a phantom state row or misaddress
+	// the reminder.
+	adminEmail := strings.TrimSpace(os.Getenv("OZ_ADMIN_EMAIL"))
 	if adminEmail == "" {
 		adminEmail = defaultAdminEmail
 	}

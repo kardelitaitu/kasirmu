@@ -14,18 +14,17 @@
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
-// NOTE ON THE IN-PLACE EMIT: `tsconfig.node.json` is composite with no outDir, so
-// `tsc -b` (the `typecheck` and `build` scripts) writes `src/build-id.node.js` +
-// `.d.ts` NEXT TO the source (both gitignored: .gitignore:237-238, next to the same
-// pair for the vite configs). The emit is load-bearing for the typecheck: this file
-// sits in the app project, `build-id.node.ts` in the referenced node project, and a
-// plain `tsc --noEmit` over the app alone fails TS6305 on a fresh checkout because
-// the referenced project's `.d.ts` has not been built. While that artifact exists,
-// a specifier of `@/build-id.node` would resolve to the compiled JS in Vitest and
-// this suite would exercise STALE code while the .ts sits at 0/15 coverage
-// (measured 2026-12-27: exactly that happened), so the import below names the
-// `.ts` source explicitly and always exercises it. If this file ever reports 0%
-// again, suspect that specifier before suspecting the test.
+// NOTE ON THE EMIT LOCATION: `tsconfig.node.json` is composite, and the app
+// project references it, so importing `@/build-id.node` here requires its
+// declaration output to exist (TS6305 otherwise on a fresh checkout — which is
+// why `npm run typecheck` is `tsc -b`, building the referenced project first).
+// The emit goes to `node_modules/.tmp/tsconfig-node/`, NOT next to the source:
+// with no outDir, `tsc -b` wrote `src/build-id.node.js` beside the .ts and a
+// specifier of `@/build-id.node` resolved to that compiled JS, so this suite
+// exercised STALE code while the .ts sat at 0/15 coverage (measured 2026-12-27).
+// The import below also names the `.ts` source explicitly, so even a stray
+// sibling `.js` emit from an old build cannot shadow it. If this file ever
+// reports 0% again, suspect that specifier before suspecting the test.
 
 
 const execFileSync = vi.hoisted(() => vi.fn());

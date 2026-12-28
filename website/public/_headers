@@ -21,7 +21,7 @@
 #   variants. (JSON-LD / application-json are data blocks, exempt
 #   from script-src.)
 # - HASH ALLOWLIST ASSESSMENT (2026-12-25): promotion is now
-#   feasible — 7 sha256 hashes cover production. What breaks it:
+#   feasible — 8 sha256 hashes cover production (re-measured 2026-12-28; pin EXPECTED_PRODUCTION_BODIES). What breaks it:
 #   the 3 island-bootstrap hashes change on any Astro/bundler
 #   upgrade, and region/theme/header hashes change on any edit to
 #   those pre-paint bodies (locale variants double the region

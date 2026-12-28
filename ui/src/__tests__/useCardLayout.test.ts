@@ -16,6 +16,35 @@ import type { WorkspaceView } from '@/features/analytics/utils/dateRangePresets'
 
 const STORAGE_PREFIX = 'oz-analytics-card-order-';
 
+// Dual-shape storage spy (see topologyExport.test.ts): test-setup.ts
+// installs a plain-object memory store whose methods are own properties,
+// so a Storage.prototype spy is never called there; on a real jsdom
+// Storage instance an own-property spy is silently ignored instead.
+// Spy both shapes and count refusals in the implementation itself.
+function spyStorage<M extends 'getItem' | 'setItem' | 'removeItem'>(
+  method: M,
+  impl: Storage[M],
+) {
+  let calls = 0;
+  const counting = ((...args: unknown[]) => {
+    calls += 1;
+    return (impl as (...a: unknown[]) => unknown)(...args);
+  }) as Storage[M];
+  const protoSpy =
+    typeof Storage !== 'undefined' && localStorage instanceof Storage
+      ? vi.spyOn(Storage.prototype, method).mockImplementation(counting as never)
+      : null;
+  const instanceSpy = vi.spyOn(localStorage, method).mockImplementation(counting as never);
+  return {
+    get calls() { return calls; },
+    mockRestore: () => {
+      instanceSpy.mockRestore();
+      protoSpy?.mockRestore();
+    },
+  };
+}
+
+
 function card(key: string): AnalyticsCard {
   return {
     key,
@@ -79,21 +108,17 @@ describe('useCardLayout', () => {
   });
 
   it('falls back to the default order when storage itself throws', () => {
-    // Spy on Storage.prototype, NOT the instance: jsdom Storage is a
-    // named-properties object, so assigning localStorage.getItem stores a
-    // storage KEY named "getItem" instead of shadowing the method — an
-    // instance spy is never called and the refusal path never runs
-    // (measured: instance spy 0 calls, prototype spy intercepts).
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    const getItem = spyStorage('getItem', () => {
       throw new Error('storage denied');
     });
     const { result } = renderLayout();
 
+    expect(getItem.calls).toBeGreaterThanOrEqual(1);
     expect(result.current.cardOrder).toEqual(['a', 'b', 'c']);
   });
 
   it('keeps the in-memory order when the write is refused', () => {
-    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const setItem = spyStorage('setItem', () => {
       throw new Error('quota exceeded');
     });
     try {
@@ -105,7 +130,7 @@ describe('useCardLayout', () => {
       // the screen for this session rather than snapping back.
       expect(result.current.cardOrder).toEqual(['c', 'a', 'b']);
       expect(showToast).toHaveBeenCalledWith('Layout saved');
-      expect(setItem).toHaveBeenCalled();
+      expect(setItem.calls).toBeGreaterThanOrEqual(1);
     } finally {
       setItem.mockRestore();
     }
@@ -190,14 +215,14 @@ describe('useCardLayout', () => {
 
   it('still resets when removing the stored value is refused', () => {
     const { result } = renderLayout();
-    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+    const removeItem = spyStorage('removeItem', () => {
       throw new Error('storage denied');
     });
     try {
       act(() => { result.current.reorderCard('c', 'a'); });
       act(() => { result.current.resetLayout(); });
       // Prove the refusal actually ran, not just that reset survived it.
-      expect(removeItem).toHaveBeenCalled();
+      expect(removeItem.calls).toBeGreaterThanOrEqual(1);
       expect(result.current.cardOrder).toEqual(['a', 'b', 'c']);
     } finally {
       removeItem.mockRestore();

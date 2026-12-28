@@ -122,6 +122,9 @@ func TestCRL_EndpointReturnsSignedList(t *testing.T) {
 	if strings.Contains(resp.Payload, revokedKey) || strings.Contains(resp.Payload, activeKey) {
 		t.Errorf("CRL payload leaks a cleartext license key: %s", resp.Payload)
 	}
+	if strings.Contains(resp.Payload, "fraudulent dispute") {
+		t.Errorf("CRL payload leaks internal license-key notes: %s", resp.Payload)
+	}
 	if strings.Contains(resp.Payload, `"key":`) {
 		t.Errorf("CRL payload still emits the cleartext key field: %s", resp.Payload)
 	}
@@ -134,8 +137,12 @@ func TestCRL_EndpointReturnsSignedList(t *testing.T) {
 	for _, entry := range payload.Entries {
 		if entry.KeyHash == expectedHashHex {
 			foundKey = true
-			if entry.Reason != "fraudulent dispute" {
-				t.Errorf("entry.Reason = %q, want 'fraudulent dispute'", entry.Reason)
+			// The notes column is internal operator text (it can name
+			// people, disputes, emails); the CRL is public and
+			// unauthenticated, so it must never be republished as the
+			// entry reason. The client treats reason as optional.
+			if entry.Reason != "" {
+				t.Errorf("entry.Reason = %q, want empty (internal notes must not be published)", entry.Reason)
 			}
 		}
 		if entry.KeyHash == activeHashHex {
@@ -255,5 +262,52 @@ func TestCRL_BuildFailsClosedOnQueryError(t *testing.T) {
 	}
 	if payload != nil {
 		t.Errorf("payload must be nil on query failure, got %+v", payload)
+	}
+}
+
+// TestCRL_PaginatesBeyondPageCap: the CRL queries must not silently
+// truncate at one page. A signed list missing every revocation past the
+// page cap un-revokes those keys/tenants/devices for every client that
+// trusts it — worse than failing, because the signature vouches for the
+// incomplete list. Seed one row past the historical 5000 cap in each of
+// the three collections (bulk SQL, so the test stays fast) and require
+// every row in the payload.
+func TestCRL_PaginatesBeyondPageCap(t *testing.T) {
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+
+	const rows = 5001
+	stmts := []string{
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 5001)
+		 INSERT INTO license_keys (id, key, tier_key, status, revoked_at, created, updated)
+		 SELECT printf('k%014d', n), 'CRL-KEY-' || n, 'pro', 'activated',
+		        '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z' FROM seq`,
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 5001)
+		 INSERT INTO tenants (id, email, api_key, status, created, updated)
+		 SELECT printf('t%014d', n), 'revoked' || n || '@example.com', 'crl-key-' || n, 'revoked',
+		        '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z' FROM seq`,
+		`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n < 5001)
+		 INSERT INTO tenant_machines (id, tenant_id, machine_id, revoked_at, created, updated)
+		 SELECT printf('m%014d', n), '', 'crl-machine-' || n,
+		        '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z' FROM seq`,
+	}
+	for _, stmt := range stmts {
+		if _, err := app.DB().NewQuery(stmt).Execute(); err != nil {
+			t.Fatalf("bulk seed: %v", err)
+		}
+	}
+
+	payload, err := buildCrlPayload(app)
+	if err != nil {
+		t.Fatalf("buildCrlPayload: %v", err)
+	}
+	if len(payload.Entries) < rows {
+		t.Errorf("entries = %d, want at least %d (page cap silently un-revokes the rest)", len(payload.Entries), rows)
+	}
+	if len(payload.RevokedTenants) < rows {
+		t.Errorf("revoked_tenants = %d, want at least %d", len(payload.RevokedTenants), rows)
+	}
+	if len(payload.RevokedDevices) < rows {
+		t.Errorf("revoked_devices = %d, want at least %d", len(payload.RevokedDevices), rows)
 	}
 }

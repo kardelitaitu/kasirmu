@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
@@ -210,6 +211,14 @@ func (rl *rateLimiter) attachPersistence(app core.App) {
 	rl.db = app
 	rl.mu.Unlock()
 
+	// A closed/broken DB (restart race) can panic inside DB() rather
+	// than return an error; the fallback contract above is in-memory
+	// mode, not a crashed boot. Mirrors persistBucket's recover.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("ipRateLimiter: recovered attach panic (in-memory-only mode): %v\n%s", r, string(debug.Stack()))
+		}
+	}()
 	if err := rl.createSchema(); err != nil {
 		log.Printf("ipRateLimiter: failed to create schema (in-memory-only mode): %v", err)
 		return
@@ -361,7 +370,10 @@ const maxKeyCooldown = 24 * time.Hour
 // key never block and the per-key brute-force defence is silently off
 // (mirrors the login-lockout env bounds in login_lockout.go).
 func parseCooldown() time.Duration {
-	v := os.Getenv("LICENSE_KEY_COOLDOWN")
+	// Trim padding like parseLoginLockoutDuration: env files and compose
+	// YAML make stray spaces easy, and a padded " 30s " is a declared
+	// override, not a malformed one. Whitespace-only is blank (unset).
+	v := strings.TrimSpace(os.Getenv("LICENSE_KEY_COOLDOWN"))
 	if v == "" {
 		return defaultKeyCooldown
 	}
@@ -446,9 +458,13 @@ func (kf *keyFailureTracker) calculateCooldown(attempts int) time.Duration {
 	if kf.cooldown != defaultKeyCooldown {
 		return kf.cooldown
 	}
-	switch attempts {
-	case 1, 2:
+	// Below the escalation threshold there is no cooldown; the
+	// switch default is the 8+ tier, so 0/negative counts must not
+	// fall into it.
+	if attempts < 3 {
 		return 0
+	}
+	switch attempts {
 	case 3:
 		return 15 * time.Second
 	case 4:
@@ -543,6 +559,13 @@ func (kf *keyFailureTracker) recordFailure(key string) {
 // Used when a legitimate re-activation succeeds, so accumulated failure
 // counts from auth mismatches don't block the same key forever.
 func (kf *keyFailureTracker) clearKey(key string) {
+	// In-memory clear is authoritative; a closed DB must not panic the
+	// success path that called us (mirrors persistFailure's recover).
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("keyFailTracker: recovered clear panic for key=%q (in-memory cleared): %v\n%s", maskLicenseKey(key), r, string(debug.Stack()))
+		}
+	}()
 	kf.mu.Lock()
 	delete(kf.failures, key)
 	kf.mu.Unlock()
@@ -574,6 +597,11 @@ func (kf *keyFailureTracker) attachPersistence(app core.App) {
 	kf.db = app
 	kf.mu.Unlock()
 
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("keyFailTracker: recovered attach panic (in-memory-only mode): %v\n%s", r, string(debug.Stack()))
+		}
+	}()
 	if err := kf.createSchema(); err != nil {
 		log.Printf("keyFailTracker: failed to create schema (in-memory-only mode): %v", err)
 		return

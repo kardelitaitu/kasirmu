@@ -129,7 +129,7 @@ HTTP 429s in its access logs.
 ### 3.3 Webhook 5xx (payments)
 
 - **Symptom:** `webhook_5xx_total` increases.
-- **Action:** Webhooks are the payment-authenticity boundary — a 5xx means Stripe/Square events failed server-side. Check `STRIPE_WEBHOOK_SECRET` / `SQUARE_WEBHOOK_SIGNATURE_KEY` first (a misconfigured secret is the most common cause), then DB errors. Stripe redelivers with backoff, so the damage self-heals once the root cause is fixed.
+- **Action:** Webhooks are the payment-authenticity boundary — a 5xx means Stripe/Square events failed server-side. Check `STRIPE_WEBHOOK_SECRET` / `SQUARE_WEBHOOK_SIGNATURE_KEY` and `SQUARE_WEBHOOK_URL` first (a blank `SQUARE_WEBHOOK_URL` counts as unset and answers 500 not-configured; padded values are trimmed) (a misconfigured secret is the most common cause), then DB errors. Stripe redelivers with backoff, so the damage self-heals once the root cause is fixed.
 - **Escalation:** any sustained increase over 15 min → on-call (payment/plan state may be stale).
 
 ### 3.4 Token-mint brute force
@@ -338,8 +338,8 @@ Tenant isolation ships in two halves; both must be true before multi-tenant
 data is exposed:
 
 1. **Schema side (already shipped):** the generated PG migration enables RLS
-   + a `tenant_isolation` policy on **29** tenant tables (the `RLS_TABLES` array at
-   `crates/kasirmu-core/migrations/20260813_init.pg.sql:3921-3926`; this line said 15
+   + a `tenant_isolation` policy on **32** tenant tables (the `RLS_TABLES` array at
+   `crates/kasirmu-core/migrations/20260813_init.pg.sql:4020-4025`; this line said 15
    until 2026-10-11), and the sync data
    layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
@@ -497,7 +497,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_API_SECRET` | `openssl rand -hex 32` | required when `OZ_PRODUCTION=1` |
 | `OZ_ADMIN_KEY` | `openssl rand -hex 32` | **required in every environment** (ADR-83) — the server refuses to start without it, `OZ_PRODUCTION` or not; `ops/docker/docker-compose.yml` also fails at parse time when unset. Gates token mint, admin settings, plan changes, the webhook registry |
 | `OZ_ADMIN_EMAIL` | the admin tenant's email | web-dashboard admin identity — the gate compares this to the signed-in tenant's email, and falls back to a compiled-in inbox when unset. **Set it before the admin-identity repair ships — see directly below the table** |
-| `OZ_PRODUCTION` | `1` | environment shaping only: additional requirement that both secrets are set, implies `OZ_DB_REQUIRE_TLS=1`, JSON logs. The posture gates of §6.2 hold with or without it (ADR-83) |
+| `OZ_PRODUCTION` | `1` | licence server: `1`/`true`/`yes`/`on` (case/padding forgiven) = production, unset/`0`/`false`/`no`/`off` = not, any other value refuses boot; the Rust sync service accepts the same true spellings but does not refuse typos — set `1`. Environment shaping only: additional requirement that both secrets are set, implies `OZ_DB_REQUIRE_TLS=1`, JSON logs. The posture gates of §6.2 hold with or without it (ADR-83) |
 | `OZ_ALLOW_OPEN_MINT` | unset | `1`/`true`/`on` waives the mandatory `OZ_ADMIN_KEY` — open token mint. Local development only; logged at ERROR every boot, `/health` reports `posture_ok:false` |
 | `OZ_ALLOW_RLS_UNENFORCED` | unset | `1`/`true`/`on` waives the mandatory RLS posture (`OZ_ALLOW_INERT_RLS` is the legacy alias). Cutover window / local development only; logged at ERROR, reported on `/health` |
 | `OZ_ENFORCE_PLANS` | `1` | reject free-plan sync (403 plan_required) |
@@ -511,11 +511,11 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `PADDLE_WEBHOOK_SECRET` | sandbox endpoint secret | Paddle Billing webhook provisioning — **required at boot when Paddle is enabled** (fail-fast gate); not needed while disabled |
 | `PADDLE_PRICE_TIERS` | `pri_…:tier_key:period` map | **required at boot when enabled** — real `pri_…` price ids only (parser rejects `pro_…` product ids); no ids needed until enablement. A set value must parse even when disabled |
 | `MIDTRANS_SERVER_KEY` | `Mid-server-…` / `SB-Mid-server-…` | Midtrans Snap + webhook signature — **required at boot** (fail-fast gate) |
-| `MIDTRANS_PRICE_TIERS` | canonical amount map | **required at boot** — `49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year` (drop bundle pair if bundle not live); checkout refuses mapped amounts disagreeing with the published price book |
+| `MIDTRANS_PRICE_TIERS` | canonical amount map | **required at boot** — `49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year` (drop bundle pair if bundle not live); checkout charges only the published amount (a grandfathered amount may coexist for webhook renewals; a stale-only map fails safe) |
 | `PADDLE_API_URL` | `https://api.paddle.com` (default) / `https://sandbox-api.paddle.com` | Paddle API base for webhook customer lookups; use the sandbox URL until the live catalog exists |
 | `PADDLE_API_KEY` | optional | server-side API key — fallback `GET /customers/{id}` when `custom_data.email` is absent (checkout passes it, so rarely needed) |
 | `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window; accepted `1m`–`1h`, otherwise `5m` |
-| `OZ_SMTP_HOST` / `OZ_SMTP_PORT` / `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` / `OZ_SMTP_FROM` | Brevo relay creds | OTP + license-key receipt emails. Port 465 = implicit TLS, anything else = STARTTLS. `OZ_SMTP_FROM` required at boot once `OZ_SMTP_HOST` is set (sender must be verified with the relay) |
+| `OZ_SMTP_HOST` / `OZ_SMTP_PORT` / `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` / `OZ_SMTP_FROM` | Brevo relay creds | OTP + license-key receipt emails. Port 465 (including `0465` or padded, canonicalised numerically) = implicit TLS, other valid ports = STARTTLS; a non-decimal or out-of-range `OZ_SMTP_PORT` is refused, never guessed — boot fails when `OZ_SMTP_HOST` is set. `OZ_SMTP_FROM` required at boot once `OZ_SMTP_HOST` is set (sender must be verified with the relay) |
 | `OZ_WEB_ALLOWED_ORIGINS` | optional | unset = defaults already include the deployed site + localhost |
 | `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration); must be positive and within the 30-day absolute cap — invalid values fail boot in production, and sliding refresh never extends a session past 30 days from issuance |
 | `STRIPE_PRO_PRICE_IDS` | unset = fail-closed | comma-separated Stripe `price_...` ids that entitle cloud sync Pro; empty/unset grants nothing on subscription events (downgrades still apply), and `checkout.session.completed` alone never grants |
@@ -543,7 +543,7 @@ Web admin access is an email match against this variable (`admin_dashboard.go:87
 3. Confirm `OZ_ADMIN_KEY` is present — it is break-glass for the **API only** (`admin_dashboard.go:65`, `addon_admin.go:263` authenticate by key), and `website/public/admin/login.js` is session-only, so key-only recovery does not restore the dashboard.
 4. Treat `OZ_ADMIN_EMAIL` as write-once: it must never change after first boot, because a mid-session env change silently re-scopes who is admin.
 
-Sessions are in-memory and per-process (`web_otp.go:13-19`), so a restart drops admin sessions: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP. Credential rotation does revoke: set-password drops every other web session for the tenant (keeping the rotating one) and reset-password drops all prior sessions before issuing the fresh one (`c77266a4d`); sliding refresh is capped at 30 days from issuance and exchange successors inherit the original deadline (`22ea742f0`), with the 30-second exchange code itself the remaining bearer residual. Password login refuses while `email_verified=false` and first inbox proof clears any pre-verification hash (`89f2ec4bd`), so a planted pre-hijack password never works.
+Sessions are in-memory and per-process (`web_otp.go:13-19`), so a restart drops admin sessions; revoking a tenant also drops its web sessions immediately, an admin email rename drops sessions and pending OTP codes, and admin auth requires the tenant row to be `status=active`. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP. Credential rotation does revoke: set-password drops every other web session for the tenant (keeping the rotating one) and reset-password drops all prior sessions before issuing the fresh one (`c77266a4d`); sliding refresh is capped at 30 days from issuance and exchange successors inherit the original deadline (`22ea742f0`), with the 30-second exchange code itself the remaining bearer residual. Password login refuses while `email_verified=false` and first inbox proof clears any pre-verification hash (`89f2ec4bd`), so a planted pre-hijack password never works.
 
 > **PocketBase generic API is superuser-only (2026-12-26, `c2b0d20a9`).**
 > A boot sweep normalizes every non-system collection to nil API rules
@@ -601,7 +601,7 @@ current, not the 2026-09-20 `predated ADR #54` reading this section used to carr
 **Two probe paths that produce 404 by design — do not read them as a stale deploy.**
 `/api/v1/desktop/link/` and `/api/v1/desktop/link/start` **do not exist in the source**; the
 registered paths are `google/start`, `google/callback`, `consume`, `email/request` and
-`email/consume` (`apps/license-server/main.go:410-415`). A 404 there is correct behaviour. On a
+`email/consume` (`apps/license-server/main.go:454-459`). A 404 there is correct behaviour. On a
 tablet the sign-in path is the emailed code and the link response is what carries the sync
 credential, so a genuine gap in *that* surface presents as "the app cannot reach auth or sync",
 and the client gets blamed — which is why the check to trust is the script's route list, not a
@@ -802,9 +802,11 @@ guard that keeps this table honest.
 > >     mismatch should not hold a production deploy hostage.
 > >
 > > **So the two jobs' absence from `needs` is settled, and the residual risk is named
-> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 21 required
+> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 20 required
 > > contexts include both `CI Docs Drift` and `Release Readiness` (verified
-> > 2026-12-25), so a red either blocks merge. Neither fails the deploy path.
+> > 2026-12-25; count 21 → 20 by owner ruling on 2026-12-28 — the
+> > cli-build matrix is advisory with no aggregator after repeated macOS
+> > runner-queue abandonments), so a red either blocks merge. Neither fails the deploy path.
 > > That is a protection question, not a missing edge — and the push path is already
 > > armed (`:6-7`), so this paragraph describes a live state, not a hypothetical.
 > >

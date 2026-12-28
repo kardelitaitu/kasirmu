@@ -161,6 +161,20 @@ pub(super) fn refuse_conflicting_complete_sale_lines(
 /// absent (absent-sale refund/payment) have nothing to compare — that
 /// hazard stays pinned for the payload-hash follow-up.
 ///
+/// payment.recorded consumed while its sale was absent is the
+/// money twin: receipted, no payments row. Once the sale lands, a
+/// redelivery is still owed (absent row + present sale) and this
+/// returns true; while the sale is absent the receipt suppresses.
+///
+/// refund_sale consumed while its sale was absent is the split
+/// twin: the stock credit landed and was receipted, but the
+/// refunds row and its loyalty/spend/audit half could not (the FK
+/// forbids the row). Once the sale lands, a redelivery is still
+/// owed that half (absent row + present sale) and this returns
+/// true; the sale-present arm reads the same receipt to skip the
+/// stock credit it would otherwise repeat. While the sale is
+/// absent the receipt suppresses as before.
+///
 /// finalize/void have no content to compare, only status: when a
 /// receipt already exists (consumed while the sale was absent) and
 /// the sale has since landed in a status the effect does not
@@ -199,16 +213,53 @@ pub(super) fn refuse_conflicting_redelivery(
         "refund_sale" => {
             if let Ok(payload) = serde_json::from_str::<RefundPayload>(&item.payload)
                 && !payload.id.trim().is_empty()
+                && !refund_already_applied(conn, &payload)?
+                && already_receipted
             {
-                refund_already_applied(conn, &payload)?;
+                // The owed twin of payment.recorded below, split in
+                // two: a refund consumed while its sale was absent
+                // credited stock and wrote the effect receipt, but
+                // no refunds row (the FK forbids it) and none of the
+                // loyalty/spend/audit half that hangs off the row.
+                // If the sale has since landed, the absent row plus
+                // the present sale prove that half is still owed, so
+                // the arm runs despite the receipt instead of the
+                // money row being suppressed forever (reports kept
+                // the sale whole and the over-refund cap never
+                // counted the refund). The arm itself skips the
+                // stock credit the receipt already paid for. While
+                // the sale is still absent there is nothing more to
+                // land and the receipt suppresses as before.
+                let sale_present: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)",
+                    rusqlite::params![payload.sale_id],
+                    |row| row.get(0),
+                )?;
+                return Ok(sale_present);
             }
             Ok(false)
         }
         "payment.recorded" => {
             if let Ok(payload) = serde_json::from_str::<PaymentPayload>(&item.payload)
                 && !payload.id.trim().is_empty()
+                && !payment_already_applied(conn, &payload)?
+                && already_receipted
             {
-                payment_already_applied(conn, &payload)?;
+                // The owed twin of finalize/void below: a tender
+                // consumed while its sale was absent wrote the
+                // effect receipt but no payments row (the FK forbids
+                // it). If the sale has since landed, the absent row
+                // plus the present sale prove the tender is still
+                // owed, so the arm runs despite the receipt instead
+                // of the money being suppressed forever. While the
+                // sale is still absent there is nothing to land and
+                // the receipt suppresses as before.
+                let sale_present: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sales WHERE id = ?1)",
+                    rusqlite::params![payload.sale_id],
+                    |row| row.get(0),
+                )?;
+                return Ok(sale_present);
             }
             Ok(false)
         }

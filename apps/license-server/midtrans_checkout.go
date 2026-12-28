@@ -106,13 +106,16 @@ func midtransAmountForTier(tier, period, bundle string) (string, bool) {
 	if !known {
 		return "", false
 	}
+	// Scan every entry: a grandfathered amount for the same
+	// tier:period:bundle may coexist with the published one (the
+	// webhook still honours it for renewals), and map iteration
+	// order must not decide whether checkout charges or refuses.
+	// Only the published amount is ever charged; a map carrying
+	// ONLY a stale amount still fails safe.
 	for amount, entry := range m {
 		t, rest, _ := strings.Cut(entry, ":")
 		p, b, _ := strings.Cut(rest, ":")
-		if t == tier && p == period && b == bundle {
-			if amount != published {
-				return "", false
-			}
+		if t == tier && p == period && b == bundle && amount == published {
 			return amount, true
 		}
 	}

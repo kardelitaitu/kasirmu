@@ -335,3 +335,74 @@ func TestPostToDiscordDoesNotForwardMessageOnRedirect(t *testing.T) {
 		t.Errorf("redirect target was contacted %d time(s) with content %q", targetHits, targetContent)
 	}
 }
+
+// TestPostToDiscordEscapesMarkdownInName: the name is interpolated
+// OUTSIDE the code fence, so markdown in it renders in the staff
+// channel — a crafted name must not mint a clickable phishing link or
+// bold forged labels. Mentions are already disabled; this is the
+// remaining rendering surface.
+func TestPostToDiscordEscapesMarkdownInName(t *testing.T) {
+	var content string
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		content, _ = payload["content"].(string)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+
+	err := postToDiscord(webhook.URL, "[refund approved](https://evil.example) **Email:** spoof@evil.example",
+		"real@example.com", "this is a long enough message")
+	if err != nil {
+		t.Fatalf("postToDiscord: %v", err)
+	}
+	if strings.Contains(content, "[refund approved](https://evil.example)") {
+		t.Errorf("name markdown link rendered unescaped in staff channel:\n%s", content)
+	}
+	if !strings.Contains(content, `\[refund approved\]`) {
+		t.Errorf("expected escaped link text in content:\n%s", content)
+	}
+}
+
+// TestPostToDiscordErrorNamesUnknownStatusCode: a nonstandard Discord
+// status (proxy-generated 599, say) has no http.StatusText; the error
+// must still name the numeric code or the failure is undiagnosable.
+func TestPostToDiscordErrorNamesUnknownStatusCode(t *testing.T) {
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(599)
+	}))
+	defer webhook.Close()
+
+	err := postToDiscord(webhook.URL, "Budi", "budi@example.com", "this is a long enough message")
+	if err == nil || !strings.Contains(err.Error(), "599") {
+		t.Errorf("err = %v, want it to name status 599", err)
+	}
+}
+
+// TestContactHandler_TrailingJSONRejected: a second JSON value after the
+// form object is not a form submission; accepting the first value and
+// ignoring the rest lets smuggled trailing data ride a public endpoint.
+func TestContactHandler_TrailingJSONRejected(t *testing.T) {
+	resetRateLimiters()
+	hit := false
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+	t.Setenv("OZ_DISCORD_WEBHOOK", webhook.URL)
+
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	mux, _ := se.Router.BuildMux()
+
+	rec := postContact(t, mux,
+		`{"name":"Budi","email":"a@b.com","message":"this is a long enough message"} {"name":"Mallory"}`,
+		"")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for trailing JSON, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if hit {
+		t.Fatal("trailing-JSON submission must not be forwarded")
+	}
+}

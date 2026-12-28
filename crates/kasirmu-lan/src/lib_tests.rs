@@ -633,10 +633,14 @@ async fn spawn_psk_peer(
 /// reference sequence the module doc points at.
 async fn noise_initiator(client: &mut TcpStream, psk: &str) -> snow::TransportState {
     let secret = PskV2Config::fresh_static_secret_hex().unwrap();
-    let (transport, _remote, _cfg) =
-        noise_handshake_initiator_v2_passphrase(client, psk, &secret, None)
-            .await
-            .unwrap();
+    let (transport, _remote) = noise_handshake_initiator_v2_passphrase(
+        client,
+        psk,
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap();
     transport
 }
 
@@ -2060,10 +2064,14 @@ async fn unpinned_peer_is_refused_before_frames_but_reported_for_enrolment() {
     let secret = PskV2Config::fresh_static_secret_hex().unwrap();
 
     let (server_handle, mut client, tx) = spawn_enrolment_peer(closed, Arc::clone(&observer)).await;
-    let _transport =
-        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
-            .await
-            .unwrap();
+    let _transport = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        "enrolment-psk",
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap();
     tx.send("{\"event\":\"must-not-arrive\"}".into()).unwrap();
     drop(tx);
     let mut buf = Vec::new();
@@ -2089,10 +2097,14 @@ async fn first_seen_callback_fires_once_per_device_and_never_for_pinned() {
     let (host, _) = PskV2Config::generate("enrolment-psk").unwrap();
     let salt_hex = host.salt_hex();
     let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
-    let _transport =
-        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
-            .await
-            .unwrap();
+    let _transport = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        "enrolment-psk",
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap();
     drop(tx);
     drop(client);
     server_handle.await.unwrap();
@@ -2110,10 +2122,14 @@ async fn first_seen_callback_fires_once_per_device_and_never_for_pinned() {
     )
     .unwrap();
     let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
-    let _transport =
-        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
-            .await
-            .unwrap();
+    let _transport = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        "enrolment-psk",
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap();
     drop(tx);
     drop(client);
     server_handle.await.unwrap();
@@ -2129,11 +2145,15 @@ async fn first_seen_callback_fires_once_per_device_and_never_for_pinned() {
     .unwrap()
     .with_pinned_peers([learned]);
     let (server_handle, mut client, tx) = spawn_enrolment_peer(host, Arc::clone(&observer)).await;
-    let mut transport =
-        noise_handshake_initiator_v2_passphrase(&mut client, "enrolment-psk", &secret, None)
-            .await
-            .unwrap()
-            .0;
+    let mut transport = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        "enrolment-psk",
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap()
+    .0;
     tx.send("{\"event\":\"pinned-ok\"}".into()).unwrap();
     let ct = read_frame(&mut client).await.unwrap();
     let mut pt = vec![0u8; ct.len()];

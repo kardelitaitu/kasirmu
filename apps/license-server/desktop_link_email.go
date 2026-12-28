@@ -103,6 +103,13 @@ func handleDesktopLinkEmailConsume(app core.App) func(e *core.RequestEvent) erro
 		if !ok {
 			return nil
 		}
+		// The request door refuses a non-active account; consume must too,
+		// or an account suspended inside the code TTL still earns its
+		// verified mark and terminal credential. Checked before the code
+		// is taken, so a reactivated account can still spend it.
+		if tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
+		}
 		email := normalizeEmail(tenant.GetString("email"))
 		code := strings.TrimSpace(req.Code)
 		if !is6DigitCode(code) {
@@ -131,6 +138,11 @@ func handleDesktopLinkEmailConsume(app core.App) func(e *core.RequestEvent) erro
 			log.Printf("/desktop/link/email/consume: could not mark tenant %s verified: %v", tenant.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not update the account"})
 		}
+		// Success clears the shared lockout, exactly as web OTP/password
+		// success does: this door records failures into that counter, so
+		// leaving it escalated after a proven inbox would punish the owner
+		// at the web login for this flow's failures.
+		clearLoginLockout(email)
 		log.Printf("/desktop/link/email: tenant %s verified by emailed code", tenant.Id)
 		// Same destination as the Google path: the account is proven, and the device earns its
 		// sync credential on the way out.

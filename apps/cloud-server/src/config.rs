@@ -521,8 +521,8 @@ impl CloudServerConfig {
         // gating: `docker compose` passes `OZ_ADMIN_KEY` through as
         // `""` when the host variable is absent, and a padded blank
         // would otherwise count as a configured (guessable) key.
-        let admin_key = parse_credential(lookup("OZ_ADMIN_KEY"));
-        let api_secret = parse_credential(lookup("OZ_API_SECRET"));
+        let admin_key = parse_trimmed_optional(lookup("OZ_ADMIN_KEY"));
+        let api_secret = parse_trimmed_optional(lookup("OZ_API_SECRET"));
 
         let database_url = lookup("DATABASE_URL");
         // Program state lives under var/ so the repo root stays clean and
@@ -593,16 +593,18 @@ impl CloudServerConfig {
             log_format,
             redirect_only,
             sync_redirect_url,
-            stripe_webhook_secret: parse_credential(lookup("STRIPE_WEBHOOK_SECRET")),
+            stripe_webhook_secret: parse_trimmed_optional(lookup("STRIPE_WEBHOOK_SECRET")),
             stripe_pro_price_ids: parse_price_id_list(lookup("STRIPE_PRO_PRICE_IDS")),
-            square_webhook_signature_key: parse_credential(lookup("SQUARE_WEBHOOK_SIGNATURE_KEY")),
-            square_webhook_url: lookup("SQUARE_WEBHOOK_URL"),
-            midtrans_server_key: parse_credential(lookup("MIDTRANS_SERVER_KEY")),
+            square_webhook_signature_key: parse_trimmed_optional(lookup(
+                "SQUARE_WEBHOOK_SIGNATURE_KEY",
+            )),
+            square_webhook_url: parse_trimmed_optional(lookup("SQUARE_WEBHOOK_URL")),
+            midtrans_server_key: parse_trimmed_optional(lookup("MIDTRANS_SERVER_KEY")),
             midtrans_sandbox: env_bool_via(&lookup, "MIDTRANS_SANDBOX"),
             midtrans_qris_acquirer,
             production,
             api_secret,
-            redis_url: lookup("OZ_REDIS_URL").filter(|s| !s.is_empty()),
+            redis_url: parse_trimmed_optional(lookup("OZ_REDIS_URL")),
             admin_email,
             smtp_host,
             smtp_port,
@@ -793,8 +795,9 @@ fn parse_price_id_list(raw: Option<String>) -> Vec<String> {
         .collect()
 }
 
-/// Normalise a credential env value (`OZ_ADMIN_KEY`, `OZ_API_SECRET`,
-/// the Stripe/Square webhook secrets, `MIDTRANS_SERVER_KEY`).
+/// Normalise a credential or URL env value (`OZ_ADMIN_KEY`,
+/// `OZ_API_SECRET`, the Stripe/Square webhook secrets,
+/// `MIDTRANS_SERVER_KEY`, `SQUARE_WEBHOOK_URL`, `OZ_REDIS_URL`).
 ///
 /// Unset, empty and whitespace-only all map to `None` — absent, the
 /// fail-closed state every consumer already handles (boot refusal for
@@ -808,14 +811,20 @@ fn parse_price_id_list(raw: Option<String>) -> Vec<String> {
 /// padded webhook secret fails every provider signature check. A
 /// whitespace-only value is worse than absent: it passed the ADR-83
 /// mandatory-admin-key and production-secret gates with a guessable
-/// run of spaces as the actual credential. Inner spaces belong to
-/// the value and survive; no case folding.
-fn parse_credential(raw: Option<String>) -> Option<String> {
-    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+/// run of spaces as the actual credential. The URL settings are the
+/// same shape: a blank `SQUARE_WEBHOOK_URL` counted as configured, so
+/// Square signatures were verified against "" (permanent 401 instead
+/// of the fail-closed "not configured" refusal), a padded one failed
+/// every signature byte-for-byte, and a blank/padded `OZ_REDIS_URL`
+/// silently downgraded the shared rate limiter to the per-process
+/// fallback. Inner spaces belong to the value and survive; no case
+/// folding.
+fn parse_trimmed_optional(raw: Option<String>) -> Option<String> {
+    foundation::identity::trimmed_identity(raw)
 }
 
 fn parse_qris_acquirer(raw: Option<String>) -> Option<String> {
-    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+    foundation::identity::trimmed_identity(raw)
 }
 
 /// The acquirer names Midtrans documents for `qris.acquirer`

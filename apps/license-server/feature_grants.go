@@ -66,6 +66,33 @@ func isQuotaFeatureKey(key string) bool {
 //
 // The returned map is keyed ONLY by the boolean supports_* feature names (see
 // FeatureGrantKeys); quota-named features are never stored here.
+// filterFeatureGrants drops every key outside the boolean allowlist.
+// The admin endpoint validates on write, but persisted rows can also be
+// written through the PocketBase admin UI or a manual DB edit, and the
+// read path grafts the map into a SIGNED payload — the allowlist must
+// hold at signing time, not only at authoring time.
+func filterFeatureGrants(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for k, v := range in {
+		if isValidFeatureGrantKey(k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// withheldFeatureGrants is the fail-closed grant set: every grantable
+// feature explicitly withheld. Used when stored grants exist but cannot
+// be read — returning nil there would silently drop an admin's
+// withhold (false) instructions and re-enable the feature.
+func withheldFeatureGrants() map[string]bool {
+	out := make(map[string]bool, len(FeatureGrantKeys))
+	for _, k := range FeatureGrantKeys {
+		out[k] = false
+	}
+	return out
+}
+
 func featureGrantsForTenant(app core.App, tenantID string) map[string]bool {
 	if tenantID == "" {
 		return nil
@@ -73,7 +100,11 @@ func featureGrantsForTenant(app core.App, tenantID string) map[string]bool {
 	subs, err := app.FindRecordsByFilter("subscriptions",
 		"tenant_id = {:tid} && status = 'active'", "-starts_at", 1, 0,
 		map[string]any{"tid": tenantID})
-	if err != nil || len(subs) == 0 {
+	if err != nil {
+		log.Printf("feature grants: subscription lookup failed, withholding all grantable features: %v", err)
+		return withheldFeatureGrants()
+	}
+	if len(subs) == 0 {
 		return nil
 	}
 	raw := subs[0].Get("feature_grants")
@@ -82,14 +113,23 @@ func featureGrantsForTenant(app core.App, tenantID string) map[string]bool {
 	}
 	b, err := json.Marshal(raw)
 	if err != nil {
+		log.Printf("feature grants: stored grants unreadable, withholding all grantable features: %v", err)
+		return withheldFeatureGrants()
+	}
+	stored := map[string]bool{}
+	if err := json.Unmarshal(b, &stored); err != nil {
+		log.Printf("feature grants: stored grants malformed, withholding all grantable features: %v", err)
+		return withheldFeatureGrants()
+	}
+	if len(stored) == 0 {
 		return nil
 	}
-	out := map[string]bool{}
-	if err := json.Unmarshal(b, &out); err != nil {
-		return nil
-	}
+	out := filterFeatureGrants(stored)
 	if len(out) == 0 {
-		return nil
+		// A non-empty stored map with no allowlisted key is corrupt
+		// or foreign data, not an explicit clear (that is {}).
+		log.Printf("feature grants: stored grants hold no allowlisted key, withholding all grantable features")
+		return withheldFeatureGrants()
 	}
 	return out
 }
@@ -223,7 +263,9 @@ func resignSubscriptionWithGrants(app core.App, sub *core.Record, grants map[str
 		ExpiresAt:       formatDateField(sub, "expires_at"),
 		GraceUntil:      formatDateField(sub, "grace_until"),
 		IssuedAt:        time.Now().UTC().Format(time.RFC3339),
-		Features:        grants,
+		// Filter again at the signing site: this helper is the last
+		// door before the signature, whatever the caller assembled.
+		Features: filterFeatureGrants(grants),
 	}
 	payloadStr, signature, err := signSubscription(payload)
 	if err != nil {

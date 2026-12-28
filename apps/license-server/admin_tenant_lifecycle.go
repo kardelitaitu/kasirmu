@@ -166,6 +166,7 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		if req.Email == "" && req.Phone == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "nothing to update"})
 		}
+		oldEmail := normalizeEmail(tenant.GetString("email"))
 
 		if req.Email != "" && !strings.EqualFold(normalizeEmail(req.Email), tenant.GetString("email")) {
 			if isAdminTenantRecord(tenant) {
@@ -213,6 +214,14 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		}
 		if req.Phone != "" {
 			phone := strings.TrimSpace(req.Phone)
+			if len([]rune(phone)) > 32 || strings.ContainsAny(phone, "\r\n\t") {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid phone"})
+			}
+			for _, c := range phone {
+				if !(c >= '0' && c <= '9' || c == '+' || c == ' ' || c == '-' || c == '(' || c == ')') {
+					return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid phone"})
+				}
+			}
 			if phone != tenant.GetString("phone") {
 				tenant.Set("phone", phone)
 			}
@@ -221,7 +230,13 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 			log.Printf("/admin/tenants/%s (patch): save failed: %v", tenant.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "update failed"})
 		}
-		log.Printf("/admin/tenants/%s (patch): tenant %q contact updated", tenant.Id, tenant.GetString("email"))
+		if normalizeEmail(tenant.GetString("email")) != oldEmail {
+			// Email is the login identity: sessions and pending OTP
+			// codes minted for the old address die with the rename.
+			webOtpStore.deleteSessionsForTenant(tenant.Id)
+			webOtpStore.deleteCode(oldEmail)
+		}
+		log.Printf("/admin/tenants/%s (patch): tenant %s contact updated", tenant.Id, maskEmail(tenant.GetString("email")))
 		return e.JSON(http.StatusOK, map[string]any{
 			"tenant": map[string]any{
 				"id":    tenant.Id,
@@ -320,6 +335,12 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		if strings.TrimSpace(req.Reason) == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})
 		}
+		if len([]rune(req.Reason)) > 1024 {
+			// tenant_region_events.reason is Max:1024; a longer reason
+			// would fail the audit Save (best-effort) while the move
+			// still lands — an unaudited residency change.
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+		}
 
 		// An EMPTY stored region is "not yet set", not "already global". Those
 		// are different states and merging them would make the write
@@ -358,8 +379,8 @@ func handleAdminSetRegion(app core.App) func(e *core.RequestEvent) error {
 		if displayFrom == "" {
 			displayFrom = "(unset)"
 		}
-		log.Printf("/admin/tenants/%s/region: tenant %q moved %s → %s (reason: %q)",
-			tenant.Id, tenant.GetString("email"), displayFrom, target, req.Reason)
+		log.Printf("/admin/tenants/%s/region: tenant %s moved %s → %s (reason: %q)",
+			tenant.Id, maskEmail(tenant.GetString("email")), displayFrom, target, req.Reason)
 		return e.JSON(http.StatusOK, map[string]any{
 			"status": "updated",
 			"region": target,
@@ -492,8 +513,14 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
-		if req.Reason == "" {
+		if strings.TrimSpace(req.Reason) == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason is required (audit trail)"})
+		}
+		if len([]rune(req.Reason)) > 1024 {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+		}
+		if req.Months > 120 {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "months must be at most 120"})
 		}
 		if _, known := TierPriceUSD[req.TierKey]; !known {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "unknown tier_key"})
@@ -514,6 +541,9 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 			}
 			if !t.After(now) {
 				return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be in the future"})
+			}
+			if t.After(now.AddDate(10, 0, 0)) {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be within 10 years"})
 			}
 			expiresAt = t
 		} else {
@@ -617,8 +647,8 @@ func handleAdminGrantSubscription(app core.App) func(e *core.RequestEvent) error
 					tenant.Id, cleared)
 			}
 		}
-		log.Printf("/admin/tenants/%s/grant-subscription: tenant %q → %s until %s (reason: %q)",
-			tenant.Id, tenant.GetString("email"), req.TierKey, expires, safePrefix(req.Reason, 200))
+		log.Printf("/admin/tenants/%s/grant-subscription: tenant %s → %s until %s (reason: %q)",
+			tenant.Id, maskEmail(tenant.GetString("email")), req.TierKey, expires, safePrefix(req.Reason, 200))
 		return e.JSON(http.StatusOK, map[string]any{
 			"status":     "active",
 			"tier_key":   req.TierKey,
@@ -686,19 +716,6 @@ func deleteErasureRows(app core.App, collection, filter string, params map[strin
 		}
 	}
 	return len(rows), nil
-}
-
-// scrubIdentifyingNotes drops a retained row's free-text notes when they
-// name the erased tenant (enterprise-trial keys embed "tenant <id>", and
-// webhook notes can carry the payer email). Notes that identify nobody
-// are financial metadata and stay.
-func scrubIdentifyingNotes(notes, tenantID, email string) string {
-	lower := strings.ToLower(notes)
-	if (tenantID != "" && strings.Contains(notes, tenantID)) ||
-		(email != "" && strings.Contains(lower, email)) {
-		return ""
-	}
-	return notes
 }
 
 // purgeTenantMemoryState drops the in-memory state bound to the tenant or
@@ -843,6 +860,15 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			if counts.identityEvents, err = deleteErasureRows(txApp, identityEventCollection, eventFilter, eventParams); err != nil {
 				return err
 			}
+			// Identity links naming the erased email at the provider
+			// but never linked to this tenant (or linked elsewhere)
+			// are still the erased person's identity rows.
+			if n, err := deleteErasureRows(txApp, identityCollection,
+				"email_at_provider = {:email}", map[string]any{"email": email}); err != nil {
+				return err
+			} else {
+				counts.identities += n
+			}
 
 			// Subscriptions before their trial-email log rows (the log keys
 			// on the subscription id as plain text, so the ids are captured
@@ -850,6 +876,19 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			subs, err := txApp.FindRecordsByFilter("subscriptions", "tenant_id = {:tid}", "", 0, 0, byTenant)
 			if err != nil {
 				return fmt.Errorf("reading subscriptions: %w", err)
+			}
+			// Provider linkage of the doomed subscriptions, captured
+			// before deletion: license keys minted by a webhook carry
+			// paddle/midtrans ids but may never have been activated,
+			// so activated_by alone misses them and an unused paid key
+			// would survive erasure still activatable.
+			var providerIDs []string
+			for _, sub := range subs {
+				for _, f := range []string{"paddle_sub_id", "midtrans_sub_id", "midtrans_order_id"} {
+					if v := sub.GetString(f); v != "" {
+						providerIDs = append(providerIDs, v)
+					}
+				}
 			}
 			for _, sub := range subs {
 				n, err := deleteErasureRows(txApp, "trial_email_log", "subscription = {:sid}",
@@ -919,15 +958,34 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			}
 
 			// License keys: clear the relation, KEEP the rows — minted keys
-			// are the financial audit trail for real payments. Identifying
-			// notes (enterprise keys embed the tenant id) are scrubbed.
-			keys, err := txApp.FindRecordsByFilter("license_keys", "activated_by = {:tid}", "", 0, 0, byTenant)
+			// are the financial audit trail for real payments. But a kept
+			// row must not stay a live bearer credential or a linkage
+			// record: revoke it (status + revoked_at, so the public CRL
+			// carries its hash), clear provider ids, and drop notes
+			// wholesale (CRL publishes notes as the revocation reason,
+			// and free text can name the person without naming the
+			// email/tenant id). Provider-linked unused keys are found
+			// via the captured subscription provider ids.
+			keyFilter := "activated_by = {:tid}"
+			keyParams := map[string]any{"tid": tenant.Id}
+			for i, pid := range providerIDs {
+				keyFilter += fmt.Sprintf(" || paddle_sub_id = {:p%d} || midtrans_sub_id = {:p%d} || midtrans_order_id = {:p%d}", i, i, i)
+				keyParams[fmt.Sprintf("p%d", i)] = pid
+			}
+			keys, err := txApp.FindRecordsByFilter("license_keys", keyFilter, "", 0, 0, keyParams)
 			if err != nil {
 				return fmt.Errorf("reading license_keys: %w", err)
 			}
 			for _, k := range keys {
 				k.Set("activated_by", "")
-				k.Set("notes", scrubIdentifyingNotes(k.GetString("notes"), tenant.Id, email))
+				k.Set("status", "revoked")
+				if formatDateField(k, "revoked_at") == "" {
+					k.Set("revoked_at", time.Now().UTC().Format(time.RFC3339))
+				}
+				k.Set("paddle_sub_id", "")
+				k.Set("midtrans_sub_id", "")
+				k.Set("midtrans_order_id", "")
+				k.Set("notes", "")
 				if err := txApp.Save(k); err != nil {
 					return fmt.Errorf("unlinking license key %s: %w", k.Id, err)
 				}
@@ -950,10 +1008,7 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 				if len(events) > 0 {
 					if _, err := txApp.DB().NewQuery(
 						`UPDATE revenue_events
-						 SET tenant_id = '', subscription_id = '',
-						     notes = CASE WHEN instr(notes, {:tid}) > 0
-						                   OR instr(lower(notes), {:email}) > 0
-						                  THEN '' ELSE notes END
+						 SET tenant_id = '', subscription_id = '', notes = ''
 						 WHERE tenant_id = {:tid}`,
 					).Bind(map[string]any{"tid": tenant.Id, "email": email}).Execute(); err != nil {
 						return fmt.Errorf("anonymizing revenue_events: %w", err)
@@ -972,7 +1027,7 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 				}
 				for _, adj := range adjustments {
 					adj.Set("tenant_id", "")
-					adj.Set("notes", scrubIdentifyingNotes(adj.GetString("notes"), tenant.Id, email))
+					adj.Set("notes", "")
 					if err := txApp.Save(adj); err != nil {
 						return fmt.Errorf("anonymizing revenue adjustment %s: %w", adj.Id, err)
 					}

@@ -1018,3 +1018,451 @@ async fn register_terminal_scoped_owner_registers_legitimate_terminal() {
     assert_eq!(listed[0].name, "Front Counter");
     assert_eq!(listed[0].device_id, "host-register-legit");
 }
+// ── the command doors (round 18) ────────────────────────────────────
+//
+// Everything above drives the extracted core helpers on a bare connection. The
+// twelve #[tauri::command] doors - session resolve, the four TERMINALS_* gates,
+// the store handoff, the device-binding mirror - had never run, so a gate
+// regression or a swapped argument order would have left this file green.
+mod doors {
+    use super::super::*;
+
+    use crate::error::AppError;
+    use crate::state::AppState;
+    use kasirmu_core::Store;
+    use kasirmu_core::migrations;
+    use kasirmu_core::session::SessionContext;
+    use kasirmu_test_support::tempdir;
+    use platform_core::StoreDatabaseManager;
+    use tauri::Manager as _;
+
+    const OWNER: &str = "tok-term-owner";
+    const VIEWER: &str = "tok-term-viewer";
+    const STORE: &str = "store-a";
+
+    fn term_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+        let dir = tempdir();
+        let conn = migrations::fresh_db();
+        migrations::seed_provisioned_baseline(&conn);
+        {
+            let store = Store::new(&conn);
+            store.seed_default_roles().unwrap();
+            conn.execute_batch(
+                "INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
+                    ('role-term-viewer', 'Terminal Viewer', '[\"terminals:read\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+                 INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                    ('user-term-owner', 'term-owner', 'hash', 'Owner', 'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                    ('user-term-viewer', 'term-viewer', 'hash', 'Viewer', 'role-term-viewer', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+        }
+        let mut state = AppState::for_test_with_conn(conn);
+        state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
+        {
+            let conn = state.db_manager.open_store(STORE).unwrap();
+            let db = conn.lock().unwrap();
+            migrations::seed_provisioned_baseline(&db);
+            Store::new(&db).seed_default_roles().unwrap();
+        }
+        {
+            let mut sessions = state.session_store.write().unwrap();
+            for (token, user, role) in [
+                (OWNER, "user-term-owner", "role-owner"),
+                (VIEWER, "user-term-viewer", "role-term-viewer"),
+            ] {
+                sessions.insert(
+                    token.to_string(),
+                    SessionContext::new(
+                        user.to_string(),
+                        role.to_string(),
+                        "term-1".to_string(),
+                        STORE.to_string(),
+                        "inst-1".to_string(),
+                        "store-pos".to_string(),
+                        None,
+                        0,
+                    ),
+                );
+            }
+        }
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        (app, dir)
+    }
+
+    fn term_ok<T: std::fmt::Debug>(door: &str, result: Result<T, AppError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!("{door} failed: {error:?}"),
+        }
+    }
+
+    fn register_args(name: &str, device_id: &str) -> RegisterTerminalArgs {
+        RegisterTerminalArgs {
+            name: name.into(),
+            device_id: device_id.into(),
+            terminal_secret: None,
+            metadata: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_read_doors_list_and_get_what_the_register_door_created() {
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        let token = OWNER.to_string();
+
+        // Strict identity first: a padded name refuses before the gate.
+        let padded = register_terminal_scoped(
+            token.clone(),
+            register_args(" Front Counter ", "dev-1"),
+            state.clone(),
+        )
+        .await;
+        assert!(padded.is_err(), "a padded name must refuse");
+
+        let created = term_ok(
+            "register_terminal_scoped",
+            register_terminal_scoped(
+                token.clone(),
+                register_args("Front Counter", "dev-1"),
+                state.clone(),
+            )
+            .await,
+        );
+        assert!(!created.id.is_empty());
+
+        let listed = term_ok(
+            "list_terminals_scoped",
+            list_terminals_scoped(token.clone(), state.clone()).await,
+        );
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "Front Counter");
+        assert_eq!(listed[0].device_id, "dev-1");
+        assert_eq!(listed[0].code.as_deref(), Some("01"));
+
+        let one = term_ok(
+            "get_terminal_scoped",
+            get_terminal_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        assert_eq!(
+            one.expect("the terminal just registered").device_id,
+            "dev-1"
+        );
+        let ghost = term_ok(
+            "get_terminal_scoped ghost",
+            get_terminal_scoped(token.clone(), "ghost-term".into(), state.clone()).await,
+        );
+        assert!(ghost.is_none());
+        let blank = get_terminal_scoped(token.clone(), "   ".into(), state.clone()).await;
+        assert!(
+            blank.is_err(),
+            "a blank id must refuse before the store read"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_write_doors_update_ping_and_delete_a_terminal() {
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        let token = OWNER.to_string();
+
+        let created = term_ok(
+            "register",
+            register_terminal_scoped(
+                token.clone(),
+                register_args("Back Counter", "dev-2"),
+                state.clone(),
+            )
+            .await,
+        );
+
+        let updated = term_ok(
+            "update_terminal_scoped",
+            update_terminal_scoped(
+                token.clone(),
+                UpdateTerminalArgs {
+                    id: created.id.clone(),
+                    name: Some("Back Counter (new)".into()),
+                    device_id: Some("dev-2b".into()),
+                    terminal_secret: Some("secret-1".into()),
+                    is_active: Some(false),
+                    metadata: Some("{\"kiosk\":true}".into()),
+                },
+                state.clone(),
+            )
+            .await,
+        );
+        assert_eq!(updated.id, created.id);
+        let reread = term_ok(
+            "get after update",
+            get_terminal_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        )
+        .expect("the updated terminal");
+        assert_eq!(reread.name, "Back Counter (new)");
+        assert_eq!(reread.device_id, "dev-2b");
+        assert!(!reread.is_active);
+
+        term_ok(
+            "ping_terminal_scoped",
+            ping_terminal_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        let pinged = term_ok(
+            "get after ping",
+            get_terminal_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        )
+        .expect("the pinged terminal");
+        assert!(pinged.last_seen_at.is_some());
+
+        let ghost_update = update_terminal_scoped(
+            token.clone(),
+            UpdateTerminalArgs {
+                id: "ghost-term".into(),
+                name: Some("Nope".into()),
+                device_id: None,
+                terminal_secret: None,
+                is_active: None,
+                metadata: None,
+            },
+            state.clone(),
+        )
+        .await;
+        assert!(ghost_update.is_err(), "a ghost update must refuse");
+        let ghost_ping =
+            ping_terminal_scoped(token.clone(), "ghost-term".into(), state.clone()).await;
+        assert!(ghost_ping.is_err(), "a ghost ping must refuse");
+
+        term_ok(
+            "delete_terminal_scoped",
+            delete_terminal_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        let after = term_ok(
+            "list after delete",
+            list_terminals_scoped(token.clone(), state.clone()).await,
+        );
+        assert!(after.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_override_doors_round_trip_through_the_store() {
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        let token = OWNER.to_string();
+
+        let created = term_ok(
+            "register",
+            register_terminal_scoped(
+                token.clone(),
+                register_args("Kiosk", "dev-3"),
+                state.clone(),
+            )
+            .await,
+        );
+
+        term_ok(
+            "set override true",
+            set_terminal_override_scoped(
+                token.clone(),
+                created.id.clone(),
+                "loyalty".into(),
+                true,
+                state.clone(),
+            )
+            .await,
+        );
+        term_ok(
+            "set override false",
+            set_terminal_override_scoped(
+                token.clone(),
+                created.id.clone(),
+                "loyalty".into(),
+                false,
+                state.clone(),
+            )
+            .await,
+        );
+        let listed = term_ok(
+            "list_terminal_overrides_scoped",
+            list_terminal_overrides_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].feature, "loyalty");
+        assert!(!listed[0].enabled);
+
+        term_ok(
+            "delete override",
+            delete_terminal_override_scoped(
+                token.clone(),
+                created.id.clone(),
+                "loyalty".into(),
+                state.clone(),
+            )
+            .await,
+        );
+        let empty = term_ok(
+            "list after delete",
+            list_terminal_overrides_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        assert!(empty.is_empty());
+
+        let ghost_override = set_terminal_override_scoped(
+            token.clone(),
+            "ghost-term".into(),
+            "loyalty".into(),
+            true,
+            state.clone(),
+        )
+        .await;
+        assert!(
+            ghost_override.is_err(),
+            "an override on a ghost terminal must refuse"
+        );
+        let blank_feature = set_terminal_override_scoped(
+            token.clone(),
+            created.id.clone(),
+            "  ".into(),
+            true,
+            state.clone(),
+        )
+        .await;
+        assert!(blank_feature.is_err(), "a blank feature must refuse");
+    }
+
+    #[tokio::test]
+    async fn a_viewer_reads_but_cannot_register_update_or_delete() {
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        let owner = OWNER.to_string();
+        let viewer = VIEWER.to_string();
+
+        let created = term_ok(
+            "register",
+            register_terminal_scoped(
+                owner.clone(),
+                register_args("Office", "dev-4"),
+                state.clone(),
+            )
+            .await,
+        );
+
+        // The read tier is what the viewer holds: listing, getting, pinging and
+        // reading overrides all answer.
+        term_ok(
+            "viewer list",
+            list_terminals_scoped(viewer.clone(), state.clone()).await,
+        );
+        term_ok(
+            "viewer get",
+            get_terminal_scoped(viewer.clone(), created.id.clone(), state.clone()).await,
+        );
+        term_ok(
+            "viewer ping",
+            ping_terminal_scoped(viewer.clone(), created.id.clone(), state.clone()).await,
+        );
+        term_ok(
+            "viewer overrides",
+            list_terminal_overrides_scoped(viewer.clone(), created.id.clone(), state.clone()).await,
+        );
+
+        let refused = [
+            register_terminal_scoped(
+                viewer.clone(),
+                register_args("Sneaky", "dev-5"),
+                state.clone(),
+            )
+            .await
+            .map(|_| ()),
+            update_terminal_scoped(
+                viewer.clone(),
+                UpdateTerminalArgs {
+                    id: created.id.clone(),
+                    name: Some("Sneaky".into()),
+                    device_id: None,
+                    terminal_secret: None,
+                    is_active: None,
+                    metadata: None,
+                },
+                state.clone(),
+            )
+            .await
+            .map(|_| ()),
+            delete_terminal_scoped(viewer.clone(), created.id.clone(), state.clone())
+                .await
+                .map(|_| ()),
+            set_terminal_override_scoped(
+                viewer.clone(),
+                created.id.clone(),
+                "loyalty".into(),
+                true,
+                state.clone(),
+            )
+            .await
+            .map(|_| ()),
+        ];
+        for (index, result) in refused.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(AppError::PermissionDenied(_))),
+                "write door {index} must refuse a terminals:read viewer"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_device_binding_doors_answer_for_an_unbound_and_a_ghost_terminal() {
+        let (app, _dir) = term_state();
+        let state = app.state::<AppState>();
+        let token = OWNER.to_string();
+
+        let created = term_ok(
+            "register",
+            register_terminal_scoped(
+                token.clone(),
+                register_args("Bound Kiosk", "dev-6"),
+                state.clone(),
+            )
+            .await,
+        );
+
+        let unbound = term_ok(
+            "get_device_binding_scoped",
+            get_device_binding_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        assert!(!unbound.bounded);
+        assert!(unbound.bound_store_id.is_none());
+        assert!(unbound.bound_instance_id.is_none());
+
+        // Clearing an unbound terminal is a no-op, not a refusal.
+        term_ok(
+            "clear_device_binding_scoped",
+            clear_device_binding_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+
+        // A ghost id has no store row to mirror, so the door refuses before the
+        // global lock - which is also the arm a keyring-less host would take.
+        let ghost = set_device_binding_scoped(
+            token.clone(),
+            SetDeviceBindingArgs {
+                terminal_id: "ghost-term".into(),
+                bound_store_id: "store-a".into(),
+                bound_instance_id: "inst-1".into(),
+            },
+            state.clone(),
+        )
+        .await;
+        assert!(ghost.is_err(), "binding a ghost terminal must refuse");
+
+        let blank = set_device_binding_scoped(
+            token.clone(),
+            SetDeviceBindingArgs {
+                terminal_id: created.id.clone(),
+                bound_store_id: "   ".into(),
+                bound_instance_id: "inst-1".into(),
+            },
+            state.clone(),
+        )
+        .await;
+        assert!(blank.is_err(), "a blank store id must refuse");
+    }
+}

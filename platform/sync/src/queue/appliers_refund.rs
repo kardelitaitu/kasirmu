@@ -431,7 +431,20 @@ pub(super) fn apply_refund_with_sale_in_tx(
         kasirmu_core::db::kds::kds_orders::cancel_kds_orders_for_sale_tx(tx, &payload.sale_id)?;
     }
 
-    credit_refund_effect_without_sale(tx, payload)?;
+    // The owed landing: a refund first consumed while its sale was
+    // absent already credited stock and recorded that effect under
+    // `refund:<id>`; this sale-present run exists to land the row
+    // half, so it must not credit the same units again (the legacy
+    // dispatcher reached this arm on redelivery and measured stock
+    // one unit high). A first sale-present delivery has no such
+    // receipt — the atomic layer writes it after the arm, in the
+    // same transaction — so it credits exactly as before. Every
+    // validation the credit helper repeats (negative money,
+    // currency, line qty) already ran above on this path, so
+    // skipping the credit skips no refusal.
+    if !refund_effect_already_applied(tx, &payload.id)? {
+        credit_refund_effect_without_sale(tx, payload)?;
+    }
     if let Err(e) = reverse_loyalty_for_refund_in_tx(tx, payload) {
         // Non-fatal, matching create_refund: a loyalty failure must not roll
         // back a refund whose money and stock rows are already correct.

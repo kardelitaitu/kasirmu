@@ -1014,22 +1014,86 @@ where
     })
 }
 
+/// Derived v2 material cached across reconnects by a passphrase-only
+/// initiator, plus the store salt once it is *proven*.
+///
+/// The announced salt is public and unauthenticated when it arrives,
+/// so deriving Argon2id from whatever salt a responder announces is
+/// expensive work (19 MiB, two passes) an unauthenticated fake server
+/// can force at reconnect cadence by announcing a fresh salt every
+/// time. The cache therefore has two states:
+///
+/// - **Unproven** (no authenticated session yet): trust-on-first-use.
+///   Material is derived once per announced salt and kept even if the
+///   handshake then fails, so a same-salt retry never re-derives.
+/// - **Proven** ([`Self::mark_proven`], called only after a session
+///   proved possession of the derived PSK — a decrypted discovery
+///   response, since handshake message 2 does not mix the PSK): the
+///   salt is pinned. A different announced salt is refused *before*
+///   any derivation, mirroring the salt-mismatch refusal in
+///   [`noise_handshake_initiator_v2`]. A legitimately re-provisioned
+///   store (new salt) is picked up when the client restarts and the
+///   in-memory cache is empty again.
+#[derive(Default)]
+pub(crate) struct V2InitiatorCache {
+    material: Option<std::sync::Arc<PskV2Config>>,
+    proven_salt: Option<[u8; LAN_PSK_SALT_LEN]>,
+}
+
+impl V2InitiatorCache {
+    /// Material for `announced`, deriving Argon2id at most once per
+    /// salt and never for a salt that contradicts the proven one.
+    pub(crate) fn material_for(
+        &mut self,
+        passphrase: &str,
+        static_secret_hex: &str,
+        announced: [u8; LAN_PSK_SALT_LEN],
+    ) -> std::io::Result<std::sync::Arc<PskV2Config>> {
+        if let Some(proven) = self.proven_salt
+            && announced != proven
+        {
+            return Err(handshake_failed(
+                "v2 salt announcement",
+                "responder salt does not match the proven store salt; \
+                 refusing to derive from an unauthenticated salt",
+            ));
+        }
+        if let Some(cfg) = &self.material
+            && cfg.material.salt == announced
+        {
+            return Ok(cfg.clone());
+        }
+        let cfg = std::sync::Arc::new(
+            PskV2Config::from_stored(passphrase, &hex::encode(announced), static_secret_hex)
+                .map_err(|e| handshake_failed("v2 client material", e))?,
+        );
+        self.material = Some(cfg.clone());
+        Ok(cfg)
+    }
+
+    /// Pin the current material's salt as proven. Call only after the
+    /// peer proved possession of the derived PSK (see type docs);
+    /// handshake completion alone proves nothing, because the PSK is
+    /// first mixed in message 3, which the initiator sends.
+    pub(crate) fn mark_proven(&mut self) {
+        if let Some(cfg) = &self.material {
+            self.proven_salt = Some(cfg.material.salt);
+        }
+    }
+}
+
 /// Initiator handshake for a client that holds only the passphrase and
 /// its own static secret — the tablet shape. The responder announces
-/// the public store salt; this derives the Argon2id PSK from it (once;
-/// the caller caches the returned config across reconnects and passes
-/// it back as `cached` when the announced salt still matches, so
-/// Argon2id never runs per reconnect). No v1 fallback exists.
+/// the public store salt; [`V2InitiatorCache`] decides whether that
+/// salt may be derived from at all, so Argon2id runs once per store
+/// salt and never per reconnect or per fake-server salt churn. No v1
+/// fallback exists.
 pub(crate) async fn noise_handshake_initiator_v2_passphrase<S>(
     stream: &mut S,
     passphrase: &str,
     static_secret_hex: &str,
-    cached: Option<std::sync::Arc<PskV2Config>>,
-) -> std::io::Result<(
-    snow::TransportState,
-    Option<[u8; 32]>,
-    std::sync::Arc<PskV2Config>,
-)>
+    cache: &mut V2InitiatorCache,
+) -> std::io::Result<(snow::TransportState, Option<[u8; 32]>)>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -1044,15 +1108,8 @@ where
         Err(_) => return Err(handshake_timeout("v2 selector write")),
     }
     let announced = read_salt_announcement(stream).await?;
-    let cfg = match cached {
-        Some(cfg) if cfg.material.salt == announced => cfg,
-        _ => std::sync::Arc::new(
-            PskV2Config::from_stored(passphrase, &hex::encode(announced), static_secret_hex)
-                .map_err(|e| handshake_failed("v2 client material", e))?,
-        ),
-    };
-    let (state, remote) = v2_initiator_messages(stream, &cfg).await?;
-    Ok((state, remote, cfg))
+    let cfg = cache.material_for(passphrase, static_secret_hex, announced)?;
+    v2_initiator_messages(stream, &cfg).await
 }
 
 /// Messages 1-3 of the v2 initiator handshake, after the selector and

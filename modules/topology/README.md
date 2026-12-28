@@ -22,6 +22,17 @@ crate resolves a session or checks a permission — callers gate first.
 
 Present node, wire, endpoint, and branch-profile identities must be non-empty without whitespace or control characters. Malformed or non-string spellings refuse as `invalid-identity` before duplicate, endpoint, or semantic checks. Missing legacy ids retain prior behaviour, and an empty branch profile retains `branch-location-missing-identity`.
 
+## Read permission
+
+`topology:read` (2026-12-28) gates the bridge read doors (`load_topology`,
+`load_topology_template`, `list_topology_templates`) as
+`topology:read|topology:write` within the caller's branch assignment;
+branch-scoped callers are refused the unnamed legacy graph. The
+Manager/Admin/Auditor presets grant it, and existing installs receive it
+from migration `20261228_topology_read_grant.sql` (built-in role rows only,
+custom roles untouched). Revision history stays `audit:view` plus branch
+scope.
+
 ## Module Info
 
 | Field        | Value              |

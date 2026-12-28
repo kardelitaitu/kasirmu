@@ -329,3 +329,238 @@ async fn pg_init_backfills_a_pre_migration_memo_recipient_tenant() {
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
+
+/// PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01: a database provisioned by an
+/// earlier schema generation keeps BOOLEAN 0/1 flags (and TIMESTAMPTZ
+/// timestamps) because CREATE TABLE IF NOT EXISTS is inert for existing
+/// tables and the column reconciliation only ever ADDED columns. The three
+/// tax_rates partial indexes then compare a boolean to the integer 1,
+/// SQLSTATE 42883, and the whole batch_execute rolls back: the service
+/// cannot boot on its own existing database, while CI (fresh Postgres
+/// service) can never see it.
+///
+/// Seed that legacy generation -- boolean flags with boolean defaults, a
+/// partial index whose predicate reads the boolean (which also blocks a
+/// bare ALTER COLUMN TYPE), timestamptz timestamps with a now() default --
+/// then init. Init must converge the TYPES, preserve the values as 1/0 and
+/// ISO-8601 UTC text, restore the declared defaults, create the declared
+/// partial indexes, and be idempotent on a second apply.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_init_converges_legacy_boolean_flags_and_timestamptz_columns() {
+    let Some((client, db_name)) = empty_throwaway_db().await else {
+        eprintln!(
+            "SKIP: PostgreSQL unreachable — set OZ_TEST_PG_URL to run the legacy flag-type case"
+        );
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    client
+        .batch_execute(
+            "CREATE TABLE tax_rates (
+                 id           TEXT PRIMARY KEY,
+                 name         TEXT NOT NULL,
+                 rate_bps     BIGINT NOT NULL DEFAULT 0,
+                 is_default   BOOLEAN NOT NULL DEFAULT false,
+                 is_inclusive BOOLEAN NOT NULL DEFAULT false,
+                 created_at   TIMESTAMPTZ,
+                 updated_at   TIMESTAMPTZ
+             );
+             CREATE UNIQUE INDEX idx_legacy_tax_default_name
+                 ON tax_rates(name) WHERE is_default = true;
+             INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, created_at)
+             VALUES ('tax-default', 'VAT', 1100, true, true, '2026-01-02T03:04:05.678Z'),
+                    ('tax-other', 'Zero', 0, false, false, NULL);
+             CREATE TABLE products (
+                 id           TEXT PRIMARY KEY,
+                 sku          TEXT UNIQUE,
+                 name         TEXT NOT NULL,
+                 is_active    BOOLEAN NOT NULL DEFAULT true,
+                 track_serial BOOLEAN NOT NULL DEFAULT false,
+                 created_at   TIMESTAMPTZ
+             );
+             INSERT INTO products (id, sku, name, is_active, track_serial, created_at)
+             VALUES ('prod-on', 'SKU-ON', 'On', true, true, '2026-02-03T04:05:06.789Z'),
+                    ('prod-off', 'SKU-OFF', 'Off', false, false, NULL);
+             CREATE TABLE users (
+                 id         TEXT PRIMARY KEY,
+                 username   TEXT UNIQUE NOT NULL,
+                 is_active  BOOLEAN NOT NULL DEFAULT true,
+                 created_at TIMESTAMPTZ
+             );
+             INSERT INTO users (id, username, is_active, created_at)
+             VALUES ('user-1', 'legacy-user', true, '2026-03-04T05:06:07.890Z');
+             CREATE TABLE offline_queue (
+                 id         TEXT PRIMARY KEY,
+                 action     TEXT NOT NULL,
+                 payload    TEXT NOT NULL,
+                 status     TEXT NOT NULL DEFAULT 'pending',
+                 created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                 synced_at  TIMESTAMPTZ
+             );
+             INSERT INTO offline_queue (id, action, payload, created_at, synced_at)
+             VALUES ('oq-1', 'sale.create', '{}', '2026-04-05T06:07:08.901Z', NULL);",
+        )
+        .await
+        .expect("seed the legacy boolean/timestamptz generation");
+
+    // THE ASSERTION THAT FAILED BEFORE THE FIX: init died here with
+    // `operator does not exist: boolean = integer` at the partial indexes.
+    client
+        .batch_execute(kasirmu_core::migrations::PG_INIT)
+        .await
+        .expect(
+            "PG_INIT must converge a legacy boolean-flag database, not die on boolean = integer",
+        );
+
+    // Types converged to the declared generation.
+    let types: Vec<(String, String, String)> = client
+        .query(
+            "SELECT table_name, column_name, data_type FROM information_schema.columns
+              WHERE table_schema = 'public'
+                AND (table_name, column_name) IN (
+                    ('tax_rates','is_default'), ('tax_rates','is_inclusive'),
+                    ('tax_rates','created_at'), ('products','is_active'),
+                    ('products','track_serial'), ('products','created_at'),
+                    ('users','is_active'), ('users','created_at'),
+                    ('offline_queue','created_at'), ('offline_queue','synced_at'))
+              ORDER BY table_name, column_name",
+            &[],
+        )
+        .await
+        .expect("column type query")
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(
+        types,
+        vec![
+            ("offline_queue".into(), "created_at".into(), "text".into()),
+            ("offline_queue".into(), "synced_at".into(), "text".into()),
+            ("products".into(), "created_at".into(), "text".into()),
+            ("products".into(), "is_active".into(), "bigint".into()),
+            ("products".into(), "track_serial".into(), "bigint".into()),
+            ("tax_rates".into(), "created_at".into(), "text".into()),
+            ("tax_rates".into(), "is_default".into(), "bigint".into()),
+            ("tax_rates".into(), "is_inclusive".into(), "bigint".into()),
+            ("users".into(), "created_at".into(), "text".into()),
+            ("users".into(), "is_active".into(), "bigint".into()),
+        ],
+        "every legacy boolean/timestamptz column must converge to the declared type"
+    );
+
+    // Values preserved: true -> 1, false -> 0, timestamps as ISO-8601 UTC
+    // text (the declared TEXT generation's format), NULL stays NULL.
+    let tax: (i64, i64, String) = {
+        let row = client
+            .query_one(
+                "SELECT is_default, is_inclusive, created_at FROM tax_rates WHERE id = 'tax-default'",
+                &[],
+            )
+            .await
+            .expect("read converged tax row");
+        (row.get(0), row.get(1), row.get(2))
+    };
+    assert_eq!(tax, (1, 1, "2026-01-02T03:04:05.678Z".to_string()));
+    let tax_other: (i64, Option<String>) = {
+        let row = client
+            .query_one(
+                "SELECT is_default, created_at FROM tax_rates WHERE id = 'tax-other'",
+                &[],
+            )
+            .await
+            .expect("read converged non-default tax row");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(tax_other, (0, None), "false -> 0 and NULL must stay NULL");
+    let prod: (i64, i64) = {
+        let row = client
+            .query_one(
+                "SELECT is_active, track_serial FROM products WHERE id = 'prod-on'",
+                &[],
+            )
+            .await
+            .expect("read converged product row");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(prod, (1, 1));
+    let oq_created: String = client
+        .query_one(
+            "SELECT created_at FROM offline_queue WHERE id = 'oq-1'",
+            &[],
+        )
+        .await
+        .expect("read converged offline_queue row")
+        .get(0);
+    assert_eq!(oq_created, "2026-04-05T06:07:08.901Z");
+
+    // Declared defaults restored (the boolean true/false and now()
+    // defaults cannot survive the type change): a fresh insert that omits
+    // the flag gets the declared 0/1, not an error.
+    client
+        .batch_execute(
+            "INSERT INTO tax_rates (id, name, rate_bps) VALUES ('tax-new', 'New', 500);
+             INSERT INTO products (id, sku, name) VALUES ('prod-new', 'SKU-NEW', 'New');
+             INSERT INTO offline_queue (id, action, payload) VALUES ('oq-new', 'x', '{}');",
+        )
+        .await
+        .expect("inserts relying on declared defaults must work after convergence");
+    let defaults: (i64, i64) = {
+        let row = client
+            .query_one(
+                "SELECT (SELECT is_default FROM tax_rates WHERE id = 'tax-new'),
+                        (SELECT is_active FROM products WHERE id = 'prod-new')",
+                &[],
+            )
+            .await
+            .expect("read defaulted rows");
+        (row.get(0), row.get(1))
+    };
+    assert_eq!(
+        defaults,
+        (0, 1),
+        "declared flag defaults, not the legacy boolean ones"
+    );
+
+    // The declared partial indexes exist; the legacy predicate index that
+    // blocked the type change is gone (dropped with a WARNING, never kept
+    // as a boolean predicate over a bigint column).
+    let index_names: Vec<String> = client
+        .query(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = 'public'
+              AND indexname IN ('idx_tax_rates_default_tenant_global',
+                                'idx_tax_rates_default_entity',
+                                'idx_tax_rates_default_location',
+                                'idx_legacy_tax_default_name')
+              ORDER BY indexname",
+            &[],
+        )
+        .await
+        .expect("index query")
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        index_names,
+        vec![
+            "idx_tax_rates_default_entity".to_string(),
+            "idx_tax_rates_default_location".to_string(),
+            "idx_tax_rates_default_tenant_global".to_string(),
+        ]
+    );
+
+    // Idempotent: a converged database re-applies cleanly (every boot does).
+    client
+        .batch_execute(kasirmu_core::migrations::PG_INIT)
+        .await
+        .expect("PG_INIT must be idempotent on the converged database");
+
+    eprintln!(
+        "PROVEN: legacy boolean flags + timestamptz columns converged by PG init (values, defaults, partial indexes, idempotent)"
+    );
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway(&db_name).await;
+}

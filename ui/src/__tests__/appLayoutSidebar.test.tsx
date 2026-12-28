@@ -47,6 +47,35 @@ vi.mock('@/components/StockAlertBell', () => ({
 }));
 
 const COLLAPSE_KEY = 'app-sidebar-collapsed';
+
+// Dual-shape storage spy (see topologyExport.test.ts): test-setup.ts
+// installs a plain-object memory store whose methods are own properties,
+// so a Storage.prototype spy is never called there; on a real jsdom
+// Storage instance an own-property spy is silently ignored instead.
+// Spy both shapes and count refusals in the implementation itself.
+function spyStorage<M extends 'getItem' | 'setItem' | 'removeItem'>(
+  method: M,
+  impl: Storage[M],
+) {
+  let calls = 0;
+  const counting = ((...args: unknown[]) => {
+    calls += 1;
+    return (impl as (...a: unknown[]) => unknown)(...args);
+  }) as Storage[M];
+  const protoSpy =
+    typeof Storage !== 'undefined' && localStorage instanceof Storage
+      ? vi.spyOn(Storage.prototype, method).mockImplementation(counting as never)
+      : null;
+  const instanceSpy = vi.spyOn(localStorage, method).mockImplementation(counting as never);
+  return {
+    get calls() { return calls; },
+    mockRestore: () => {
+      instanceSpy.mockRestore();
+      protoSpy?.mockRestore();
+    },
+  };
+}
+
 const EXPANDED_KEY = 'app-sidebar-expanded';
 const LEGACY_KEY = 'app-sidebar-sections';
 
@@ -266,17 +295,14 @@ describe('AppLayout — the section accordion', () => {
   });
 
   it('survives a storage that refuses to be read', async () => {
-    // Storage.prototype, not the instance: jsdom Storage named-property
-    // assignment stores a key instead of shadowing the method, so an
-    // instance spy would never be called (see useCardLayout.test.ts).
-    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation((key: string) => {
+    const getItem = spyStorage('getItem', (key: string) => {
       if (key === LEGACY_KEY || key === EXPANDED_KEY) throw new Error('storage unavailable');
       return null;
     });
 
     await mount();
 
-    expect(getItem).toHaveBeenCalled();
+    expect(getItem.calls).toBeGreaterThanOrEqual(1);
     expect(sectionHeader('Sales').getAttribute('aria-expanded')).toBe('false');
   });
 });

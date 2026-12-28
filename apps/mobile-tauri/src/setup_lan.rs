@@ -230,25 +230,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                             None => {
                                                 tracing::warn!(
                                                     order = %placed.kds_order_id,
-                                                    "refusing a replicated KDS ticket with impossible line quantities"
+                                                    "refusing a replicated KDS ticket with impossible quantities or foreign lines"
                                                 );
                                             }
                                         }
                                     }
                                     kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
-                                        match store.try_apply_remote_kds_line_bump(
-                                            &bump.line_item_id,
-                                            &bump.to_status,
-                                        ) {
-                                            // A refusal is a stale replay the state machine absorbed
-                                            // (`Ok(false)`); only a real failure deserves a log line.
-                                            Ok(_) => {}
-                                            Err(e) => tracing::warn!(
-                                                error = %e,
-                                                line = %bump.line_item_id,
-                                                "failed to apply a replicated KDS line bump"
-                                            ),
-                                        }
+                                        crate::kds_ticket::apply_line_bumped(&db, bump);
                                     }
                                     kasirmu_lan::KdsSyncEvent::OrderReady(ready) => {
                                         match store.try_apply_remote_kds_status(
@@ -266,20 +254,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         }
                                     }
                                     kasirmu_lan::KdsSyncEvent::Recalled(recalled) => {
-                                        // KDS-03: a served ticket must take
-                                        // the recall writer, not the
-                                        // forward-only one.
-                                        if let Err(e) = store.apply_remote_kds_recall_at(
-                                            &recalled.kds_order_id,
-                                            &recalled.recall_to,
-                                            Some(recalled.occurred_at.as_str()),
-                                        ) {
-                                            tracing::warn!(
-                                                error = %e,
-                                                order = %recalled.kds_order_id,
-                                                "failed to apply a replicated KDS recall"
-                                            );
-                                        }
+                                        crate::kds_ticket::apply_recalled(&db, recalled);
                                     }
                                 }
                             }
@@ -354,31 +329,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             if let Some(queue) = discovery.active_queue {
                                 if let Some(state) = lan_app_handle.try_state::<AppState>() {
                                     let db = state.db.lock().await;
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    for ticket in queue.tickets {
-                                        // Same wire-quantity gate as the
-                                        // placed event above: a snapshot
-                                        // ticket reaches ingest whole, so
-                                        // impossible quantities would land
-                                        // verbatim on the kitchen queue.
-                                        if !crate::kds_ticket::discovered_quantities_plausible(
-                                            &ticket.order,
-                                            &ticket.line_items,
-                                        ) {
-                                            tracing::warn!(
-                                                order = %ticket.order.id,
-                                                "refusing a discovered KDS ticket with impossible line quantities"
-                                            );
-                                            continue;
-                                        }
-                                        if let Err(e) = store.ingest_kds_order(
-                                            &ticket.order,
-                                            &ticket.line_items,
-                                            &ticket.stations,
-                                        ) {
-                                            tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
-                                        }
-                                    }
+                                    // Same wire-quantity gate as the placed
+                                    // event above, applied per ticket in
+                                    // `kds_ticket` where it is testable: a
+                                    // snapshot ticket reaches ingest whole,
+                                    // so impossible quantities would land
+                                    // verbatim on the kitchen queue.
+                                    crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
                                 }
                                 crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             }

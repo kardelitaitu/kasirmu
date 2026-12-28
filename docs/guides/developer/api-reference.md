@@ -40,11 +40,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > by it or by `python scripts/verify/verify-ipc-parity.py` (which agrees per shell: 453 registered
 > desktop, 322 tablet, EXIT 0) and comes from intersecting the two `generate_handler!`
 > lists. **As at 2026-09-14 — superseded by the 2026-09-29 note below, which re-measured every number here.** The page's own shape was then re-derivable:
-> `grep -c '^## Identity exactness
-
-Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling.
-
-### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
+> `grep -c '^### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
 > `grep -cE '^- \*\*`' docs/guides/developer/api-reference.md` = 547 rows, and the `(N)` on every
 > section header sums to 547 with zero sections whose annotation disagrees with their own
 > row count. **What did move then: 25 registered commands had no row** (the bucket
@@ -192,6 +188,10 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 > `apps/*/src/commands/qris_listener.rs`) which had no section at all and now get the
 > page's **`commands::qris_listener`**. Each summary is taken from the command's own `///`
 > line and each `[D+T]` marker read out of both `generate_handler!` blocks, not inferred.
+
+## Identity exactness
+
+Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling. Build-integrity verdicts are the exception on the licence side: the stored and looked-up machine id is trimmed so padding cannot hide a mismatch. Terminal lookup and mirror doors (`Store::get_terminal`, `get_terminal_by_device_id`, `ensure_terminal_addressable`, and the modules-terminal `get_terminal`) refuse blank, padded, or control-character spellings with `Validation` — never resolving a shared blank row, secret included — but an interior plain space exact-matches so legacy terminal ids keep working; that interior-space allowance is specific to those doors.
 
 <!-- regenerate: parse generate_handler! in both lib.rs for the surface, and the /// doc comments in commands/*.rs for the summaries -->
 ### `commands::analytics` (7)
@@ -666,9 +666,9 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 - **`apply_promotion_scoped`** [D+T] — Apply a promotion in the store resolved from a session token. ADR #7.
 - **`create_promotion_scoped`** [D+T] — Create a promotion in the store resolved from a session token. ADR #7.
 - **`delete_promotion_scoped`** [D+T] — Delete a promotion in the store resolved from a session token. ADR #7.
-- **`get_promotion_scoped`** [D+T] — Get a promotion from the store resolved from a session token. ADR #7.
-- **`get_sale_promotions_scoped`** [D+T] — Get sale promotions from the store resolved from a session token. ADR #7.
-- **`list_promotions_scoped`** [D+T] — List promotions for the store resolved from a session token. ADR #7.
+- **`get_promotion_scoped`** [D+T] — Get a promotion from the store resolved from a session token. ADR #7. Requires `sales:process` or `promotions:edit`.
+- **`get_sale_promotions_scoped`** [D+T] — Get sale promotions from the store resolved from a session token. ADR #7. Requires `sales:view`.
+- **`list_promotions_scoped`** [D+T] — List promotions for the store resolved from a session token. ADR #7. Requires `sales:process` or `promotions:edit`.
 - **`update_promotion_scoped`** [D+T] — Update a promotion in the store resolved from a session token. ADR #7.
 
 ### `commands::purchasing` (10)
@@ -697,7 +697,7 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 
-The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`) whose scale would have to be guessed; a refused notification falls back to manual confirmation.
+The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`) whose scale would have to be guessed and space-grouped amounts (`Rp 50 000`, `50 500 Rp`) whose captured group is not the amount; a refused notification falls back to manual confirmation.
 
 ### `commands::refunds` (3)
 
@@ -904,9 +904,9 @@ compiled cold-boot market profile.
 - **`claim_table_lease_scoped`** [D+T] — Claim this terminal's real-time edit lease on a table, in the store resolved from a session token. Requires `TABLES_EDIT`; a blank, padded, or control-character `tab_id` (or a non-exact `table_number` when given) is refused at the door rather than broadcast as a phantom lease no peer can match. A second terminal's claim is answered with the holder instead of overwriting it.
 - **`create_table_scoped`** [D+T] — Create a table in the store resolved from a session token. ADR #7.
 - **`delete_table_scoped`** [D+T] — Delete a table in the store resolved from a session token. ADR #7.
-- **`get_table_scoped`** [D+T] — Get a table from the store resolved from a session token. ADR #7.
-- **`list_sections_scoped`** [D+T] — List sections for the store resolved from a session token. ADR #7.
-- **`list_tables_scoped`** [D+T] — List tables for the store resolved from a session token. ADR #7.
+- **`get_table_scoped`** [D+T] — Get a table from the store resolved from a session token. ADR #7. Requires `sales:process` or `sales:view` (both shells).
+- **`list_sections_scoped`** [D+T] — List sections for the store resolved from a session token. ADR #7. Requires `sales:process` or `sales:view` (both shells).
+- **`list_tables_scoped`** [D+T] — List tables for the store resolved from a session token. ADR #7. Requires `sales:process` or `sales:view` (both shells).
 - **`release_table_scoped`** [D+T] — Release a table in the store resolved from a session token. ADR #7.
 - **`release_table_lease_scoped`** [D+T] — Release this terminal's edit lease on a table, in the store resolved from a session token. Requires `TABLES_EDIT`; a blank, padded, or control-character `tab_id` is refused at the door.
 - **`update_table_scoped`** [D+T] — Update a table in the store resolved from a session token. ADR #7.
@@ -948,11 +948,11 @@ compiled cold-boot market profile.
 - **`apply_topology_diff`** [D] — Apply a full topology diff atomically (Critical #4).
 - **`can_save_topology`** [D] — Return whether the authenticated session can save topology changes.
 - **`delete_topology_template`** [D] — Delete one template. Returns `false` when there was nothing to delete.
-- **`list_topology_revisions`** [D] — ADR #46 §1/§8: one branch's deploy history, newest first, metadata only. Gated on `AUDIT_VIEW`, not `TOPOLOGY_WRITE`. Revision history answers the.
-- **`list_topology_templates`** [D] — Names of a branch's saved templates, sorted for display.
-- **`load_topology`** [D] — Load the persisted topology graph.
+- **`list_topology_revisions`** [D] — ADR #46 §1/§8: one branch's deploy history, newest first, metadata only. Gated on `AUDIT_VIEW`, not `TOPOLOGY_WRITE`, and the branch must sit inside the caller's assignment (unnamed history likewise refused to branch-scoped callers).
+- **`list_topology_templates`** [D] — Names of a branch's saved templates, sorted for display. Requires `topology:read` or `topology:write` for a branch inside the caller's assignment; branch-scoped callers are refused the unnamed legacy graph.
+- **`load_topology`** [D] — Load the persisted topology graph. Requires `topology:read` or `topology:write` for a branch inside the caller's assignment; branch-scoped callers are refused the unnamed legacy graph.
 - **`load_topology_revision`** [D] — ADR #46 §5/§7: fetch one revision's graph, to diff it or load it as a draft. Never mutates — restore-to-draft is a client-side action, and.
-- **`load_topology_template`** [D] — Load one diagram template. `None` when it never existed or is unreadable.
+- **`load_topology_template`** [D] — Load one diagram template. `None` when it never existed or is unreadable. Requires `topology:read` or `topology:write` for a branch inside the caller's assignment.
 - **`pin_topology_revision`** [D] — ADR #46 §4: pin or unpin one revision, exempting it from deflation. Gated on `TOPOLOGY_WRITE`, deliberately unlike its two read siblings.
 - **`save_topology_template`** [D] — Save a diagram template under a branch, replacing any template of that name.
 

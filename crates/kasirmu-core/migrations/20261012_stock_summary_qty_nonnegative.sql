@@ -6,15 +6,15 @@
 -- WHY NOT A CHECK. The obvious form - `CHECK (qty >= 0)` on `stock_summary`,
 -- the constraint `adjust.rs` has always claimed was there - is WRONG, and
 -- measurably so. `allow_negative_stock` is a shipped feature, not dead code:
--- `adjust.rs:208-225` writes a negative qty on purpose when the location's
--- binding opts in, `db/sales_lifecycle.rs:279-303` and
--- `products_stock_adjust/batch.rs:78-88` read the same flag to let the sale
--- through, `ui/src/features/inventory/LocationPicker.tsx:429` renders the badge,
--- and ADR 2026-07-18-multi-location-inventory.md:482 specifies it
+-- `adjust.rs:230-249` writes a negative qty on purpose when the location's
+-- binding opts in, `db/sales_lifecycle.rs:500-507` and
+-- `products_stock_adjust/batch.rs:75-97` read the same flag to let the sale
+-- through, `ui/src/features/inventory/LocationPicker.tsx:440` renders the badge,
+-- and ADR 2026-07-18-multi-location-inventory.md:502 specifies it
 -- ("lets this location go below zero when stock is insufficient"). An
 -- unconditional CHECK does not merely add a backstop - it silently re-enables
 -- the very Layer-1 guard the flag exists to opt out of, because the upsert at
--- adjust.rs:251 is the statement it refuses. That was confirmed by building
+-- adjust.rs:304 is the statement it refuses. That was confirmed by building
 -- it: `negative_stock_event_fires_when_allow_negative_enabled` failed with
 -- `Err(InsufficientStockAtLocation { requested_delta: -15, available_qty: 12 })`.
 --
@@ -47,13 +47,13 @@
 -- This is the honest reading of the flag rather than an approximation of an
 -- inexpressible one: the flag is a per-BINDING opt-out, so a location with no
 -- binding has no opt-out to violate, and Rust Layer 1 already refuses
--- negatives outright on that path (adjust.rs:216-224, where `allow_negative`
+-- negatives outright on that path (adjust.rs:230-247, where `allow_negative`
 -- can only become true via a binding) - there is no race there for a backstop
 -- to close. Both arms are pinned by tests in migrations_tests.rs.
 --
 -- TWO TRIGGERS, NOT ONE. `INSERT ... ON CONFLICT DO UPDATE` fires the UPDATE
 -- trigger once the row exists - and that upsert is the shape BOTH writers use
--- (adjust.rs:251 and :378, db/products.rs:131). An INSERT-only arm would leave
+-- (adjust.rs:304 and :464, db/products.rs:202). An INSERT-only arm would leave
 -- every subsequent deduction unguarded.
 --
 -- Neither trigger changes the table, the index surface, or any existing row.

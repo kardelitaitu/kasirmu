@@ -134,7 +134,10 @@ func recordBuildIntegrity(app core.App, tenantID, machineID, reported string) {
 	}
 	rec := core.NewRecord(coll)
 	rec.Set("tenant_id", tenantID)
-	rec.Set("machine_id", machineID)
+	// Store the trimmed identity: the renewal refusal looks the device up
+	// by the same spelling, and a padded report would otherwise be a
+	// different "device" from the one that later asks to renew.
+	rec.Set("machine_id", strings.TrimSpace(machineID))
 	// Store the NORMALISED report, never the raw one: a stored uppercase
 	// colon-separated value would read as a different fingerprint from the pin it
 	// actually matched, which is how an operator ends up chasing a false lead.
@@ -188,7 +191,10 @@ func pinnedFingerprintsForChannel(app core.App, channel string) []string {
 // rows — because a refusal is a restriction and a storage problem must not
 // deny a legitimate renewal.
 func deviceHasFingerprintMismatch(app core.App, machineID string) bool {
-	if strings.TrimSpace(machineID) == "" {
+	// Judge the trimmed identity, matching how recordBuildIntegrity stores
+	// it: padding the id must not make a stored mismatch invisible.
+	machineID = strings.TrimSpace(machineID)
+	if machineID == "" {
 		// A pre-#57 client asserts no identity, so no device-level decision is
 		// possible. Fail open, exactly as the status endpoint does for an empty
 		// machine_id.

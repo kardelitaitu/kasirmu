@@ -15,11 +15,15 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/pocketbase/pocketbase/tests"
 )
 
 // runRecoveryActivation posts one /activate request and decodes the JSON
@@ -264,4 +268,267 @@ func TestActivate_RecoveryCodeWrong(t *testing.T) {
 func recBody(resp map[string]any) string {
 	b, _ := json.Marshal(resp)
 	return string(b)
+}
+
+// ── Wave 2 slice G: refusal, rate-limit and delivery arms ───────────
+
+// seedRecoverTenantKey seeds a tenant and a license key in the given
+// status with activated_by pointing at that tenant, returning the email.
+func seedRecoverTenantKey(t *testing.T, app *tests.TestApp, tenantID, key, status string) string {
+	t.Helper()
+	seedTenant(t, app, tenantID, tenantID+"apikey", "active")
+	seedLicenseKey(t, app, key, "pro", status, "2099-12-31 23:59:59.000Z")
+	rec, err := app.FindFirstRecordByData("license_keys", "key", key)
+	if err != nil || rec == nil {
+		t.Fatalf("seeded key %q not found: %v", key, err)
+	}
+	rec.Set("activated_by", []string{tenantID})
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("failed to set activated_by for %q: %v", key, err)
+	}
+	return strings.ToLower(tenantID + "@example.com")
+}
+
+func postRecover(t *testing.T, mux http.Handler, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", "/api/v1/license/recover", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestLicenseRecover_Refusals pins every no-enumeration refusal: malformed
+// or incomplete bodies are 400, and every ownership mismatch — unknown
+// email, unknown key, key not yet activated, key activated by a different
+// tenant, revoked key — answers the identical generic 401, sends no
+// email, and stores no code.
+func TestLicenseRecover_Refusals(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	ownerEmail := seedRecoverTenantKey(t, app, "recoverowner001", "OZ-RECOVER-OWN1", "activated")
+	otherEmail := seedRecoverTenantKey(t, app, "recoverother001", "OZ-RECOVER-OTH1", "activated")
+	seedRecoverTenantKey(t, app, "recoverunused01", "OZ-RECOVER-UNU1", "unused")
+	seedRecoverTenantKey(t, app, "recoverrevoked1", "OZ-RECOVER-REV1", "revoked")
+
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux failed: %v", err)
+	}
+
+	sent := 0
+	orig := sendLicenseRecoveryEmail
+	sendLicenseRecoveryEmail = func(to, code string) error { sent++; return nil }
+	defer func() { sendLicenseRecoveryEmail = orig }()
+
+	for _, body := range []string{
+		`not json`,
+		`{}`,
+		`{"email":"` + ownerEmail + `"}`,
+		`{"key":"OZ-RECOVER-OWN1"}`,
+		`{"email":"   ","key":"OZ-RECOVER-OWN1"}`,
+		`{"email":"` + ownerEmail + `","key":"  "}`,
+		// Oversized body: the 16KB cap must refuse before any lookup.
+		`{"email":"` + ownerEmail + `","key":"OZ-RECOVER-OWN1","pad":"` + strings.Repeat("x", 17*1024) + `"}`,
+	} {
+		resetRateLimiters()
+		rec := postRecover(t, mux, body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %.40q: expected 400, got %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, tc := range []struct{ name, email, key string }{
+		{"unknown email, real key", "nobody@example.com", "OZ-RECOVER-OWN1"},
+		{"known email, unknown key", ownerEmail, "OZ-RECOVER-NOPE"},
+		{"key not yet activated", "recoverunused01@example.com", "OZ-RECOVER-UNU1"},
+		{"key activated by another tenant", ownerEmail, "OZ-RECOVER-OTH1"},
+		{"revoked key", "recoverrevoked1@example.com", "OZ-RECOVER-REV1"},
+		{"other tenant email with owner key", otherEmail, "OZ-RECOVER-OWN1"},
+	} {
+		resetRateLimiters()
+		rec := postRecover(t, mux, fmt.Sprintf(`{"email":%q,"key":%q}`, tc.email, tc.key))
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: expected 401, got %d: %s", tc.name, rec.Code, rec.Body.String())
+			continue
+		}
+		if !strings.Contains(rec.Body.String(), "invalid or already used license key") {
+			t.Errorf("%s: expected the generic message, got %s", tc.name, rec.Body.String())
+		}
+	}
+	if sent != 0 {
+		t.Errorf("no recovery email may be sent for any refusal, got %d", sent)
+	}
+	webOtpStore.mu.Lock()
+	stored := len(webOtpStore.codes)
+	webOtpStore.mu.Unlock()
+	if stored != 0 {
+		t.Errorf("no recovery code may be stored for any refusal, got %d", stored)
+	}
+}
+
+// TestLicenseRecover_RateLimits pins both budgets and their order: the
+// per-email budget (3/15min) refuses the 4th request for the same inbox
+// while a different inbox still gets through, and the shared per-IP
+// bucket (5/hr) then refuses everyone — probing cannot bypass either.
+func TestLicenseRecover_RateLimits(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	ownerEmail := seedRecoverTenantKey(t, app, "recoverlimit001", "OZ-RECOVER-LIM1", "activated")
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux failed: %v", err)
+	}
+
+	sent := 0
+	orig := sendLicenseRecoveryEmail
+	sendLicenseRecoveryEmail = func(to, code string) error { sent++; return nil }
+	defer func() { sendLicenseRecoveryEmail = orig }()
+
+	body := fmt.Sprintf(`{"email":%q,"key":"OZ-RECOVER-LIM1"}`, ownerEmail)
+	for i := 0; i < 3; i++ {
+		if rec := postRecover(t, mux, body); rec.Code != http.StatusOK {
+			t.Fatalf("request %d: expected 200, got %d: %s", i+1, rec.Code, rec.Body.String())
+		}
+	}
+	// 4th for the same email: per-email budget.
+	rec := postRecover(t, mux, body)
+	if rec.Code != http.StatusTooManyRequests ||
+		!strings.Contains(rec.Body.String(), "too many recovery requests") {
+		t.Fatalf("4th same-email request: expected per-email 429, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if sent != 3 {
+		t.Errorf("rate-limited request must not email a code, sent=%d", sent)
+	}
+	// A different inbox is not bound by the first inbox's budget (this is
+	// the 5th IP token, so it reaches the ownership check and 401s).
+	rec = postRecover(t, mux, `{"email":"someoneelse@example.com","key":"OZ-RECOVER-LIM1"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("different email: expected 401 past the per-email budget, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// The IP bucket (5/hr) is now empty: even a valid owner is refused.
+	rec = postRecover(t, mux, body)
+	if rec.Code != http.StatusTooManyRequests ||
+		!strings.Contains(rec.Body.String(), "rate limit exceeded") {
+		t.Fatalf("IP-exhausted request: expected IP 429, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestLicenseRecover_SendFailureDeletesCode: a failed delivery must not
+// leave an orphan code behind, and a retry after the relay recovers
+// succeeds — with the email/key normalized (case + surrounding space)
+// before lookup and delivery.
+func TestLicenseRecover_SendFailureDeletesCode(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+
+	ownerEmail := seedRecoverTenantKey(t, app, "recoversendfail", "OZ-RECOVER-SND1", "activated")
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux failed: %v", err)
+	}
+
+	orig := sendLicenseRecoveryEmail
+	defer func() { sendLicenseRecoveryEmail = orig }()
+	sendLicenseRecoveryEmail = func(to, code string) error {
+		return errors.New("smtp relay down (simulated)")
+	}
+
+	body := fmt.Sprintf(`{"email":"  %s  ","key":"  OZ-RECOVER-SND1  "}`, strings.ToUpper(ownerEmail))
+	rec := postRecover(t, mux, body)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("send failure: expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	webOtpStore.mu.Lock()
+	_, stored := webOtpStore.codes[ownerEmail]
+	webOtpStore.mu.Unlock()
+	if stored {
+		t.Error("a failed delivery must delete the stored code (no orphan)")
+	}
+
+	var deliveredTo, deliveredCode string
+	sendLicenseRecoveryEmail = func(to, code string) error {
+		deliveredTo, deliveredCode = to, code
+		return nil
+	}
+	rec = postRecover(t, mux, body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry after relay recovery: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if deliveredTo != ownerEmail {
+		t.Errorf("code must be emailed to the normalized owner address, got %q", deliveredTo)
+	}
+	if len(deliveredCode) != 6 {
+		t.Errorf("expected a 6-digit code, got %q", deliveredCode)
+	}
+	webOtpStore.mu.Lock()
+	entry, stored := webOtpStore.codes[ownerEmail]
+	webOtpStore.mu.Unlock()
+	if !stored || entry == nil || entry.hash != hashOtpCode(deliveredCode) {
+		t.Error("the emailed code's hash must be the stored recovery code")
+	}
+}
+
+// TestSendLicenseRecoveryEmailSMTP_ConfigAndDelivery exercises the real
+// SMTP sender (the handler tests stub it): unconfigured host is an
+// error, a configured relay receives the rendered code email with the
+// default From, and a relay refusal propagates as an error.
+func TestSendLicenseRecoveryEmailSMTP_ConfigAndDelivery(t *testing.T) {
+	t.Setenv("OZ_SMTP_HOST", "")
+	if err := sendLicenseRecoveryEmailSMTP("owner@example.com", "123456"); err == nil ||
+		!strings.Contains(err.Error(), "OZ_SMTP_HOST") {
+		t.Fatalf("unconfigured SMTP must error naming OZ_SMTP_HOST, got %v", err)
+	}
+
+	addr, captures := runSMTPServer(t, nil, false, testTLSCertPtr(t))
+	_, port, _ := net.SplitHostPort(addr)
+	t.Setenv("OZ_SMTP_HOST", "127.0.0.1")
+	t.Setenv("OZ_SMTP_PORT", port)
+	t.Setenv("OZ_SMTP_USER", "")
+	t.Setenv("OZ_SMTP_PASSWORD", "")
+	t.Setenv("OZ_SMTP_FROM", "")
+
+	if err := sendLicenseRecoveryEmailSMTP("owner@example.com", "123456"); err != nil {
+		t.Fatalf("delivery through the test relay failed: %v", err)
+	}
+	select {
+	case cap := <-captures:
+		if len(cap.rcpt) != 1 || cap.rcpt[0] != "owner@example.com" {
+			t.Errorf("expected recipient owner@example.com, got %v", cap.rcpt)
+		}
+		data := string(cap.data)
+		for _, want := range []string{
+			"From: kasir.mu <no-reply@kasir.mu>",
+			"To: owner@example.com",
+			"Subject: Your kasir.mu license recovery code",
+			"recovery code is: 123456",
+			"If you did NOT request this code",
+		} {
+			if !strings.Contains(data, want) {
+				t.Errorf("recovery email missing %q:\n%s", want, data)
+			}
+		}
+	default:
+		t.Fatal("expected a captured recovery email, none arrived")
+	}
+
+	// A relay that rejects MAIL FROM (unverified sender) must surface.
+	rejectAddr, _ := runSMTPServer(t, nil, true, testTLSCertPtr(t))
+	_, rejectPort, _ := net.SplitHostPort(rejectAddr)
+	t.Setenv("OZ_SMTP_PORT", rejectPort)
+	t.Setenv("OZ_SMTP_FROM", "alerts@example.com")
+	if err := sendLicenseRecoveryEmailSMTP("owner@example.com", "123456"); err == nil {
+		t.Fatal("a relay refusal must propagate as an error, not a silent drop")
+	}
+	// Empty port defaults to 587: nothing listens there on the test
+	// host, so the dial must fail rather than silently succeed.
+	t.Setenv("OZ_SMTP_PORT", "")
+	if err := sendLicenseRecoveryEmailSMTP("owner@example.com", "123456"); err == nil {
+		t.Fatal("default-port delivery to a dead relay must error")
+	}
 }

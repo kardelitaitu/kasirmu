@@ -161,3 +161,7 @@ pub async fn receive_purchase_order_with_lines_scoped(
 #[cfg(test)]
 #[path = "purchasing_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "purchasing_shim_tests.rs"]
+mod shim_tests;

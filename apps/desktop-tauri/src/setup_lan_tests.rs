@@ -259,3 +259,358 @@ fn valid_pin_list_is_adopted_by_loopback_identity() {
     let config = load_or_create_loopback_psk_v2(&db).expect("valid pin list loads");
     assert_eq!(config.pinned_peers_hex(), vec![pinned]);
 }
+
+fn seed_served_ticket(db: &rusqlite::Connection) {
+    let order = kasirmu_core::kds::KdsOrder {
+        id: "kds-line-recall".to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        store_id: None,
+        target_instance_id: None,
+        status: "served".to_string(),
+        items_summary: "Steak".to_string(),
+        item_count: 1,
+        display_number: Some(7),
+        ticket_prefix: String::new(),
+        received_at: "2026-12-28T09:00:00Z".to_string(),
+        started_at: Some("2026-12-28T09:05:00Z".to_string()),
+        ready_at: Some("2026-12-28T09:20:00Z".to_string()),
+        served_at: Some("2026-12-28T09:25:00Z".to_string()),
+        prep_time_seconds: 900,
+        kitchen_zone: Some("kitchen".to_string()),
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+    };
+    let line = kasirmu_core::kds::KdsLineItem {
+        id: "kds-line-recall-line".to_string(),
+        kds_order_id: "kds-line-recall".to_string(),
+        sku: "STEAK".to_string(),
+        display_name: "Steak".to_string(),
+        qty: 1,
+        course: None,
+        modifiers: Vec::new(),
+        line_position: 0,
+        item_status: "served".to_string(),
+        started_at: Some("2026-12-28T09:05:00Z".to_string()),
+        ready_at: Some("2026-12-28T09:20:00Z".to_string()),
+        served_at: Some("2026-12-28T09:25:00Z".to_string()),
+        created_at: "2026-12-28T09:00:00Z".to_string(),
+    };
+    kasirmu_core::db::Store::new(db)
+        .ingest_kds_order(&order, &[line], &[])
+        .unwrap();
+}
+
+fn recalled_event(line_item_id: Option<&str>) -> crate::lan_server::KdsSyncEvent {
+    crate::lan_server::KdsSyncEvent::Recalled(crate::lan_server::KdsOrderRecalled {
+        kds_order_id: "kds-line-recall".to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        line_item_id: line_item_id.map(str::to_string),
+        stations: Vec::new(),
+        recall_to: "preparing".to_string(),
+        reason: None,
+        occurred_at: "2026-12-28T10:00:00Z".to_string(),
+    })
+}
+
+fn ticket_status(db: &rusqlite::Connection) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order("kds-line-recall")
+        .unwrap()
+        .expect("seeded ticket")
+        .status
+}
+
+#[test]
+fn line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // The wire contract: `line_item_id: Some(..)` recalls ONE line,
+    // `None` recalls the whole ticket. The uplink arm ignored the
+    // field and always ran the whole-ticket recall writer, so a peer
+    // recalling a single dish un-served the entire ticket on this
+    // board — every line back to preparing, served_at cleared.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &recalled_event(Some("kds-line-recall-line")));
+    assert_eq!(
+        ticket_status(&db),
+        "served",
+        "a line-scoped recall must not recall the whole ticket"
+    );
+}
+
+#[test]
+fn blank_line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // `Some("  ")` names no line; it is wire drift, not a whole-ticket
+    // recall (that spelling is `None`).
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &recalled_event(Some("  ")));
+    assert_eq!(ticket_status(&db), "served");
+}
+
+#[test]
+fn whole_ticket_recall_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &recalled_event(None));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
+fn seed_pending_line(db: &rusqlite::Connection) {
+    seed_served_ticket(db);
+    db.execute_batch(
+        "UPDATE kds_orders SET status = 'pending';
+         UPDATE kds_line_items SET item_status = 'pending';",
+    )
+    .unwrap();
+}
+
+fn bumped_event(kds_order_id: &str, line_item_id: &str) -> crate::lan_server::KdsSyncEvent {
+    crate::lan_server::KdsSyncEvent::LineItemBumped(crate::lan_server::KdsLineItemBumped {
+        kds_order_id: kds_order_id.to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        line_item_id: line_item_id.to_string(),
+        stations: Vec::new(),
+        to_status: "preparing".to_string(),
+        bumped_by: None,
+        occurred_at: "2026-12-28T10:00:00Z".to_string(),
+    })
+}
+
+fn line_status(db: &rusqlite::Connection) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order_lines("kds-line-recall")
+        .unwrap()
+        .pop()
+        .expect("seeded line")
+        .item_status
+}
+
+#[test]
+fn line_bump_naming_another_ticket_does_not_bump_this_line() {
+    // The wire contract scopes the event by (kds_order_id, line_item_id):
+    // the producer always names the line's parent ticket. The uplink arm
+    // used only line_item_id, so a bump claiming another ticket moved
+    // this ticket's line — the desktop twin of the mobile fix.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(&db, &bumped_event("kds-other", "kds-line-recall-line"));
+    assert_eq!(
+        line_status(&db),
+        "pending",
+        "a bump naming another ticket must not move this ticket's line"
+    );
+}
+
+#[test]
+fn line_bump_naming_its_own_ticket_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(
+        &db,
+        &bumped_event("kds-line-recall", "kds-line-recall-line"),
+    );
+    assert_eq!(line_status(&db), "preparing");
+}
+
+#[test]
+fn line_bump_with_blank_or_unknown_scope_moves_nothing() {
+    // Blank scope names no ticket; an unknown ticket is a bump for a
+    // ticket this board never ingested. Neither may move a line.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(&db, &bumped_event("", "kds-line-recall-line"));
+    apply_uplink_kds_event(&db, &bumped_event("kds-line-recall", ""));
+    apply_uplink_kds_event(&db, &bumped_event("kds-ghost", "kds-line-recall-line"));
+    assert_eq!(line_status(&db), "pending");
+}
+
+fn cached_ticket() -> crate::lan_server::KdsQueueTicket {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    collect_kds_tickets(&db).unwrap().pop().unwrap()
+}
+
+fn seeded_cache() -> std::sync::RwLock<crate::lan_server::KdsQueueSnapshot> {
+    std::sync::RwLock::new(crate::lan_server::KdsQueueSnapshot {
+        generated_at: "before".to_string(),
+        tickets: vec![cached_ticket()],
+    })
+}
+
+#[test]
+fn partial_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // One store read cleanly (and is now empty) while another failed:
+    // the rebuilt snapshot is partial, so replacing the cache would
+    // wipe the failed store's tickets for reconnecting KDS peers.
+    let cache = seeded_cache();
+    assert!(!apply_kds_snapshot_rebuild(
+        &cache,
+        vec![Ok(Vec::new()), Err("store-b unreadable".to_string())],
+    ));
+    let guard = cache.read().unwrap();
+    assert_eq!(guard.generated_at, "before");
+    assert_eq!(guard.tickets.len(), 1);
+    assert_eq!(guard.tickets[0].order.id, "kds-line-recall");
+}
+
+#[test]
+fn kds_snapshot_rebuild_with_no_store_read_preserves_existing_tickets() {
+    let cache = seeded_cache();
+    assert!(!apply_kds_snapshot_rebuild(&cache, Vec::new()));
+    assert_eq!(cache.read().unwrap().tickets.len(), 1);
+}
+
+#[test]
+fn complete_empty_kds_snapshot_rebuild_clears_existing_tickets() {
+    // A fully-read store whose queue is genuinely empty must clear:
+    // preserving here would resurrect served tickets forever.
+    let cache = seeded_cache();
+    assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(Vec::new())]));
+    assert!(cache.read().unwrap().tickets.is_empty());
+}
+
+#[test]
+fn failed_kds_line_read_refuses_the_store_snapshot() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    db.execute_batch("DROP TABLE kds_line_items").unwrap();
+    assert!(
+        collect_kds_tickets(&db).is_err(),
+        "a failed line read must not publish a ticket with no lines"
+    );
+}
+
+#[test]
+fn failed_kds_station_read_refuses_the_store_snapshot() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    db.execute_batch("DROP TABLE kds_order_targets").unwrap();
+    assert!(
+        collect_kds_tickets(&db).is_err(),
+        "a failed station read must not silently widen routing to broadcast"
+    );
+}
+
+#[test]
+fn duplicate_bearing_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // The rebuild appends tickets across every open store with no
+    // identity check: the same ticket id read from two stores (copied
+    // or restored store DBs, id reuse) published twice, so a
+    // reconnecting KDS peer saw two tickets naming one order with
+    // different lines/routing, and a bump/recall for that id named
+    // both. A ticket carrying one line id twice is the same ambiguity
+    // one level down. Neither shape is a trustworthy complete
+    // rebuild: like a partial rebuild, it must preserve the previous
+    // snapshot instead of picking a winner or publishing both.
+    for poison in ["duplicate-ticket", "duplicate-line"] {
+        let cache = seeded_cache();
+        let per_store = if poison == "duplicate-ticket" {
+            let mut other_store = cached_ticket();
+            other_store.stations = vec!["wrong-store".to_string()];
+            vec![Ok(vec![cached_ticket()]), Ok(vec![other_store])]
+        } else {
+            let mut ticket = cached_ticket();
+            let duplicate_line = ticket.line_items[0].clone();
+            ticket.line_items.push(duplicate_line);
+            vec![Ok(vec![ticket])]
+        };
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, per_store),
+            "{poison}: ambiguous rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items.len(), 1, "{poison}");
+        assert!(guard.tickets[0].stations.is_empty(), "{poison}");
+    }
+}
+
+#[test]
+fn distinct_tickets_from_two_stores_still_publish() {
+    // The ambiguity guard must not refuse a legitimate multi-store
+    // rebuild: distinct ticket ids from two stores both publish.
+    let cache = seeded_cache();
+    let mut other = cached_ticket();
+    other.order.id = "kds-other-store".to_string();
+    other.line_items[0].id = "kds-other-store-line".to_string();
+    other.line_items[0].kds_order_id = "kds-other-store".to_string();
+    assert!(apply_kds_snapshot_rebuild(
+        &cache,
+        vec![Ok(vec![cached_ticket()]), Ok(vec![other])],
+    ));
+    let guard = cache.read().unwrap();
+    assert_eq!(guard.tickets.len(), 2);
+    assert_ne!(guard.generated_at, "before");
+}
+
+#[test]
+fn malformed_identity_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Ticket and line ids are producer-minted UUIDs and station entries
+    // are device instance ids, all matched verbatim downstream: a peer
+    // bump/recall names the ticket/line id exactly, and a scoped peer
+    // matches a station entry against its strict-classified
+    // subscription. The duplicate guard compared spellings exactly, so
+    // a blank ticket or line id published as an identity naming
+    // nothing (a recall for "" then lands on that ticket in every
+    // store the uplink loop visits), a padded twin of a real ticket id
+    // published beside it as a second ticket no canonical bump can
+    // reach, and a blank station entry made the ticket look routed
+    // while matching no scoped peer. None of these is a trustworthy
+    // complete rebuild: refuse it like a duplicate-bearing one and
+    // keep the previous snapshot.
+    for poison in [
+        "blank-ticket",
+        "blank-line",
+        "blank-station",
+        "padded-ticket-twin",
+    ] {
+        let cache = seeded_cache();
+        let per_store = match poison {
+            "blank-ticket" => {
+                let mut ticket = cached_ticket();
+                ticket.order.id = "  ".to_string();
+                vec![Ok(vec![ticket])]
+            }
+            "blank-line" => {
+                let mut ticket = cached_ticket();
+                ticket.line_items[0].id = String::new();
+                vec![Ok(vec![ticket])]
+            }
+            "blank-station" => {
+                let mut ticket = cached_ticket();
+                ticket.stations = vec![" ".to_string()];
+                vec![Ok(vec![ticket])]
+            }
+            _ => {
+                let mut twin = cached_ticket();
+                twin.order.id = " kds-line-recall ".to_string();
+                vec![Ok(vec![cached_ticket()]), Ok(vec![twin])]
+            }
+        };
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, per_store),
+            "{poison}: malformed-identity rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].order.id, "kds-line-recall", "{poison}");
+    }
+}

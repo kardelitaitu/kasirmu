@@ -179,7 +179,7 @@ func marketPriceTiers() (map[string]map[string]float64, map[string]error) {
 				break
 			}
 			amt, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-			if err != nil || amt < 0 {
+			if err != nil || amt < 0 || math.IsNaN(amt) || math.IsInf(amt, 0) {
 				bad = fmt.Errorf("PRICE_TIERS_%s entry %q has a non-numeric amount — expected tier=amount pairs", cur, strings.TrimSpace(pair))
 				break
 			}
@@ -289,17 +289,37 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 		// `= null` is the correct spelling.
 		activeDevices := countRecordsByFilter(app, "tenant_machines", "revoked_at = null")
 
-		// Trial → paid rate (approximate: trial tenant → active subscription).
-		// Query subscriptions that were once trials (is_trial = true) and
-		// are now active with a paid tier.
-		paidFromTrial, _ := app.FindRecordsByFilter("subscriptions",
-			"is_trial = true && status = 'active' && tier_key != 'free'",
-			"", 0, 0)
-		allTrials, _ := app.FindRecordsByFilter("subscriptions",
-			"is_trial = true", "", 0, 0)
+		// Trial → paid rate, per tenant: of the tenants who ever held a
+		// trial subscription, how many now hold an active non-free
+		// subscription that is not itself a trial.
+		//
+		// Production subscriptions have NO is_trial column (it lives on
+		// license_keys); the trial marker is the signed payload minted at
+		// activation — the same fact slice H fixed in the trial-email
+		// scanner. Filtering on the column silently matched nothing, so
+		// this rate reported zero forever. isTrialSubscription reads the
+		// payload marker (and the legacy flag where a schema has one).
+		// Counting per tenant also stops a second trial row inflating
+		// the denominator, and excluding trial rows from the paid side
+		// stops an in-progress trial counting as its own conversion.
+		trialTenants := map[string]bool{}
+		if trialSubs, err := app.FindRecordsByFilter("subscriptions", "id != ''", "", 0, 0); err == nil {
+			for _, sub := range trialSubs {
+				if isTrialSubscription(sub) {
+					trialTenants[sub.GetString("tenant_id")] = true
+				}
+			}
+		}
+		converted := 0
+		for _, sub := range activeSubs {
+			if trialTenants[sub.GetString("tenant_id")] && !isTrialSubscription(sub) {
+				converted++
+				delete(trialTenants, sub.GetString("tenant_id"))
+			}
+		}
 		trialToPaidRate := 0.0
-		if len(allTrials) > 0 {
-			trialToPaidRate = math.Round(float64(len(paidFromTrial))/float64(len(allTrials))*1000) / 10
+		if total := converted + len(trialTenants); total > 0 {
+			trialToPaidRate = math.Round(float64(converted)/float64(total)*1000) / 10
 		}
 
 		fxRate, fxUpdatedAt, fxLive := getFxRate()
@@ -674,6 +694,9 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			"status = 'grace_period' && tier_key != 'free'",
 			"-updated", 20, 0)
 		for _, gs := range graceSubs {
+			if len(needsAttention) >= 20 {
+				break
+			}
 			tenantID := gs.GetString("tenant_id")
 			tenant, err := app.FindRecordById("tenants", tenantID)
 			if err != nil {
@@ -702,12 +725,34 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			if len(needsAttention) >= 20 {
 				break
 			}
-			subID := es.Id
-			// Find an active license key bound to this subscription.
-			key, err := app.FindFirstRecordByFilter("license_keys",
-				"status = 'active' && (paddle_sub_id = {:sid} || midtrans_sub_id = {:sid})",
-				map[string]any{"sid": subID})
-			if err != nil || key == nil {
+			// Find a still-usable license key bound to this
+			// subscription. Key statuses are unused/activated (never
+			// "active"), and webhook keys carry the PROVIDER
+			// subscription id, not the PocketBase record id.
+			var key *core.Record
+			for _, sid := range []string{es.Id, es.GetString("paddle_sub_id"), es.GetString("midtrans_sub_id")} {
+				if sid == "" {
+					continue
+				}
+				k, kerr := app.FindFirstRecordByFilter("license_keys",
+					"(status = 'activated' || status = 'unused') && revoked_at = null && (paddle_sub_id = {:sid} || midtrans_sub_id = {:sid})",
+					map[string]any{"sid": sid})
+				if kerr == nil && k != nil {
+					key = k
+					break
+				}
+			}
+			if key == nil {
+				// Also match keys activated by the tenant directly
+				// (manual/trial grants carry no provider id).
+				k, kerr := app.FindFirstRecordByFilter("license_keys",
+					"(status = 'activated' || status = 'unused') && revoked_at = null && activated_by = {:tid}",
+					map[string]any{"tid": es.GetString("tenant_id")})
+				if kerr == nil {
+					key = k
+				}
+			}
+			if key == nil {
 				continue
 			}
 			expiredWithKey++
@@ -719,7 +764,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 				Type:   "expired_active",
 				Email:  tenant.GetString("email"),
 				Tier:   es.GetString("tier_key"),
-				Detail: "expired but key " + key.GetString("key") + " still active",
+				Detail: "expired but key " + maskLicenseKey(key.GetString("key")) + " still active",
 				At:     es.GetDateTime("expires_at").Time().Format("2006-01-02"),
 			})
 		}
@@ -731,6 +776,9 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			"-created", 10, 0,
 			map[string]any{"cutoff": refundCutoff})
 		for _, ar := range adjSubs {
+			if len(needsAttention) >= 20 {
+				break
+			}
 			tenantID := ar.GetString("tenant_id")
 			email := ""
 			if tenantID != "" {
@@ -893,13 +941,21 @@ func countRecordsByFilter(app core.App, collection, filter string) int {
 	return len(recs)
 }
 
-func init() {
-	// Ensure TierPriceUSD can be overridden via env for enterprise.
+func init() { applyEnterpriseMrrOverride() }
+
+// applyEnterpriseMrrOverride lets OZ_ENTERPRISE_MRR_USD override the
+// enterprise tier's estimated monthly price. The whole value must be a
+// finite positive number: a partially numeric ("12abc"), NaN or infinite
+// value is operator error and leaves the compiled estimate in place
+// rather than pricing enterprise MRR at garbage.
+func applyEnterpriseMrrOverride() {
 	v := strings.TrimSpace(os.Getenv("OZ_ENTERPRISE_MRR_USD"))
-	if v != "" {
-		var f float64
-		if _, err := fmt.Sscanf(v, "%f", &f); err == nil && f > 0 {
-			TierPriceUSD["enterprise"] = f
-		}
+	if v == "" {
+		return
 	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f <= 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		return
+	}
+	TierPriceUSD["enterprise"] = f
 }

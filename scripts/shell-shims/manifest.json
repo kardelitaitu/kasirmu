@@ -398,6 +398,7 @@
     },
     {
       "module": "edc",
+      "test_modules": {"mobile": "edc_shim_tests"},
       "doc": ["Edc Tauri commands.", "Bodies live in kasirmu_bridge::edc; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [
@@ -573,6 +574,7 @@
     },
     {
       "module": "purchasing",
+      "test_modules": {"desktop": "purchasing_shim_tests", "mobile": "purchasing_shim_tests"},
       "doc": ["Purchasing Tauri commands.", "Bodies live in kasirmu_bridge::purchasing; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [

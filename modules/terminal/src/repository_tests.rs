@@ -88,3 +88,79 @@ fn the_repository_is_scoped_to_its_own_namespace() {
         "expected Foreign on sales, got {err:?}"
     );
 }
+
+/// A blank/padded/control id must refuse, never resolve: mint doors
+/// refuse such identities, so a row carrying one is legacy/mirrored
+/// material — answering it hands every blank-id caller the same
+/// shared terminal identity, secret included. Interior plain space
+/// stays exact-matchable for a legacy id that carries one.
+#[test]
+fn get_terminal_refuses_inexact_identity() {
+    let conn = fresh();
+    for (id, name, device, secret) in [
+        ("", "POS-blank", "dev-blank", Some("shared-secret")),
+        (" t-1", "POS-padded", "dev-padded", Some("padded-secret")),
+        ("t 1", "POS-legacy", "dev-legacy", None),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![id, name, device, secret],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["", "   ", " t-1", "t-1 ", "t\u{1}1"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "id {id:?}: expected Validation on id, got {err:?}"
+        );
+    }
+    // Interior-space legacy id still exact-matches.
+    assert_eq!(
+        repo.get_terminal("t 1").unwrap().unwrap().name,
+        "POS-legacy"
+    );
+}
+
+/// A blank stored secret is no secret: the register/update doors do not
+/// refuse a blank `terminal_secret`, so such a row is mintable today,
+/// and answering `Some("")` presents the terminal as credentialed with
+/// an empty credential any blank presentation matches. Blank means
+/// absent (the stored-secret seam shape); a padded real secret is an
+/// exact credential and must round-trip verbatim, never trimmed.
+#[test]
+fn get_terminal_blank_stored_secret_reads_as_absent() {
+    let conn = fresh();
+    for (id, secret) in [
+        ("t-empty", ""),
+        ("t-spaces", "   "),
+        ("t-tabs", "\t\n"),
+        ("t-padded", " s3cret "),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, ?3, 1)",
+            rusqlite::params![id, format!("dev-{id}"), secret],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in ["t-empty", "t-spaces", "t-tabs"] {
+        assert_eq!(
+            repo.get_terminal(id).unwrap().unwrap().terminal_secret,
+            None,
+            "blank stored secret for {id} must read as absent"
+        );
+    }
+    assert_eq!(
+        repo.get_terminal("t-padded")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some(" s3cret "),
+        "a padded real secret is exact credential material, kept verbatim"
+    );
+}

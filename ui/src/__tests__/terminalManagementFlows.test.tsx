@@ -68,6 +68,9 @@ vi.mock('@/contexts/SubscriptionContext', () => ({
 }));
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
 
+// capsRef (hoisted above) feeds the register-limit banner cases; caps stay
+// null unless a case sets them.
+
 const bundle = new FluentBundle('en-US');
 const errs = bundle.addResource(new FluentResource(terminalsFtl));
 bundle.addResource(new FluentResource(sharedFtl));
@@ -304,7 +307,6 @@ describe('TerminalManagementScreen stamps', () => {
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
     expect(screen.getByText('not-a-date')).toBeInTheDocument();
   });
-
 });
 
 // ── Rejected reads, the limit banner and the two form writers (round 142) ──

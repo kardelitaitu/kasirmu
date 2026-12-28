@@ -78,13 +78,23 @@ func findTenantByAPIKey(app core.App, apiKey string) (*core.Record, error) {
 		return nil, errTenantNotFound
 	}
 
-	// Slow path: legacy tenants predate the api_key_lookup column. Scan once
-	// and upgrade any matching plaintext row to its hashed form.
-	records, err := app.FindAllRecords("tenants")
+	// Slow path: legacy tenants predate the api_key_lookup column, so
+	// only rows with NO lookup may be scanned. A populated lookup that
+	// missed above is authoritative — that tenant's key is a different
+	// key — and bcrypt-comparing the presented key against every hashed
+	// tenant anyway turned each bogus key into O(tenants) bcrypt work
+	// (unauthenticated CPU amplification) and let a rotated-away key
+	// keep authenticating against a stale hash. Filtering in the query
+	// also keeps a bogus key from loading the whole tenants table.
+	records, err := app.FindRecordsByFilter("tenants",
+		"api_key_lookup = '' || api_key_lookup = null", "", 0, 0)
 	if err != nil {
 		return nil, err
 	}
 	for _, rec := range records {
+		if rec.GetString("api_key_lookup") != "" {
+			continue // belt-and-braces if filter semantics ever drift
+		}
 		stored := rec.GetString("api_key")
 		if stored == "" {
 			continue

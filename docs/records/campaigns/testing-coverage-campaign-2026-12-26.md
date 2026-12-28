@@ -15771,3 +15771,509 @@ written — the shell had almost no command-body tests — which is why the ratc
 pair rather than by a single instrumented run.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 274 — the EDC shims, and a transport that only accepts its own pairing (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/edc.rs` measured **0/146 lines** in pair 271. It is a generated
+shim: ten doors, every body a one-line delegation to `kasirmu_bridge::edc`. The bridge side is
+well covered; the shell half — session resolve, per-door grant, `BridgeCtx` handoff — had never
+run, and the manifest carried no test module for the tablet shell at all.
+
+`edc` is now the second domain wired through `test_modules` for the tablet (the first was
+`stock_transfers`); the generator emitted exactly the four-line `#[cfg(test)]` block, and
+`verify-shell-shims: OK` confirms the rest of the tree did not move.
+
+Four cases:
+
+| Case | What it pins |
+|---|---|
+| CRUD | create (name, transport, vendor, active) -> list 1 -> update to `wireless`/`bluetooth` and inactive -> delete -> list empty -> unknown id refused |
+| armed terminal | status `Ready`; sale succeeds with card `1111`; inquiry, refund, void, settle (`batch 000001`, 1 transaction) all answer; the mock counted exactly one sale and one settle |
+| fail closed | no terminal: status/sale/settle all `Hardware`; a bad currency and a zero amount are `Invalid` **before** resolution; an unarmed terminal refuses as `Hardware` |
+| grants | a `reports:view` viewer is `PermissionDenied` on status/list/create/sale/settle; an unknown token is `InvalidSession` |
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/edc.rs` lines | 0/146 (0.0%) | **136/146 (93.2%)** |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines. Suite 4/4; report
+`/Volumes/External/kasirmu-tmp/edc12.json`.
+
+### Lessons
+
+- `create_edc_terminal_scoped` validates the pairing, not just the values: `wired` accepts only
+  `serial|usb` and `wireless` only `bluetooth|tcp`. A `wired`/`tcp` fixture is refused with a
+  message naming the whole rule — the first run died there, before any assertion.
+- The vendor and model are normalised to lower case on the way in, so a MixedCase fixture
+  asserting its own spelling fails on the read-back.
+- `AppError::Hardware` is a **struct** variant (`{ .. }`), unlike the tuple-shaped `Invalid` and
+  `PermissionDenied`; a uniform `(..)` matcher is what catches it at compile time.
+- A manifest edit must be validated by re-running the generator: the only intended diff here was
+  four lines in one generated file, and `git diff --stat` is the check that says so.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 275 — the desktop twin of the EDC doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/edc.rs` measured **0/146 lines** in pair 271 — and that zero is
+instructive, because the file already had a 170-line suite. `edc_tests.rs` imports three items from
+`super` (`DEFAULT_TERMINAL_ID`, `EdcResultDto`, `EdcStatusDto`) and pins the DTO conversions and
+the five status labels; the ten shell bodies were reached by none of it. A suite can exist, run,.
+and still leave its module at zero when it only touches the types the module re-exports.
+
+The four mock-app cases ported from the tablet round (274) now drive the desktop argument order,
+which differs for three doors: `create`/`update`/`delete` take `state` **before** their payload on
+this shell and after it on the tablet. The fixture, the fail-closed shapes and the grant matrix are
+otherwise identical, and the same two normalisations hold: vendor/model lower-case on write, and
+`wired` accepts only `serial|usb`.
+
+| | Before | After |
+|---|---|---|
+| `commands/edc.rs` lines | 0/146 (0.0%) | **136/146 (93.2%)** |
+
+Suite 13/13 (4 new, inside a nested `mod shell` so the existing DTO imports are untouched); report
+`/Volumes/External/kasirmu-tmp/edc13.json`. The ten dark lines are the `#[tauri::command]`
+attributes.
+
+### Lessons
+
+- A test file that imports `{A, B, C}` from `super` covers exactly `A`, `B` and `C` — the module it
+  sits under can read 0% while CI reports the file as tested. Check line coverage per file, not the
+  existence of a `*_tests.rs`.
+- The two shells disagree on argument order for the three CRUD doors, and the generated files are the
+  authority: a port that keeps the tablet order fails to compile with errors that name the DTO rather
+  than the order.
+- A private `use` in the parent module is not re-exported by `use super::*`, so `TerminalStatus` needs
+  its own import inside a nested test module.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 276 — the offline queue doors, and a summary that does not ask for the grant (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/offline.rs` measured **119/243 lines (49.0%)** in pair 271. Its
+987-line suite drives the CORE store helpers on bare connections; the nine command bodies — session
+resolve, the `SYNC_MANAGE` grant, the store lock, the summary projection and the retry phases — had
+never run here. Four of the nine are tablet-native on purpose (delegating them would erase a
+gate-debt row), so the shell is where they have to be tested.
+
+| | Before | After |
+|---|---|---|
+| `commands/offline.rs` lines | 119/243 (49.0%) | **217/243 (89.3%)** |
+
+Four cases:
+
+1. **enqueue/list/summary** — blank action and blank payload each refused naming their field; a
+   `critical` item stores `tenant_id: "default"` (the caller-supplied tenant is ignored) and
+   `priority: "critical"`; a missing priority is `"normal"`; pending/all/count all answer 2; the
+   summary reports 2 pending, 0 synced, 0 failed and a non-null `oldest_pending_at`.
+2. **delete + dead-letter requeue** — delete removes the row (count 0); a blank id is `Invalid`;
+   deleting an absent id is a **no-op, not a refusal** (the store deletes by id without checking the
+   affected count — pinned as behaviour, not as an aspiration); a `record_remote_failure(..., 1)`
+   row appears in `list_remote_failures` with `dead_lettered`, requeue empties the list, and
+   requeueing an id with no failure row refuses.
+3. **retry without a server** — with nothing configured the retry refuses
+   `Invalid("Sync is not configured or disabled — items remain pending")` and the item stays pending.
+4. **grants** — a `reports:view` viewer is refused on enqueue, list-pending, list-all, delete,
+   requeue and list-remote-failures; an unknown token is `InvalidSession`.
+
+### Finding recorded, not fixed
+
+`offline_queue_status_summary_scoped` carries **no permission gate**: it resolves the store scope and
+reads counts, so the `reports:view` viewer gets `Ok` where eight of its neighbours return
+`PermissionDenied`. The tablet-native comment explains why the door exists at all (the shell never
+registered it and the offline screen used to fail with "command not found"), and adding a gate would
+be an owner ruling, not a coverage change. The suite asserts the current shape and says so in the
+case, so a later gate lands as a deliberate edit rather than a surprise.
+
+### Lessons
+
+- A door that resolves a scope and takes no permission looks identical to a gated one when read from
+  the outside — only driving it with a viewer session tells them apart.
+- `delete_offline_item` returns `Ok` for a missing row. Asserting the refusal this test first
+  assumed is how a suite starts encoding wishes; the store had no count check to begin with.
+- An unconfigured retry is a refusal with a message, not an empty `SyncResult` — the shell guards
+  before the push, and the guard is now pinned.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 277 — the floor-plan doors, and the sale row a table cannot sit without (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/tables.rs` measured 146/258 lines with 112 true-dark, and the
+shape of the gap was unusual: its 265-line `tables_tests.rs` was not empty, it covered the
+**leases only**. Four cases pinned claim/publish, the conflict with another terminal, the
+grant refusal, and the inexact-identity refusals — the seven CRUD / status / assign / release
+doors, plus the `publish_table_sync` call every one of them makes, had never run.
+
+Four cases appended inside a nested `mod floor` (same file, the parent `use super::*` does not
+re-export private imports, so the module imports `migrations`, `SessionContext`, `Store`,
+`Table`, `AppState`, `AppError` and `tauri::Manager` itself):
+
+1. **the catalogue doors create read and list by section** — create two tables in two
+   sections, list all, list one section, get by id, get a ghost (None), and `list_sections`
+   answering exactly `["Indoor", "Patio"]`.
+2. **the write doors move a table through its lifecycle** — update name/capacity/sort_order,
+   assign a sale (status occupied + `active_sale_id`), a SECOND sale refused (the holder
+   predicate lives inside the UPDATE), release (cleaning, no sale), status to reserved, free
+   it, delete, and the list no longer carries it.
+3. **the write doors name what they cannot find** — ghost assign / release / status / delete
+   each refuse, plus an unknown status string.
+4. **the reads are open to a viewer and the writes are not** — a `reports:view` viewer is
+   refused on all six write doors with `PermissionDenied`, and the read doors answer
+   (correction found on the way: the reads are NOT gate-free. `list_tables_scoped` gates on
+   `sales:process` AND `sales:view` in the bridge — `crates/kasirmu-bridge/src/tables.rs:26,30`
+   — so the viewer role carries both before the read half can be asserted).
+   Correction (2026-12-28 docs audit): the bridge gate is `sales:process` OR
+   `sales:view` (fallback), not AND; the api-reference states it correctly.
+
+| Before | After |
+|---|---|
+| 146/258 lines (56.6%) | **239/258 (92.6%)** |
+| 4 lease cases | 8 cases (4 lease + 4 floor) |
+
+What remains dark (19 lines) is not owed coverage: eleven `#[tauri::command]` attribute lines,
+the two best-effort publish failure arms (`publish_table_sync` :76-77,
+`publish_table_lease_event` :214-215 — reaching them needs an event bus that fails to publish),
+the poisoned-tracker arm at :269 (a `RwLock` write failure), and the `unwrap_or_else` fallbacks
+at :256/:320 (the tests always pass a `table_number`, so the `tab_id` fallback never runs). The
+remaining zero-count segments on otherwise-hot lines are the `?` early-return regions, per the
+max-count rule — not dark lines.
+
+Fixture facts worth keeping:
+
+- `assign_table_order` writes `tables.active_sale_id`, which carries a **foreign key to
+  `sales(id)`** — the sale rows must exist in the store db first or the door dies with
+  `FOREIGN KEY constraint failed`. `sales.status` is CHECK-constrained to
+  `active | pending | completed | voided | refunded` (an `open` fixture fails).
+- `delete_table` REFUSES a table that is occupied, reserved, or linked to an active sale — the
+  lifecycle case has to free the table before deleting it, which is also the UI path.
+- The fixture opens the store through the real `StoreDatabaseManager` (tempdir +
+  `migrations::ALL`) rather than a bare connection, because every door resolves the store from
+  the session token.
+
+Lessons:
+
+- A suite that covers one FEATURE of a command file (here: leases) reads as coverage in every
+  superficial check — its file is 265 lines, its cases are named after real behaviour, and the
+  rest of the file is 0%. Read the suite by door list, not by length.
+- The comment at the top of a module is a testable claim too: this one says the three READ
+  doors stay gate-free, and the bridge contradicts it two lines into the implementation.
+- When a write door fails with a database constraint, the fixture is missing a row the core
+  layer assumes — read the INSERT that the door performs before suspecting the door.
+
+## Round 278 — the tablet device-link doors, driven against a loopback origin (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/desktop_link.rs` measured 28/151 lines. Its 64-line test file
+pinned the two guards the doors lean on (`link_store_refused`, `redact_terminal_secret`) and
+proved, in its own words, that the device secret never crosses IPC — but not one of the eight
+doors had ever executed. The reason is honest: every body reads the attested origin and talks to
+the licence server, so a test that drives them looks like a network dependency.
+
+It is not one. `crates/kasirmu-license/src/server_origin.rs:43` defines
+`OZ_LICENSE_SERVER_URL` as the documented seam for pointing a debug build at a local server, and
+`resolve_origin` accepts any `http://` value — so a loopback server plus that variable puts the
+REAL door body on the wire without touching a deployment.
+
+Four cases appended as `mod doors` in `desktop_link_tests.rs` (the env-mutating cases share one
+process-wide lock, because the resolver reads the process environment and two of them at once
+would each see the other's origin):
+
+1. **an unconfigured install refuses both email-link doors** — no stored credential means
+   `link_device_email_request` and `link_device_email_consume` stop before the network, and the
+   error text does not echo the address back.
+2. **the browser-free sign-in doors post to the resolved origin** — one three-response loopback
+   server: `request_email_login_code` (200 sent), `verify_email_login_code` (token `tok-email`),
+   `login_with_email_password` (token `tok-password`). The raw requests are asserted too: the
+   address reaches the first POST, the PASSWORD reaches the third, and the verify request carries
+   neither.
+3. **a pairing session starts and a pending poll carries no terminal** — `start_device_pairing`
+   returns code/QR URL (and its Debug redacts the poll token), then `poll_device_pairing` reports
+   `pending` with `terminal: None`; the server saw the device name and then the poll token.
+4. **a claimed poll strips the device secret before the reply** — a claimed response carrying
+   `terminalId` + `deviceSecret` returns the terminal with `device_secret == None`, the id
+   intact, and `sec-123` absent from its Debug output. The door's `store_earned_credential` side
+   effect runs on the way.
+
+| Before | After |
+|---|---|
+| 28/151 lines (18.5%) | **77/151 (51.0%)** |
+| 6 tests, none touching a door | 10 tests, 4 driving real door bodies |
+
+What is still dark, and why it is not this round: `link_device_google` (23-83) and the two
+`link_device_email_*` bodies past their credential read (113-132). Both need a SEEDED stored
+credential (`Settings` key `license.api_key` — the reader still accepts a legacy plaintext row,
+`crates/kasirmu-bridge/src/license_tests.rs:807`) before they get past
+`stored_credentials`, and `link_device_google` additionally parks for `LINK_WAIT` (300 s) on the
+browser handoff, so its success path needs a consent-URL answer plus a poll, and its failure path
+is the cheap half. Both are queued for the next slice on this file.
+
+Lessons:
+
+- A door that reads a global origin is not untestable — look for the env seam before assuming the
+  body needs a deployment, then look for the guard that keeps the env override loopback-only.
+- A process-environment seam needs a process-wide lock, not a per-test file trick: the resolver
+  reads the environment live on every call.
+- The `Debug` redaction assertions belong on BOTH sides of a door: the value the renderer gets and
+  the value a panic message would print.
+
+## Round 279 — the half of the device-link doors that needs a credential (2026-12-28, kasirmu-app)
+
+Round 278 left `apps/mobile-tauri/src/commands/desktop_link.rs` at 77/151 with the email-link
+bodies dark PAST their credential read: `stored_credentials` refuses on a fresh install, so every
+line after it was unreachable. The block that stood in the way is one settings row, and it does
+not need an activation: `sealed_api_key` still accepts a legacy PLAINTEXT row
+(`crates/kasirmu-bridge/src/license_tests.rs:807`), so seeding `license.api_key` with a plain
+string is enough for the reader to answer with it.
+
+A `seeded_app()` fixture (fresh db + `Settings::set("license.api_key", "oz-legacy-key")`) and
+three cases:
+
+1. **a seeded credential lets the email-link doors reach the server** — request code, then
+   consume a reply carrying `tenantId` / `email` / `verified` / `terminal`. The account comes
+   back with the device secret STRIPPED from the terminal and the id intact; both raw requests
+   carry `authorization: Bearer oz-legacy-key`; the consume body is `{"code":"code-1",...}`.
+2. **a refused link code is the error the wizard shows** — a 400 with `invalid or expired link
+   code`; the reason reaches the caller instead of a generic internal.
+3. **a consume that earns nothing still returns the account** — a reply with no `terminal` key
+   returns `tenant_id`/`email` and `terminal: None`, i.e. the no-credential arm of the same door.
+
+| Before (round 278) | After |
+|---|---|
+| 77/151 lines (51.0%) | **99/151 (65.6%)** |
+| 10 tests | 13 tests |
+
+A fourth candidate was written, run, and REMOVED: `link_device_google` against a loopback start
+reply. The mock runtime `open_in_browser` answers Ok, so the bridge opens the consent URL and then
+parks on its loopback listener for the full `LINK_WAIT` of 300 seconds — the single case held the
+suite for exactly 300.08 s and passed only by timing out. It is not worth five minutes of every
+future run, so it is gone; the whole Google block (23-83) stays dark and is recorded here as
+needing either a shorter timeout seam or a browser handoff that can fail on demand.
+
+Remaining dark (52 lines): the Google block above, one `.await?` continuation at 130, and sixteen
+`#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A credential-gated door has a plaintext legacy reader as its cheapest test seam — check the
+  reader before reaching for the encryption path the writer uses.
+- Assert the WIRE, not just the reply: the bearer header and the exact JSON field names are what
+  the server contract actually is (the body says `code`, not `link_code`, and the first version
+  of this case asserted the wrong one).
+- A test that passes by exhausting a 300 s timeout is a five-minute tax on every later run;
+  remove it and record why, rather than keeping the green.
+
+## Round 280 — the tablet terminal doors, and the binding that needs a keyring (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/terminals.rs` had 44 tests and they were all of one kind: plain
+`Store` calls on a bare `Connection`. The twelve `#[tauri::command]` doors — session resolve, the
+four `TERMINALS_*` gates, the store handoff, the device-binding mirror — had never run, so a gate
+regression or a swapped argument order would have left the file green.
+
+A `term_state()` fixture (fresh db + provisioned baseline + seeded roles, a real
+`StoreDatabaseManager` over a tempdir with `store-a` opened and seeded, and owner/viewer sessions
+where the viewer holds exactly `terminals:read`) drives five cases:
+
+1. **the read doors list and get what the register door created** — a padded name refuses before
+   the gate; a valid register answers an id; the listing carries the assigned code `01`; get by id
+   answers, a ghost answers `None`, a blank id refuses before the store read.
+2. **the write doors update ping and delete** — name/device/secret/active/metadata all move, a
+   reread confirms them, a ping stamps `last_seen_at`, a ghost update and a ghost ping refuse, and
+   the delete empties the listing.
+3. **the override doors round trip through the store** — set true then false, list one row with
+   `enabled: false`, delete it, list empty; an override on a ghost terminal refuses and a blank
+   feature refuses before the store.
+4. **a viewer reads but cannot register update or delete** — listing, get, ping and override reads
+   answer for a `terminals:read` session; register, update, delete and override write each return
+   `PermissionDenied`.
+5. **the device-binding doors answer for an unbound and a ghost terminal** — get reports
+   `bounded: false` with no store/instance, clearing an unbound terminal is a no-op, and binding a
+   ghost terminal refuses before the global lock.
+
+| Before | After |
+|---|---|
+| 336/438 lines (76.7%) | **385/438 (87.9%)** |
+| 44 core-helper tests | 49 tests, 5 driving the command doors |
+
+What stays dark, and why: the binding write path past its permission gate (281-291) needs an OS
+keyring to sign the binding — `default_keyring()` is host state, not a seam, and the refusal arm
+is what a headless runner sees; the two optional-field arms of register (`terminal_secret`,
+`metadata`, 487/490) were not exercised; and the quota line at 516 was already covered by the
+list/create pair. The rest is `#[tauri::command]` attribute lines and block-closing braces.
+
+Lessons:
+
+- A big test file is not a covered surface: 44 tests of one kind can leave every DOOR dark, and
+  the ranking shows it as a single cluster of lines rather than a scattered set of arms.
+- Fixtures that need a *signed* subscription (register validates the tenant subscription) pass on
+  `migrations::seed_provisioned_baseline` — the baseline row is what the quota gate verifies.
+- The register door assigns a base62 terminal code on write; a case that expects `code: None` on a
+  freshly registered terminal is asserting the wrong thing.
+- Close braces inside `Store` helper regions read dark in the JSON even when the surrounding
+  statements run hot; that is the max-count rule again, not a gap.
+
+## Round 281 — the license doors, and the probe that answers instead of erroring (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/license.rs` measured 38/135 lines and had NO test file at all —
+its module doc even said so ("there is no `license_tests.rs` in this crate"), because the three
+pure helpers moved to `crates/kasirmu-bridge/src/license_tests.rs`. Every door was a thin
+delegate, which is exactly the shape that stays dark forever: the bridge suite proves the body,
+nobody proves the wiring.
+
+Five cases in a new `license_tests.rs` (fresh db + provisioned baseline + seeded roles, a real
+`StoreDatabaseManager`, owner and `reports:view` viewer sessions):
+
+1. **the local identity doors answer without a network** — machine id is non-empty and STABLE
+   across two calls (persisted, not minted per read), the hardware fingerprint is `hw_` + 64 hex,
+   and the license status answers from the db (the provisioned baseline is active, and names its
+   tier).
+2. **the scoped identity doors need a live session** — scoped machine id equals the unscoped one,
+   scoped fingerprint is `hw_`-shaped, and an unknown token refuses with `InvalidSession` on both.
+3. **the settings gated doors refuse a viewer before any network call** — `renew`, `check`,
+   `get_license_status_scoped`, `pause` and `resume` each return `PermissionDenied` for a
+   `reports:view` session; the gate precedes the server call, which is what makes the case fast
+   and offline.
+4. **the activation door refuses a phantom device before the server** — a blank `machine_id` and
+   a padded `hardware_fingerprint` both refuse locally (the shared-device rule is a local
+   validation, not a server verdict).
+5. **the health probe reports the server state it reached** — `OZ_LICENSE_SERVER_URL` points at a
+   loopback server answering the health payload; the door returns `ok: true`, a "Connected"
+   status, a latency, and its request is `GET /api/health` (the unauthenticated path a lock
+   screen may call before any key exists).
+
+| Before | After |
+|---|---|
+| 38/135 lines (28.1%) | **124/135 (91.9%)** |
+| no shell suite | 5 door cases |
+
+The eleven remaining dark lines are the eleven `#[tauri::command]` attribute lines. Nothing else
+in the file is unexecuted.
+
+The module doc sentence was corrected in the same commit: it claimed no sibling suite exists,
+which was true when written and is not true now. A doc that describes the test layout is a
+claim the next reader will trust.
+
+Lessons:
+
+- A file of pure delegates is the cheapest coverage in the tree: one fixture reaches every door,
+  and the suite that "already tests it" is in another crate and reaches none of them.
+- Put the permission expectation on the ERROR VARIANT (`PermissionDenied`), not just on `is_err` —
+  five doors in one array is enough to show every gate is wired to the same tier.
+- A health probe answers a STATUS for an unreachable server (`ok: false`), not an `Err`; a case
+  that asserts `is_err` would encode the opposite contract. The seam here is the same origin
+  override as the device-link doors.
+
+## Round 282 — the tablet floor-plan service doors (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/tables.rs` already measured 237/255 lines (92.9%) — a suite
+landed at 17:26 that day covering the definition writes, the permission split and the lease
+identity seam. What it never reached were the two SERVICE doors: `assign_table_order_scoped`
+and `release_table_scoped`. Their bodies sat dark while every neighbouring line was covered,
+which is the signature of a suite written around the doors that need no store-side fixture.
+
+Three cases in a nested `service_doors` mod:
+
+1. **assigning an order occupies the table and refuses a second sale** — two seeded active sale
+   rows (the `active_sale_id` FOREIGN KEY means a phantom id fails on the constraint, not on the
+   door), assign one: `status` occupied, `active_sale_id` set; a second sale refuses (the holder
+   predicate lives inside the UPDATE); the listing confirms what reached disk.
+2. **releasing clears the bill and frees the table** — assign, then release: status cleaning,
+   `active_sale_id` None, then the status door takes it back to available; a ghost release
+   refuses.
+3. **ghost table and unknown status refuse without mutating** — ghost assign, `on-hold` status,
+   and the row is still available afterwards (the assertion that separates a refusal from a
+   half-write).
+
+| Before | After |
+|---|---|
+| 237/255 lines (92.9%) | **241/255 (94.5%)** |
+| suite 5 cases | 8 cases |
+
+The seventeen dark lines left are eleven `#[command]` attribute lines and six brace/`.await?`
+continuations — the two doors now execute end to end.
+
+Lessons:
+
+- A file can be 93% covered with a hole exactly the width of its store-side fixture: the doors
+  that need a `sales` row are the ones a permission-focused suite skips.
+- Seed the parent row, not the id: the FK makes a phantom fixture fail on the constraint and the
+  failure names the wrong layer.
+- Assert "neither refusal mutated the row" after a double refusal — an error return that already
+  wrote half the change is invisible in the per-door assertions.
+
+## Round 283 — the purchasing doors, and a list gated harder than the read (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/purchasing.rs` measured 0/124 lines: ten generated doors over
+`kasirmu_bridge::purchasing`, no sibling suite, and no `test_modules` entry in the shim manifest
+— so nothing on the shell had ever resolved a session for this domain.
+
+Four cases in a new `purchasing_shim_tests.rs` (fresh db + provisioned baseline + seeded roles,
+owner and a `purchasing:view` viewer, store `store-a` with two catalog SKUs so the PO validation
+has something to resolve against):
+
+1. **supplier doors round trip and refuse a ghost** — create with the optional fields, list, get by
+   id, ghost None, update name and phone (the `UpdateSupplierArgs` payload carries every field, so
+   an omitted one would clear it), and a blank code refuses.
+2. **an approved order receives per line and a second receive refuses** — create a two-line PO
+   (draft, total 17 000 minor), the status door approves it, then `receive_..._with_lines` takes
+   7 + 1 damaged and 4: status received, `received_date` set, and the plain receive door refuses a
+   second time because the row is no longer approved.
+3. **the plain receive door and the order reads answer** — list/get/ghost get, a DRAFT order is not
+   receivable, approve, receive.
+4. **a viewer reads but each write door refuses** — the viewer may list suppliers and read ONE
+   purchase order, and is refused (PermissionDenied) on create/update supplier, CREATE PO, update
+   status and both receives.
+
+**Finding, pinned as measured:** `list_purchase_orders_scoped` is gated on `purchasing:manage`
+while `get_purchase_order_scoped` is gated on `purchasing:view` (`kasirmu-bridge/src/purchasing.rs`,
+the six `require_session_permission` calls in order). A viewer can open any order by id but cannot
+list them — asymmetric with `list_suppliers_scoped`, which is view-gated. The case asserts the
+refusal as it is and names the asymmetry, so a later decision to relax or tighten the gate fails
+loudly instead of silently.
+
+| Before | After |
+|---|---|
+| 0/124 lines (0.0%) | **114/124 (91.9%)** |
+| no shell suite | 4 door cases, 10 doors |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A generated domain with no `test_modules` entry is the reliable zero: check the manifest before
+  measuring, because the generator is the only thing that wires a suite.
+- A permission matrix is not uniform across a domain: map each door to its gate by reading the
+  six `require_session_permission` calls, not by assuming the list and the get share one.
+- Receiving is a state machine: draft refuses, approved receives, received refuses a second time —
+  assert all three, because the middle one alone passes even if the guard is gone.
+
+## Round 284 — the tablet twin of the purchasing doors (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/purchasing.rs` measured 0/124 like its desktop twin, and the suite
+that existed beside it (`purchasing_tests.rs`, 271 lines) pinned DTO serde only — twenty cases,
+none of which resolved a session. The same four door cases from round 283 were ported into a
+second module (`purchasing_shim_tests.rs`) so the DTO suite stays untouched.
+
+| Before | After |
+|---|---|
+| 0/124 lines (0.0%) | **114/124 (91.9%)** |
+| DTO-only suite | 4 door cases + 20 DTO cases = 21 green |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines.
+
+**Port break, banked:** the tablet twin takes `session_token` FIRST on every door, while the
+desktop file takes the domain argument first on five of them (`get_supplier_scoped(id, token)`,
+`get_purchase_order_scoped(id, token)`, `create_*_scoped(args, token)`, `update_*_scoped(args,
+token)`, `receive_*_scoped(id, …)`). A mechanical port therefore compiles with E0308s that name
+the DTO types rather than the order, and the two errors left after a first pass were the two
+single-line argument calls the regex pass could not see. Read the tablet signatures before
+porting; do not assume the desktop order.
+
+Lessons:
+
+- A DTO-only suite beside a generated shim is the shape that reads as covered and is not: twenty
+  serde cases, zero doors.
+- A second module beside an existing `mod tests` is the cheap port: the tablet file already had
+  a tests declaration, so the port wires a sibling instead of editing the old suite.
+- The same domain can differ in argument ORDER between shells; the compiler catches it, but only
+  if the port is compiled before it is committed.

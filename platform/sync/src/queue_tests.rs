@@ -1493,6 +1493,183 @@ fn apply_push_conflict_far_future_server_stamp_preserves_and_quarantines() {
     );
 }
 
+/// SYNC-CONFLICT-TENANT-GATE-01: a push-conflict server item naming a
+/// DIFFERENT tenant than the local item it conflicts with must never
+/// resolve. The pull lanes quarantine tenant mismatches, but the
+/// conflict lane had no gate: a foreign completed sale won the status
+/// DAG and its line items deducted THIS store's stock, and a foreign
+/// stock delta CRDT-merged into a winner re-enqueued under the local
+/// tenant. Preserve-and-quarantine, mirroring the unknown-action,
+/// mismatched-action and far-future gates: the local item stays
+/// pending, the server item dead-letters on first failure with its
+/// payload retained. A same-tenant server item still resolves.
+#[test]
+fn apply_push_conflict_foreign_tenant_preserves_and_quarantines() {
+    // Foreign completed sale: would win the DAG and deduct stock.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue_for_tenant(
+            &store,
+            "complete_sale",
+            r#"{"status":"pending","sale_id":"sale-local","line_items":[]}"#,
+            "store-a",
+        )
+        .unwrap();
+    let mut server_item = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"status":"completed","sale_id":"sale-foreign","line_items":[{"sku":"COFFEE","qty":2}]}"#,
+    );
+    server_item.id = "server-foreign-sale".into();
+    server_item.tenant_id = "store-b".into();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "a foreign tenant's sale must not deduct this store's stock"
+    );
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(all.len(), 1, "no winner may be enqueued");
+    assert_eq!(
+        all[0].status,
+        OfflineQueueStatus::Pending,
+        "the local item must stay pending behind a foreign conflict"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("server-foreign-sale")
+            .unwrap(),
+        "the foreign server item must dead-letter on first failure"
+    );
+    let failures = store.list_remote_failures().unwrap();
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].payload, server_item.payload);
+    assert!(
+        failures[0].last_error.contains("tenant"),
+        "the quarantine reason must name the tenant mismatch, got: {}",
+        failures[0].last_error
+    );
+
+    // Foreign stock delta: would CRDT-merge into a winner carrying
+    // the foreign delta under the local tenant.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue_for_tenant(
+            &store,
+            "stock.adjusted",
+            r#"{"sku":"COFFEE","delta":5}"#,
+            "store-a",
+        )
+        .unwrap();
+    let mut server_item =
+        OfflineQueueItem::new("stock.adjusted", r#"{"sku":"COFFEE","delta":-40}"#);
+    server_item.id = "server-foreign-stock".into();
+    server_item.tenant_id = "store-b".into();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(
+        all.len(),
+        1,
+        "a foreign stock delta must not merge into a re-enqueued winner"
+    );
+    assert_eq!(all[0].status, OfflineQueueStatus::Pending);
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("server-foreign-stock")
+            .unwrap(),
+        "the foreign stock item must dead-letter on first failure"
+    );
+
+    // Same tenant: resolution proceeds exactly as before the gate.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let local = queue
+        .enqueue_for_tenant(
+            &store,
+            "complete_sale",
+            r#"{"status":"pending","sale_id":"sale-local","line_items":[]}"#,
+            "store-a",
+        )
+        .unwrap();
+    let mut server_item = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"status":"completed","sale_id":"sale-local","line_items":[{"sku":"COFFEE","qty":2}]}"#,
+    );
+    server_item.id = "server-same-tenant-sale".into();
+    server_item.tenant_id = "store-a".into();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        48,
+        "a same-tenant winning sale still applies"
+    );
+    let all = store.list_all_offline().unwrap();
+    assert_eq!(all[0].status, OfflineQueueStatus::Synced);
+    assert!(
+        !store
+            .is_remote_failure_dead_lettered("server-same-tenant-sale")
+            .unwrap(),
+        "a same-tenant server item must not quarantine"
+    );
+
+    // Malformed server tenant quarantines even when the local row is
+    // equally malformed: blank names no store, so equality of two
+    // blanks is not sameness of tenant.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let mut local = OfflineQueueItem::new("product.update", r#"{"version":1}"#);
+    local.tenant_id = String::new();
+    let mut server_item = OfflineQueueItem::new("product.update", r#"{"version":99}"#);
+    server_item.id = "server-blank-tenant".into();
+    server_item.tenant_id = String::new();
+
+    queue
+        .apply_push_conflict(&store, &local, &server_item)
+        .unwrap();
+
+    assert!(
+        store.list_all_offline().unwrap().is_empty(),
+        "a blank-tenant conflict must not resolve or enqueue a winner"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered("server-blank-tenant")
+            .unwrap(),
+        "a blank-tenant server item must dead-letter on first failure"
+    );
+
+    // The pure resolver refuses on its own too: a foreign remote
+    // with the higher version is not the winner.
+    let mut local = OfflineQueueItem::new("product.update", r#"{"version":1}"#);
+    local.tenant_id = "store-a".into();
+    let mut remote = OfflineQueueItem::new("product.update", r#"{"version":99}"#);
+    remote.tenant_id = "store-b".into();
+    assert_eq!(
+        crate::conflict::resolve_conflict(&local, &remote).winner.id,
+        local.id,
+        "resolve_conflict must not let a foreign tenant win"
+    );
+}
+
 // ── C3 S3a: the receipt is keyed on the EFFECT, not the item ────
 
 /// The receipt must record the effect the item had, not only that the item
@@ -8976,4 +9153,170 @@ fn apply_remote_stock_movement_envelope_applies_both_sides_and_skips_a_replay() 
 
     queue.apply_remote(&store, &item).unwrap();
     assert_eq!(count(store.conn()), 2, "a replayed envelope adds no row");
+}
+
+/// Out-of-order twin of the finalize/void owed cells: a
+/// `payment.recorded` consumed while its sale was absent writes no
+/// `payments` row (the FK forbids it) but DOES write the effect
+/// receipt (`payment:<id>`). If the sale then lands here, an identical
+/// redelivery under a fresh item id must still land the tender —
+/// the receipt recorded a consumption, not the effect, and the
+/// absent payments row plus the present sale prove the tender is
+/// still owed. Before this pin the redelivery was suppressed by the
+/// receipt and the money never landed on this terminal, while the
+/// sale it paid for stood completed and unpaid.
+#[test]
+fn receipt_consumed_payment_still_lands_when_sale_arrives() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let payload = r#"{"id":"pay-owed-1","sale_id":"sale-owed-pay","method":"CASH","amount_minor":1000,"currency":"USD","created_at":"2026-01-01T00:00:00Z"}"#;
+
+    // Delivered before its sale: consumed, nothing insertable.
+    let early = OfflineQueueItem::new("payment.recorded", payload);
+    assert!(queue.apply_remote_atomic(&store, &early).unwrap());
+    assert_eq!(payments_row_count(&store), 0, "no sale, no tender row");
+
+    // The sale lands; the same tender is redelivered under a fresh
+    // item id (a re-pull page, a relay) and must apply exactly once.
+    seed_sale_row(&store, "sale-owed-pay", "completed");
+    let redelivery = OfflineQueueItem::new("payment.recorded", payload);
+    assert_ne!(redelivery.id, early.id);
+    assert!(
+        queue.apply_remote_atomic(&store, &redelivery).unwrap(),
+        "the owed tender must apply despite the absent-consume receipt"
+    );
+    assert_eq!(payments_row_count(&store), 1, "the tender lands once");
+    let amount: i64 = store
+        .conn()
+        .query_row(
+            "SELECT amount_minor FROM payments WHERE id = 'pay-owed-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(amount, 1000);
+
+    // A third delivery is a true replay: suppressed, still one row.
+    let replay = OfflineQueueItem::new("payment.recorded", payload);
+    assert!(
+        !queue.apply_remote_atomic(&store, &replay).unwrap(),
+        "once landed, the tender is a benign replay"
+    );
+    assert_eq!(payments_row_count(&store), 1, "exactly one tender row");
+}
+
+/// Refund twin of `receipt_consumed_payment_still_lands_when_sale_arrives`,
+/// with the shape difference the register noted: a `refund_sale` consumed
+/// while its sale was absent DOES credit stock and write the effect
+/// receipt (`refund:<id>`), but the `refunds` row, its lines, the loyalty
+/// and customer-spend reversals and the audit row cannot land (the FK
+/// forbids the row). If the sale then lands here, an identical redelivery
+/// under a fresh item id must land that owed half exactly once WITHOUT
+/// crediting stock a second time. Before this pin the receipt suppressed
+/// the redelivery forever: stock was right, but the money row never
+/// existed on this terminal, so reports kept the sale whole and the
+/// over-refund cap never counted the refund.
+#[test]
+fn receipt_consumed_refund_still_lands_when_sale_arrives() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let payload = refund_payload_with_total("refund-owed-1", "sale-owed-refund", 400);
+
+    // Delivered before its sale: stock credited, no refunds row.
+    let early = OfflineQueueItem::new("refund_sale", payload.clone());
+    assert!(queue.apply_remote_atomic(&store, &early).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51, "stock credited once");
+    assert_eq!(refunds_row_count(&store, "refund-owed-1"), 0);
+
+    // The sale lands (deducting its unit) with its loyalty award and
+    // accrued customer spend; the same refund is redelivered under a
+    // fresh item id and must land the owed half exactly once.
+    seed_refundable_sale(&store, "sale-owed-refund", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "UPDATE customers SET total_spent_minor = 1000 WHERE id = 'cust-1'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    assert_eq!(loyalty_points(&store), 100);
+    let redelivery = OfflineQueueItem::new("refund_sale", payload.clone());
+    assert_ne!(redelivery.id, early.id);
+    assert!(
+        queue.apply_remote_atomic(&store, &redelivery).unwrap(),
+        "the owed refund must apply despite the absent-consume receipt"
+    );
+    assert_eq!(
+        refunds_row_count(&store, "refund-owed-1"),
+        1,
+        "the refunds row lands once"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "stock was already credited absent-sale; no second credit"
+    );
+    assert_eq!(loyalty_points(&store), 60, "100 earned minus 40 reversed");
+    assert_eq!(
+        customer_total_spent(&store),
+        600,
+        "1000 accrued minus the 400 refunded"
+    );
+
+    // A third delivery is a true replay: suppressed, nothing moves.
+    let replay = OfflineQueueItem::new("refund_sale", payload);
+    assert!(
+        !queue.apply_remote_atomic(&store, &replay).unwrap(),
+        "once landed, the refund is a benign replay"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-owed-1"), 1);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "exactly one credit");
+    assert_eq!(loyalty_points(&store), 60, "no second points reversal");
+}
+
+/// Legacy parity for the owed refund: the non-atomic mirror has no
+/// receipt skip, so a redelivery after the sale arrives already reached
+/// the sale-present arm — which credited stock AGAIN, because that arm
+/// re-ran the absent-sale credit unconditionally. The recorded absent
+/// effect must suppress only the stock credit, not the owed row.
+#[test]
+fn legacy_receipt_consumed_refund_lands_without_second_stock_credit() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let payload = refund_payload_with_total("refund-owed-legacy", "sale-owed-legacy", 400);
+
+    let early = OfflineQueueItem::new("refund_sale", payload.clone());
+    queue.apply_remote(&store, &early).unwrap();
+    assert_eq!(inventory_qty(&store, "COFFEE"), 51, "stock credited once");
+    assert_eq!(refunds_row_count(&store, "refund-owed-legacy"), 0);
+
+    seed_refundable_sale(&store, "sale-owed-legacy", 1);
+    deduct_one_coffee(&store);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    let redelivery = OfflineQueueItem::new("refund_sale", payload.clone());
+    queue.apply_remote(&store, &redelivery).unwrap();
+    assert_eq!(
+        refunds_row_count(&store, "refund-owed-legacy"),
+        1,
+        "the refunds row lands once"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "no second stock credit on the owed landing"
+    );
+    assert_eq!(loyalty_points(&store), 60, "100 earned minus 40 reversed");
+
+    let replay = OfflineQueueItem::new("refund_sale", payload);
+    queue.apply_remote(&store, &replay).unwrap();
+    assert_eq!(refunds_row_count(&store, "refund-owed-legacy"), 1);
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "exactly one credit");
+    assert_eq!(loyalty_points(&store), 60, "no second points reversal");
 }

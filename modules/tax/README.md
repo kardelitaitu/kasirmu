@@ -23,6 +23,9 @@ The Tax module owns the tax configuration vertical. It handles tax rate CRUD, pr
 | Dependencies | `[]`             |
 | Permissions  | `tax:view`, `tax:edit` |
 
+Rounding: `RoundingMode::HalfUp` rounds to nearest, ties toward positive
+infinity, including negative bases; near-`i64::MAX` bases refuse.
+
 ## Currently Owns
 
 - **Backend** — Tax rate CRUD and assignments (`crates/kasirmu-core/src/db/tax.rs`)

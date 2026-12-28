@@ -847,12 +847,15 @@ CENSUS_DIRS = ("scripts", ".agents/skills/docs-auditor/scripts", "website/script
 
 # Named outright, round-66 census: self-tested scripts whose verdicts gates
 # depend on but whose names match NO convention prefix -- see census_files()
-# for the per-file why. One site; a copy is the round-66 disease.
+# for the per-file why. One site; a copy is the round-66 disease. Entries are
+# REPO-RELATIVE paths (2026-12-28): the scripts/-relative spelling could not
+# name a website/scripts carrier at all, which is how three pipeline-wired
+# website self-tests sat outside every ledger while the census read complete.
 CENSUS_NAMED = (
-    "db/backup-db.sh", "db/restore-db.sh",
-    "dev/scan-unwrap-panic.py", "db/generate-pg-migration.py",
-    "release/generate-latest-json.mjs", "run-pre-push.py",
-    "allowlist-schema.py",
+    "scripts/db/backup-db.sh", "scripts/db/restore-db.sh",
+    "scripts/dev/scan-unwrap-panic.py", "scripts/db/generate-pg-migration.py",
+    "scripts/release/generate-latest-json.mjs", "scripts/run-pre-push.py",
+    "scripts/allowlist-schema.py",
     # Three more that predate or dodge the prefix convention and are carried by
     # a running pipeline, measured 2026-12-08: dedupe-ftl.py is invoked directly
     # (check.sh + both hooks); prove-ladder-kills.py and retire-legacy-commands.py
@@ -860,21 +863,39 @@ CENSUS_NAMED = (
     # verify-selftest-sweep.py, verify-doc-uniqueness.py; verify-ipc-parity.py).
     # They were flag-carriers held by no ledger -- the round-87 account_carriers
     # red -- so they join the NAMED census rather than the exclusion list.
-    "dev/dedupe-ftl.py", "prove-ladder-kills.py", "dev/retire-legacy-commands.py",
+    "scripts/dev/dedupe-ftl.py", "scripts/prove-ladder-kills.py",
+    "scripts/dev/retire-legacy-commands.py",
     # The UI typecheck gate's self-test, landed 2026-12-10 as d9612aecd ("fix(tooling):
     # make the UI typecheck gate's self-test assert again"). A runner-invoked gate
     # (check.sh's "typecheck gate" step, dev-ci.yml's own step) whose name predates the
     # convention, so the round-87 flag-carrier walk reddened --self-test with
     # "census misses self-tested script(s)" until it was named here. Its sibling
     # test-typecheck-tripwire.sh declares no --self-test, so it stays out of every ledger.
-    "tests/test-typecheck-gate.sh",
+    "scripts/tests/test-typecheck-gate.sh",
     # Two self-tested, check.sh-wired scripts that landed 2026-12-15/16 outside
     # the convention prefixes (generate-, updater-): the Android updater manifest
     # generator (check.sh "android updater manifest generator") and the updater
     # seed-to-key wrapper (check.sh "updater key from seed self-test"). Both
     # carry --self-test; flag_carriers() saw them and account_carriers() reported
     # them unaccounted until they were named here.
-    "android/generate-android-manifest.mjs", "release/updater-key-from-seed.py",
+    "scripts/android/generate-android-manifest.mjs",
+    "scripts/release/updater-key-from-seed.py",
+    # Six more pipeline-wired carriers measured 2026-12-28, each held by no
+    # ledger until now: generate-ci-gate-matrix.py (check.sh freshness +
+    # self-test steps, dev-ci), generate-hook-gates.py (loaded by path from
+    # the censused verify-hook-gates.py), stats.py (stats.yml regenerates
+    # the published badge with it; its self-test also runs in check.sh so
+    # the round-90 mirror can see it), and the website postbuild/deploy
+    # trio csp-hashes.mjs, indexnow.mjs, strip-dev.mjs (website/package.json
+    # postbuild + check:self-tests). All six carry --self-test and a running
+    # pipeline depends on each, so the criterion censuses them; excluding
+    # any would be the hiding place the exclusion alarm exists to refuse.
+    "scripts/dev/generate-ci-gate-matrix.py",
+    "scripts/dev/generate-hook-gates.py",
+    "scripts/dev/stats.py",
+    "website/scripts/csp-hashes.mjs",
+    "website/scripts/indexnow.mjs",
+    "website/scripts/strip-dev.mjs",
 )
 
 
@@ -921,7 +942,7 @@ def census_files() -> list[Path]:
     # CENSUS_EXCLUDED carry --self-test but nothing depends on them (the
     # harness self-test holds that list to the criterion), and
     # sabotage-selftests.py is this harness.
-    files.extend(ROOT / "scripts" / name for name in CENSUS_NAMED)
+    files.extend(ROOT / name for name in CENSUS_NAMED)
     return [f for f in files if declares_flag(f.read_text(encoding="utf-8", errors="replace"))]
 
 
@@ -957,13 +978,13 @@ def account_carriers(carriers: list[str],
                      meter: str = "sabotage-selftests.py",
                      convention: "re.Pattern[str]" = CONVENTION_RE) -> list[str]:
     """PURE: which flag-carriers no ledger holds. Four ledgers, each with its
-    own key shape: the convention census-matches by basename, CENSUS_NAMED is
-    basenames, CENSUS_EXCLUDED is scripts/-relative paths, and the meter is
-    this harness file -- it runs the survey, it is not a survey subject.
+    own key shape: the convention census-matches by basename, CENSUS_NAMED
+    and CENSUS_EXCLUDED are repo-relative paths, and the meter is this
+    harness file -- it runs the survey, it is not a survey subject.
     Round-87: the completeness claim is this function's empty result, graded
     live and pure; a carrier outside all four reddens.
     """
-    known = {"scripts/" + e for e in named} | set(excluded) | {"scripts/" + meter}
+    known = set(named) | set(excluded) | {"scripts/" + meter}
     return [rel for rel in carriers
             if not convention.match(Path(rel).name)
             and rel not in known]
@@ -1003,13 +1024,14 @@ def sole_orchestrator_wiring(invocations: list[str],
     measurement is empty -- the orchestrator is a mirror of runner-visible
     gates -- and this function is the graded form of that measurement.
     """
-    known = {"scripts/" + e for e in named}
+    known = set(named)
     out = []
     for n in invocations:
-        key = n if "/" in n else "scripts/" + n
+        rels = {n, "scripts/" + n}
         base = Path(n).name
-        if ((convention.match(base) or key in known)
-                and not any(key in t or base in t for t in runner_texts.values())):
+        if ((convention.match(base) or rels & known)
+                and not any(r in t or base in t
+                            for r in rels for t in runner_texts.values())):
             out.append(n)
     return out
 
@@ -1050,7 +1072,29 @@ CENSUS_UNFLAGGED = (
     # the defect this registry exists to catch, so the entry is removed and
     # the reason is recorded in its place. The wiring it now carries is
     # dev-ci.yml:1721 plus check.sh:144-145, and both name its --self-test.
-    # Below these three sit two retired accounts that are the listed reason
+    # Four convention-matching files measured 2026-12-28 with no --self-test
+    # and no silent shed allowed. verify-rust-cov-preflight.sh is an
+    # operator-run pre-flight (its header: run it before a coverage pair);
+    # no runner invokes it, and a flag would grade cargo suites, not a
+    # detector. The other three are library modules split out of censused
+    # gates -- check-seo-copy/corpus.mjs imported by check-seo.mjs,
+    # verify-deploy-headers.mjs imported by verify-deploy.mjs -- graded
+    # through the parent gate's self-test, so each account pins BOTH facts:
+    # the module itself is runner-invisible, and the parent stays wired
+    # exactly where declared. A module that grows its own flag, or a parent
+    # that loses its wiring, reddens instead of rotting.
+    ("scripts/verify/verify-rust-cov-preflight.sh", ()),
+    ("website/scripts/check-seo-copy.mjs",
+     (("check-seo-copy.mjs", ()),
+      ("check-seo.mjs", ("website/package.json",)))),
+    ("website/scripts/check-seo-corpus.mjs",
+     (("check-seo-corpus.mjs", ()),
+      ("check-seo.mjs", ("website/package.json",)))),
+    ("website/scripts/verify-deploy-headers.mjs",
+     (("verify-deploy-headers.mjs", ()),
+      ("verify-deploy.mjs", (".github/workflows/dev-ci.yml",
+                             "scripts/check.sh", "website/package.json")))),
+    # Below these sit two retired accounts that are the listed reason
     # nothing flag-less and runner-wired remains: verify-website-assets.py was
     # the known unclosable "checkers without self-tests" gap and joined the
     # census 2026-11-07 once it grew a graded --self-test; check-docs-budget.py
@@ -1081,8 +1125,7 @@ def census_enumeration_problems() -> list[str]:
                     continue
                 if not declares_flag(p.read_text(encoding="utf-8", errors="replace")):
                     problems.append(rel + " matches the census convention but carries no --self-test")
-    for name in CENSUS_NAMED:
-        rel = "scripts/" + name
+    for rel in CENSUS_NAMED:
         p = ROOT / rel
         if not p.exists():
             problems.append(rel + " is in CENSUS_NAMED but is gone")
@@ -2140,8 +2183,13 @@ def self_test() -> int:
          [True, True])
     want("a new non-convention carrier with no ledger entry reddens",
          account_carriers(["scripts/orchestrate-x.py"]), ["scripts/orchestrate-x.py"])
-    want("a CENSUS_NAMED basename is accounted",
+    want("a CENSUS_NAMED path is accounted",
          account_carriers(["scripts/db/backup-db.sh"]), [])
+    want("a website CENSUS_NAMED path is accounted",
+         account_carriers(["website/scripts/csp-hashes.mjs"]), [])
+    want("a website carrier with no ledger entry reddens",
+         account_carriers(["website/scripts/frobnicate.mjs"]),
+         ["website/scripts/frobnicate.mjs"])
     want("a CENSUS_EXCLUDED path is accounted",
          account_carriers(["scripts/release/sign-plugin.py"]), [])
     want("the meter is accounted and not a subject of its own survey",
@@ -2165,6 +2213,13 @@ def self_test() -> int:
                                   {"scripts/check.sh": "run verify-dup.py"}), [])
     want("a non-census helper is out of the claim's scope",
          sole_orchestrator_wiring(["scripts/helper.py"], {"r": "unrelated"}), [])
+    want("a workflow-only CENSUS_NAMED script reddens the mirror",
+         sole_orchestrator_wiring(["dev/stats.py"], {"r": "unrelated"}),
+         ["dev/stats.py"])
+    want("a runner mention satisfies the mirror for a NAMED script",
+         sole_orchestrator_wiring(
+             ["dev/stats.py"],
+             {"scripts/check.sh": "run scripts/dev/stats.py --self-test"}), [])
     want("the extraction sees the orchestrator's real invocations",
          [n in orchestrator_invocations((ROOT / "scripts/run-pre-push.py").read_text(encoding="utf-8", errors="replace"))
           for n in ("verify/verify-website-assets.py", "checks/check-tz-invariance.py")], [True, True])

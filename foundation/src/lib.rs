@@ -115,6 +115,7 @@ pub mod identity;
 pub mod inventory;
 pub mod kds;
 pub mod lan_passphrase;
+pub mod ledger_stamp;
 pub mod loyalty;
 pub mod memo;
 pub mod memo_dto;

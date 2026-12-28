@@ -6,10 +6,9 @@
 //! shape never move; it borrows a `BridgeCtx` from `AppState`, calls the bridge, and
 //! maps `BridgeError` back to `AppError` variant-for-variant. The five DTOs named by
 //! those signatures moved with the bodies and are re-exported below because the commands
-//! still name them. Nothing here is retained for a sibling test module: there is no
-//! `license_tests.rs` in this crate — that file moved to
-//! `crates/kasirmu-bridge/src/license_tests.rs`, where the three pure helpers are tested
-//! against the bridge copies that actually run.
+//! still name them. The bridge helpers carry their own suite in
+//! `crates/kasirmu-bridge/src/license_tests.rs`; `license_tests.rs` beside this file tests
+//! the DOORS only (session resolve, the settings gates, the network-free identity reads).
 
 use tauri::State;
 
@@ -217,3 +216,7 @@ pub async fn resume_subscription_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "license_tests.rs"]
+mod tests;

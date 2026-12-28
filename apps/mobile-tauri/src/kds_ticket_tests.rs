@@ -1,7 +1,10 @@
-use super::{discovered_quantities_plausible, order_from_placed};
+use super::{
+    apply_discovered_queue, apply_line_bumped, apply_recalled, discovered_ticket_plausible,
+    order_from_placed,
+};
 use kasirmu_core::KdsLineItem;
 use kasirmu_core::KdsOrder;
-use kasirmu_lan::KdsOrderPlaced;
+use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled, KdsQueueTicket};
 
 fn line(id: &str, qty: i64) -> KdsLineItem {
     KdsLineItem {
@@ -92,29 +95,384 @@ fn discovered_tickets_with_impossible_quantities_are_refused() {
     // The discovery snapshot is the twin of the placed event: it reaches
     // ingest whole, so a zero/negative line, an overflowing line sum, or
     // a non-positive header count would land verbatim on the queue.
-    assert!(discovered_quantities_plausible(
+    assert!(discovered_ticket_plausible(
         &discovered(5),
         &[line("l-1", 2), line("l-2", 3)]
     ));
     assert!(
-        discovered_quantities_plausible(&discovered(5), &[]),
+        discovered_ticket_plausible(&discovered(5), &[]),
         "header-only legacy"
     );
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(
         &discovered(0),
         &[line("l-1", 1)]
     ));
-    assert!(!discovered_quantities_plausible(&discovered(-3), &[]));
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(&discovered(-3), &[]));
+    assert!(!discovered_ticket_plausible(
         &discovered(1),
         &[line("l-1", 0)]
     ));
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(
         &discovered(1),
         &[line("l-1", 2), line("l-2", -5)]
     ));
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(
         &discovered(i64::MAX),
         &[line("l-1", i64::MAX), line("l-2", 1)]
     ));
+}
+
+fn seed_served_ticket(db: &rusqlite::Connection) {
+    let order = KdsOrder {
+        id: "kds-line-recall".into(),
+        sale_id: "sale-line-recall".into(),
+        store_id: None,
+        target_instance_id: None,
+        status: "served".into(),
+        items_summary: "Steak".into(),
+        item_count: 1,
+        display_number: Some(7),
+        ticket_prefix: String::new(),
+        received_at: "2026-12-28T09:00:00Z".into(),
+        started_at: Some("2026-12-28T09:05:00Z".into()),
+        ready_at: Some("2026-12-28T09:20:00Z".into()),
+        served_at: Some("2026-12-28T09:25:00Z".into()),
+        prep_time_seconds: 900,
+        kitchen_zone: Some("kitchen".into()),
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+    };
+    let mut served_line = line("kds-line-recall-line", 1);
+    served_line.kds_order_id = "kds-line-recall".into();
+    served_line.item_status = "served".into();
+    served_line.started_at = Some("2026-12-28T09:05:00Z".into());
+    served_line.ready_at = Some("2026-12-28T09:20:00Z".into());
+    served_line.served_at = Some("2026-12-28T09:25:00Z".into());
+    kasirmu_core::db::Store::new(db)
+        .ingest_kds_order(&order, &[served_line], &[])
+        .unwrap();
+}
+
+fn recalled(line_item_id: Option<&str>) -> KdsOrderRecalled {
+    KdsOrderRecalled {
+        kds_order_id: "kds-line-recall".into(),
+        sale_id: "sale-line-recall".into(),
+        line_item_id: line_item_id.map(str::to_string),
+        stations: Vec::new(),
+        recall_to: "preparing".into(),
+        reason: None,
+        occurred_at: "2026-12-28T10:00:00Z".into(),
+    }
+}
+
+fn ticket_status(db: &rusqlite::Connection) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order("kds-line-recall")
+        .unwrap()
+        .expect("seeded ticket")
+        .status
+}
+
+#[test]
+fn line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // The wire contract: `line_item_id: Some(..)` recalls ONE line,
+    // `None` recalls the whole ticket. The receive arm ignored the
+    // field and always ran the whole-ticket recall writer, so a peer
+    // recalling a single dish un-served the entire ticket on this
+    // board — every line back to preparing, served_at cleared.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_recalled(&db, &recalled(Some("kds-line-recall-line")));
+    assert_eq!(
+        ticket_status(&db),
+        "served",
+        "a line-scoped recall must not recall the whole ticket"
+    );
+}
+
+#[test]
+fn blank_line_scoped_recall_does_not_recall_the_whole_ticket() {
+    // `Some("  ")` names no line; it is wire drift, not a whole-ticket
+    // recall (that spelling is `None`).
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_recalled(&db, &recalled(Some("  ")));
+    assert_eq!(ticket_status(&db), "served");
+}
+
+#[test]
+fn whole_ticket_recall_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_recalled(&db, &recalled(None));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
+fn seed_pending_ticket(db: &rusqlite::Connection, order_id: &str, line_id: &str) {
+    let mut order = discovered(1);
+    order.id = order_id.into();
+    order.sale_id = format!("sale-{order_id}");
+    let mut pending_line = line(line_id, 1);
+    pending_line.kds_order_id = order_id.into();
+    kasirmu_core::db::Store::new(db)
+        .ingest_kds_order(&order, &[pending_line], &[])
+        .unwrap();
+}
+
+fn bumped(kds_order_id: &str, line_item_id: &str) -> KdsLineItemBumped {
+    KdsLineItemBumped {
+        kds_order_id: kds_order_id.into(),
+        sale_id: "sale-kds-1".into(),
+        line_item_id: line_item_id.into(),
+        stations: Vec::new(),
+        to_status: "preparing".into(),
+        bumped_by: None,
+        occurred_at: "2026-12-28T10:00:00Z".into(),
+    }
+}
+
+fn line_status(db: &rusqlite::Connection, order_id: &str, line_id: &str) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order_lines(order_id)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == line_id)
+        .expect("seeded line")
+        .item_status
+}
+
+#[test]
+fn line_bump_naming_another_ticket_does_not_bump_this_line() {
+    // The wire contract scopes the event by (kds_order_id, line_item_id):
+    // the producer always names the line's parent ticket. The receive arm
+    // used only line_item_id, so a bump claiming ticket A moved a line on
+    // ticket B — the line-scoped twin of the whole-ticket recall bug.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    seed_pending_ticket(&db, "kds-b", "line-b");
+    apply_line_bumped(&db, &bumped("kds-a", "line-b"));
+    assert_eq!(
+        line_status(&db, "kds-b", "line-b"),
+        "pending",
+        "a bump naming another ticket must not move this ticket's line"
+    );
+    assert_eq!(line_status(&db, "kds-a", "line-a"), "pending");
+}
+
+#[test]
+fn line_bump_naming_its_own_ticket_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    apply_line_bumped(&db, &bumped("kds-a", "line-a"));
+    assert_eq!(line_status(&db, "kds-a", "line-a"), "preparing");
+}
+
+#[test]
+fn line_bump_with_blank_or_unknown_scope_moves_nothing() {
+    // Blank scope names no ticket; an unknown ticket is a bump for a
+    // ticket this board never ingested. Neither may move a line.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    apply_line_bumped(&db, &bumped("", "line-a"));
+    apply_line_bumped(&db, &bumped("kds-a", ""));
+    apply_line_bumped(&db, &bumped("kds-ghost", "line-a"));
+    assert_eq!(line_status(&db, "kds-a", "line-a"), "pending");
+}
+
+#[test]
+fn placed_ticket_with_a_line_naming_another_ticket_is_refused() {
+    // Ingest upserts lines by id and rewrites kds_order_id from the
+    // payload, so a placed ticket carrying a line that names another
+    // ticket would move that line off its real ticket (or fail the
+    // whole ingest on the foreign key when that ticket is unknown).
+    // The producer mints lines under their own ticket; anything else
+    // is wire drift and the ticket is refused whole.
+    let mut foreign = line("l-foreign", 1);
+    foreign.kds_order_id = "kds-other".into();
+    assert!(order_from_placed(&placed(vec![line("l-1", 1), foreign])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
+}
+
+#[test]
+fn discovered_ticket_with_a_line_naming_another_ticket_is_refused() {
+    // The discovery snapshot reaches the same ingest whole: a line
+    // naming another ticket would be moved off that ticket here.
+    let mut foreign = line("l-foreign", 1);
+    foreign.kds_order_id = "kds-other".into();
+    assert!(!discovered_ticket_plausible(&discovered(1), &[foreign]));
+    assert!(discovered_ticket_plausible(
+        &discovered(1),
+        &[line("l-1", 1)]
+    ));
+}
+
+#[test]
+fn placed_ticket_with_no_items_is_refused() {
+    // A placed event carries no header count: the count and summary are
+    // derived from its lines, so zero lines build a pending ticket with
+    // item_count 0 and an empty summary — a phantom on the kitchen
+    // queue, and on re-place ingest would overwrite a real ticket's
+    // summary/count with those empties while its lines remain. The
+    // discovery twin already requires a positive count and core
+    // refuses empty line_items / non-positive item_count; a producer
+    // mints a ticket only for a zone with items.
+    assert!(order_from_placed(&placed(vec![])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
+}
+
+#[test]
+fn placed_ticket_with_duplicate_line_ids_is_refused() {
+    // Ingest upserts lines by id, so two lines sharing one id collapse
+    // to a single stored row (the second overwriting the first) while
+    // the header count and summary derived here still count both --
+    // the queue would promise dishes no stored line can be bumped for,
+    // and a bump/recall naming that id is ambiguous. A producer mints
+    // one id per line; a repeat is wire drift, refused whole.
+    assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-1", 3)])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 2), line("l-2", 3)])).is_some());
+}
+
+#[test]
+fn discovered_ticket_with_duplicate_line_ids_is_refused() {
+    // The discovery twin of the placed-ticket hole: ingest upserts
+    // lines by id, so two lines sharing one id collapse to a single
+    // stored row (the second overwriting the first) while the wire
+    // header count and summary land verbatim -- the queue promises
+    // dishes no stored line can be bumped for. Refused whole, like
+    // every other implausible discovery ticket.
+    assert!(!discovered_ticket_plausible(
+        &discovered(5),
+        &[line("l-1", 2), line("l-1", 3)]
+    ));
+    assert!(discovered_ticket_plausible(
+        &discovered(5),
+        &[line("l-1", 2), line("l-2", 3)]
+    ));
+}
+
+fn queue_ticket(
+    id: &str,
+    sale_id: &str,
+    summary: &str,
+    item_count: i64,
+    line_id: &str,
+    qty: i64,
+    station: &str,
+) -> KdsQueueTicket {
+    let mut order = discovered(item_count);
+    order.id = id.into();
+    order.sale_id = sale_id.into();
+    order.items_summary = summary.into();
+    let mut ticket_line = line(line_id, qty);
+    ticket_line.kds_order_id = id.into();
+    KdsQueueTicket {
+        order,
+        line_items: vec![ticket_line],
+        stations: vec![station.into()],
+    }
+}
+
+#[test]
+fn duplicate_ticket_ids_in_one_discovery_batch_are_refused() {
+    // A snapshot is one capture of the queue, so one ticket id can
+    // appear once. Two copies naming different sales, lines and
+    // stations are wire drift or a forged cleartext snapshot, and
+    // ingest cannot reconcile them: the header upsert is last-wins
+    // (but keeps the first copy's sale_id), lines and station
+    // targets union, so the board would show the second copy's
+    // summary/count over both copies' lines -- dishes the header
+    // never counted, routed to a station neither copy alone chose,
+    // with a phantom sale row minted for the losing copy. Neither
+    // copy is trusted; the ticket already on the board and the
+    // unambiguous tickets in the batch are untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-dup", "line-orig");
+    apply_discovered_queue(
+        &db,
+        &[
+            queue_ticket("kds-dup", "sale-1", "2x Soup", 2, "line-a", 2, "grill"),
+            queue_ticket("kds-ok", "sale-ok", "1x Soup", 1, "line-ok", 1, "grill"),
+            queue_ticket("kds-dup", "sale-2", "3x Steak", 3, "line-b", 3, "fryer"),
+        ],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    let kept = store
+        .get_kds_order("kds-dup")
+        .unwrap()
+        .expect("the pre-existing ticket stays");
+    assert_eq!(kept.items_summary, "Soup");
+    assert_eq!(kept.item_count, 1);
+    assert_eq!(kept.sale_id, "sale-kds-dup");
+    let kept_lines: Vec<String> = store
+        .get_kds_order_lines("kds-dup")
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(kept_lines, vec!["line-orig".to_string()]);
+    assert!(
+        store.get_kds_order("kds-ok").unwrap().is_some(),
+        "an unambiguous ticket in the same batch still ingests"
+    );
+}
+
+#[test]
+fn distinct_ticket_ids_in_one_discovery_batch_all_ingest() {
+    let db = kasirmu_core::migrations::fresh_db();
+    apply_discovered_queue(
+        &db,
+        &[
+            queue_ticket("kds-a", "sale-a", "1x Soup", 1, "line-a", 1, "grill"),
+            queue_ticket("kds-b", "sale-b", "1x Soup", 1, "line-b", 1, "fryer"),
+        ],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    assert!(store.get_kds_order("kds-a").unwrap().is_some());
+    assert!(store.get_kds_order("kds-b").unwrap().is_some());
+}
+
+#[test]
+fn duplicate_line_ids_across_tickets_in_one_discovery_batch_are_refused() {
+    // Each ticket is plausible alone -- its line names its own ticket
+    // and no id repeats within it -- but one line id cannot belong to
+    // two tickets in one snapshot. Ingest upserts lines by id and
+    // rewrites kds_order_id, so applying both would move the shared
+    // line onto the second ticket, leaving the first header counting
+    // dishes it no longer holds. Like a duplicated ticket id, neither
+    // carrier is trusted: both are refused, the board keeps what it
+    // already holds, and unambiguous tickets still ingest.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-orig");
+    apply_discovered_queue(
+        &db,
+        &[
+            queue_ticket("kds-a", "sale-a2", "2x Soup", 2, "line-shared", 2, "grill"),
+            queue_ticket("kds-ok", "sale-ok", "1x Soup", 1, "line-ok", 1, "grill"),
+            queue_ticket("kds-b", "sale-b", "3x Steak", 3, "line-shared", 3, "fryer"),
+        ],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    let kept = store
+        .get_kds_order("kds-a")
+        .unwrap()
+        .expect("the pre-existing ticket stays");
+    assert_eq!(kept.items_summary, "Soup");
+    assert_eq!(kept.item_count, 1);
+    assert_eq!(kept.sale_id, "sale-kds-a");
+    let kept_lines: Vec<String> = store
+        .get_kds_order_lines("kds-a")
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(kept_lines, vec!["line-orig".to_string()]);
+    assert!(
+        store.get_kds_order("kds-b").unwrap().is_none(),
+        "the second carrier of the shared line id is refused too"
+    );
+    assert!(
+        store.get_kds_order("kds-ok").unwrap().is_some(),
+        "an unambiguous ticket in the same batch still ingests"
+    );
 }

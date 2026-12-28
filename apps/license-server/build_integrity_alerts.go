@@ -93,18 +93,25 @@ const buildIntegrityAlertStateCollection = "build_integrity_alert_state"
 // startPasswordRotationScheduler so the two operator-facing scanners share one
 // rhythm — an operator who knows when one runs knows when the other does.
 func startBuildIntegrityScheduler(app core.App) {
-	now := time.Now().UTC()
-	next8AM := time.Date(now.Year(), now.Month(), now.Day()+1, 8, 0, 0, 0, time.UTC)
-	if now.Hour() < 8 {
-		next8AM = time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, time.UTC)
-	}
-	time.Sleep(time.Until(next8AM))
+	time.Sleep(time.Until(nextBuildIntegrityScan(time.Now())))
 
 	runBuildIntegrityScanner(app)
 	ticker := time.NewTicker(24 * time.Hour)
 	for range ticker.C {
 		runBuildIntegrityScanner(app)
 	}
+}
+
+// nextBuildIntegrityScan is the next daily 08:00 UTC strictly after now: a
+// scan that starts exactly on the hour waits for tomorrow's, so the tick
+// never fires twice for one slot.
+func nextBuildIntegrityScan(now time.Time) time.Time {
+	now = now.UTC()
+	next := time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, time.UTC)
+	if !now.Before(next) {
+		next = time.Date(now.Year(), now.Month(), now.Day()+1, 8, 0, 0, 0, time.UTC)
+	}
+	return next
 }
 
 // runBuildIntegrityScanner finds tenants with a build-integrity signal and
@@ -423,6 +430,13 @@ func suppressedByCooldown(app core.App, tenantID, condition string, now time.Tim
 	if last.IsZero() {
 		return false
 	}
+	if last.After(now) {
+		// A future stamp cannot be a real past alert: the clock moved
+		// backwards, or the row was poisoned. Reading it as fresh would
+		// suppress for the cooldown PLUS the skew, so fail open and let
+		// the finding alert (the send then rewrites the stamp).
+		return false
+	}
 	return now.Sub(last) < buildIntegrityAlertCooldown
 }
 
@@ -507,13 +521,50 @@ func buildBuildIntegrityAlertEmail(from, to, subject, body string) []byte {
 // degrades as report volume grows.
 func ensureBuildIntegrityAlertState(app core.App) error {
 	if existing, err := app.FindCollectionByNameOrId(buildIntegrityAlertStateCollection); err == nil {
+		// Legacy repair: collections created before the quota signal carry a
+		// condition select without quotaAlertCondition, so every quota
+		// cooldown write failed validation and the tenant re-alerted on
+		// every scan. Append any missing condition values (the
+		// ensureManualPaymentProvider shape) before normalizing rules.
+		want := []string{buildVerdictMismatch, buildVerdictUnknownPersistent, quotaAlertCondition}
+		if field, ok := existing.Fields.GetByName("condition").(*core.SelectField); ok {
+			var missing []string
+			for _, v := range want {
+				found := false
+				for _, have := range field.Values {
+					if have == v {
+						found = true
+						break
+					}
+				}
+				if !found {
+					missing = append(missing, v)
+				}
+			}
+			if len(missing) > 0 {
+				field.Values = append(field.Values, missing...)
+				if err := app.Save(existing); err != nil {
+					return fmt.Errorf("failed to add condition values %v to %s: %w", missing, buildIntegrityAlertStateCollection, err)
+				}
+				log.Printf("migrated: %s condition now accepts %v (alert cooldown repair)", buildIntegrityAlertStateCollection, missing)
+			}
+		} else if existing.Fields.GetByName("condition") == nil {
+			existing.Fields.Add(&core.SelectField{Name: "condition", Required: true, MaxSelect: 1, Values: want})
+			if err := app.Save(existing); err != nil {
+				return fmt.Errorf("failed to add condition field to %s: %w", buildIntegrityAlertStateCollection, err)
+			}
+			log.Printf("migrated: added condition field to %s (alert cooldown repair)", buildIntegrityAlertStateCollection)
+		}
 		return ensureSuperuserOnlyRules(app, existing)
 	}
 	coll := core.NewBaseCollection(buildIntegrityAlertStateCollection)
 	// Plain text, not a relation: the alert must survive a tenant row being
 	// removed, and a dangling finding is better kept than cascade-deleted.
 	coll.Fields.Add(&core.TextField{Name: "tenant_id", Required: true, Max: 64})
-	coll.Fields.Add(&core.SelectField{Name: "condition", Required: true, MaxSelect: 1, Values: []string{buildVerdictMismatch, buildVerdictUnknownPersistent}})
+	// Every condition the scanner records must be a legal value here,
+	// quota included — a missing value makes the cooldown write fail
+	// validation and the alert repeat daily.
+	coll.Fields.Add(&core.SelectField{Name: "condition", Required: true, MaxSelect: 1, Values: []string{buildVerdictMismatch, buildVerdictUnknownPersistent, quotaAlertCondition}})
 	coll.Fields.Add(&core.DateField{Name: "last_alert_at"})
 	// created/updated are NOT implicit on a programmatically-built collection.
 	coll.Fields.Add(&core.AutodateField{Name: "created", OnCreate: true})

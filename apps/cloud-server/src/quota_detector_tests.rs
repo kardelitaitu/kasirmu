@@ -981,14 +981,21 @@ fn sample_violation(tenant_id: &str) -> TenantQuotaViolation {
 /// Spawn a minimal loopback SMTP relay. Returns its port and a channel
 /// yielding one string per completed DATA block (envelope + body), so
 /// a test can assert exactly what would have been delivered.
-async fn fake_smtp_relay() -> (u16, tokio::sync::mpsc::Receiver<String>) {
+async fn fake_smtp_relay() -> (u16, tokio::sync::mpsc::UnboundedReceiver<String>) {
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind fake smtp");
     let port = listener.local_addr().expect("fake smtp addr").port();
-    let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+    // Unbounded, deliberately: a scan cycle over the SHARED dev database
+    // alerts for every violating tenant it finds there before the test
+    // drains anything, so a bounded channel deadlocks the cycle against
+    // its own relay once the shared database holds more violations than
+    // the capacity (measured 2026-12-28: capacity 16, the PG scan-cycle
+    // test hung past nextest's 360s slow-timeout on a shared database
+    // with 27 location tenants, while passing in 0.61s on a fresh one).
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
         loop {
             let Ok((socket, _)) = listener.accept().await else {
@@ -1005,7 +1012,7 @@ async fn fake_smtp_relay() -> (u16, tokio::sync::mpsc::Receiver<String>) {
                     if let Some(body) = data.as_mut() {
                         if line == "." {
                             let done = data.take().expect("data in progress");
-                            let _ = tx.send(format!("{envelope}\n{done}")).await;
+                            let _ = tx.send(format!("{envelope}\n{done}"));
                             envelope.clear();
                             let _ = write_half.write_all(b"250 queued\r\n").await;
                         } else {
@@ -1043,7 +1050,7 @@ async fn fake_smtp_relay() -> (u16, tokio::sync::mpsc::Receiver<String>) {
 /// Assert no further mail arrives within a short window. The send path
 /// is loopback, so a delivery that was going to happen lands well
 /// inside this; the window only bounds the negative assertion.
-async fn assert_no_mail(rx: &mut tokio::sync::mpsc::Receiver<String>, why: &str) {
+async fn assert_no_mail(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, why: &str) {
     match tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
         Err(_) => {}
         Ok(Some(msg)) => panic!("{why}: unexpected mail delivered:\n{msg}"),
@@ -1051,7 +1058,7 @@ async fn assert_no_mail(rx: &mut tokio::sync::mpsc::Receiver<String>, why: &str)
     }
 }
 
-async fn recv_mail(rx: &mut tokio::sync::mpsc::Receiver<String>, why: &str) -> String {
+async fn recv_mail(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>, why: &str) -> String {
     tokio::time::timeout(Duration::from_secs(10), rx.recv())
         .await
         .unwrap_or_else(|_| panic!("{why}: no mail within 10s"))
@@ -1524,7 +1531,7 @@ async fn pg_integration_run_quota_scan_cycle_alerts_then_broken_scan_is_silent()
     // A shared database may hold other tenants' violations too; drain
     // until our tenant's alert arrives.
     let mut ours = None;
-    for _ in 0..32 {
+    for _ in 0..512 {
         let mail = recv_mail(&mut rx, "pg scan cycle").await;
         if mail.contains(&tenant) {
             ours = Some(mail);
@@ -1711,7 +1718,7 @@ async fn pg_integration_quota_detector_loop_pg_alerts_after_delay_then_daily_tic
     // A shared database may hold other tenants' violations too; drain
     // until our tenant's alert arrives.
     let mut ours = None;
-    for _ in 0..32 {
+    for _ in 0..512 {
         let mail = recv_mail(&mut rx, "pg quota loop initial cycle").await;
         if mail.contains(&tenant) {
             ours = Some(mail);

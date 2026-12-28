@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -877,6 +878,7 @@ func TestIsValidPassword(t *testing.T) {
 		{"  password123!", false},        // leading whitespace
 		{"password123!  ", false},        // trailing whitespace
 		{"😀😀😀😀😀😀😀😀", false},              // 8 runes but symbol-only = 1 class
+		{"😀😀😀aA1", false},                // 18 bytes / 4 classes but only 6 runes
 	} {
 		if got := isValidPassword(tc.in); got != tc.want {
 			t.Errorf("isValidPassword(%q) = %v, want %v", tc.in, got, tc.want)
@@ -1204,5 +1206,507 @@ func TestRegister_NonReservedAddressStillCreates(t *testing.T) {
 	if tenant.GetString("status") != "active" || tenant.GetBool("email_verified") {
 		t.Errorf("expected an active unverified tenant, got status=%q verified=%v",
 			tenant.GetString("status"), tenant.GetBool("email_verified"))
+	}
+}
+
+// ── Wave 2 slice G: refusal and failure arms ────────────────────────
+
+// TestDummyPasswordHash_IsRealBcrypt pins the timing-equalization
+// contract: the dummy hash burned on unknown-email / no-password /
+// non-active login arms must be a genuine DefaultCost bcrypt hash, or
+// CompareHashAndPassword returns instantly (hash-too-short) and those
+// arms answer measurably faster than a wrong password — enumerating
+// which emails hold password accounts.
+func TestDummyPasswordHash_IsRealBcrypt(t *testing.T) {
+	cost, err := bcrypt.Cost([]byte(dummyPasswordHash))
+	if err != nil {
+		t.Fatalf("dummyPasswordHash must parse as a bcrypt hash: %v", err)
+	}
+	if cost != bcrypt.DefaultCost {
+		t.Errorf("dummyPasswordHash cost = %d, want DefaultCost %d (same work as a real compare)",
+			cost, bcrypt.DefaultCost)
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash),
+		[]byte("not-the-dummy-password")); !errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
+		t.Errorf("compare against the dummy must do full bcrypt work and mismatch, got %v", err)
+	}
+	burnPasswordCompare("anything") // must not panic
+
+	// hashPassword surfaces bcrypt's >72-byte refusal instead of
+	// silently truncating.
+	if _, err := hashPassword(strings.Repeat("x", 73)); err == nil {
+		t.Error("hashPassword must refuse inputs beyond bcrypt's 72-byte limit")
+	}
+}
+
+// TestWebPassword_OriginRefusedEverywhere: every password endpoint
+// refuses a browser Origin outside the allowlist before any other
+// work — no tenant, code, session or password may move.
+func TestWebPassword_OriginRefusedEverywhere(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenantWithPassword(t, app, "originpw0000001", "originpw0000001", "CurrentPw!123")
+	token := "origin-pw-token-01"
+	webOtpStore.createSession(hashWebToken(token), "originpw0000001")
+
+	for _, tc := range []struct{ path, body, auth string }{
+		{"/api/v1/web/register", `{"email":"originnew@example.com","password":"RegisterPw!1"}`, ""},
+		{"/api/v1/web/login", `{"email":"originpw0000001@example.com","password":"CurrentPw!123"}`, ""},
+		{"/api/v1/web/set-password", `{"password":"BrandNewPw!456"}`, "Bearer " + token},
+		{"/api/v1/web/request-password-reset", `{"email":"originpw0000001@example.com"}`, ""},
+		{"/api/v1/web/reset-password", `{"email":"originpw0000001@example.com","code":"123456","password":"BrandNewPw!456"}`, ""},
+	} {
+		rec := webRequest(t, se, http.MethodPost, tc.path, tc.body,
+			"https://evil.example.com", tc.auth)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%s: expected 403 for a foreign origin, got %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+	if tenant, _ := app.FindFirstRecordByData("tenants", "email", "originnew@example.com"); tenant != nil {
+		t.Error("a refused register must not create a tenant")
+	}
+	tenant, _ := app.FindFirstRecordByData("tenants", "email", "originpw0000001@example.com")
+	if bcrypt.CompareHashAndPassword([]byte(tenant.GetString("password_hash")), []byte("CurrentPw!123")) != nil {
+		t.Error("refused set/reset must not change the stored password")
+	}
+	webOtpStore.mu.Lock()
+	codes := len(webOtpStore.codes)
+	webOtpStore.mu.Unlock()
+	if codes != 0 {
+		t.Errorf("refused requests must not store codes, got %d", codes)
+	}
+}
+
+// TestRegister_NoticeAndCreateFailures covers the 500 arms: the
+// existing-account notice failing, the reserved-admin notice failing
+// (both answer the same generic delivery error as a fresh-signup send
+// failure), and tenant creation failing on a misconfigured server.
+func TestRegister_NoticeAndCreateFailures(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenant(t, app, "noticefail00001", "noticefail00001", "active")
+	t.Setenv("OZ_SMTP_HOST", "test.local")
+	t.Setenv("OZ_ADMIN_EMAIL", "")
+
+	origNotice := sendExistingAccountEmail
+	sendExistingAccountEmail = func(to string) error {
+		return errors.New("smtp relay down (simulated)")
+	}
+	defer func() { sendExistingAccountEmail = origNotice }()
+
+	rec := webRequest(t, se, http.MethodPost, "/api/v1/web/register",
+		`{"email":"noticefail00001@example.com","password":"RegisterPw!1"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "could not deliver the confirmation code") {
+		t.Fatalf("existing-account notice failure: expected generic 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	tenant, _ := app.FindFirstRecordByData("tenants", "email", "noticefail00001@example.com")
+	if tenant.GetString("password_hash") != "" {
+		t.Error("a failed notice must not mutate the existing tenant")
+	}
+
+	resetRateLimiters()
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/register",
+		`{"email":"`+defaultAdminEmail+`","password":"RegisterPw!1"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "could not deliver the confirmation code") {
+		t.Fatalf("reserved-admin notice failure: expected generic 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if tenant, _ := app.FindFirstRecordByData("tenants", "email", defaultAdminEmail); tenant != nil {
+		t.Error("no tenants row may be created for the reserved admin address")
+	}
+
+	// Misconfigured server (tenants collection missing): creation fails
+	// with the generic register error, never a panic or a leak.
+	resetRateLimiters()
+	brokenApp, brokenSE := setupDirectAppWithoutCollection(t, map[string]bool{"tenants": true})
+	defer brokenApp.Cleanup()
+	t.Setenv("OZ_SMTP_HOST", "test.local")
+	rec = webRequest(t, brokenSE, http.MethodPost, "/api/v1/web/register",
+		`{"email":"misconfigured@example.com","password":"RegisterPw!1"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "could not register an account") {
+		t.Fatalf("missing tenants collection: expected generic 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestLoginPassword_LockoutRefusesEvenCorrectPassword: after one
+// failure the escalating lockout's minimum gap refuses an immediate
+// retry — even with the correct password — with retry_after.
+func TestLoginPassword_LockoutRefusesEvenCorrectPassword(t *testing.T) {
+	t.Setenv("LOGIN_LOCKOUT_DISABLED", "")
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenantWithPassword(t, app, "lockoutpw000001", "lockoutpw000001", "CurrentPw!123")
+
+	rec := webRequest(t, se, http.MethodPost, "/api/v1/web/login",
+		`{"email":"lockoutpw000001@example.com","password":"wrong-password"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("first wrong attempt: expected 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/login",
+		`{"email":"lockoutpw000001@example.com","password":"CurrentPw!123"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("immediate retry inside the lockout gap: expected 429, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("bad lockout JSON: %v", err)
+	}
+	if retry, ok := resp["retry_after"].(float64); !ok || retry <= 0 {
+		t.Errorf("lockout response must carry a positive retry_after, got %v", resp["retry_after"])
+	}
+	if _, ok := resp["token"]; ok {
+		t.Error("a locked-out login must not issue a session")
+	}
+}
+
+// TestSetPassword_Refusals covers the arms past the session gate:
+// malformed JSON, a session whose tenant was deleted (session dropped),
+// a non-active tenant, and a persistence failure — none may move the
+// stored password.
+func TestSetPassword_Refusals(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenantWithPassword(t, app, "setrefuse000001", "setrefuse000001", "CurrentPw!123")
+	token := "set-refuse-token-01"
+	webOtpStore.createSession(hashWebToken(token), "setrefuse000001")
+
+	rec := webRequest(t, se, http.MethodPost, "/api/v1/web/set-password",
+		`not json`, "http://localhost:4321", "Bearer "+token)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed JSON: expected 400, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Session for a tenant that no longer exists: 401 and the session
+	// is dropped, not left usable.
+	ghostToken := "set-refuse-ghost-01"
+	webOtpStore.createSession(hashWebToken(ghostToken), "ghosttenant0001")
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/set-password",
+		`{"password":"BrandNewPw!456"}`, "http://localhost:4321", "Bearer "+ghostToken)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("deleted-tenant session: expected 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := webOtpStore.getSession(hashWebToken(ghostToken)); got != "" {
+		t.Errorf("deleted-tenant session must be dropped, still bound to %q", got)
+	}
+
+	// Non-active tenant holding a session: refused, password untouched.
+	seedTenant(t, app, "setsuspended001", "setsuspended001", "suspended")
+	suspToken := "set-refuse-susp-01"
+	webOtpStore.createSession(hashWebToken(suspToken), "setsuspended001")
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/set-password",
+		`{"password":"BrandNewPw!456"}`, "http://localhost:4321", "Bearer "+suspToken)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("suspended tenant: expected 401, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Persistence failure (corrupt required api_key): generic 500 and
+	// the old password still verifies afterwards.
+	if _, err := app.DB().NewQuery(
+		"UPDATE tenants SET api_key = '' WHERE id = {:id}",
+	).Bind(map[string]any{"id": "setrefuse000001"}).Execute(); err != nil {
+		t.Fatalf("failed to corrupt tenant row: %v", err)
+	}
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/set-password",
+		`{"password":"BrandNewPw!456"}`, "http://localhost:4321", "Bearer "+token)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("persistence failure: expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	tenant, _ := app.FindFirstRecordByData("tenants", "email", "setrefuse000001@example.com")
+	if bcrypt.CompareHashAndPassword([]byte(tenant.GetString("password_hash")), []byte("CurrentPw!123")) != nil {
+		t.Error("a failed save must leave the current password in effect")
+	}
+}
+
+// TestRequestPasswordReset_RefusalsAndRecovery covers malformed input,
+// missing SMTP, a suspended tenant (uniform ok, no code), a delivery
+// failure (code deleted, retry works), and an expired cooldown.
+func TestRequestPasswordReset_RefusalsAndRecovery(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenantWithPassword(t, app, "resetrefuse0001", "resetrefuse0001", "CurrentPw!123")
+	seedTenant(t, app, "resetsusp000001", "resetsusp000001", "suspended")
+
+	for _, body := range []string{`not json`, `{"email":"not-an-email"}`, `{}`} {
+		resetRateLimiters()
+		rec := webRequest(t, se, http.MethodPost, "/api/v1/web/request-password-reset",
+			body, "http://localhost:4321", "")
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %q: expected 400, got %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	resetRateLimiters()
+	t.Setenv("OZ_SMTP_HOST", "")
+	rec := webRequest(t, se, http.MethodPost, "/api/v1/web/request-password-reset",
+		`{"email":"resetrefuse0001@example.com"}`, "http://localhost:4321", "")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("missing SMTP: expected 503, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Suspended tenant: identical ok, but no code is issued or emailed.
+	resetRateLimiters()
+	var sentCode string
+	restore := stubOTPEmail(t, &sentCode)
+	defer restore()
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/request-password-reset",
+		`{"email":"resetsusp000001@example.com"}`, "http://localhost:4321", "")
+	if rec.Code != http.StatusOK || sentCode != "" {
+		t.Fatalf("suspended tenant: expected uniform 200 with no code, got %d sent=%q", rec.Code, sentCode)
+	}
+
+	// Delivery failure: 500, no orphan code, and a retry succeeds.
+	resetRateLimiters()
+	origOTP := sendOTPEmail
+	sendOTPEmail = func(to, code string) error { return errors.New("smtp relay down (simulated)") }
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/request-password-reset",
+		`{"email":"resetrefuse0001@example.com"}`, "http://localhost:4321", "")
+	sendOTPEmail = origOTP
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("delivery failure: expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	webOtpStore.mu.Lock()
+	_, stored := webOtpStore.codes["resetrefuse0001@example.com"]
+	webOtpStore.mu.Unlock()
+	if stored {
+		t.Error("a failed reset delivery must delete the stored code")
+	}
+
+	// Cooldown expired (reset 8 days ago): a fresh code is sent.
+	tenant, _ := app.FindFirstRecordByData("tenants", "email", "resetrefuse0001@example.com")
+	tenant.Set("password_reset_at", time.Now().UTC().Add(-8*24*time.Hour).Format(time.RFC3339))
+	if err := app.Save(tenant); err != nil {
+		t.Fatalf("failed to age password_reset_at: %v", err)
+	}
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/request-password-reset",
+		`{"email":"resetrefuse0001@example.com"}`, "http://localhost:4321", "")
+	if rec.Code != http.StatusOK || len(sentCode) != 6 {
+		t.Fatalf("expired cooldown retry: expected 200 with a code, got %d sent=%q: %s",
+			rec.Code, sentCode, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "cooldown_until") {
+		t.Error("an expired cooldown must not surface cooldown_until")
+	}
+}
+
+// TestResetPassword_Refusals covers malformed input, unknown and
+// non-active tenants (generic 401), the per-email verify budget, and a
+// persistence failure — the stored password never moves.
+func TestResetPassword_Refusals(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenantWithPassword(t, app, "resetrefuse0002", "resetrefuse0002", "CurrentPw!123")
+	seedTenant(t, app, "resetrefusesusp", "resetrefusesusp", "suspended")
+
+	for _, body := range []string{
+		`not json`,
+		`{"email":"not-an-email","code":"123456","password":"BrandNewPw!456"}`,
+		`{"email":"resetrefuse0002@example.com","code":"12345","password":"BrandNewPw!456"}`,
+		`{"email":"resetrefuse0002@example.com","code":"abcdef","password":"BrandNewPw!456"}`,
+		`{"email":"resetrefuse0002@example.com","password":"BrandNewPw!456"}`,
+	} {
+		resetRateLimiters()
+		rec := webRequest(t, se, http.MethodPost, "/api/v1/web/reset-password",
+			body, "http://localhost:4321", "")
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("body %q: expected 400, got %d: %s", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, email := range []string{"nobody@example.com", "resetrefusesusp@example.com"} {
+		resetRateLimiters()
+		rec := webRequest(t, se, http.MethodPost, "/api/v1/web/reset-password",
+			`{"email":"`+email+`","code":"123456","password":"BrandNewPw!456"}`,
+			"http://localhost:4321", "")
+		if rec.Code != http.StatusUnauthorized ||
+			!strings.Contains(rec.Body.String(), "invalid or expired code") {
+			t.Errorf("%s: expected generic 401, got %d: %s", email, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Per-email verify budget: 5 attempts, the 6th is 429 even before
+	// the code is examined.
+	resetRateLimiters()
+	for i := 0; i < 5; i++ {
+		rec := webRequest(t, se, http.MethodPost, "/api/v1/web/reset-password",
+			`{"email":"resetrefuse0002@example.com","code":"000000","password":"BrandNewPw!456"}`,
+			"http://localhost:4321", "")
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("attempt %d must not be rate limited yet", i+1)
+		}
+	}
+	rec := webRequest(t, se, http.MethodPost, "/api/v1/web/reset-password",
+		`{"email":"resetrefuse0002@example.com","code":"000000","password":"BrandNewPw!456"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th verify attempt: expected 429, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Persistence failure with a genuine code: generic 500, old
+	// password still in effect, no session issued.
+	resetRateLimiters()
+	if _, err := app.DB().NewQuery(
+		"UPDATE tenants SET api_key = '' WHERE id = {:id}",
+	).Bind(map[string]any{"id": "resetrefuse0002"}).Execute(); err != nil {
+		t.Fatalf("failed to corrupt tenant row: %v", err)
+	}
+	webOtpStore.storeCode("resetrefuse0002@example.com", hashOtpCode("123456"))
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/reset-password",
+		`{"email":"resetrefuse0002@example.com","code":"123456","password":"BrandNewPw!456"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("persistence failure: expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "token") {
+		t.Error("a failed reset must not issue a session")
+	}
+	tenant, _ := app.FindFirstRecordByData("tenants", "email", "resetrefuse0002@example.com")
+	if bcrypt.CompareHashAndPassword([]byte(tenant.GetString("password_hash")), []byte("CurrentPw!123")) != nil {
+		t.Error("a failed reset save must leave the current password in effect")
+	}
+}
+
+// TestWebPassword_IPBudgetExhaustion: malformed probing consumes the
+// shared per-IP budget (10/15min), so after 10 junk requests a
+// well-formed request from the same host is 429 on every password
+// endpoint — the IP backstop cannot be bypassed by staying malformed.
+func TestWebPassword_IPBudgetExhaustion(t *testing.T) {
+	t.Setenv("LOGIN_LOCKOUT_DISABLED", "1")
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenantWithPassword(t, app, "ipbudget0000001", "ipbudget0000001", "CurrentPw!123")
+	t.Setenv("OZ_SMTP_HOST", "test.local")
+
+	for _, tc := range []struct{ path, junk, good string }{
+		{"/api/v1/web/register",
+			`{"email":"not-an-email","password":"RegisterPw!1"}`,
+			`{"email":"ipbudgetnew@example.com","password":"RegisterPw!1"}`},
+		{"/api/v1/web/login",
+			`{"email":"not-an-email","password":"whatever-123"}`,
+			`{"email":"ipbudget0000001@example.com","password":"CurrentPw!123"}`},
+		{"/api/v1/web/request-password-reset",
+			`{"email":"not-an-email"}`,
+			`{"email":"ipbudget0000001@example.com"}`},
+		{"/api/v1/web/reset-password",
+			`{"email":"not-an-email","code":"123456","password":"BrandNewPw!456"}`,
+			`{"email":"ipbudget0000001@example.com","code":"123456","password":"BrandNewPw!456"}`},
+	} {
+		resetRateLimiters()
+		for i := 0; i < 10; i++ {
+			rec := webRequest(t, se, http.MethodPost, tc.path, tc.junk,
+				"http://localhost:4321", "")
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s junk %d: expected 400, got %d: %s", tc.path, i+1, rec.Code, rec.Body.String())
+			}
+		}
+		rec := webRequest(t, se, http.MethodPost, tc.path, tc.good,
+			"http://localhost:4321", "")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Errorf("%s after IP exhaustion: expected 429, got %d: %s", tc.path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestPasswordResetCooldownUntil pins the cooldown window math: never
+// reset and reset-long-ago allow, a recent reset blocks until exactly
+// reset+7d.
+func TestPasswordResetCooldownUntil(t *testing.T) {
+	resetRateLimiters()
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenant(t, app, "cooldownunit001", "cooldownunit001", "active")
+	tenant, err := app.FindFirstRecordByData("tenants", "email", "cooldownunit001@example.com")
+	if err != nil || tenant == nil {
+		t.Fatalf("tenant not found: %v", err)
+	}
+
+	if _, blocked := passwordResetCooldownUntil(tenant); blocked {
+		t.Error("a tenant that never reset must not be in cooldown")
+	}
+
+	resetAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	tenant.Set("password_reset_at", resetAt.Format(time.RFC3339))
+	until, blocked := passwordResetCooldownUntil(tenant)
+	if !blocked {
+		t.Fatal("a reset an hour ago must block a new reset")
+	}
+	if want := resetAt.Add(webPasswordResetCooldown); !until.Equal(want) {
+		t.Errorf("cooldown until = %s, want %s", until, want)
+	}
+
+	tenant.Set("password_reset_at",
+		time.Now().UTC().Add(-webPasswordResetCooldown-time.Hour).Format(time.RFC3339))
+	if _, blocked := passwordResetCooldownUntil(tenant); blocked {
+		t.Error("a reset more than 7 days ago must allow a new reset")
+	}
+}
+
+// TestSendExistingAccountEmailSMTP_ConfigAndDelivery exercises the
+// real notice sender (handler tests stub it): unconfigured host
+// errors, delivery carries no code or token, and a relay refusal
+// propagates.
+func TestSendExistingAccountEmailSMTP_ConfigAndDelivery(t *testing.T) {
+	t.Setenv("OZ_SMTP_HOST", "")
+	if err := sendExistingAccountEmailSMTP("owner@example.com"); err == nil ||
+		!strings.Contains(err.Error(), "OZ_SMTP_HOST") {
+		t.Fatalf("unconfigured SMTP must error naming OZ_SMTP_HOST, got %v", err)
+	}
+
+	addr, captures := runSMTPServer(t, nil, false, testTLSCertPtr(t))
+	_, port, _ := net.SplitHostPort(addr)
+	t.Setenv("OZ_SMTP_HOST", "127.0.0.1")
+	t.Setenv("OZ_SMTP_PORT", port)
+	t.Setenv("OZ_SMTP_USER", "")
+	t.Setenv("OZ_SMTP_PASSWORD", "")
+	t.Setenv("OZ_SMTP_FROM", "")
+
+	if err := sendExistingAccountEmailSMTP("owner@example.com"); err != nil {
+		t.Fatalf("delivery through the test relay failed: %v", err)
+	}
+	select {
+	case cap := <-captures:
+		if len(cap.rcpt) != 1 || cap.rcpt[0] != "owner@example.com" {
+			t.Errorf("expected recipient owner@example.com, got %v", cap.rcpt)
+		}
+		data := string(cap.data)
+		for _, want := range []string{
+			"From: kasir.mu <no-reply@kasir.mu>",
+			"Subject: You already have a kasir.mu account",
+			"an account already exists",
+			"No changes were made",
+		} {
+			if !strings.Contains(data, want) {
+				t.Errorf("existing-account email missing %q:\n%s", want, data)
+			}
+		}
+	default:
+		t.Fatal("expected a captured existing-account email, none arrived")
+	}
+
+	rejectAddr, _ := runSMTPServer(t, nil, true, testTLSCertPtr(t))
+	_, rejectPort, _ := net.SplitHostPort(rejectAddr)
+	t.Setenv("OZ_SMTP_PORT", rejectPort)
+	t.Setenv("OZ_SMTP_FROM", "alerts@example.com")
+	if err := sendExistingAccountEmailSMTP("owner@example.com"); err == nil {
+		t.Fatal("a relay refusal must propagate as an error")
+	}
+	// Empty port defaults to 587: nothing listens there on the test
+	// host, so the dial must fail rather than silently succeed.
+	t.Setenv("OZ_SMTP_PORT", "")
+	if err := sendExistingAccountEmailSMTP("owner@example.com"); err == nil {
+		t.Fatal("default-port delivery to a dead relay must error")
 	}
 }

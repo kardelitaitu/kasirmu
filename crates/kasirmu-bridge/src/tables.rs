@@ -36,7 +36,7 @@ pub async fn list_tables_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let tables = store.list_tables(section.as_deref())?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(tables)
 }
 
@@ -61,7 +61,7 @@ pub async fn get_table_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let table = store.get_table(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(table)
 }
 
@@ -85,7 +85,7 @@ pub async fn list_sections_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let sections = store.list_sections()?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     Ok(sections)
 }
 
@@ -108,7 +108,7 @@ pub async fn create_table_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.create_table(&table)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     emit_table_status_changed(ctx, &result);
     Ok(result)
 }
@@ -132,7 +132,7 @@ pub async fn update_table_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let result = store.update_table(&table)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     emit_table_status_changed(ctx, &result);
     Ok(result)
 }
@@ -156,7 +156,7 @@ pub async fn delete_table_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     store.delete_table(id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     if let Some(emitter) = &ctx.emitter {
         emitter.emit("tables:deleted", serde_json::json!({ "id": id }));
     }
@@ -183,7 +183,7 @@ pub async fn update_table_status_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let table = store.update_table_status(id, status)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     emit_table_status_changed(ctx, &table);
     Ok(table)
 }
@@ -208,7 +208,7 @@ pub async fn assign_table_order_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let table = store.assign_table_order(table_id, sale_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     emit_table_status_changed(ctx, &table);
     Ok(table)
 }
@@ -232,7 +232,7 @@ pub async fn release_table_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let table = store.release_table(table_id)?;
-    drop(db);
+    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     emit_table_status_changed(ctx, &table);
     Ok(table)
 }

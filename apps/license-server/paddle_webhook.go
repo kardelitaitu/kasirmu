@@ -80,34 +80,44 @@ const paddleDedupTTL = 24 * time.Hour
 // paddleDedupStore remembers processed event_ids so Paddle retries are
 // no-ops. Mirrors the otpStore pattern (in-memory, bounded by TTL).
 type paddleDedupStore struct {
-	mu     sync.Mutex
-	events map[string]time.Time
+	mu       sync.Mutex
+	events   map[string]time.Time
+	inflight map[string]bool
 }
 
-var paddleDedup = &paddleDedupStore{events: make(map[string]time.Time)}
+var paddleDedup = &paddleDedupStore{events: make(map[string]time.Time), inflight: make(map[string]bool)}
 
-// seen reports whether eventID was already PROCESSED within the TTL window,
-// without recording it. Recording is a separate step ([paddleDedupStore.remember])
-// that the handler performs only after the event's work succeeded: the TTL means
-// "Paddle may stop retrying", and a 500 reply means it must retry, so a failed
-// event that recorded itself would be answered "duplicate" on that retry and its
-// paid licence would never be minted (see handlePaddleWebhook's response
-// contract). Prunes expired entries on each call so the map stays bounded by the
-// retry window rather than growing forever.
-func (s *paddleDedupStore) seen(eventID string) bool {
+// claim atomically reserves eventID for processing: exactly one of any
+// number of concurrent duplicate deliveries wins, the rest are answered
+// "duplicate" instead of racing provisioning (two winners could both
+// find no license key and mint two). The winner must call remember on
+// success or release on failure — release is what lets the provider's
+// retry of a 500 re-enter.
+func (s *paddleDedupStore) claim(eventID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	seen := false
-	if exp, ok := s.events[eventID]; ok && now.Before(exp) {
-		seen = true
-	}
 	for id, exp := range s.events {
 		if !now.Before(exp) {
 			delete(s.events, id)
 		}
 	}
-	return seen
+	if _, done := s.events[eventID]; done || s.inflight[eventID] {
+		return false
+	}
+	if s.inflight == nil {
+		s.inflight = make(map[string]bool)
+	}
+	s.inflight[eventID] = true
+	return true
+}
+
+// release drops an in-flight claim without recording the event as
+// processed (the handler answered 500; the retry must re-enter).
+func (s *paddleDedupStore) release(eventID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.inflight, eventID)
 }
 
 // remember records eventID as processed for the dedup TTL. Call it only after
@@ -116,6 +126,7 @@ func (s *paddleDedupStore) seen(eventID string) bool {
 func (s *paddleDedupStore) remember(eventID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.inflight, eventID)
 	s.events[eventID] = time.Now().Add(paddleDedupTTL)
 }
 
@@ -125,6 +136,7 @@ func resetPaddleDedup() {
 	paddleDedup.mu.Lock()
 	defer paddleDedup.mu.Unlock()
 	paddleDedup.events = make(map[string]time.Time)
+	paddleDedup.inflight = make(map[string]bool)
 }
 
 // ── Payload types ────────────────────────────────────────────────────
@@ -434,6 +446,12 @@ func paddlePriceTiers() (map[string]string, error) {
 				return nil, fmt.Errorf("PADDLE_PRICE_TIERS entry %q has an unknown bundle_id %q — recognized bundles: restaurant_starter", strings.TrimSpace(pair), strings.TrimSpace(parts[3]))
 			}
 		}
+		if !knownTierKey(tier) || !knownBillingPeriod(period) {
+			return nil, fmt.Errorf("PADDLE_PRICE_TIERS entry %q has unknown tier %q or period %q — tiers: free/plus/pro/premium/enterprise, periods: month/year", strings.TrimSpace(pair), tier, period)
+		}
+		if _, dup := m[k]; dup {
+			return nil, fmt.Errorf("PADDLE_PRICE_TIERS has duplicate price id %q — one price maps to exactly one tier", k)
+		}
 		m[k] = tier + ":" + period + ":" + bundle
 	}
 	return m, nil
@@ -564,6 +582,24 @@ func tierQuotas(tier, bundle string) (maxStores, maxPOSInstances int, allowedTyp
 	default:
 		return 1, 1, []string{"restaurant-pos", "store-pos", "admin"}
 	}
+}
+
+// knownTierKey reports whether tier is a tier the quota/expiry tables
+// actually define. Price-map entries naming anything else are operator
+// typos: tierQuotas/calculateExpiry would silently default them to
+// free-ish quotas with a 1-year expiry, minting a licence nobody sold.
+func knownTierKey(tier string) bool {
+	switch tier {
+	case "free", "plus", "pro", "premium", "enterprise":
+		return true
+	}
+	return false
+}
+
+// knownBillingPeriod reports whether period is a plan period the
+// expiry logic understands (month/year — the price-map vocabulary).
+func knownBillingPeriod(period string) bool {
+	return period == "month" || period == "year"
 }
 
 // ── License key minting ──────────────────────────────────────────────
@@ -724,8 +760,10 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 		if ev.EventID == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "missing event_id"})
 		}
-		// Replay protection: a duplicated event (Paddle retry) is a no-op.
-		if paddleDedup.seen(ev.EventID) {
+		// Replay protection: a duplicated event (Paddle retry) is a
+		// no-op, and concurrent duplicates race for one claim so only
+		// one delivery provisions.
+		if !paddleDedup.claim(ev.EventID) {
 			log.Printf("paddle webhook: duplicate event_id=%s (%s) ignored", ev.EventID, ev.EventType)
 			return e.JSON(http.StatusOK, map[string]any{"status": "duplicate"})
 		}
@@ -739,18 +777,24 @@ func handlePaddleWebhook(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusOK, payload)
 		}
 
-		return dispatchPaddleEvent(app, e, ev, acknowledge)
+		release := func() { paddleDedup.release(ev.EventID) }
+		// A panic in dispatch must not wedge the claim forever
+		// (every later delivery answered "duplicate"); after a
+		// successful acknowledge this is a no-op.
+		defer release()
+		return dispatchPaddleEvent(app, e, ev, acknowledge, release)
 	}
 }
 
 // dispatchPaddleEvent routes a verified, non-duplicate event to its
 // handler. acknowledge is the handler's only recording 200 path; a
 // failure answers 500 without recording so Paddle retries.
-func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, acknowledge func(map[string]any) error) error {
+func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, acknowledge func(map[string]any) error, release func()) error {
 	switch ev.EventType {
 	case "subscription.created", "subscription.activated", "subscription.trialing":
 		if err := paddleProvision(app, ev, ev.EventType == "subscription.created"); err != nil {
 			log.Printf("paddle webhook: %s failed for event=%s: %v", ev.EventType, ev.EventID, err)
+			release()
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "provisioning failed",
 			})
@@ -760,6 +804,7 @@ func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, ack
 	case "subscription.updated":
 		if err := paddleUpdate(app, ev); err != nil {
 			log.Printf("paddle webhook: subscription.updated failed for event=%s: %v", ev.EventID, err)
+			release()
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "update failed",
 			})
@@ -769,6 +814,7 @@ func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, ack
 	case "subscription.canceled", "subscription.paused", "subscription.past_due":
 		if err := paddleSetGrace(app, ev); err != nil {
 			log.Printf("paddle webhook: %s failed for event=%s: %v", ev.EventType, ev.EventID, err)
+			release()
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "update failed",
 			})
@@ -778,6 +824,7 @@ func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, ack
 	case "subscription.resumed":
 		if err := paddleResume(app, ev); err != nil {
 			log.Printf("paddle webhook: subscription.resumed failed for event=%s: %v", ev.EventID, err)
+			release()
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "update failed",
 			})
@@ -786,7 +833,7 @@ func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, ack
 
 	case "transaction.completed", "transaction.payment_failed",
 		"transaction.revoked", "transaction.refunded":
-		return handlePaddleTransactionEvent(app, e, ev, acknowledge)
+		return handlePaddleTransactionEvent(app, e, ev, acknowledge, release)
 
 	case "subscription.payment_refunded":
 		// Paddle sends this when a subscription payment is refunded.
@@ -794,6 +841,7 @@ func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, ack
 		// Paddle retries), then record the revenue adjustment.
 		if err := paddleDowngradeForSubscriptionRefund(app, ev); err != nil {
 			log.Printf("paddle webhook: subscription.payment_refunded downgrade failed for event=%s: %v", ev.EventID, err)
+			release()
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "update failed",
 			})
@@ -814,7 +862,7 @@ func dispatchPaddleEvent(app core.App, e *core.RequestEvent, ev paddleEvent, ack
 // completed/payment_failed are acknowledged (revenue captured for
 // completed), revoked/refunded downgrade entitlement to grace and
 // record the revenue adjustment.
-func handlePaddleTransactionEvent(app core.App, e *core.RequestEvent, ev paddleEvent, acknowledge func(map[string]any) error) error {
+func handlePaddleTransactionEvent(app core.App, e *core.RequestEvent, ev paddleEvent, acknowledge func(map[string]any) error, release func()) error {
 	switch ev.EventType {
 	case "transaction.completed", "transaction.payment_failed":
 		// Record revenue for completed transactions (skip payment_failed).
@@ -831,6 +879,7 @@ func handlePaddleTransactionEvent(app core.App, e *core.RequestEvent, ev paddleE
 		// then record the adjustment so the dashboard can show it.
 		if err := paddleDowngradeForTransaction(app, ev); err != nil {
 			log.Printf("paddle webhook: %s downgrade failed for event=%s: %v", ev.EventType, ev.EventID, err)
+			release()
 			return e.JSON(http.StatusInternalServerError, map[string]any{
 				"error": "update failed",
 			})
@@ -1147,6 +1196,15 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 	if err != nil {
 		return err
 	}
+	// The snapshot status decides entitlement: a created/activated/
+	// trialing event whose status is already canceled/paused/past_due
+	// (out-of-order or immediately-failed purchase) must not mint an
+	// active licence, and an unknown status fails closed (500, Paddle
+	// retries) rather than defaulting to active.
+	status, statusOK := mapPaddleStatus(sub.Status)
+	if !statusOK {
+		return fmt.Errorf("subscription %s has unknown status %q — refusing to provision", sub.ID, sub.Status)
+	}
 
 	// Resolve tier (+ period + bundle) from the first item's price id.
 	// The price is authoritative: custom_data.bundle (C3.2) only labels
@@ -1189,6 +1247,13 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 	}
 
 	startsAt, expiresAt := subscriptionTimes(sub, tier)
+	if status == "grace_period" && sub.CurrentBillingPeriod == nil {
+		// No paid period in the snapshot: subscriptionTimes invented
+		// an expiry from the billing cycle/tier default, which would
+		// grant a full cycle of grace for a purchase that never paid.
+		// Expire now; past_due keeps only the offline dunning window.
+		expiresAt = time.Now().UTC().Format(time.RFC3339)
+	}
 
 	// ── Mint or refresh the license key ───────────────────────
 	// Idempotent: a re-delivered subscription.created (after a restart
@@ -1221,7 +1286,7 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 			return fmt.Errorf("failed to save license key for subscription %s: %w", sub.ID, saveErr)
 		}
 		log.Printf("paddle webhook: minted key %q (tier=%s, bundle=%s) for subscription %s", maskLicenseKey(key), tier, bundle, sub.ID)
-		if sendReceipt {
+		if sendReceipt && status == "active" {
 			// Non-fatal: a failed receipt must not fail provisioning.
 			if mailErr := sendReceiptEmail(email, key, tier, expiresAt); mailErr != nil {
 				log.Printf("paddle webhook: receipt email to %q failed (non-fatal): %v", email, mailErr)
@@ -1248,8 +1313,12 @@ func paddleProvision(app core.App, ev paddleEvent, sendReceipt bool) error {
 	// POS trusts the same payload shape regardless of how the bundle got
 	// there (checkout webhook or trial activation).
 	maxStores, maxPOS, allowedTypes := tierQuotas(tier, bundle)
-	status := "active"
 	graceUntil := calculateGraceUntil(tier, mustParseTime(expiresAt)).Format(time.RFC3339)
+	if status == "grace_period" && sub.Status != "past_due" {
+		// Canceled/paused: access ends at the paid period end, not
+		// period end plus the offline grace window.
+		graceUntil = expiresAt
+	}
 	payload := SubscriptionPayload{
 		TenantID:        tenant.Id,
 		TierKey:         tier,
@@ -1384,56 +1453,85 @@ func paddleUpdate(app core.App, ev paddleEvent) error {
 		return nil
 	}
 
+	// Unknown status fails closed BEFORE any mutation: keeping the
+	// previous (active) status while extending expiry below would
+	// grant entitlement on a status nobody has mapped.
+	status, statusOK := mapPaddleStatus(sub.Status)
+	if !statusOK {
+		return fmt.Errorf("subscription %s has unknown status %q — refusing update", sub.ID, sub.Status)
+	}
 	priceID := ""
 	if len(sub.Items) > 0 {
 		priceID = sub.Items[0].Price.ID
 	}
 	if priceID != "" {
-		if tier, _, bundle, ok := paddleTierForPrice(priceID); ok {
-			subRecord.Set("tier_key", tier)
-			// A plan-change price may carry no bundle segment; keep the
-			// persisted bundle so an update event never strips kds from a
-			// key that's still paying for it.
-			if bundle == "" {
-				bundle = subRecord.GetString("bundle_id")
+		tier, period, bundle, ok := paddleTierForPrice(priceID)
+		if !ok {
+			// An unmapped price (plan change to a price the operator
+			// never mapped) must 500 like provisioning does, not ack
+			// while extending expiry at the old tier.
+			return fmt.Errorf("price %q is not mapped in PADDLE_PRICE_TIERS", priceID)
+		}
+		if sub.BillingCycle != nil && sub.BillingCycle.Interval != "" {
+			if interval := strings.ToLower(strings.TrimSpace(sub.BillingCycle.Interval)); interval != period {
+				return fmt.Errorf("billing_cycle.interval %q disagrees with price-mapped period %q for price %q — rejecting", interval, period, priceID)
 			}
-			subRecord.Set("bundle_id", bundle)
-			// Refresh the tier's quota block so the re-sign below reads the new
-			// tier's limits, not the ones captured at provisioning time.
-			maxStores, maxPOS, allowedTypes := tierQuotas(tier, bundle)
-			subRecord.Set("max_stores", maxStores)
-			subRecord.Set("max_pos_instances", maxPOS)
+		}
+		subRecord.Set("tier_key", tier)
+		// A plan-change price may carry no bundle segment; keep the
+		// persisted bundle so an update event never strips kds from a
+		// key that's still paying for it.
+		if bundle == "" {
+			bundle = subRecord.GetString("bundle_id")
+		}
+		subRecord.Set("bundle_id", bundle)
+		// Refresh the tier's quota block so the re-sign below reads the new
+		// tier's limits, not the ones captured at provisioning time.
+		maxStores, maxPOS, allowedTypes := tierQuotas(tier, bundle)
+		subRecord.Set("max_stores", maxStores)
+		subRecord.Set("max_pos_instances", maxPOS)
+		if b, err := json.Marshal(allowedTypes); err == nil {
+			subRecord.Set("allowed_types", string(b))
+		}
+		if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", sub.ID); err == nil {
+			keyRecord.Set("tier_key", tier)
+			keyRecord.Set("bundle_id", bundle)
+			keyRecord.Set("max_stores", maxStores)
+			keyRecord.Set("max_pos_instances", maxPOS)
 			if b, err := json.Marshal(allowedTypes); err == nil {
-				subRecord.Set("allowed_types", string(b))
+				keyRecord.Set("allowed_types", string(b))
 			}
-			if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", sub.ID); err == nil {
-				keyRecord.Set("tier_key", tier)
-				keyRecord.Set("bundle_id", bundle)
-				keyRecord.Set("max_stores", maxStores)
-				keyRecord.Set("max_pos_instances", maxPOS)
-				if b, err := json.Marshal(allowedTypes); err == nil {
-					keyRecord.Set("allowed_types", string(b))
-				}
-				if saveErr := app.Save(keyRecord); saveErr != nil {
-					log.Printf("paddle webhook: failed to sync key tier for %s: %v", sub.ID, saveErr)
-				}
+			if saveErr := app.Save(keyRecord); saveErr != nil {
+				log.Printf("paddle webhook: failed to sync key tier for %s: %v", sub.ID, saveErr)
 			}
 		}
 	}
 
 	// Status follows Paddle: canceled/paused/past_due map to grace_period
 	// (see mapPaddleStatus); only active/trialing reactivate.
-	if status, ok := mapPaddleStatus(sub.Status); ok {
-		subRecord.Set("status", status)
-	}
+	subRecord.Set("status", status)
 
 	startsAt, expiresAt := subscriptionTimes(sub, subRecord.GetString("tier_key"))
+	if sub.CurrentBillingPeriod == nil {
+		// No period in the snapshot: subscriptionTimes invented an
+		// expiry from now, so every period-less update would extend
+		// entitlement by a cycle. Keep the persisted period instead.
+		if existing := subRecord.GetDateTime("expires_at").Time(); !existing.IsZero() {
+			expiresAt = existing.Format(time.RFC3339)
+		}
+		if existing := subRecord.GetDateTime("starts_at").Time(); !existing.IsZero() {
+			startsAt = existing.Format(time.RFC3339)
+		}
+	}
 	subRecord.Set("starts_at", startsAt)
 	subRecord.Set("expires_at", expiresAt)
 	// Persist the refreshed grace window too — the dashboard reads
 	// grace_until from this record, so a stale value would make the account
 	// page's "Grace until" disagree with the re-signed payload below.
 	graceUntil := calculateGraceUntil(subRecord.GetString("tier_key"), mustParseTime(expiresAt)).Format(time.RFC3339)
+	if status == "grace_period" && sub.Status != "past_due" {
+		graceUntil = expiresAt
+	}
 	subRecord.Set("grace_until", graceUntil)
 	if keyRecord, err := app.FindFirstRecordByData("license_keys", "paddle_sub_id", sub.ID); err == nil {
 		keyRecord.Set("expires_at", expiresAt)
@@ -1602,6 +1700,18 @@ func paddleResume(app core.App, ev paddleEvent) error {
 	if err != nil {
 		log.Printf("paddle webhook: subscription.resumed for unknown paddle_sub_id=%s", sub.ID)
 		return nil
+	}
+	// The event name alone does not reactivate: a resumed snapshot
+	// still reporting canceled/paused/past_due (out-of-order delivery)
+	// downgrades to grace without extending expiry, and an unknown
+	// status fails closed.
+	status, statusOK := mapPaddleStatus(sub.Status)
+	if !statusOK {
+		return fmt.Errorf("subscription %s has unknown status %q — refusing resume", sub.ID, sub.Status)
+	}
+	if status != "active" {
+		return paddleDowngradeSubscription(app, subRecord,
+			subRecord.GetDateTime("expires_at").Time().Format(time.RFC3339), ev.EventType)
 	}
 	subRecord.Set("status", "active")
 	startsAt, expiresAt := subscriptionTimes(sub, subRecord.GetString("tier_key"))

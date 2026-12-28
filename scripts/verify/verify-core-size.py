@@ -65,6 +65,25 @@ PER_FILE_LIMIT = 1000
 PER_FILE_BASELINE_NAME = "file-size-baseline.json"
 #: Directories that are never production source: never compiled, or generated.
 PER_FILE_SKIP_DIRS = frozenset({"target", "node_modules", ".git"})
+#: Largest line budget a baseline may record. A ceiling is a deliberate,
+#: reviewed raise, so this does not stop one -- it only refuses values no
+#: line count in this repository could ever approach, which arrive by
+#: type confusion (a float exponent, a pasted timestamp), not by review.
+MAX_BUDGET_LINES = 100_000_000
+
+
+def _is_line_budget(value) -> bool:
+    """A recorded ceiling/limit is a genuine non-negative int, or refused.
+
+    Never int()-coerced: int("999999") and int(999999.9) read a malformed
+    baseline as a real raise and the gate passed an over-ceiling tree,
+    int(True) read as 1, and int(None)/int([...])/int(NaN) died as a
+    traceback instead of the named FAIL refusal. type() is int, not
+    isinstance: bool is an int subclass, so isinstance would keep the
+    true->1 hole. A malformed db_ceiling was worse than coercion -- it
+    read as "not yet split" and silently disabled both split budgets.
+    """
+    return type(value) is int and 0 <= value <= MAX_BUDGET_LINES
 
 
 def configure_streams() -> None:
@@ -578,8 +597,8 @@ def per_file_measure(root: Path, limit: int, exceptions: dict,
         rel = str(path.relative_to(root)).replace("\\", "/")
         allowed = limit
         entry = exceptions.get(rel)
-        if isinstance(entry, dict) and isinstance(entry.get("limit"), int):
-            allowed = int(entry["limit"])
+        if isinstance(entry, dict) and type(entry.get("limit")) is int:
+            allowed = entry["limit"]
         count = count_lines(path, path.parent)
         rows.append((rel, count, allowed))
         if count > allowed:
@@ -689,7 +708,7 @@ def _resolve_paths(args, root) -> tuple[Path, Path, Path]:
     return root, baseline_path, per_file_baseline_path
 
 
-def _per_file_budget(root: Path, per_file_baseline_path: Path, excluded: set) -> _PerFile:
+def _per_file_budget(root: Path, per_file_baseline_path: Path, excluded: set) -> _PerFile | int:
     # ── the per-file budget (AGENTS.md §6.2) ─────────────────────────────────
     # Its own baseline, loaded FIRST so --emit-per-file-baseline can write it
     # without needing the whole-crate baseline to exist.
@@ -699,8 +718,40 @@ def _per_file_budget(root: Path, per_file_baseline_path: Path, excluded: set) ->
         # limit is still read from the constant, so the check stays live and the
         # report says what to create.
         per_file_baseline = {}
-    per_file_limit = int(per_file_baseline.get("limit", PER_FILE_LIMIT))
-    per_file_exceptions = per_file_baseline.get("files") or {}
+    if not isinstance(per_file_baseline, dict):
+        return fail(
+            f"per-file baseline at {_rel(per_file_baseline_path, root)} must be a "
+            f"JSON object (got {type(per_file_baseline).__name__}); refusing to grade "
+            "against a malformed baseline."
+        )
+    per_file_limit = per_file_baseline.get("limit", PER_FILE_LIMIT)
+    if not _is_line_budget(per_file_limit):
+        return fail(
+            f"per-file baseline limit must be a non-negative integer line budget "
+            f"(got {per_file_limit!r}) in {_rel(per_file_baseline_path, root)}; "
+            "refusing to coerce it."
+        )
+    per_file_exceptions = per_file_baseline.get("files", {})
+    if not isinstance(per_file_exceptions, dict):
+        return fail(
+            f"per-file baseline 'files' must be a JSON object of exceptions "
+            f"(got {type(per_file_exceptions).__name__}) in "
+            f"{_rel(per_file_baseline_path, root)}; refusing to grade against a "
+            "malformed baseline."
+        )
+    for rel, entry in per_file_exceptions.items():
+        if not isinstance(entry, dict):
+            return fail(
+                f"per-file exception for {rel!r} must be a JSON object with a "
+                f"limit and reason (got {entry!r}) in "
+                f"{_rel(per_file_baseline_path, root)}."
+            )
+        if "limit" in entry and not _is_line_budget(entry["limit"]):
+            return fail(
+                f"per-file exception limit for {rel!r} must be a non-negative "
+                f"integer line budget (got {entry['limit']!r}) in "
+                f"{_rel(per_file_baseline_path, root)}; refusing to coerce it."
+            )
     rows, over = per_file_measure(root, per_file_limit, per_file_exceptions, excluded)
     worst = max((count for _rel, count, _allowed in rows), default=0)
     return _PerFile(rows=rows, over=over, limit=per_file_limit, worst=worst)
@@ -782,7 +833,7 @@ def _deltas(baseline: dict, counts: _Counts) -> _Deltas:
     grading such a tree exactly as it did yesterday rather than refusing
     it. Absent means "not yet split".
     """
-    ceiling = int(baseline.get("ceiling", 0))
+    ceiling = baseline.get("ceiling", 0)
     db_ceiling = baseline.get("db_ceiling")
     split = isinstance(db_ceiling, int)
     return _Deltas(
@@ -929,6 +980,8 @@ def main(argv=None, root=None) -> int:
     # The per-file baseline is loaded FIRST so --emit-per-file-baseline can
     # write it without needing the whole-crate baseline to exist.
     per_file = _per_file_budget(root, per_file_baseline_path, excluded)
+    if isinstance(per_file, int):
+        return per_file
     if args.emit_per_file_baseline:
         return _emit_per_file_baseline(per_file_baseline_path, per_file)
     if args.per_file:
@@ -943,6 +996,19 @@ def main(argv=None, root=None) -> int:
     baseline = load_json(baseline_path, "baseline")
     if baseline is None:
         return fail(f"baseline missing at {baseline_path}; run --emit-baseline")
+    if not isinstance(baseline, dict):
+        return fail(
+            f"baseline at {_rel(baseline_path, root)} must be a JSON object "
+            f"(got {type(baseline).__name__}); refusing to grade against a "
+            "malformed baseline."
+        )
+    for field in ("ceiling", "db_ceiling", "non_db_ceiling"):
+        if field in baseline and not _is_line_budget(baseline[field]):
+            return fail(
+                f"baseline {field} must be a non-negative integer line budget "
+                f"(got {baseline[field]!r}) in {_rel(baseline_path, root)}; "
+                "refusing to coerce it."
+            )
     deltas = _print_report(args.json, baseline, counts, per_file)
     return _grade(root, baseline_path, per_file_baseline_path, per_file, deltas)
 
@@ -1073,6 +1139,77 @@ def _self_test_measure_and_shell(check) -> None:
                                check=_emit_wrote_fixture)
     check("--emit-baseline exits 0", rc, 0)
     check("--emit-baseline writes the FIXTURE's baseline", ceiling, 2)
+
+    # Malformed budgets must refuse by name, never coerce. int() read a
+    # string/float ceiling ("999999" / 999999.9) as a real raise and the
+    # gate passed an over-ceiling tree; a string/float db_ceiling read as
+    # "not yet split", silently disabling BOTH split budgets; true read
+    # as 1; and null/list/NaN/non-object shapes died as tracebacks
+    # instead of the named FAIL refusal. The per-file limit and exception
+    # limits shared the shape. A crash is captured as its own verdict so
+    # every case reports instead of aborting the self-test.
+    def _malformed(files, argv=None):
+        try:
+            rc, text, _extra = _shell(files, argv=argv)
+            return rc, text
+        except Exception as exc:  # a traceback is a failed refusal
+            return "crash", f"{type(exc).__name__}: {exc}"
+
+    def _refused(name, files, argv=None):
+        rc, text = _malformed(files, argv=argv)
+        check(f"{name} is refused with exit 1", rc, 1)
+        check(f"{name} refusal is named, not coerced or a traceback",
+              "must be" in text and "Traceback" not in text, True)
+
+    TREE4 = "pub fn a() {}\npub fn b() {}\npub fn c() {}\npub fn d() {}\n"
+    CORE = "scripts/core-size-baseline.json"
+    for label, budget in (
+        ("string ceiling", {**BUD, "ceiling": "999999", "non_db_ceiling": "999999"}),
+        ("float ceiling", {**BUD, "ceiling": 999999.9, "non_db_ceiling": 999999.9}),
+        ("boolean ceiling", {**BUD, "ceiling": True}),
+        ("negative ceiling", {**BUD, "ceiling": -5}),
+        ("null ceiling", {**BUD, "ceiling": None}),
+        ("list ceiling", {**BUD, "ceiling": [3]}),
+        ("string db_ceiling disabling the split",
+         {**BUD, "ceiling": 4, "db_ceiling": "0", "non_db_ceiling": 0}),
+        ("float db_ceiling disabling the split",
+         {**BUD, "ceiling": 4, "db_ceiling": 0.0, "non_db_ceiling": 0}),
+        ("null db_ceiling disabling the split",
+         {**BUD, "ceiling": 4, "db_ceiling": None, "non_db_ceiling": 0}),
+        ("string non_db_ceiling", {**BUD, "ceiling": 4, "non_db_ceiling": "999999"}),
+        ("absurd integer ceiling", {**BUD, "ceiling": 10 ** 30}),
+    ):
+        _refused(label, {PROD: TREE4, CORE: json.dumps(budget)})
+    _refused("NaN ceiling literal",
+             {PROD: TREE4, CORE: '{"ceiling": NaN, "db_ceiling": 0, "non_db_ceiling": 3}'})
+    _refused("core baseline document not an object", {PROD: TREE4, CORE: "[1]"})
+    # 0 stays a legitimate budget: an empty tree at a 0 ceiling passes.
+    rc, text, _b = _shell({PROD: "", CORE: json.dumps(
+        {"ceiling": 0, "db_ceiling": 0, "non_db_ceiling": 0})})
+    check("a zero ceiling over an empty tree exits 0", rc, 0)
+
+    PF = "scripts/file-size-baseline.json"
+    BIG = "".join(f"pub fn f{i}() {{}}\n" for i in range(1001))
+    BIGF = "crates/x/src/big.rs"
+    for label, pf in (
+        ("string per-file limit", {"limit": "999999", "files": {}}),
+        ("float per-file limit", {"limit": 999999.9, "files": {}}),
+        ("boolean per-file limit", {"limit": True, "files": {}}),
+        ("negative per-file limit", {"limit": -5, "files": {}}),
+        ("null per-file limit", {"limit": None, "files": {}}),
+        ("per-file files not an object", {"limit": 1000, "files": [BIGF]}),
+        ("string exception limit",
+         {"limit": 1000, "files": {BIGF: {"limit": "1200", "reason": "reviewed"}}}),
+        ("boolean exception limit",
+         {"limit": 1000, "files": {BIGF: {"limit": True, "reason": "reviewed"}}}),
+        ("negative exception limit",
+         {"limit": 1000, "files": {BIGF: {"limit": -5, "reason": "reviewed"}}}),
+        ("exception entry not an object", {"limit": 1000, "files": {BIGF: "1200"}}),
+    ):
+        _refused(label, {BIGF: BIG, PF: json.dumps(pf)}, argv=["--per-file"])
+    _refused("per-file baseline document not an object",
+             {BIGF: BIG, PF: "[1]"}, argv=["--per-file"])
+
 
 
 def _self_test_cfg_modules(check) -> None:

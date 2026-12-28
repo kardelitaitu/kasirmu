@@ -425,7 +425,15 @@ if should_run paths; then
       # exactly the weakening this check must not have. Fix the mask in awk (where
       # the vendored form is actually recognised), never by pattern-matching the
       # token alone -- a truncated token is indistinguishable from a real path.
-      if [ ! -e "$path" ]; then
+      # A path that exists relative to the SKILL directory is not drift: a
+      # vendored skill naming its own bundled helper (`scripts/sync_repo.sh`
+      # inside .agents/skills/sentinel-api/) is making a true claim in the
+      # only frame its upstream text can use, and resolving solely from the
+      # repo root reported it missing. This cannot mask repo drift: the
+      # token must exist on disk under the skill dir, and a genuinely
+      # missing repo path exists in neither frame. Pinned by
+      # tests/check1-vendored-path.bats.
+      if [ ! -e "$path" ] && [ ! -e "${skill%/*}/$path" ]; then
         # only flag if the path looks like a project path
         case "$path" in
           src*|ui/*|crates/*|migrations/*|hal/*|docs/*|src-tauri/*|.github/*|scripts/*)

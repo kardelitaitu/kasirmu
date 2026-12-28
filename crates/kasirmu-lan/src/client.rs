@@ -15,8 +15,8 @@ use crate::KdsDiscoverResponse;
 use crate::crdt_sync::{CRDT_EVENT_TAG_PREFIX, CrdtSyncEvent};
 use crate::kds_sync::{KDS_EVENT_TAG_PREFIX, KdsSyncEvent};
 use crate::noise::{
-    PskV2Config, noise_handshake_initiator_v2_passphrase, read_bounded_line, read_frame,
-    write_frame,
+    PskV2Config, V2InitiatorCache, noise_handshake_initiator_v2_passphrase, read_bounded_line,
+    read_frame, write_frame,
 };
 use crate::table_sync::{TABLE_EVENT_TAG_PREFIX, TableSyncEvent};
 
@@ -175,10 +175,11 @@ async fn run_client_loop(
     let mut backoff = Duration::from_millis(200);
     const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
-    // Derived v2 material cached across reconnects (keyed by the
-    // announced salt inside the handshake), plus this device's static
-    // secret: Argon2id runs once, not per reconnect.
-    let mut v2_cache: Option<Arc<PskV2Config>> = None;
+    // Derived v2 material cached across reconnects, plus this
+    // device's static secret: Argon2id runs once per store salt, and
+    // once a salt is proven a fake server announcing fresh salts
+    // cannot force re-derivation (see V2InitiatorCache).
+    let mut v2_cache = V2InitiatorCache::default();
     let static_secret_hex = match &config.noise_static_secret_hex {
         Some(hex) => hex.clone(),
         None => match PskV2Config::fresh_static_secret_hex() {
@@ -258,7 +259,7 @@ async fn run_client_loop(
 /// Argon2id runs once rather than per reconnect.
 struct NoiseIdentity<'a> {
     static_secret_hex: &'a str,
-    v2_cache: &'a mut Option<Arc<PskV2Config>>,
+    v2_cache: &'a mut V2InitiatorCache,
 }
 
 async fn handle_connection(
@@ -288,14 +289,9 @@ async fn handle_connection(
 
     if let Some(psk) = &config.psk {
         // ── Noise transport (v2 only; v1 serving was removed) ──
-        let (mut transport, _remote, cfg) = noise_handshake_initiator_v2_passphrase(
-            &mut reader,
-            psk,
-            static_secret_hex,
-            v2_cache.clone(),
-        )
-        .await?;
-        *v2_cache = Some(cfg);
+        let (mut transport, _remote) =
+            noise_handshake_initiator_v2_passphrase(&mut reader, psk, static_secret_hex, v2_cache)
+                .await?;
 
         // Send discovery request frame
         let mut out = vec![0u8; discover_str.len() + 32];
@@ -316,6 +312,11 @@ async fn handle_connection(
         let n = transport
             .read_message(&resp_frame, &mut pt)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        // A decrypted discovery response proves the responder holds
+        // the PSK derived from its announced salt (handshake message
+        // 2 alone does not), so the salt may now be pinned against
+        // fresh-salt churn on later reconnects.
+        v2_cache.mark_proven();
         *established = true;
         if let Ok(resp) = serde_json::from_slice::<KdsDiscoverResponse>(&pt[..n]) {
             let _ = event_tx.send(LanEvent::Discovery(resp));

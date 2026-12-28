@@ -358,6 +358,19 @@ impl Store<'_> {
         // Kitchen shortfalls on unresolved lines are warnings, never blockers —
         // the same contract the first checkout pass applies.
         let mut stock_warnings: Vec<crate::sale_deduction::StockWarning> = Vec::new();
+        // Planned deductions COMPOSE within one settlement, exactly as
+        // the checkout door composes them (c80518043) and as
+        // `adjust_stock_batch` composes them in Phase 2: a later line
+        // sharing a product (duplicate retail lines, two dishes sharing
+        // an ingredient, a resolved line plus a dish using the same
+        // ingredient) must be checked against stock NET of what earlier
+        // lines already plan to deduct. Checking every line against the
+        // untouched DB stock planned -8 + -8 against 10 on hand; Phase 2
+        // then refused the whole sale with a bare
+        // InsufficientStockAtLocation — blocking a kitchen order that
+        // must proceed with a warning on this door too.
+        let mut planned: std::collections::HashMap<(String, String), i64> =
+            std::collections::HashMap::new();
 
         // Build a lookup: sku → ResolvedShortfall
         let resolutions_by_sku: std::collections::HashMap<&str, &ResolvedShortfall> =
@@ -464,21 +477,24 @@ impl Store<'_> {
             let mut line_allocations: Vec<crate::sale_deduction::LocationAllocation> = Vec::new();
 
             if let Some(resolution) = resolutions_by_sku.get(line.sku.as_str()) {
+                let resolved_product_id =
+                    crate::db::inventory_seam::require_product_id_by_sku_in_tx(&tx, &line.sku)?;
                 // Phase 5 P5.2: logic in `plan_resolution_deductions`; reads stay here.
-                let planned = crate::sale_deduction::plan_resolution_deductions(
+                let resolution_deductions = crate::sale_deduction::plan_resolution_deductions(
                     &line.sku,
                     line.qty,
                     resolution,
                     |location| {
-                        let product_id =
-                            crate::db::inventory_seam::require_product_id_by_sku_in_tx(
-                                &tx, &line.sku,
-                            )?;
-                        crate::db::inventory_seam::location_qty_in_tx(
+                        let qty = crate::db::inventory_seam::location_qty_in_tx(
                             &tx,
-                            &product_id,
+                            &resolved_product_id,
                             location.as_str(),
-                        )
+                        )?;
+                        let already = planned
+                            .get(&(resolved_product_id.clone(), location.as_str().to_owned()))
+                            .copied()
+                            .unwrap_or(0);
+                        Ok(qty.saturating_sub(already))
                     },
                     |location| match workspace_instance_id {
                         Some(ws_id) => crate::db::inventory_seam::allow_negative_at_in_tx(
@@ -489,7 +505,15 @@ impl Store<'_> {
                         None => Ok(false),
                     },
                 )?;
-                deductions.extend(planned);
+                for deduction in &resolution_deductions {
+                    *planned
+                        .entry((
+                            resolved_product_id.clone(),
+                            deduction.location_id.as_str().to_owned(),
+                        ))
+                        .or_insert(0) += -deduction.delta;
+                }
+                deductions.extend(resolution_deductions);
                 line_allocations = resolution
                     .allocations
                     .iter()
@@ -507,8 +531,15 @@ impl Store<'_> {
                 if tracks_inventory {
                     let product_id =
                         crate::db::inventory_seam::require_product_id_by_sku_in_tx(&tx, &line.sku)?;
-                    let availability =
+                    let mut availability =
                         super::sales_checkout::stock_at_locations(&tx, &product_id, &route)?;
+                    for location in &mut availability {
+                        if let Some(&already) = planned
+                            .get(&(product_id.clone(), location.location_id.as_str().to_owned()))
+                        {
+                            location.qty_available = location.qty_available.saturating_sub(already);
+                        }
+                    }
                     let Some(allocations) = crate::sale_deduction::allocate_stock_in_route_order(
                         line.qty,
                         &availability,
@@ -521,6 +552,14 @@ impl Store<'_> {
                             available_qty,
                         });
                     };
+                    for allocation in &allocations {
+                        *planned
+                            .entry((
+                                product_id.clone(),
+                                allocation.location_id.as_str().to_owned(),
+                            ))
+                            .or_insert(0) += allocation.qty;
+                    }
                     deductions.extend(allocations.iter().map(|allocation| {
                         crate::sale_deduction::StockDeduction {
                             sku: line.sku.clone(),
@@ -565,11 +604,20 @@ impl Store<'_> {
                                         field: "qty",
                                         message: "ingredient deduction quantity overflow".into(),
                                     })?;
-                                let availability = super::sales_checkout::stock_at_locations(
+                                let mut availability = super::sales_checkout::stock_at_locations(
                                     &tx,
                                     &ingredient.ingredient_product_id,
                                     &route,
                                 )?;
+                                for location in &mut availability {
+                                    if let Some(&already) = planned.get(&(
+                                        ingredient.ingredient_product_id.clone(),
+                                        location.location_id.as_str().to_owned(),
+                                    )) {
+                                        location.qty_available =
+                                            location.qty_available.saturating_sub(already);
+                                    }
+                                }
                                 let allocations = if let Some(allocations) =
                                     crate::sale_deduction::allocate_stock_in_route_order(
                                         required_qty,
@@ -603,6 +651,14 @@ impl Store<'_> {
                                     }
                                 };
                                 if !allocations.is_empty() {
+                                    for allocation in &allocations {
+                                        *planned
+                                            .entry((
+                                                ingredient.ingredient_product_id.clone(),
+                                                allocation.location_id.as_str().to_owned(),
+                                            ))
+                                            .or_insert(0) += allocation.qty;
+                                    }
                                     deductions.extend(allocations.iter().map(|allocation| {
                                         crate::sale_deduction::StockDeduction {
                                             sku: ing_sku.clone(),

@@ -1,5 +1,6 @@
 //! Building and vetting local ticket rows from LAN KDS ingress: the
-//! `kds.order_placed` event and the discovery queue snapshot.
+//! `kds.order_placed` event, the discovery queue snapshot, and the
+//! `kds.order_recalled` receive arm.
 //!
 //! `setup_lan.rs` is compiled only for the real app (`#[cfg(not(test))]`), so
 //! this construction lived where no test could reach it — same extraction as
@@ -12,12 +13,33 @@
 //! the unchecked sum also panicked the LAN daemon task in debug builds.
 
 use kasirmu_core::{KdsLineItem, KdsOrder};
-use kasirmu_lan::KdsOrderPlaced;
+use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled, KdsQueueTicket};
 
-/// The pending ticket row for a placed event, or `None` when its line
-/// quantities cannot describe a real ticket.
+/// The pending ticket row for a placed event, or `None` when its lines
+/// cannot describe a real ticket: no lines at all (the count and
+/// summary are derived from the lines, so an empty event would build a
+/// phantom pending ticket with `item_count` 0 — and on re-place,
+/// ingest would overwrite a real ticket's summary/count with those
+/// empties), impossible quantities, a line naming another ticket
+/// (ingest upserts lines by id and rewrites `kds_order_id` from the
+/// payload, so a foreign line would be moved off its real ticket
+/// here), or two lines sharing one id (the upsert would collapse
+/// them to a single stored row while the count and summary derived
+/// here still counted both, and a bump naming that id would be
+/// ambiguous).
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
+    let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
+    if placed
+        .items
+        .iter()
+        .any(|i| i.kds_order_id != placed.kds_order_id || !line_ids.insert(i.id.as_str()))
+    {
+        return None;
+    }
     let item_count = line_item_count(&placed.items)?;
+    if item_count < 1 {
+        return None;
+    }
     Some(KdsOrder {
         id: placed.kds_order_id.clone(),
         sale_id: placed.sale_id.clone(),
@@ -45,18 +67,166 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     })
 }
 
+/// Apply one replicated `kds.order_recalled` event to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
+/// is testable against a real store without a Tauri app.
+pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecalled) {
+    // The wire contract scopes this event by `line_item_id`:
+    // `Some(..)` recalls ONE line, `None` the whole ticket. This arm
+    // used to ignore the field and always run the whole-ticket
+    // writer, so a peer recalling a single dish un-served the entire
+    // ticket here. There is no core line-recall writer to route to
+    // yet (the line writer is forward-only), so a line-scoped recall
+    // is refused loudly rather than silently escalated to
+    // whole-ticket scope; `Some(blank)` names no line and is refused
+    // the same way.
+    if let Some(line_item_id) = &recalled.line_item_id {
+        tracing::warn!(
+            order = %recalled.kds_order_id,
+            line = %line_item_id,
+            "refusing a line-scoped KDS recall: no line-recall writer, not escalating it to a whole-ticket recall"
+        );
+        return;
+    }
+    let store = kasirmu_core::db::Store::new(db);
+    // KDS-03: a served ticket must take the recall writer, not the
+    // forward-only one.
+    if let Err(e) = store.apply_remote_kds_recall_at(
+        &recalled.kds_order_id,
+        &recalled.recall_to,
+        Some(recalled.occurred_at.as_str()),
+    ) {
+        tracing::warn!(
+            error = %e,
+            order = %recalled.kds_order_id,
+            "failed to apply a replicated KDS recall"
+        );
+    }
+}
+
+/// Apply one replicated `kds.line_item_bumped` event to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
+/// is testable against a real store without a Tauri app.
+pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBumped) {
+    let store = kasirmu_core::db::Store::new(db);
+    // The wire contract scopes this event by (kds_order_id, line_item_id):
+    // the producer always names the line's parent ticket. This arm used
+    // only line_item_id, so a bump claiming one ticket moved a line on
+    // another — and a blank or unknown ticket scope moved it too. The
+    // caller holds the db lock across the arm, so the membership check
+    // and the write cannot be split by another LAN event. A line this
+    // board has not ingested under the named ticket is refused loudly
+    // rather than applied wherever the line id happens to live.
+    let belongs = store
+        .get_kds_order_lines(&bump.kds_order_id)
+        .map(|lines| lines.iter().any(|l| l.id == bump.line_item_id))
+        .unwrap_or(false);
+    if !belongs {
+        tracing::warn!(
+            order = %bump.kds_order_id,
+            line = %bump.line_item_id,
+            "refusing a KDS line bump whose line does not belong to the named ticket"
+        );
+        return;
+    }
+    match store.try_apply_remote_kds_line_bump(&bump.line_item_id, &bump.to_status) {
+        // A refusal is a stale replay the state machine absorbed
+        // (`Ok(false)`); only a real failure deserves a log line.
+        Ok(_) => {}
+        Err(e) => tracing::warn!(
+            error = %e,
+            line = %bump.line_item_id,
+            "failed to apply a replicated KDS line bump"
+        ),
+    }
+}
+
+/// Apply one discovery queue snapshot to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the batch arm
+/// is testable against a real store without a Tauri app. Each ticket
+/// passes the same plausibility gate as a placed event before ingest.
+///
+/// A ticket id appearing twice in one snapshot refuses both copies:
+/// the snapshot is one capture, so a repeat is wire drift or a forged
+/// cleartext batch, and ingest cannot reconcile two copies -- the
+/// header upsert is last-wins but keeps the first copy's `sale_id`,
+/// while lines and station targets union, leaving a hybrid ticket
+/// whose header counts one copy's dishes over both copies' lines,
+/// routed to stations neither copy alone chose, with a phantom sale
+/// row minted for the losing copy. Refusing both keeps whatever the
+/// board already holds; unambiguous tickets in the batch still apply.
+/// The same refusal covers one line id carried by two different
+/// tickets: each is plausible alone, but ingest upserts lines by id
+/// and rewrites `kds_order_id`, so applying both would move the line
+/// onto the second ticket and strand the first header counting it.
+pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQueueTicket]) {
+    let mut seen = std::collections::HashSet::with_capacity(tickets.len());
+    let mut duplicated = std::collections::HashSet::new();
+    let mut line_owner = std::collections::HashMap::new();
+    for ticket in tickets {
+        if !seen.insert(ticket.order.id.as_str()) {
+            duplicated.insert(ticket.order.id.as_str());
+        }
+        for line in ticket
+            .line_items
+            .iter()
+            .filter(|l| l.kds_order_id == ticket.order.id)
+        {
+            if let Some(owner) = line_owner.insert(line.id.as_str(), ticket.order.id.as_str())
+                && owner != ticket.order.id
+            {
+                duplicated.insert(owner);
+                duplicated.insert(ticket.order.id.as_str());
+            }
+        }
+    }
+    let store = kasirmu_core::db::Store::new(db);
+    for ticket in tickets {
+        if duplicated.contains(ticket.order.id.as_str()) {
+            tracing::warn!(
+                order = %ticket.order.id,
+                "refusing a discovered KDS ticket duplicated in one snapshot"
+            );
+            continue;
+        }
+        if !discovered_ticket_plausible(&ticket.order, &ticket.line_items) {
+            tracing::warn!(
+                order = %ticket.order.id,
+                "refusing a discovered KDS ticket with impossible quantities or foreign lines"
+            );
+            continue;
+        }
+        if let Err(e) = store.ingest_kds_order(&ticket.order, &ticket.line_items, &ticket.stations)
+        {
+            tracing::warn!(error = %e, order = %ticket.order.id, "failed to ingest a discovered KDS ticket");
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "kds_ticket_tests.rs"]
 mod tests;
 
-/// Whether a discovery-snapshot ticket's quantities can describe a real
-/// ticket: a positive header count and, for structured lines, each
-/// quantity at least 1 with a sum that fits `i64`. Header-only legacy
-/// tickets (no lines) keep their positive header count. The header count
-/// is not required to equal the line sum: a summary-only item update can
-/// legitimately set it independently of the stored lines.
-pub(crate) fn discovered_quantities_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
-    order.item_count >= 1 && line_item_count(lines).is_some()
+/// Whether a discovery-snapshot ticket can describe a real ticket: a
+/// positive header count, every line naming this ticket (ingest would
+/// otherwise move a foreign line off its real ticket), no two lines
+/// sharing one id (ingest upserts by id, so a repeat would collapse
+/// to one stored row under a header counting both), and, for
+/// structured lines, each quantity at least 1 with a sum that fits
+/// `i64`. Header-only legacy tickets (no lines) keep their positive
+/// header count. The header count is not required to equal the line
+/// sum: a summary-only item update can legitimately set it
+/// independently of the stored lines.
+pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
+    let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
+    order.item_count >= 1
+        && lines
+            .iter()
+            .all(|l| l.kds_order_id == order.id && line_ids.insert(l.id.as_str()))
+        && line_item_count(lines).is_some()
 }
 
 /// Sum of line quantities, or `None` when any quantity is below 1 or the

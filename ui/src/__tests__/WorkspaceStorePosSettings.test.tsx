@@ -46,8 +46,8 @@ const testL10n = {
       'workspace-pos-test-drawer': 'Test Cash Drawer',
       'save': 'Save',
       'settings-save-error': 'Save failed',
-      // Hardware toast copy, verbatim from shared-ui/locales/{sales,settings}.ftl:
-      // without these the stub answered the raw key and the cases asserted it.
+      // Toast copy asserted below, verbatim from shared-ui/locales/{sales,settings}.ftl;
+      // without these entries getString fell through to the raw message id.
       'pos-toast-printer-unconfirmed': 'The printer did not confirm the print — check the device',
       'pos-toast-drawer-unconfirmed-short': 'The cash drawer did not confirm it opened — check the device',
       'settings-pos-hardware-failed': 'The hardware action failed. Check the device and try again.',

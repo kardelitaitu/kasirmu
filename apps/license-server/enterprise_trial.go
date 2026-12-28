@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	netmail "net/mail"
 	"strings"
 	"sync"
 	"time"
@@ -65,8 +66,9 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 
-		// Normalize email
+		// Normalize email + approval code (codes are stored uppercase).
 		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+		req.ApprovalCode = strings.ToUpper(strings.TrimSpace(req.ApprovalCode))
 
 		// Validate required fields
 		if req.ApprovalCode == "" {
@@ -77,6 +79,14 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 		if req.Email == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "email is required",
+			})
+		}
+
+		// A malformed email must refuse here, not 500 at tenant save
+		// after the approval code has been checked.
+		if addr, err := netmail.ParseAddress(req.Email); err != nil || addr.Address != req.Email {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "invalid email address",
 			})
 		}
 
@@ -110,8 +120,7 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 		enterpriseRedeemMu.Lock()
 		defer enterpriseRedeemMu.Unlock()
 
-		codeRec, err := app.FindFirstRecordByData("enterprise_approvals", "code",
-			strings.ToUpper(strings.TrimSpace(req.ApprovalCode)))
+		codeRec, err := app.FindFirstRecordByData("enterprise_approvals", "code", req.ApprovalCode)
 		if err != nil {
 			return e.JSON(http.StatusForbidden, map[string]any{
 				"error": "invalid approval code",
@@ -153,6 +162,14 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 					"error": "failed to create tenant",
 				})
 			}
+		}
+
+		// A suspended/revoked tenant cannot activate the minted key;
+		// refuse before consuming the one-time code.
+		if tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"error": "tenant account is suspended or revoked",
+			})
 		}
 
 		// ── Mint trial license key ──────────────────────────────

@@ -22,6 +22,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -70,64 +71,102 @@ var clientIPObs = newClientIPObserver()
 
 func main() {
 	app := pocketbase.New()
+	if err := configureLicenseApp(app, os.Getenv("OZ_LICENSE_PRIVATE_KEY")); err != nil {
+		log.Fatal(err)
+	}
+	if err := app.Start(); err != nil {
+		log.Fatal(err)
+	}
+}
 
-	// ── Bootstrap: load RSA private key ──────────────────────────
-	keyPEM := os.Getenv("OZ_LICENSE_PRIVATE_KEY")
+// configureLicenseApp is everything main does before Start: load the RSA
+// signing key, run the fail-fast env gates, and bind the OnServe hook.
+// Split out so a refused key or a refused gate is a testable error and
+// the binding itself is pinned, instead of only a bad deploy reaching
+// the log.Fatal wrappers. The order is the contract: no gate runs with
+// an unloaded key, and the serve handler is bound only once every gate
+// has passed, so a refused boot can never serve.
+func configureLicenseApp(app core.App, keyPEM string) error {
+	key, err := parseLicensePrivateKey(keyPEM)
+	if err != nil {
+		return err
+	}
+	privateKey = key
+	log.Println("RSA private key loaded successfully")
+	if err := verifyBootConfig(); err != nil {
+		return err
+	}
+	app.OnServe().BindFunc(licenseServeHandler(app))
+	return nil
+}
+
+// parseLicensePrivateKey decodes the OZ_LICENSE_PRIVATE_KEY env value into
+// the RSA signing key. It is split out of main so every refusal — missing
+// env, undecodable PEM, unparseable DER, and a well-formed non-RSA key —
+// is a testable error instead of a log.Fatal only a bad deploy can reach.
+// normalizePEM repairs the usual env-var mangling (single line, literal
+// backslash-n, surrounding quotes) before decoding; both PKCS#1 and
+// PKCS#8 encodings are accepted because modern tooling emits the latter.
+func parseLicensePrivateKey(keyPEM string) (*rsa.PrivateKey, error) {
 	if keyPEM == "" {
-		log.Fatal("OZ_LICENSE_PRIVATE_KEY environment variable is required")
+		return nil, errors.New("OZ_LICENSE_PRIVATE_KEY environment variable is required")
 	}
 
 	block, _ := pem.Decode([]byte(normalizePEM(keyPEM)))
 	if block == nil {
-		log.Fatalf("failed to decode PEM block from OZ_LICENSE_PRIVATE_KEY (key length: %d bytes, starts with: %q)",
+		return nil, fmt.Errorf("failed to decode PEM block from OZ_LICENSE_PRIVATE_KEY (key length: %d bytes, starts with: %q)",
 			len(keyPEM), safePrefix(keyPEM, 40))
 	}
 
-	var err error
-	privateKey, err = x509.ParsePKCS1PrivateKey(block.Bytes)
-	if err != nil {
-		// Try PKCS8 format (more common with modern tools)
-		pkcs8Key, err2 := x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err2 != nil {
-			log.Fatalf("failed to parse RSA private key (PKCS1: %v, PKCS8: %v)", err, err2)
+	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if err == nil {
+		return key, nil
+	}
+	// Try PKCS8 format (more common with modern tools)
+	pkcs8Key, err2 := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err2 != nil {
+		return nil, fmt.Errorf("failed to parse RSA private key (PKCS1: %v, PKCS8: %v)", err, err2)
+	}
+	rsaKey, ok := pkcs8Key.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("key is not an RSA private key")
+	}
+	return rsaKey, nil
+}
+
+// verifyBootConfig runs every fail-fast env gate before serving, in a
+// fixed order, returning the first refusal. Each gate exists because the
+// alternative is a server that boots "healthy" while a surface silently
+// fails on every request: SMTP sender identity (signup codes/receipts),
+// Paddle and Midtrans webhook config (purchases provisioning nothing
+// while the provider retries forever), web-session TTL, admin-key
+// strength, and client-IP trust posture. Split out of main so a dropped
+// or reordered gate is a failing test, not a production surprise.
+func verifyBootConfig() error {
+	for _, verify := range []func() error{
+		verifySMTPConfig,
+		verifyPaddleConfig,
+		verifyMidtransConfig,
+		verifyWebSessionConfig,
+		verifyAdminKeyConfig,
+		verifyClientIPConfig,
+	} {
+		if err := verify(); err != nil {
+			return err
 		}
-		var ok bool
-		privateKey, ok = pkcs8Key.(*rsa.PrivateKey)
-		if !ok {
-			log.Fatal("key is not an RSA private key")
-		}
 	}
-	log.Println("RSA private key loaded successfully")
+	return nil
+}
 
-	// ── Bootstrap: SMTP sender identity ──────────────────────────
-	// Fail fast when email delivery is configured but OZ_SMTP_FROM is
-	// unset or rejected by the relay: signup codes and purchase receipts
-	// would silently fail in production (see verifySMTPConfig). Skipped
-	// when OZ_SMTP_HOST is unset — request-otp answers 503 by design then.
-	if err := verifySMTPConfig(); err != nil {
-		log.Fatal(err)
-	}
-
-	// ── Bootstrap: webhook config ────────────────────────────────
-	// Fail fast when a webhook would answer 503/500 on every event
-	// (missing secret or price→tier map): purchases would provision
-	// nothing and the provider would retry forever (see verifyPaddleConfig
-	// / verifyMidtransConfig).
-	if err := verifyPaddleConfig(); err != nil {
-		log.Fatal(err)
-	}
-	if err := verifyMidtransConfig(); err != nil {
-		log.Fatal(err)
-	}
-	if err := verifyWebSessionConfig(); err != nil {
-		log.Fatal(err)
-	}
-	if err := verifyAdminKeyConfig(); err != nil {
-		log.Fatal(err)
-	}
-
-	// ── Register custom license API routes ───────────────────────
-	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+// licenseServeHandler is the OnServe hook: HTTP hardening and router
+// middleware, the idempotent boot migrations, route registration, the
+// daily schedulers, the generic-API lock sweep, and the root redirect,
+// in that order. Split out of main so a test can boot the exact handler
+// production binds — fresh-volume provisioning, route mounting, and the
+// fail-closed path when a migration refuses — instead of a hand-mirrored
+// copy of the route table that can drift from it.
+func licenseServeHandler(app core.App) func(se *core.ServeEvent) error {
+	return func(se *core.ServeEvent) error {
 		// Tighten PocketBase's file-transfer HTTP defaults (header/idle
 		// windows, header cap) for this small-JSON API; see
 		// server_hardening.go. Must run before se.Next() starts serving.
@@ -175,168 +214,11 @@ func main() {
 			return e.Next()
 		})
 
-		// First boot on an empty pb_data volume: import the embedded
-		// collections schema so /activate, /renew, and /status find their
-		// collections instead of a fresh-but-broken deployment.
-		// Idempotent: no-op once all required collections exist.
-		if err := ensureCollections(app); err != nil {
-			return err
-		}
-		// Add the api_key_lookup field to existing deployments that predate
-		// api_key hashing. Fresh boots get it from the embedded pb_schema.json;
-		// this is the idempotent in-place upgrade for already-provisioned
-		// pb_data volumes, so the SHA-256 lookup index used by
-		// findTenantByAPIKey exists on every boot.
-		if err := ensureAPIKeyLookupField(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// tenants.region residency field (ADR #59 §2.1a sequencing step 1):
-		// fresh boots get it from the embedded pb_schema.json; existing
-		// pb_data volumes get it added and their rows backfilled to "global",
-		// which is the launch region and the correct semantics for every
-		// tenant that predates the field.
-		if err := ensureRegionField(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// email_verified field (added with the register-first dashboard):
-		// fresh boots get it from the embedded pb_schema.json; existing
-		// pb_data volumes get it added without reimporting the schema.
-		if err := ensureEmailVerifiedField(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// password_hash field (added with password login): fresh boots get
-		// it from the embedded pb_schema.json; existing pb_data volumes get
-		// it added without reimporting the schema. Existing tenants keep an
-		// empty password_hash — OTP remains their only login until they set
-		// one from the dashboard.
-		if err := ensurePasswordHashField(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// password_reset_at field (added with the forgot-password flow):
-		// fresh boots get it from the embedded pb_schema.json; existing
-		// pb_data volumes get it added without reimporting the schema.
-		// Existing records keep a zero value — no cooldown, resets allowed.
-		if err := ensurePasswordResetAtField(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// segmented-trial flag (C2.1): fresh boots get it from the embedded
-		// pb_schema.json; existing pb_data volumes get it added without
-		// reimporting the schema. Existing keys keep is_trial=false — the
-		// correct semantics (only trial keys minted going forward flip it).
-		if err := ensureIsTrialField(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// Midtrans webhook (C3.1): fresh boots get the midtrans_sub_id /
-		// midtrans_order_id fields from the embedded pb_schema.json; existing
-		// pb_data volumes get them added without reimporting the schema.
-		// Existing records keep empty values — they were Paddle-minted.
-		if err := ensureMidtransFields(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// payment_provider discriminator (C3.1): fresh boots get it from the
-		// embedded pb_schema.json; existing pb_data volumes get it added and
-		// their records backfilled to "paddle" (everything pre-Midtrans was
-		// Paddle-minted). Webhooks set it explicitly going forward.
-		if err := ensurePaymentProviderField(app); err != nil {
-			return err
-		}
-		// Manual grants (ADR #42 Phase 4): widen the payment_provider
-		// select with "manual" for existing deployments that already have
-		// the field with the old paddle|midtrans enum. Fresh boots get it
-		// from the embedded pb_schema.json. Idempotent value-append.
-		if err := ensureManualPaymentProvider(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// vertical-bundle checkout (C3.2 website leg): fresh boots get the
-		// license_keys.bundle_id field from the embedded pb_schema.json;
-		// existing pb_data volumes get it added without reimporting the
-		// schema. Existing records keep empty values — nothing before the
-		// bundle checkout shipped had a bundle.
-		if err := ensureBundleIDField(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// hardware-fingerprint trial lock (SPEC-2026-TRIAL-LOCK): fresh
-		// boots get the trial_registrations collection from the embedded
-		// pb_schema.json; existing pb_data volumes get it created here
-		// without reimporting the whole schema.
-		if err := ensureTrialRegistrations(app); err != nil {
-			return err
-		}
-		// Idempotent in-place upgrade for deployments that predate the
-		// lightweight repeat-email detector: same pattern — fresh boots
-		// get trial_claims from pb_schema.json, existing pb_data volumes
-		// get it created here.
-		if err := ensureTrialClaims(app); err != nil {
-			return err
-		}
-		// Erasure trial-abuse retention: salted fraud-prevention hashes
-		// retained when a tenant is erased (trial_fraud.go).
-		if err := ensureTrialFraudHashes(app); err != nil {
-			return err
-		}
-		// C3.3: pause subscription fields
-		if err := ensurePauseFields(app); err != nil {
-			return err
-		}
-		// C4.2: enterprise self-serve trial approval codes
-		if err := ensureEnterpriseApprovals(app); err != nil {
-			return err
-		}
-		// ADR #59 §2.1a step 3: the durable audit collection for residency
-		// moves. Created programmatically because the region route writes to it
-		// and a missing collection would drop the audit trail of a real move.
-		if err := ensureTenantRegionEvents(app); err != nil {
-			return err
-		}
-		// ADR #57 §Q-B: the release-channel pin store §2.1 compares a reported
-		// APK signing certificate against. Created programmatically because the
-		// admin write path targets it and a missing collection would make every
-		// pin write a silent no-op.
-		if err := ensureReleaseChannels(app); err != nil {
-			return err
-		}
-		// ADR #57 §2.4: the durable build-integrity report store the status
-		// endpoint writes and the operator queue reads.
-		if err := ensureBuildIntegrityReports(app); err != nil {
-			return err
-		}
-		// ADR #57 §2.4: the alert cooldown store the build-integrity scanner
-		// reads and writes. Created here so a missing collection cannot silently
-		// make every scan re-alert.
-		if err := ensureBuildIntegrityAlertState(app); err != nil {
-			return err
-		}
-		// C4.3: add-on marketplace field on license_keys
-		if err := ensureAddonsField(app); err != nil {
-			return err
-		}
-		// Phase D2: feature_grants json field on subscriptions so the admin
-		// authoring endpoint and the build-site grafts have a persisted grant
-		// source on every deployment (fresh boots get it from the embedded
-		// pb_schema.json).
-		if err := ensureFeatureGrantsField(app); err != nil {
-			return err
-		}
-		// ADR #58 §2.4: add hardware_fingerprint text field to tenant_machines
-		// for continuous machine attestation and hardware token verification.
-		if err := ensureTenantMachinesHardwareFingerprint(app); err != nil {
-			return err
-		}
-		// G4#2: Midtrans checkout-intent records. Created programmatically
-		// (see midtrans_checkout_intent.go) so fresh and existing volumes
-		// take the same path; the Snap checkout refuses to charge without
-		// persisting an intent, and the webhook refuses to mint without
-		// one, so a missing collection must fail boot, not first sale.
-		if err := ensureMidtransCheckoutIntentsCollection(app); err != nil {
+		// Boot migrations, in dependency order (see bootMigrations).
+		// Fail closed: the first refusal aborts boot before any route
+		// mounts, so the server never answers against a half-migrated
+		// volume.
+		if err := runBootMigrations(bootMigrations(app)); err != nil {
 			return err
 		}
 		// Admin identity precondition (admin registration squat guard):
@@ -485,48 +367,26 @@ func main() {
 		// middleware short-circuits it with our extended payload (health.go).
 		bindHealthOverride(app, se)
 
-		// ── Trial-to-paid email scheduler (C2.2, §4) ───────────────
-		// Runs daily at 08:00 UTC to scan active trial subscriptions and
-		// send milestone emails (day 7 weekly summary, day 14 last-day
-		// warning). Idempotent: trial_email_log prevents double-sends.
-		if err := ensureTrialEmailLogCollection(app); err != nil {
-			log.Printf("warning: failed to create trial_email_log collection: %v", err)
-		}
-		// Federated identity links (ADR #54): created programmatically so a fresh
-		// volume and an existing one take the same path.
-		if err := ensureTenantIdentitiesCollection(app); err != nil {
+		// Warn-only migrations (trial_email_log rule repair,
+		// password_rotation_state): a failure degrades a background
+		// feature, never the licence API, so it logs and boot proceeds
+		// — the opposite contract from bootMigrations above. Both run
+		// before the schedulers and the rotation hook that read them.
+		runWarnOnlyBootMigrations(app)
+		// Federated identity links (ADR #54): created programmatically
+		// so a fresh volume and an existing one take the same path.
+		// Fail closed like the main migration list: identity routes
+		// are already mounted above and must not answer without
+		// their collections.
+		if err := runBootMigrations(identityBootMigrations(app)); err != nil {
 			return err
-		}
-		if err := ensureIdentityEventsCollection(app); err != nil {
-			return err
-		}
-		go startTrialEmailScheduler(app)
-
-		// ── Auto-resume scanner (LSE-15) ───────────────────────────
-		// Daily scan that resumes paused subscriptions whose pause window
-		// has passed — extending expires_at and re-signing the payload,
-		// exactly like a manual /resume call.
-		go startAutoResumeScanner(app)
-
-		// ── Admin password rotation reminder (ADR #42 security) ────
-		// Emails the superuser when the admin password is older than 120
-		// days, repeating every 30 days until changed. The hook stamps
-		// password_changed_at on every detected hash change; the daily
-		// scheduler sends the reminder. Idempotent via last_reminder_at.
-		if err := ensurePasswordRotationStateCollection(app); err != nil {
-			log.Printf("warning: failed to create password_rotation_state collection: %v", err)
 		}
 		bindPasswordRotationHook(app)
-		go startPasswordRotationScheduler(app)
-
-		// ── Build-integrity alert scanner (ADR #57 §2.4) ───────────
-		// The READER half of ADR #57: §2.1 ships the reporting and the
-		// server classifies every report, so without this the verdicts are
-		// a log nobody reads. Daily at 08:00 UTC, the same rhythm as the
-		// password reminder. It never locks a device — §Q4 routes every
-		// finding to this human rather than to an automatic refusal —
-		// and it re-alerts at most weekly per tenant and condition.
-		go startBuildIntegrityScheduler(app)
+		// Daily background scanners: trial-to-paid emails (C2.2),
+		// paused-subscription auto-resume (LSE-15), admin password
+		// rotation reminders, and build-integrity alerts (ADR #57
+		// §2.4). See bootSchedulers for the roster.
+		startBootSchedulers(app)
 
 		// Generic-API lock sweep: every non-system collection superuser-only
 		// and the default users auth collection removed/locked, so the
@@ -551,10 +411,125 @@ func main() {
 		})
 
 		return se.Next()
-	})
+	}
+}
 
-	if err := app.Start(); err != nil {
-		log.Fatal(err)
+// bootMigration is one idempotent boot-time schema step. The name is
+// carried into the wrapped error so a refused boot names the migration
+// that refused, not just the underlying PocketBase failure.
+type bootMigration struct {
+	name string
+	run  func() error
+}
+
+// runBootMigrations runs migrations in order and returns the first
+// refusal, wrapped with the migration's name. Later migrations do not
+// run: several depend on earlier ones (manual payment provider on the
+// payment_provider field, relation collections on tenants), and boot
+// must fail closed rather than serve a half-migrated volume.
+func runBootMigrations(migrations []bootMigration) error {
+	for _, migration := range migrations {
+		if err := migration.run(); err != nil {
+			return fmt.Errorf("boot migration %s: %w", migration.name, err)
+		}
+	}
+	return nil
+}
+
+// bootMigrations is the ordered fail-closed migration list the serve
+// handler runs before mounting routes. Every step is idempotent: a
+// fresh volume imports the embedded schema first and the field/collection
+// ensures then no-op, while an existing volume predating a feature gets
+// exactly the missing pieces added in place. Order constraints that
+// matter: collections before every field ensure; payment_provider
+// before its manual-value widening; tenants before the relation
+// collections that point at it. Each ensure's own doc carries its why.
+func bootMigrations(app core.App) []bootMigration {
+	return []bootMigration{
+		{"collections", func() error { return ensureCollections(app) }},
+		{"api-key-lookup-field", func() error { return ensureAPIKeyLookupField(app) }},
+		{"region-field", func() error { return ensureRegionField(app) }},
+		{"email-verified-field", func() error { return ensureEmailVerifiedField(app) }},
+		{"password-hash-field", func() error { return ensurePasswordHashField(app) }},
+		{"password-reset-at-field", func() error { return ensurePasswordResetAtField(app) }},
+		{"is-trial-field", func() error { return ensureIsTrialField(app) }},
+		{"midtrans-fields", func() error { return ensureMidtransFields(app) }},
+		{"payment-provider-field", func() error { return ensurePaymentProviderField(app) }},
+		{"manual-payment-provider", func() error { return ensureManualPaymentProvider(app) }},
+		{"bundle-id-field", func() error { return ensureBundleIDField(app) }},
+		{"trial-registrations", func() error { return ensureTrialRegistrations(app) }},
+		{"trial-claims", func() error { return ensureTrialClaims(app) }},
+		{"trial-fraud-hashes", func() error { return ensureTrialFraudHashes(app) }},
+		{"pause-fields", func() error { return ensurePauseFields(app) }},
+		{"enterprise-approvals", func() error { return ensureEnterpriseApprovals(app) }},
+		{"tenant-region-events", func() error { return ensureTenantRegionEvents(app) }},
+		{"release-channels", func() error { return ensureReleaseChannels(app) }},
+		{"build-integrity-reports", func() error { return ensureBuildIntegrityReports(app) }},
+		{"build-integrity-alert-state", func() error { return ensureBuildIntegrityAlertState(app) }},
+		{"addons-field", func() error { return ensureAddonsField(app) }},
+		{"feature-grants-field", func() error { return ensureFeatureGrantsField(app) }},
+		{"hardware-fingerprint-field", func() error { return ensureTenantMachinesHardwareFingerprint(app) }},
+		{"midtrans-checkout-intents", func() error { return ensureMidtransCheckoutIntentsCollection(app) }},
+	}
+}
+
+// identityBootMigrations are the federated-identity collections (ADR
+// #54). They run after route registration for historical reasons but
+// keep the fail-closed contract: a refusal still aborts boot.
+func identityBootMigrations(app core.App) []bootMigration {
+	return []bootMigration{
+		{"tenant-identities", func() error { return ensureTenantIdentitiesCollection(app) }},
+		{"identity-events", func() error { return ensureIdentityEventsCollection(app) }},
+	}
+}
+
+// warnOnlyBootMigrations are the boot steps whose failure must NOT
+// refuse boot: the trial-email idempotency log and the password
+// rotation state back background scanners, and a licence server that
+// refuses to serve because a reminder table is broken trades a
+// degraded feature for a total outage. A var so tests can inject a
+// failing step and pin that boot proceeds.
+var warnOnlyBootMigrations = func(app core.App) []bootMigration {
+	return []bootMigration{
+		{"trial-email-log", func() error { return ensureTrialEmailLogCollection(app) }},
+		{"password-rotation-state", func() error { return ensurePasswordRotationStateCollection(app) }},
+	}
+}
+
+// runWarnOnlyBootMigrations runs every warn-only step, logging each
+// failure and continuing: one broken background table must not stop
+// the other step, the schedulers, or boot itself.
+func runWarnOnlyBootMigrations(app core.App) {
+	for _, migration := range warnOnlyBootMigrations(app) {
+		if err := migration.run(); err != nil {
+			log.Printf("warning: boot migration %s failed: %v", migration.name, err)
+		}
+	}
+}
+
+// bootScheduler is one daily background scanner started at boot.
+type bootScheduler struct {
+	name  string
+	start func(app core.App)
+}
+
+// bootSchedulers is the daily-scanner roster: trial-to-paid milestone
+// emails, paused-subscription auto-resume, admin password rotation
+// reminders, and build-integrity alerts. A var so tests can substitute
+// recorders and pin that boot launches each scanner exactly once,
+// instead of leaking real daily loops out of every boot test.
+var bootSchedulers = []bootScheduler{
+	{"trial-email", startTrialEmailScheduler},
+	{"auto-resume", startAutoResumeScanner},
+	{"password-rotation", startPasswordRotationScheduler},
+	{"build-integrity", startBuildIntegrityScheduler},
+}
+
+// startBootSchedulers launches every boot scheduler in its own
+// goroutine; each scanner owns its own daily timing from there.
+func startBootSchedulers(app core.App) {
+	for _, scheduler := range bootSchedulers {
+		go scheduler.start(app)
 	}
 }
 
@@ -938,9 +913,16 @@ func ensureManualPaymentProvider(app core.App) error {
 		if err != nil {
 			return fmt.Errorf("%s collection not found: %w", name, err)
 		}
-		field, ok := collection.Fields.GetByName("payment_provider").(*core.SelectField)
-		if !ok {
+		rawField := collection.Fields.GetByName("payment_provider")
+		if rawField == nil {
 			continue // field absent — ensurePaymentProviderField adds it
+		}
+		field, ok := rawField.(*core.SelectField)
+		if !ok {
+			// Present but not a select is schema corruption, not the
+			// absent-field deferral above: manual grants would fail
+			// validation at grant time, so refuse boot instead.
+			return fmt.Errorf("%s payment_provider field is not a select field", name)
 		}
 		known := false
 		for _, v := range field.Values {
@@ -1347,8 +1329,15 @@ func ensurePauseFields(app core.App) error {
 		return fmt.Errorf("subscriptions collection not found: %w", err)
 	}
 
-	// Add "paused" to the status select if not present
-	statusField, ok := collection.Fields.GetByName("status").(*core.SelectField)
+	// Add "paused" to the status select if not present. A present but
+	// non-select status field is schema corruption: pause/resume write
+	// status values the schema would no longer constrain, so refuse
+	// boot rather than silently skipping the widening.
+	rawStatus := collection.Fields.GetByName("status")
+	statusField, ok := rawStatus.(*core.SelectField)
+	if rawStatus != nil && !ok {
+		return fmt.Errorf("subscriptions status field is not a select field")
+	}
 	if ok {
 		hasPaused := false
 		for _, v := range statusField.Values {
@@ -1400,7 +1389,11 @@ func ensurePauseFields(app core.App) error {
 func ensureTenantMachinesHardwareFingerprint(app core.App) error {
 	collection, err := app.FindCollectionByNameOrId("tenant_machines")
 	if err != nil {
-		return nil
+		// Fail closed like every sibling ensure: boot imports the
+		// schema first, so a missing tenant_machines here means a
+		// half-provisioned volume, and silently skipping would leave
+		// attestation without its fingerprint field.
+		return fmt.Errorf("tenant_machines collection not found: %w", err)
 	}
 	if collection.Fields.GetByName("hardware_fingerprint") != nil {
 		return nil // already exists

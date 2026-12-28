@@ -7,14 +7,11 @@ import sharedFtl from '@/locales/shared.ftl?raw';
 
 // ── Mocks ────────────────────────────────────────────────────────
 
-const { mockCreateStaff, mockUpdateStaff, mockGetProfile, mockAddToast, mockUpgrade } =
-  vi.hoisted(() => ({
-    mockCreateStaff: vi.fn(),
-    mockUpdateStaff: vi.fn(),
-    mockGetProfile: vi.fn(),
-    mockAddToast: vi.fn(),
-    mockUpgrade: vi.fn(),
-  }));
+const { mockCreateStaff, mockUpdateStaff, mockGetProfile } = vi.hoisted(() => ({
+  mockCreateStaff: vi.fn(),
+  mockUpdateStaff: vi.fn(),
+  mockGetProfile: vi.fn(),
+}));
 
 const { quotaRef } = vi.hoisted(() => ({ quotaRef: { limit: false } }));
 
@@ -45,6 +42,11 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
 vi.mock('@/components/Toast', () => ({
   useToast: () => ({ addToast: mockAddToast, removeToast: vi.fn(), clearToasts: vi.fn() }),
 }));
+
+// The quota CTA (round 140): hoisted to the top level, where vitest executes
+// it, instead of nested inside the describe it was appended under.
+const { mockUpgrade } = vi.hoisted(() => ({ mockUpgrade: vi.fn() }));
+
 vi.mock('@/utils/upgrade', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
   return {
@@ -168,6 +170,8 @@ describe('StaffDetailDrawer — create re-entry', () => {
 });
 
 // ── Validation arms and edit mode (round 63) ─────────────────────
+const { mockAddToast } = vi.hoisted(() => ({ mockAddToast: vi.fn() }));
+
 const MEMBER = {
   id: 'staff-2', username: 'john', display_name: 'John Doe', phone: '+628123456789',
   role_id: 'role-staff', role_name: 'staff', is_active: true, national_id_masked: '****',
@@ -452,7 +456,6 @@ describe('StaffDetailDrawer — remaining save arms (round 64b)', () => {
       expect(screen.getByText('inventory:adjust')).toBeTruthy();
     });
   });
-
 });
 
 // ── Footer actions, profile writes, badges and the quota CTA (round 140) ──

@@ -402,6 +402,65 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     expect(screen.getByTestId('tables-delete-section-Patio')).toBeDefined();
   });
 
+  it('restores a section whose delete write is refused, keeping a section added meanwhile', async () => {
+    // The delete's settings write stays in flight until released below, so a
+    // second section can be added inside that window — the manage-sections
+    // modal (and its add form) stays live while the delete is pending.
+    let refuseDeleteWrite!: (err: Error) => void;
+    mockSetSetting.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuseDeleteWrite = reject;
+        }),
+    );
+    await openManageSections(
+      ['Main', 'Patio'],
+      [makeTable({ id: 't-1', name: 'Table 1' }), makeTable({ id: 't-2', name: 'Table 2', section: 'Patio', sort_order: 2 })],
+    );
+
+    await userEvent.click(await screen.findByTestId('tables-delete-section-Patio'));
+    await userEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    // Optimistic removal: Patio is gone locally while its write is pending.
+    await waitFor(() => expect(screen.queryByTestId('tables-manage-section-Patio')).toBeNull());
+    expect(mockSetSetting).toHaveBeenCalledWith(
+      MOCK_SESSION_TOKEN,
+      'restaurant.table_sections',
+      JSON.stringify(['Main']),
+    );
+
+    // A newer edit lands while the delete write is still in flight.
+    const input = screen.getByTestId('tables-new-section-input') as HTMLInputElement;
+    await userEvent.type(input, 'Teras');
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    await waitFor(() => expect(screen.getByTestId('tables-manage-section-Teras')).toBeDefined());
+
+    // The delete write is refused: this handler never persisted the
+    // deletion, so the section must come back for the retry below —
+    // without clobbering Teras, which the rollback must not treat as part
+    // of the refused edit.
+    await act(async () => {
+      refuseDeleteWrite(new Error('settings locked'));
+    });
+    expect(await screen.findByText('Could not update this table.')).toBeDefined();
+    expect(screen.getByTestId('tables-manage-section-Patio')).toBeDefined();
+    expect(screen.getByTestId('tables-manage-section-Teras')).toBeDefined();
+
+    // And the retry the toast invites must now converge: deleting the
+    // restored Patio writes the list without it (Teras kept).
+    await userEvent.click(screen.getByTestId('tables-delete-section-Patio'));
+    await userEvent.click(await screen.findByTestId('confirm-dialog-confirm'));
+    await waitFor(() =>
+      expect(mockSetSetting).toHaveBeenLastCalledWith(
+        MOCK_SESSION_TOKEN,
+        'restaurant.table_sections',
+        JSON.stringify(['Main', 'Teras']),
+      ),
+    );
+    await waitFor(() => expect(screen.queryByTestId('tables-manage-section-Patio')).toBeNull());
+    expect(screen.getByTestId('tables-manage-section-Teras')).toBeDefined();
+  });
+
   // ── Empty destinations ─────────────────────────────────────────────────
 
   it('says no table can receive the tab instead of offering an empty select', async () => {
@@ -1431,6 +1490,19 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
 
     await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
     expect(document.body.textContent).not.toContain('database is locked');
+    // The optimistic reshape must be taken back: the server still holds a
+    // circle at 8x8, so the inspector must not keep showing the refused
+    // rectangle (16 wide) as if it had landed.
+    await waitFor(() =>
+      expect(screen.getByTestId('tables-arrange-shape-circle').className).toContain('active'),
+    );
+    expect(screen.getByTestId('tables-arrange-shape-rectangle').className).not.toContain(
+      'active',
+    );
+    const dims = Array.from(document.querySelectorAll('.tables-arrange-dim')).map(
+      (el) => el.textContent,
+    );
+    expect(dims).toEqual(['8%', '8%']);
   });
 
   it('reports a refused size step the same way', async () => {
@@ -1441,6 +1513,18 @@ describe('TableManagementScreen — arrange shapes and section chips (round 151)
     await userEvent.click(screen.getByTestId('tables-arrange-height-inc'));
 
     await waitFor(() => expect(document.body.textContent).toContain('Could not update this table.'));
+    // Rolled back to the persisted 10x10, so the retry the toast invites
+    // steps from 10 to 12 — not from the refused 12 to 14.
+    const dims = () =>
+      Array.from(document.querySelectorAll('.tables-arrange-dim')).map((el) => el.textContent);
+    await waitFor(() => expect(dims()).toEqual(['10%', '10%']));
+    mockUpdateTable.mockClear();
+    await userEvent.click(screen.getByTestId('tables-arrange-height-inc'));
+    await waitFor(() =>
+      expect(mockUpdateTable).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: 't-1', width: 10, height: 12 }),
+      ),
+    );
   });
 
   it('moves the active chip when the section under it is renamed', async () => {

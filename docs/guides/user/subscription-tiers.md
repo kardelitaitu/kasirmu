@@ -151,7 +151,7 @@ that merely implies something about it, so the check runs **before** the inferre
    `1eb5b753` added the Go wire field and `abda8574` the Rust parse; Phase D2 (`5627867b4`)
    then added the authoring half, so the chain is complete: an admin POSTs
    `/api/v1/admin/subscriptions/{id}/feature-grants`
-   (`apps/license-server/main.go:462`), the grants persist to `subscriptions.feature_grants`
+   (`apps/license-server/main.go:344`), the grants persist to `subscriptions.feature_grants`
    and the subscription is re-signed on the spot (`resignSubscriptionWithGrants`). Every
    natural re-sign grafts them back in through `featureGrantsForTenant`, which is consulted
    at all eleven build sites (`renew.go`, `resume.go`, `activate.go`, both payment webhooks,
@@ -164,6 +164,13 @@ that merely implies something about it, so the check runs **before** the inferre
    payload.
    **Until then the matrix above is the effective truth**, and this section describes the
    mechanism, not a lever you can pull today.
+
+Server-side, stored grants are allowlist-filtered again at signing time
+(`filterFeatureGrants`), so rows written via PocketBase admin or manual edit
+cannot graft non-boolean keys into a signed payload. Stored grants that are
+unreadable, malformed, or non-empty with no allowlisted key — and a failed
+subscription lookup — **withhold every grantable feature** rather than
+silently dropping an admin withhold; an explicit `{}` remains the clear.
 
 Code of record: `payload_feature_grant` in `crates/kasirmu-core/src/subscription.rs`,
 `server_grant_for` in each client's `src/commands/subscription.rs`, and the `Features`
@@ -257,7 +264,7 @@ tenant subscription **after signature verification** and applied by
 `capped` flag instead of erroring — the blurred-preview-with-CTA behaviour this note asked for.
 The desktop shell delegates to `kasirmu_bridge::history::list_sales_scoped_bounded`
 (`crates/kasirmu-bridge/src/history.rs:78-105`), which loads the subscription, verifies the
-signature, resolves the tier **ledger-aware** (MSL-36: no clock-rollback path to the paid window)
+signature, resolves the tier **ledger-aware** (effective time is `max(wall clock, ledger)`; MSL-36: no clock-rollback path to the paid window)
 and calls the capped store method at `:105`; the tablet shell keeps its own body but calls the
 same `list_sales_with_history_cap_bounded` (`apps/mobile-tauri/src/commands/history.rs:139`).
 

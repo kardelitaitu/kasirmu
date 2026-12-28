@@ -150,11 +150,22 @@ func loadProviderRevenue(app core.App) *providerRevenueCacheEntry {
 		"id != ''", "-created", 0, 0)
 	if err != nil {
 		log.Printf("provider-revenue: revenue_adjustments scan failed: %v", err)
+		// The gross scan already succeeded, so the snapshot must carry
+		// its lifetime totals alongside the monthly buckets: returning
+		// buckets with zero lifetimes would show the dashboard a month
+		// of gross and a lifetime of nothing. Refund lifetimes stay
+		// zero — that scan is the one that failed.
 		return &providerRevenueCacheEntry{
-			ByMonth:   byMonth,
-			Providers: providers,
-			UpdatedAt: time.Now().UTC(),
-			ttl:       providerRevTTL,
+			ByMonth:           byMonth,
+			Providers:         providers,
+			LifetimeUsd:       lifetimeUsd,
+			LifetimeIdr:       lifetimeIdr,
+			LifetimePaddleUsd: lifetimePaddleUsd,
+			LifetimePaddleIdr: lifetimePaddleIdr,
+			LifetimeMidUsd:    lifetimeMidUsd,
+			LifetimeMidIdr:    lifetimeMidIdr,
+			UpdatedAt:         time.Now().UTC(),
+			ttl:               providerRevTTL,
 		}
 	}
 	for _, adj := range adjustments {

@@ -141,14 +141,26 @@ func (lt *loginLockoutTracker) lockoutUntil(key string) (time.Time, time.Duratio
 		return time.Time{}, 0
 	}
 	now := time.Now()
-	// Decay partial failures after idle.
-	if f.count < 3 && now.Sub(f.lastAttempt) > loginPartialTTL {
+	// Decay after a long idle, whatever the count — but never while a
+	// lockout is still running (an env-raised cap can exceed the TTL).
+	// The idle clock runs from the later of the last attempt and the
+	// lockout expiry, so serving a cooldown does not itself decay.
+	idleSince := f.lastAttempt
+	if f.lockoutUntil.After(idleSince) {
+		idleSince = f.lockoutUntil
+	}
+	if now.Sub(idleSince) > loginPartialTTL {
 		delete(lt.entries, key)
 		return time.Time{}, 0
 	}
-	// Expired lockout → treat as fresh.
+	// Expired lockout: unlock, but KEEP the consecutive-failure count.
+	// Deleting the entry here reset escalation to the 35s tier after
+	// every cooldown, so the 65s+ tiers and the cap were unreachable
+	// for a sequential attacker (3 guesses, wait, repeat). The next
+	// failure is the next consecutive failure and escalates; only a
+	// success (clearKey) or the idle decay above resets the count.
 	if !f.lockoutUntil.IsZero() && now.After(f.lockoutUntil) {
-		delete(lt.entries, key)
+		f.lockoutUntil = time.Time{}
 		return time.Time{}, 0
 	}
 	if !f.lockoutUntil.IsZero() {
@@ -180,17 +192,59 @@ func (lt *loginLockoutTracker) isLocked(key string) (bool, time.Duration) {
 	if !until.IsZero() {
 		return true, remaining
 	}
-	// Enforce minimum gap between attempts.
+	// Enforce minimum gap between attempts. Copy under the lock:
+	// recordFailure mutates the entry in place, so reading through the
+	// pointer after unlocking raced it.
 	lt.mu.Lock()
 	f, ok := lt.entries[key]
-	lt.mu.Unlock()
+	var lastAttempt time.Time
 	if ok {
-		gap := time.Since(f.lastAttempt)
+		lastAttempt = f.lastAttempt
+	}
+	lt.mu.Unlock()
+	if ok && !lastAttempt.IsZero() {
+		gap := time.Since(lastAttempt)
 		minGap := loginMinGap()
 		if gap < minGap {
 			return true, minGap - gap
 		}
 	}
+	return false, 0
+}
+
+// reserveAttempt atomically evaluates the lockout AND stamps the
+// attempt, so the minimum gap binds attempts, not just recorded
+// failures. Without the stamp, a parallel burst all passed the check
+// before any failure landed and concurrency alone bypassed the gap and
+// the escalation. A success clears the entry (clearKey), so a reserved
+// slot never penalises a legitimate sign-in; a failure increments the
+// same entry via recordFailure.
+func (lt *loginLockoutTracker) reserveAttempt(key string) (bool, time.Duration) {
+	if loginLockoutDisabled() {
+		return false, 0
+	}
+	if locked, remaining := lt.isLocked(key); locked {
+		return true, remaining
+	}
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	now := time.Now()
+	f, ok := lt.entries[key]
+	if !ok {
+		f = &loginFailures{}
+		lt.entries[key] = f
+	}
+	// Re-check under the lock: a concurrent attempt may have reserved
+	// (or failed into a lockout) between isLocked and here.
+	if !f.lockoutUntil.IsZero() && now.Before(f.lockoutUntil) {
+		return true, time.Until(f.lockoutUntil)
+	}
+	if !f.lastAttempt.IsZero() {
+		if gap := now.Sub(f.lastAttempt); gap < loginMinGap() {
+			return true, loginMinGap() - gap
+		}
+	}
+	f.lastAttempt = now
 	return false, 0
 }
 
@@ -221,11 +275,20 @@ func (lt *loginLockoutTracker) recordFailure(key string) time.Duration {
 			log.Printf("loginLockout: persist error for key=%q (in-memory still authoritative): %v", key, err)
 		}
 	}
-	return loginLockout(f.count)
+	// snap.count, not f.count: the entry is mutated in place by
+	// concurrent failures, so reading it after unlocking raced them.
+	return loginLockout(snap.count)
 }
 
 // clearKey resets the lockout for a key (successful login).
 func (lt *loginLockoutTracker) clearKey(key string) {
+	// In-memory clear is authoritative; a closed DB must not panic the
+	// successful-login path that called us (mirrors persist's recover).
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("loginLockout: recovered clear panic for key=%q (in-memory cleared): %v\n%s", key, r, string(debug.Stack()))
+		}
+	}()
 	lt.mu.Lock()
 	delete(lt.entries, key)
 	lt.mu.Unlock()
@@ -252,6 +315,14 @@ func (lt *loginLockoutTracker) attachPersistence(app core.App) {
 	lt.db = app
 	lt.mu.Unlock()
 
+	// Closed/broken DB can panic inside DB() instead of erroring;
+	// degrade to in-memory mode rather than crash boot (mirrors
+	// persist's recover).
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("loginLockout: recovered attach panic (in-memory-only): %v\n%s", r, string(debug.Stack()))
+		}
+	}()
 	if err := lt.createSchema(); err != nil {
 		log.Printf("loginLockout: failed to create schema (in-memory-only): %v", err)
 		return
@@ -311,8 +382,15 @@ func (lt *loginLockoutTracker) hydrate() error {
 			}
 			lockUntil = t
 		}
-		// Skip stale partial rows.
-		if count < 3 && now.Sub(last) > loginPartialTTL {
+		// Skip idle-decayed rows (same rule as lockoutUntil: the idle
+		// clock runs from the later of last attempt and lockout
+		// expiry). An escalated row whose cooldown merely expired is
+		// kept, count intact, so a restart cannot reset escalation.
+		idleSince := last
+		if lockUntil.After(idleSince) {
+			idleSince = lockUntil
+		}
+		if now.Sub(idleSince) > loginPartialTTL {
 			continue
 		}
 		pending = append(pending, loaded{key: key, count: count, lastAttempt: last, lockoutUntil: lockUntil})
@@ -396,11 +474,11 @@ func (lt *loginLockoutTracker) sweep() {
 	defer lt.mu.Unlock()
 	now := time.Now()
 	for k, f := range lt.entries {
-		if f.count < 3 && now.Sub(f.lastAttempt) > loginPartialTTL {
-			delete(lt.entries, k)
-			continue
+		idleSince := f.lastAttempt
+		if f.lockoutUntil.After(idleSince) {
+			idleSince = f.lockoutUntil
 		}
-		if !f.lockoutUntil.IsZero() && now.After(f.lockoutUntil) {
+		if now.Sub(idleSince) > loginPartialTTL {
 			delete(lt.entries, k)
 		}
 	}
@@ -417,9 +495,14 @@ func loginLockoutKey(email string) string {
 // retryAfterSeconds). When locked, the caller should return 429 with
 // retry_after. The IP-level lockout is enforced by otpIPLimiter +
 // webLoginLimiter already; the email lockout is the escalating layer.
+//
+// Passing the gate RESERVES the attempt (reserveAttempt stamps it), so
+// the minimum gap binds parallel attempts too; callers must therefore
+// call this exactly once per credential attempt, which every login
+// door already does. Success clears the entry, failure escalates it.
 func checkLoginLockout(email string) (bool, int) {
 	key := loginLockoutKey(email)
-	locked, remaining := loginLockoutTrackerInst.isLocked(key)
+	locked, remaining := loginLockoutTrackerInst.reserveAttempt(key)
 	if !locked {
 		return false, 0
 	}

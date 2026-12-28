@@ -391,3 +391,5 @@ SENTINEL_STASH.txt
 # explicitly and a blanket *.bak would silently start hiding future ones that matter.
 /ui/_r.cmd
 *.tsx.bak
+website-mockup.html
+website-mockup/

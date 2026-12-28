@@ -29,9 +29,36 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// normalizeSMTPPort canonicalises an operator-supplied SMTP port and
+// reports whether it is the implicit-TLS port. The comparison must be
+// numeric, not string equality: OZ_SMTP_PORT=0465 dials 465 but used to
+// miss the "465" branch and take the STARTTLS path against a
+// TLS-from-first-byte relay. A malformed or out-of-range port is an
+// error, never a guessed transport — guessing plaintext is how
+// credentials leak.
+func normalizeSMTPPort(port string) (canonical string, implicitTLS bool, err error) {
+	trimmed := strings.TrimSpace(port)
+	// Plain decimal digits only (leading zeros forgiven — they are the
+	// 0465 case above): strconv.Atoi alone would accept "+465"/"-465".
+	for _, c := range trimmed {
+		if c < '0' || c > '9' {
+			return "", false, fmt.Errorf("invalid SMTP port %q: want a plain decimal port number", port)
+		}
+	}
+	n, convErr := strconv.Atoi(trimmed)
+	if convErr != nil { // empty, or more digits than an int holds
+		return "", false, fmt.Errorf("invalid SMTP port %q: want a plain decimal port number", port)
+	}
+	if n < 1 || n > 65535 {
+		return "", false, fmt.Errorf("invalid SMTP port %q: out of range 1-65535", port)
+	}
+	return strconv.Itoa(n), n == 465, nil
+}
 
 // sendMailSMTP delivers msg to the recipients via host:port using the
 // given credentials, choosing the transport by port (see file comment).
@@ -43,12 +70,16 @@ import (
 // advertisement. A relay that cannot do STARTTLS must be configured on
 // port 465 (implicit TLS) instead.
 func sendMailSMTP(host, port, user, password, from string, to []string, msg []byte) error {
-	addr := net.JoinHostPort(host, port)
+	canonical, implicitTLS, err := normalizeSMTPPort(port)
+	if err != nil {
+		return err
+	}
+	addr := net.JoinHostPort(host, canonical)
 	var auth smtp.Auth
 	if user != "" {
 		auth = smtp.PlainAuth("", user, password, host)
 	}
-	if port == "465" {
+	if implicitTLS {
 		return sendMailImplicitTLS(addr, host, auth, from, to, msg)
 	}
 	return sendMailSTARTTLS(addr, host, auth, from, to, msg)
@@ -170,6 +201,12 @@ func verifySMTPConfig() error {
 	if port == "" {
 		port = "587"
 	}
+	if _, _, err := normalizeSMTPPort(port); err != nil {
+		// A malformed port is a config error, not a transient relay
+		// hiccup: warn-and-boot would leave every OTP/receipt failing
+		// until someone reads the log.
+		return fmt.Errorf("invalid OZ_SMTP_PORT: %w", err)
+	}
 	user := os.Getenv("OZ_SMTP_USER")
 	password := os.Getenv("OZ_SMTP_PASSWORD")
 	from := strings.TrimSpace(os.Getenv("OZ_SMTP_FROM"))
@@ -196,11 +233,14 @@ func verifySMTPConfig() error {
 // issues MAIL FROM only. Relays enforce sender identity here — an
 // unverified sender gets a permanent 5xx — so nothing is ever queued.
 func probeSMTPFrom(host, port, user, password, from string) error {
-	addr := net.JoinHostPort(host, port)
+	canonical, implicitTLS, err := normalizeSMTPPort(port)
+	if err != nil {
+		return err
+	}
+	addr := net.JoinHostPort(host, canonical)
 
 	var conn net.Conn
-	var err error
-	if port == "465" {
+	if implicitTLS {
 		cfg := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 		if smtpTLSRootCAs != nil {
 			cfg.RootCAs = smtpTLSRootCAs
@@ -223,7 +263,7 @@ func probeSMTPFrom(host, port, user, password, from string) error {
 	}
 	defer c.Close()
 
-	if port != "465" {
+	if !implicitTLS {
 		// LSE-21: STARTTLS is mandatory on the probe path too — the probe
 		// transmits the auth credentials, which must never cross plaintext.
 		ok, _ := c.Extension("STARTTLS")

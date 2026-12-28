@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	netmail "net/mail"
 	"os"
 	"strings"
 	"time"
@@ -84,6 +85,11 @@ var sendAPIKeyRotationNotice = sendAPIKeyRotationNoticeSMTP
 // (LSE-11 phase B). Config is read per call (OZ_SMTP_*), values never
 // echoed; failures are returned, never fatal.
 func sendAPIKeyRotationNoticeSMTP(to string) error {
+	// Same LSE-25 defense as sendTrialEmail: `to` lands in a header
+	// and an RCPT TO command, so it must be one well-formed address.
+	if addr, err := netmail.ParseAddress(to); err != nil || addr.Address != to {
+		return fmt.Errorf("invalid recipient address %q", to)
+	}
 	host := strings.TrimSpace(os.Getenv("OZ_SMTP_HOST"))
 	if host == "" {
 		return fmt.Errorf("OZ_SMTP_HOST is not configured")

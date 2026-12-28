@@ -73,33 +73,46 @@ const midtransDedupTTL = 24 * time.Hour
 // midtransDedupStore remembers processed transaction_ids so Midtrans
 // retries are no-ops. Mirrors paddleDedup.
 type midtransDedupStore struct {
-	mu     sync.Mutex
-	events map[string]time.Time
+	mu       sync.Mutex
+	events   map[string]time.Time
+	inflight map[string]bool
 }
 
-var midtransDedup = &midtransDedupStore{events: make(map[string]time.Time)}
+var midtransDedup = &midtransDedupStore{events: make(map[string]time.Time), inflight: make(map[string]bool)}
 
-// seen reports whether id was already PROCESSED within the TTL window, without
-// recording it. Recording is a separate step ([midtransDedupStore.remember])
-// performed only after provisioning succeeded: the TTL means "Midtrans may stop
-// retrying", and a 500 reply means it must retry, so recording on first sight
-// would answer that retry "duplicate" and the paid licence would never be
-// minted (see handleMidtransWebhook). Prunes expired entries on each call so the
-// map stays bounded by the retry window rather than growing forever.
-func (s *midtransDedupStore) seen(id string) bool {
+// claim atomically reserves a settlement transaction_id for
+// processing: exactly one of any number of concurrent duplicate
+// deliveries wins, the rest are answered "duplicate" instead of
+// racing provisioning (two winners could both find no license key
+// and mint two). The winner must call remember on success or release
+// on failure — release is what lets Midtrans's retry of a 500
+// re-enter. Only the settlement arm claims: refund/cancel arms reuse
+// the transaction_id with a different status and must not be blocked.
+func (s *midtransDedupStore) claim(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	wasSeen := false
-	if exp, ok := s.events[id]; ok && now.Before(exp) {
-		wasSeen = true
-	}
 	for oldID, exp := range s.events {
 		if !now.Before(exp) {
 			delete(s.events, oldID)
 		}
 	}
-	return wasSeen
+	if _, done := s.events[id]; done || s.inflight[id] {
+		return false
+	}
+	if s.inflight == nil {
+		s.inflight = make(map[string]bool)
+	}
+	s.inflight[id] = true
+	return true
+}
+
+// release drops an in-flight claim without recording the transaction
+// as processed (provisioning answered 500; the retry must re-enter).
+func (s *midtransDedupStore) release(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.inflight, id)
 }
 
 // remember records id as processed for the dedup TTL. Call it only after the
@@ -108,6 +121,7 @@ func (s *midtransDedupStore) seen(id string) bool {
 func (s *midtransDedupStore) remember(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.inflight, id)
 	s.events[id] = time.Now().Add(midtransDedupTTL)
 }
 
@@ -117,6 +131,7 @@ func resetMidtransDedup() {
 	midtransDedup.mu.Lock()
 	defer midtransDedup.mu.Unlock()
 	midtransDedup.events = make(map[string]time.Time)
+	midtransDedup.inflight = make(map[string]bool)
 }
 
 // ── Payload type ─────────────────────────────────────────────────────
@@ -221,6 +236,12 @@ func midtransPriceTiers() (map[string]string, error) {
 			if bundle == "" {
 				return nil, fmt.Errorf("MIDTRANS_PRICE_TIERS entry %q has an unknown bundle_id %q — recognized bundles: restaurant_starter", strings.TrimSpace(pair), strings.TrimSpace(parts[3]))
 			}
+		}
+		if !knownTierKey(tier) || !knownBillingPeriod(period) {
+			return nil, fmt.Errorf("MIDTRANS_PRICE_TIERS entry %q has unknown tier %q or period %q — tiers: free/plus/pro/premium/enterprise, periods: month/year", strings.TrimSpace(pair), tier, period)
+		}
+		if _, dup := m[amount]; dup {
+			return nil, fmt.Errorf("MIDTRANS_PRICE_TIERS has duplicate gross_amount %q — one amount maps to exactly one tier", amount)
 		}
 		m[amount] = tier + ":" + period + ":" + bundle
 	}
@@ -527,17 +548,40 @@ func validateMidtransRefundAmount(n midtransNotification, confirmed string) erro
 }
 
 // midtransAlreadyProvisioned reports whether this order was already
-// provisioned, from persisted state: an active subscription carrying this
-// exact midtrans_order_id. The in-memory dedup forgets on restart and
-// after its TTL; without this check a replayed settlement re-provisions
-// and extends expiry by a full period from processing time. Recurring
-// charges carry a fresh order_id, so they never match.
+// provisioned, from persisted state: a subscription carrying this
+// exact midtrans_order_id, in ANY status. The in-memory dedup forgets
+// on restart and after its TTL; without this check a replayed
+// settlement re-provisions and extends expiry by a full period from
+// processing time — and if a refund/expire meanwhile moved the record
+// to grace_period (or an admin revoked it), the replay would also
+// resurrect entitlement. A genuine new payment always carries a
+// fresh order_id, so no legitimate charge is blocked. Recurring
+// charges carry a fresh order_id, so they never match here.
 func midtransAlreadyProvisioned(app core.App, n midtransNotification) bool {
 	if n.OrderID == "" {
 		return false
 	}
 	sub, err := app.FindFirstRecordByData("subscriptions", "midtrans_order_id", n.OrderID)
-	return err == nil && sub != nil && sub.GetString("status") == "active"
+	return err == nil && sub != nil
+}
+
+// midtransTransactionRecorded reports whether this transaction already
+// provisioned, from the revenue ledger: midtransCaptureRevenue writes
+// a revenue_events row keyed by transaction_id only AFTER provisioning
+// succeeded, so a recorded row proves the charge already minted. This
+// covers the replay the order check cannot — an old order replayed
+// after a renewal overwrote midtrans_order_id on the subscription.
+// Best-effort: a ledger read failure reports false and provisioning
+// proceeds (its own idempotency still applies), never a false
+// duplicate that would swallow a paid charge.
+func midtransTransactionRecorded(app core.App, transactionID string) bool {
+	if transactionID == "" {
+		return false
+	}
+	rows, err := app.FindRecordsByFilter("revenue_events",
+		"provider = {:provider} && event_id = {:event_id}", "", 1, 0,
+		map[string]any{"provider": "midtrans", "event_id": transactionID})
+	return err == nil && len(rows) > 0
 }
 
 // ── Webhook handler ──────────────────────────────────────────────────
@@ -578,11 +622,20 @@ func handleMidtransWebhook(app core.App) func(e *core.RequestEvent) error {
 		// status, so they must NOT be treated as duplicates.
 		switch {
 		case midtransChargeSucceeded(n):
-			if midtransDedup.seen(n.TransactionID) || midtransAlreadyProvisioned(app, n) {
+			if !midtransDedup.claim(n.TransactionID) {
+				log.Printf("midtrans webhook: duplicate transaction_id=%s order=%s ignored", n.TransactionID, n.OrderID)
+				return e.JSON(http.StatusOK, map[string]any{"status": "duplicate"})
+			}
+			// A panic in provisioning must not wedge the claim
+			// forever; after remember this is a no-op.
+			defer midtransDedup.release(n.TransactionID)
+			if midtransAlreadyProvisioned(app, n) || midtransTransactionRecorded(app, n.TransactionID) {
+				midtransDedup.remember(n.TransactionID)
 				log.Printf("midtrans webhook: duplicate transaction_id=%s order=%s ignored", n.TransactionID, n.OrderID)
 				return e.JSON(http.StatusOK, map[string]any{"status": "duplicate"})
 			}
 			if err := midtransProvision(app, n); err != nil {
+				midtransDedup.release(n.TransactionID)
 				log.Printf("midtrans webhook: provisioning failed for transaction=%s: %v", n.TransactionID, err)
 				return e.JSON(http.StatusInternalServerError, map[string]any{
 					"error": "provisioning failed",
@@ -743,6 +796,9 @@ func midtransProvision(app core.App, n midtransNotification) error {
 		keyRecord.Set("tier_key", tier)
 		keyRecord.Set("expires_at", expiresAt)
 		keyRecord.Set("midtrans_order_id", n.OrderID)
+		if n.SubscriptionID != "" {
+			keyRecord.Set("midtrans_sub_id", n.SubscriptionID)
+		}
 		if saveErr := app.Save(keyRecord); saveErr != nil {
 			return fmt.Errorf("failed to refresh license key for order %s: %w", n.OrderID, saveErr)
 		}
@@ -782,6 +838,14 @@ func midtransProvision(app core.App, n midtransNotification) error {
 		subRecord = core.NewRecord(subColl)
 		subRecord.Set("midtrans_sub_id", n.SubscriptionID)
 		subRecord.Set("midtrans_order_id", n.OrderID)
+	}
+	// Keep the persisted order/subscription identity current on
+	// renewals too: the replay guard keys on midtrans_order_id, and a
+	// stale first-order value would leave the latest charge's replay
+	// to the revenue ledger alone.
+	subRecord.Set("midtrans_order_id", n.OrderID)
+	if n.SubscriptionID != "" {
+		subRecord.Set("midtrans_sub_id", n.SubscriptionID)
 	}
 	subRecord.Set("payment_provider", "midtrans")
 	subRecord.Set("bundle_id", bundle)
@@ -865,8 +929,28 @@ func midtransSetGrace(app core.App, n midtransNotification) error {
 		log.Printf("midtrans webhook: %s for unknown order=%s (no local record)", n.TransactionStatus, n.OrderID)
 		return nil
 	}
+	// Mirror paddleDowngradeSubscription: terminal records
+	// (expired/revoked/paused-by-admin) are left untouched so a late
+	// failure/clawback notification cannot resurrect entitlement as
+	// grace_period through the old paid period.
+	switch subRecord.GetString("status") {
+	case "active", "grace_period":
+	default:
+		log.Printf("midtrans webhook: %s for subscription in status %q (order %s) — leaving untouched",
+			n.TransactionStatus, subRecord.GetString("status"), n.OrderID)
+		return nil
+	}
 
 	graceUntil := subRecord.GetString("expires_at")
+	// Monotonic: a repeated/late failure never extends an existing
+	// grace_until (e.g. one an earlier clawback or an admin shortened).
+	if subRecord.GetString("status") == "grace_period" {
+		if existing := subRecord.GetDateTime("grace_until").Time(); !existing.IsZero() {
+			if expires := subRecord.GetDateTime("expires_at").Time(); !expires.IsZero() && existing.Before(expires) {
+				graceUntil = existing.Format(time.RFC3339)
+			}
+		}
+	}
 	subRecord.Set("status", "grace_period")
 	subRecord.Set("grace_until", graceUntil)
 

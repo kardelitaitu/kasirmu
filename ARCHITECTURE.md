@@ -575,9 +575,9 @@ All 6 restructuring phases have been completed.
   `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1 is the generated PG schema), embedded by the
   `include_str!` list in `crates/kasirmu-core/src/migrations.rs`. Re-derive both numbers — this
   line has been corrected repeatedly (44 → 59 → 67 → 69 → 74) because a migration lands with most
-  slices. **Re-derived 2026-12-28: 92 SQL files in all** — 91 hand-written SQLite plus the one generated PG file
-  (`ls crates/kasirmu-core/migrations/*.sql | wc -l` → 92,
-  `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1, so 91 hand-written). The 2026-12-21 reading was 85. The 74, 76, and 84
+  slices. **Re-derived 2026-12-28: 93 SQL files in all** — 92 hand-written SQLite plus the one generated PG file
+  (`ls crates/kasirmu-core/migrations/*.sql | wc -l` → 93,
+  `ls crates/kasirmu-core/migrations/*.pg.sql | wc -l` → 1, so 92 hand-written). The 2026-12-21 reading was 85. The 74, 76, and 84
   above are dated history, not counts; take the live number from the command, never from this
   sentence. The 44 → 59 → 67 → 69 → 74 → 76 → 84 series is that history in one line.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at

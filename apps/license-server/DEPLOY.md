@@ -4,7 +4,7 @@
      REPAIRED — §7.1, the Restaurant Starter bundle: the monthly amount was Rp 74.000 against a pricing page that ships Rp 75.000, and the Snap charge amount comes FROM this map, so the mismatch would have charged a figure the site does not display.
      REPAIRED — §7.1, the SMTP sender default: it said `no-reply@ozpos.my.id` and that an unset `OZ_SMTP_FROM` fails fast. The default is `no-reply@kasir.mu` (`smtp_mail.go:146`), and an unset value falls back to it and is then PROBED (`verifySMTPConfig`, `smtp_mail.go:162`) — only a permanent relay rejection is fatal.
      REPAIRED — §7.2, the wrangler cite: `LICENSE_API_URL` is bound at `website/wrangler.toml:67`; :31 is inside the routes comment block.
-     VERIFIED — the boot gate itself is real: `verifySMTPConfig` is called at boot from `apps/license-server/main.go:102` and never queues a message.
+     VERIFIED — the boot gate itself is real: `verifySMTPConfig` is called at boot from `apps/license-server/main.go:147` and never queues a message.
      VERIFIED — the CORS defaults still list both marketing names, `https://kasir.mu` and `https://ozpos.my.id` (`web_otp.go:583-584`), so the alias is deliberate and was left alone.
      VERIFIED — the healthcheck tuning names this file tells operators NOT to set are read by the shell (`max_smtp_fails="${OZ_HEALTH_SMTP_MAX_FAILS:-3}"` at `apps/unified/healthcheck.sh:62`, and the Paddle counterpart at `:100`), which is why their absence from the Go service is correct and not a gap.
      NOT RE-MEASURED — no licence-server deploy was run, so the map values are checked against the pricing content and the tier table, not against a live Midtrans charge. -->
@@ -258,7 +258,7 @@ The license server requires the RSA private key as an environment variable. **Ne
    - **Value:** The **Discord channel webhook URL** (Discord → channel → Settings → Integrations → Webhooks → New Webhook). This is what `/api/v1/web/contact` forwards website support-form messages to. **Never expose this URL to the browser** — the website only talks to the license server, which keeps the secret server-side. If it is unset — or set to anything that is not an `https://discord.com/api/webhooks/{id}/{token}` URL (validated in `env_url.go`; loopback is accepted for local testing only) — `/api/v1/web/contact` returns `503 not configured` and the website's contact form falls back to a mailto link. The support message is never forwarded to a non-Discord origin.
 5. Add the **OTP email sender** (required for the website dashboard login — without it `POST /api/v1/web/request-otp` returns `503 email delivery is not configured` and the login page shows its "not configured" state):
    - **Key:** `OZ_SMTP_HOST` — your relay's hostname
-   - **Key:** `OZ_SMTP_PORT` — default `587` (TLS/STARTTLS) if unset
+   - **Key:** `OZ_SMTP_PORT` — default `587` (TLS/STARTTLS) if unset. The value is canonicalised numerically (`0465` or padded means 465, implicit TLS); only plain decimal digits in 1–65535 are accepted — a malformed or out-of-range port is refused at send/probe and fails boot when `OZ_SMTP_HOST` is set, never guessed.
    - **Key:** `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` — credentials for the relay (omit for unauthenticated relays)
    - **Key:** `OZ_SMTP_FROM` — sender address. **Must be set explicitly and verified with your relay.** The code defaults to `no-reply@kasir.mu`, which is a real verified sender on Brevo and works once that domain's DKIM and DMARC records are in place — so leaving it unset is not an error by itself, it is a promise that the default domain is yours. **Boot gate:** when `OZ_SMTP_HOST` is set, the server runs a sender-identity probe at startup (auth + `MAIL FROM` only — nothing is ever queued). An unset `OZ_SMTP_FROM` falls back to that default and the probe then decides; the server **fails fast** only when the relay permanently rejects the sender (e.g. Brevo `550 Sender address is not verified`). A transient relay outage only logs a warning, so a brief hiccup can't block a deploy. Unset `OZ_SMTP_HOST` skips the gate entirely (the endpoint answers 503 by design then).
 
@@ -385,7 +385,7 @@ The license server requires the RSA private key as an environment variable. **Ne
      MIDTRANS_PRICE_TIERS=49000:plus:month,490000:plus:year,75000:plus:month:restaurant_starter,750000:plus:year:restaurant_starter,99000:pro:month,990000:pro:year,399000:premium:month,3990000:premium:year
      ```
 
-     An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
+     An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Both price-map parsers reject unknown tier (free/plus/pro/premium/enterprise), unknown period (month/year), and duplicate amounts/price ids at boot. Midtrans checkout charges only the published amount; a grandfathered amount for the same tier:period:bundle may coexist for webhook renewals, but a map with only a stale amount fails safe. Webhook dedup is an atomic claim: concurrent duplicate deliveries get `200 duplicate`, exactly one provisions, and a 500 releases the claim so provider retry re-enters. Midtrans settlement replays are duplicates in any subscription status and after renewal (revenue-ledger transaction check) — they never resurrect or extend. Failure/grace notifications leave terminal (expired/revoked/paused) records untouched and never extend an existing `grace_until`. Paddle entitlement follows the snapshot status: unknown status, unmapped price, or billing-interval/period mismatch answers 500 for retry; canceled/paused access ends at period end (past_due keeps the dunning grace); period-less updates keep the persisted period, and no receipt is issued unless active. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
    - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL). Only those two https hosts are accepted (loopback for local fakes); any other origin is refused and checkout fails closed, so the server key is never sent to an unlisted host.
    - **Key:** `MIDTRANS_API_URL` (optional) — Core API base for refund/chargeback status confirmation (`GET /v2/{order_id}/status`). Defaults to `https://api.midtrans.com`, or `https://api.sandbox.midtrans.com` when `MIDTRANS_SNAP_URL` points at sandbox. Refund/chargeback notifications mutate only after this API confirms the same status/amount; on API error the webhook answers 500 so Midtrans retries — a wrong-environment URL therefore delays (never forges) clawback handling. Only `https://api.midtrans.com` / `https://api.sandbox.midtrans.com` are accepted (loopback for local testing); any other origin is refused the same fail-closed way.
 9. Click **Save**.
@@ -441,7 +441,7 @@ In the Midtrans dashboard (**Settings → Configuration → Webhook Notification
 
 ---
 
-### 7.7 Optional tuning variables (none are required to boot)
+### 7.7 Optional tuning variables (unset is fine; malformed client-IP values fail boot)
 
 §7 opens by claiming this section documents every variable in full. Until 09-09-26 it did
 not: five names the binary reads appeared in no document in the repo — not here, not in
@@ -469,12 +469,16 @@ Read from `apps/license-server/helpers.go` (client-IP resolution for per-client 
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP, case-insensitive (`helpers.go:188`). `off` returns `remoteIP` unchanged (legacy pre-fix behaviour); `xff` (default) takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers the single-valued `CF-Connecting-IP` header when it parses as an IP, else falls back to `xff`. Unset or empty → `xff`; any unrecognized value also maps to `xff` (fail-safe, never `off`) so a typo cannot silently collapse every client onto the loopback budget. |
-| `LICENSE_TRUSTED_HOPS` | `2` | How many `X-Forwarded-For` hops to walk back from the right end to reach the real client (`helpers.go:206`). Unset or empty → `2`; a non-integer value → `2`; any value `< 1` is clamped to `1`, so a zero or negative value — which `normalizeClientIP` would otherwise treat as "return `remoteIP`" — still yields a usable hop count rather than silently disabling the fix. |
+| `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP (`parseClientIPMode`). `off` returns `remoteIP` unchanged; `xff` takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers single-valued `CF-Connecting-IP` when it parses as an IP, else falls back to `xff`. Unset/blank → `xff` (padding/case forgiven). Any other value **fails boot** (`verifyClientIPConfig`); if the env changes under a running process, forwarded headers are refused and the peer address is the rate-limit key. A typo never silently selects a trust posture. |
+| `LICENSE_TRUSTED_HOPS` | `2` | How many `X-Forwarded-For` hops to walk back from the right end to reach the real client (`parseTrustedHops`). Unset/blank → `2`. A set value must be a plain decimal **1–10** (`maxTrustedHops`); signs, decimals, 0, or >10 **fail boot** — an over-large count would clamp the XFF walk to the client-forgeable oldest entry. |
 
 In every mode, forwarded headers are honoured only when the connection peer itself is loopback, private, or link-local; a request arriving directly from a public peer, shared address space `100.64.0.0/10`, or an unparseable peer keys on the peer address unchanged. The proxy must therefore reach this server from a private-range address or every client shares the proxy's bucket.
 
-Server-side calls to Midtrans, Paddle, Google, Discord, the FX endpoint, and the sync service never follow redirects and never honour `HTTP_PROXY`/`HTTPS_PROXY` from the environment; the container healthcheck probe follows the same policy. A 3xx from any of those endpoints is treated as an error from that endpoint, and an egress-proxy-only network path will not carry these calls. Invalid environment URLs fail closed by purpose: contact forwarding returns 503, Midtrans checkout 502, clawback confirmation 500 for retry, Paddle customer-email lookup is skipped (provisioning may return 500), and sync terminal issuance reports `terminal.issued:false`.
+Server-side calls to Midtrans, Paddle, Google, Discord, the FX endpoint, and the sync service never follow redirects and never honour `HTTP_PROXY`/`HTTPS_PROXY` from the environment; the container healthcheck probe follows the same policy. A 3xx from any of those endpoints is treated as an error from that endpoint, and an egress-proxy-only network path will not carry these calls. Invalid environment URLs fail closed by purpose: contact forwarding returns 503, Midtrans checkout 502, clawback confirmation 500 for retry, Paddle customer-email lookup is skipped (provisioning may return 500), and sync terminal issuance reports `terminal.issued:false`. Environment URLs also refuse leading-zero ports and `.`/`..` path segments, so the validated origin is the one dialled.
+
+Lockout escalation is consecutive-failure based and survives cooldown expiry and restart; only success or 1h idle (from the later of last attempt and lockout expiry) resets it. Passing the gate reserves the attempt, so the minimum gap binds parallel attempts. Desktop email-link success clears the shared lockout. The signed CRL pages all revoked keys/tenants/devices (5000 rows/page, no truncation cap) and never populates entry `reason` — internal key notes are not published.
+
+Admin bounds: renew days 1–3650 and expiry at most 10 years out; grant months at most 120; reason fields at most 1024 chars; addon key at most 100 and addon_id at most 64 chars; enterprise custom codes are `[A-Z0-9-]` up to 64 chars; phone is charset-checked up to 32 chars; malformed JSON answers 400. Tenant-list and stats keys are masked, stats needs-attention is capped at 20, tier override re-signs and refreshes quota, the api-key legacy scan only touches rows with an empty lookup column, a cross-tenant identity race refuses as an identity conflict, loopback redirects refuse userinfo/query/fragment with port 1–65535, contact accepts a single JSON value with Discord markdown escaped, health reports a generic `db_error` and process-start uptime, and outbound calls default a non-positive timeout to 10s.
 
 **Worker BFF egress and rate-limit attribution (cutover gate).** When customer
 auth moves behind the Cloudflare Worker, the browser's `X-Forwarded-For` is
@@ -514,7 +518,7 @@ Read from the admin surface:
 - **`OZ_ADMIN_EMAIL`** — the email of the admin tenant, falling back to
   `defaultAdminEmail` when unset. Authentication reads it in four places
   (`addon_admin.go:278`, `admin_dashboard.go:87`, `admin_tenant_lifecycle.go`,
-  `password_rotation.go:176`) and each anchors on **one** address: the env value, else the
+  `password_rotation.go:190`) and each anchors on **one** address: the env value, else the
   compiled default. The tenant-lifecycle guard is deliberately **wider**: `isAdminTenantRecord`
   tests membership in `reservedAdminEmails` — env UNION compiled default — so the guard is a
   superset of the auth anchor and is never unknown. Consequences worth knowing before you
@@ -573,7 +577,7 @@ Read from the admin surface:
 #### 7.7.1 Precondition: set `OZ_ADMIN_EMAIL` before the admin-gate repair ships
 
 Web admin identity is an email comparison on this value (`admin_dashboard.go:87-91`, duplicated at
-`addon_admin.go:278-282`, `admin_tenant_lifecycle.go`, `password_rotation.go:176`); unset, the
+`addon_admin.go:278-282`, `admin_tenant_lifecycle.go`, `password_rotation.go:190`); unset, the
 target is the built-in `defaultAdminEmail` (`password_rotation.go:42`) and no compose file or workflow
 sets it. So set it — and be clear about what setting it does and does not do, because the
 guard semantics changed twice in one day:
@@ -617,7 +621,7 @@ curl -s -X POST "$B/api/v1/web/verify-otp"  -H 'Content-Type: application/json' 
 curl -s -o /dev/null -w '%{http_code}\n' "$B/api/v1/admin/enterprise-codes" -H "Authorization: Bearer <token>"
 ```
 
-**Break-glass, and its limit.** `OZ_ADMIN_KEY` authenticates the API with no session (`admin_dashboard.go:46`, `addon_admin.go:263`) but the admin SPA cannot use it — `website/public/admin/login.js` is session-only, so key-only recovery brings back the API, not the dashboard. Sessions are in-memory (`web_otp.go:13-19`), so a restart drops them: a session-path lockout self-heals on restart, and equally a revoked admin session cannot be killed without one. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP.
+**Break-glass, and its limit.** `OZ_ADMIN_KEY` authenticates the API with no session (`admin_dashboard.go:46`, `addon_admin.go:263`) but the admin SPA cannot use it — `website/public/admin/login.js` is session-only, so key-only recovery brings back the API, not the dashboard. Sessions are in-memory (`web_otp.go:13-19`), so a restart drops them; revoking a tenant also drops its web sessions immediately, an admin email rename drops sessions and pending OTP codes, and admin auth additionally requires the tenant row to be `status=active`, so a pre-revocation session cannot keep admin access. A restart is not a way to remove an attacker who has the mailbox — they just request another OTP.
 
 ## 8. Import the Collections Schema
 
@@ -1041,9 +1045,13 @@ same email or device is refused. A tenant who never claimed a trial retains
 no hashes. Two further classes are **retained but anonymized** under the
 retention policy (`docs/security/data-residency-and-retention.md` §4; website
 privacy policy §7): license keys (financial audit trail — `activated_by`
-cleared, identifying notes scrubbed) and revenue events/adjustments
-(provider/amount/tier kept for tax and audit — tenant linkage, provider
-subscription id, and identifying notes cleared). The response body and the
+cleared, the row revoked (`status=revoked`, `revoked_at` set, so the public
+CRL carries its hash), provider subscription/order ids cleared, notes
+dropped wholesale; unused webhook-minted keys linked only by provider id
+are included) and revenue events/adjustments (provider/amount/tier kept
+for tax and audit — tenant linkage and all notes cleared). Identity links
+naming the erased email at the provider are deleted even if never linked
+to the tenant. The response body and the
 server log report per-class counts only; neither contains the tenant email.
 
 The license server has **no Postgres access** (no PG driver, no sync-DB

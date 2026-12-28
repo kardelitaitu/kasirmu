@@ -548,3 +548,118 @@ async fn the_chit_and_creation_doors_answer_without_a_kitchen_printer() {
         "the fan-out refreshed the snapshot: {snapshot:?}"
     );
 }
+
+/// A per-ticket read failure must refuse the whole refresh, exactly as a
+/// queue-read failure does: publishing the ticket line-less (line read
+/// failed) or broadcast-routed (station resolve failed) would degrade
+/// the snapshot every reconnecting peer is served, so the previous
+/// snapshot stays in place. Sibling of the setup_lan snapshot rebuild,
+/// which already refuses partial rebuilds.
+#[tokio::test]
+async fn a_partial_ticket_read_refuses_the_queue_cache_refresh() {
+    for broken_table in ["kds_line_items", "kds_devices"] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        // Sentinel previous snapshot: known stamp, lines and routing.
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            assert_eq!(guard.tickets[0].line_items.len(), 2);
+            guard.generated_at = "sentinel".into();
+            guard.tickets[0].stations = vec!["grill-1".into()];
+        }
+        // Break only the per-ticket read; the queue query still succeeds.
+        {
+            let conn = state.db_manager.open_store(KDS_STORE).unwrap();
+            let db = conn.lock().unwrap();
+            db.execute_batch(&format!(
+                "ALTER TABLE {broken_table} RENAME TO {broken_table}_gone;"
+            ))
+            .unwrap();
+        }
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, Some("kds-a")).await;
+        }
+        let guard = cache.read().unwrap();
+        assert_eq!(
+            guard.generated_at, "sentinel",
+            "broken {broken_table}: a partial refresh must not replace the snapshot"
+        );
+        assert_eq!(
+            guard.tickets[0].line_items.len(),
+            2,
+            "broken {broken_table}"
+        );
+        assert_eq!(
+            guard.tickets[0].stations,
+            vec!["grill-1".to_string()],
+            "broken {broken_table}: routing must not degrade to broadcast"
+        );
+    }
+}
+
+/// The cached snapshot is shared with the setup_lan rebuild, which
+/// appends tickets across every open store, so the same ticket id can
+/// appear twice (one per store) and a cached ticket can carry the same
+/// line id twice. Reusing either verbatim is ambiguous: the map
+/// collect silently kept the LAST duplicate ticket (another store's
+/// lines and routing), and duplicate line ids make a peer's bump or
+/// recall name two rows at once. An ambiguous cache entry is a miss:
+/// the refresh re-reads that ticket's lines and stations from this
+/// store and publishes exactly one ticket with the live rows.
+#[tokio::test]
+async fn a_duplicate_bearing_cached_ticket_is_re_read_not_reused() {
+    for poison in ["duplicate-ticket", "duplicate-line"] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            assert_eq!(guard.tickets[0].line_items.len(), 2);
+            if poison == "duplicate-ticket" {
+                let mut duplicate = guard.tickets[0].clone();
+                duplicate.line_items.truncate(1);
+                duplicate.stations = vec!["wrong-store".into()];
+                guard.tickets.push(duplicate);
+            } else {
+                let duplicate_line = guard.tickets[0].line_items[0].clone();
+                guard.tickets[0].line_items[1] = duplicate_line;
+            }
+        }
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        let guard = cache.read().unwrap();
+        assert_eq!(
+            guard.tickets.len(),
+            1,
+            "{poison}: exactly one ticket is published: {guard:?}"
+        );
+        let mut line_ids: Vec<&str> = guard.tickets[0]
+            .line_items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        line_ids.sort_unstable();
+        assert_eq!(
+            line_ids,
+            vec!["kds-l1", "kds-l2"],
+            "{poison}: the live lines replace the ambiguous cache entry"
+        );
+        assert!(
+            guard.tickets[0].stations.is_empty(),
+            "{poison}: routing is re-read, never the duplicate's: {:?}",
+            guard.tickets[0].stations
+        );
+    }
+}

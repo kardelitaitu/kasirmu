@@ -14,6 +14,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -187,10 +188,19 @@ func findIdentity(app core.App, provider, subject string) (*core.Record, error) 
 	return records[0], nil
 }
 
+// errIdentityBoundElsewhere is linkIdentity's verdict when the subject
+// is already bound to a DIFFERENT tenant (the unique-index race loser).
+// resolveIdentityOutcome maps it to IdentityConflict.
+var errIdentityBoundElsewhere = errors.New("identity is bound to a different tenant")
+
 // linkIdentity records that a provider subject belongs to a tenant.
 //
-// A unique-index race returns the winner rather than failing the sign-in: two
-// concurrent callbacks for the same subject are a duplicate, not an error.
+// A unique-index race for the SAME tenant returns the winner rather than
+// failing the sign-in: two concurrent callbacks for the same subject are
+// a duplicate, not an error. A race won by a DIFFERENT tenant is a
+// conflict, never a silent cross-tenant link: returning the winner's
+// record unchecked let the resolver report "linked" for the loser
+// tenant and the caller issue its credential on the winner's identity.
 func linkIdentity(app core.App, tenantID, provider, subject, email string) (*core.Record, error) {
 	coll, err := app.FindCollectionByNameOrId(identityCollection)
 	if err != nil {
@@ -206,6 +216,9 @@ func linkIdentity(app core.App, tenantID, provider, subject, email string) (*cor
 		existing, lookupErr := findIdentity(app, provider, subject)
 		if lookupErr != nil || existing == nil {
 			return nil, fmt.Errorf("failed to link %s identity: %w", provider, saveErr)
+		}
+		if existing.GetString("tenant") != tenantID {
+			return nil, errIdentityBoundElsewhere
 		}
 		return existing, nil
 	}
@@ -291,6 +304,9 @@ func resolveIdentityOutcome(app core.App, provider, subject, email string, email
 			return nil, IdentityRefusedMismatch, nil
 		}
 		if _, err := linkIdentity(app, tenant.Id, provider, subject, email); err != nil {
+			if errors.Is(err, errIdentityBoundElsewhere) {
+				return nil, IdentityConflict, nil
+			}
 			return nil, "", err
 		}
 		return tenant, IdentityLinked, nil
@@ -303,6 +319,9 @@ func resolveIdentityOutcome(app core.App, provider, subject, email string, email
 			return nil, "", fmt.Errorf("failed to mark %q verified: %w", email, saveErr)
 		}
 		if _, err := linkIdentity(app, tenant.Id, provider, subject, email); err != nil {
+			if errors.Is(err, errIdentityBoundElsewhere) {
+				return nil, IdentityConflict, nil
+			}
 			return nil, "", err
 		}
 		return tenant, IdentityLinked, nil
@@ -321,6 +340,9 @@ func resolveIdentityOutcome(app core.App, provider, subject, email string, email
 		return nil, "", fmt.Errorf("failed to verify created tenant %q: %w", email, err)
 	}
 	if _, err := linkIdentity(app, tenant.Id, provider, subject, email); err != nil {
+		if errors.Is(err, errIdentityBoundElsewhere) {
+			return nil, IdentityConflict, nil
+		}
 		return nil, "", err
 	}
 	return tenant, IdentityCreated, nil

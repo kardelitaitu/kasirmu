@@ -267,6 +267,68 @@ fn build_preview_cart_guards_and_discount_clamp() {
 }
 
 #[test]
+fn build_preview_cart_total_reflects_qty_price_and_small_discount() {
+    // Mutation pin: the preview total must price every unit of every
+    // line (qty forced to 1 survived), a 1% discount must apply
+    // (threshold raised past 1 survived), and a zero-priced comped
+    // line must preview (price guard tightened to <= 0 survived).
+    let line = |sku: &str, qty: i64, minor: i64| PreviewCartLine {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: minor,
+        unit_price_currency: "USD".into(),
+    };
+    let cart = build_preview_cart(&[line("SKU-1", 3, 1_000), line("COMP", 1, 0)], 1).unwrap();
+    assert_eq!(cart.discount_percent(), 1);
+    assert_eq!(
+        cart.total().map(|m| m.minor_units),
+        Some(2_970),
+        "3 x 1000 plus a comped line, less 1%"
+    );
+}
+
+#[test]
+fn override_line_price_zero_comps_and_negative_refuses() {
+    // Mutation pin: zero is a legitimate comped override (guard
+    // tightened to <= 0 survived — this door had no module test),
+    // while a negative override refuses and leaves the price intact.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let mut cart = Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("SKU-1"),
+        2,
+        Money {
+            minor_units: 500,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    let (cart_id, line_id) = (cart.id(), cart.lines()[0].id);
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+
+    let err = run_override_line_price_unchecked(&conn, &cart_id, &line_id, -1).unwrap_err();
+    assert!(
+        matches!(err, PosHelperError::Invalid(_)),
+        "negative override refuses as Invalid: {err:?}"
+    );
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(
+        loaded.total().map(|m| m.minor_units),
+        Some(1_000),
+        "a refused override must not move the payable total"
+    );
+
+    run_override_line_price_unchecked(&conn, &cart_id, &line_id, 0).unwrap();
+    let loaded = load_cart_or_refuse(&Store::new(&conn), &cart_id).unwrap();
+    assert_eq!(
+        loaded.lines()[0].overridden_price.map(|m| m.minor_units),
+        Some(0),
+        "zero override comps the line"
+    );
+    assert_eq!(loaded.total().map(|m| m.minor_units), Some(0));
+}
+
+#[test]
 fn bill_type_defaults() {
     assert_eq!(BILL_TYPE_OPEN_BILL, "open_bill");
     assert_eq!(default_bill_type(), "hold");

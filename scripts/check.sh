@@ -657,7 +657,7 @@ rm -f var/kasir.db var/kasir.db-wal var/kasir.db-shm
 # ── Skill drift guard (blocking in CI too: dev-ci.yml#static-gates) -------
 if command -v bash &>/dev/null; then
     step "skill-drift-guard" "bash .agents/skills/skill-drift-guard/scripts/detect.sh --report" bash .agents/skills/skill-drift-guard/scripts/detect.sh --report
-    # The 32 bats tests behind that guard. Skipped with a warning, not failed,
+    # The bats tests behind that guard. Skipped with a warning, not failed,
     # when bats is absent -- the same bargain every other optional dependency
     # here makes. They cost ~3 minutes, so check.sh runs them and CI does too.
     if command -v bats &>/dev/null; then
@@ -1615,6 +1615,15 @@ step "selftest sweep self-test" "$PYTHON scripts/verify/verify-selftest-sweep.py
 # redden every unrelated commit. The harness's checksh_invokes_self_test()
 # holds THIS line to itself -- drop or reword it and the self-test reddens.
 step "sabotage mutator self-test" "$PYTHON scripts/sabotage-selftests.py --self-test" "$PYTHON" scripts/sabotage-selftests.py --self-test
+# The sabotage census's round-90 mirror: a census-shaped script a workflow
+# invokes must also be runner-visible, or this harness's wiring scan cannot
+# see it. check-audit-allowlist.py ran only in dev-ci's dependency-audit job
+# and stats.py only in stats.yml (measured 2026-12-28, both reddening the
+# census self-test); their self-tests are cheap and fixture-only, so they
+# run here beside the census that grades their wiring.
+# Gate: scripts/gates.json -> "audit" (allowlist self-test label).
+step "audit allowlist self-test" "$PYTHON scripts/security/check-audit-allowlist.py --self-test" "$PYTHON" scripts/security/check-audit-allowlist.py --self-test
+step "stats generator self-test" "$PYTHON scripts/dev/stats.py --self-test" "$PYTHON" scripts/dev/stats.py --self-test
 
 step "runner commands" "$PYTHON scripts/verify/verify-runner-commands.py" "$PYTHON" scripts/verify/verify-runner-commands.py
 step "runner commands self-test" "$PYTHON scripts/verify/verify-runner-commands.py --self-test" "$PYTHON" scripts/verify/verify-runner-commands.py --self-test
@@ -2041,6 +2050,12 @@ step "release workflow self-test" "$PYTHON scripts/verify/verify-release-workflo
 # polices formatting call sites, not the exponent value.
 step "money exponent parity" "$PYTHON scripts/verify/verify-money-exponent-parity.py" "$PYTHON" scripts/verify/verify-money-exponent-parity.py
 step "money exponent parity self-test" "$PYTHON scripts/verify/verify-money-exponent-parity.py --self-test" "$PYTHON" scripts/verify/verify-money-exponent-parity.py --self-test
+# The Rust and Kotlin QRIS notification parsers carry the same literal
+# lists (package allowlist, payment/reject keywords, non-payment labels);
+# measured 2026-12-28 the Rust reject list held 16 phrases against the
+# Kotlin 81, so non-incoming texts parsed as payments on one side only.
+step "qris parser parity" "$PYTHON scripts/verify/verify-qris-parser-parity.py" "$PYTHON" scripts/verify/verify-qris-parser-parity.py
+step "qris parser parity self-test" "$PYTHON scripts/verify/verify-qris-parser-parity.py --self-test" "$PYTHON" scripts/verify/verify-qris-parser-parity.py --self-test
 
 # ── Docker build smoke test (optional: --docker-dry-run) ──────────────────
 if [ "${1:-}" = "--docker-dry-run" ]; then

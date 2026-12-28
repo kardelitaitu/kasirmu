@@ -45,3 +45,5 @@ Saat pemindaian tidak menemukan apa-apa, kasir memberi tahu bahwa tidak ada prod
 Untuk gambaran stok yang lebih luas yang diisi oleh pemindaian, lihat [harga kasir.mu](/id/pricing/) untuk paketnya, panduan [mengelola stok toko](/id/panduan/cara-mengelola-stok-toko/), dan untuk perangkat di sekitar pemindai, [perangkat kasir toko](/id/panduan/perangkat-kasir-toko/).
 
 Perangkat meja kasir lain yang urutan pemasangannya penting adalah printer: [cara setting printer thermal kasir](/id/panduan/cara-setting-printer-thermal-kasir/) membahas 58mm vs 80mm serta USB, LAN, dan Bluetooth.
+
+Untuk ukuran, warna, dan rasa di bawah satu produk induk, lihat [panduan varian produk](/id/panduan/cara-atur-varian-produk-ukuran-warna/).

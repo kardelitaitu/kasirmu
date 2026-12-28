@@ -39,3 +39,5 @@ Tinjau duplikat tiap bulan — pelanggan yang sama dengan dua ejaan membelah riw
 Data pelanggan di kasir.mu terikat per toko dengan pencarian, riwayat, dan ringkasan loyalitas, terizin per pelanggan. Hari ini aplikasi berjalan sebagai pilot belum ditandatangani di macOS (Apple Silicon); Windows dan Android segera hadir. Data ini fondasi di bawah [panduan poin member](/id/panduan/cara-membuat-program-poin-member/) dan [panduan gift card](/id/panduan/cara-jual-gift-card-toko/); cek [harga](/id/pricing/) untuk detail paket langganan.
 
 Satu kebiasaan kecil menutup lingkaran ini: sebut nama pelanggan saat menyerahkan struk, karena data yang baik terasa seperti ingatan yang baik.
+
+Untuk penjualan tempo ke pelanggan tetap, lihat [panduan kasbon piutang pelanggan](/id/panduan/cara-kelola-kasbon-piutang-pelanggan/).

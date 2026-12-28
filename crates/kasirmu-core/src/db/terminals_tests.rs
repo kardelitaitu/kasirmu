@@ -956,3 +956,169 @@ fn update_terminal_binding_refuses_inexact_identities_and_keeps_the_binding() {
         "{err:?}"
     );
 }
+
+/// Twin of the modules-terminal lookup refusal: the core doors project
+/// `terminal_secret`, so resolving a blank/padded/control identity hands
+/// every such caller the same shared terminal identity, secret included.
+/// `ensure_terminal_addressable` is the write twin: a blank device identity
+/// would match (and re-bind) that shared row, or mint a blank mirror row
+/// later blank callers resolve through. Interior plain space stays
+/// exact-matchable for a legacy identity carrying one.
+#[test]
+fn core_terminal_lookup_and_mirror_refuse_inexact_identity() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('loc-1', 'Front');
+         INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES
+            ('', 'POS-blank', '', 'shared-secret', 1),
+            ('term-pad', 'POS-padded', ' dev-pad', 'padded-secret', 1),
+            ('term legacy', 'POS-legacy', 'dev legacy', NULL, 1);",
+    )
+    .unwrap();
+    let store = store(&conn);
+
+    for id in ["", "   ", " term-pad", "term-pad ", "term\u{1}pad"] {
+        let err = store.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "id {id:?}: expected Validation on id, got {err:?}"
+        );
+    }
+    for device_id in ["", "   ", " dev-pad", "dev-pad ", "dev\u{1}pad"] {
+        let err = store.get_terminal_by_device_id(device_id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "device_id"),
+            "device_id {device_id:?}: expected Validation on device_id, got {err:?}"
+        );
+    }
+    // Interior-space legacy identities still exact-match.
+    assert_eq!(
+        store.get_terminal("term legacy").unwrap().unwrap().name,
+        "POS-legacy"
+    );
+    assert_eq!(
+        store
+            .get_terminal_by_device_id("dev legacy")
+            .unwrap()
+            .unwrap()
+            .id,
+        "term legacy"
+    );
+
+    // The mirror door refuses instead of binding the shared blank row.
+    let blank_device = make_terminal("term-new", "New POS", "");
+    let err = store
+        .ensure_terminal_addressable(&blank_device, "default", Some("loc-1"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "device_id"),
+        "blank device mirror: expected Validation on device_id, got {err:?}"
+    );
+    let bound: Option<String> = conn
+        .query_row(
+            "SELECT bound_location_id FROM terminals WHERE id = ''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bound, None, "the shared blank row must not be re-bound");
+
+    // ... and refuses to mint a blank-id mirror for a fresh device.
+    let blank_id = make_terminal("", "New POS", "dev-new");
+    let err = store
+        .ensure_terminal_addressable(&blank_id, "default", None)
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+        "blank id mirror: expected Validation on id, got {err:?}"
+    );
+    assert_eq!(store.count_terminals().unwrap(), 3, "no mirror row minted");
+}
+
+/// A blank terminal secret is no secret, on every core door: the
+/// modules-terminal twin already reads a blank stored secret as
+/// absent (1c16d8a8c), but core `row_to_terminal` presented
+/// `Some("")` — a credential any blank presentation matches — and
+/// create/update persisted the blank verbatim, so the row was
+/// mintable through the register/update doors. Blank (empty or
+/// whitespace-only) must read as absent from get/list/by-device and
+/// must not persist as a stored value; a padded real secret is exact
+/// credential material and round-trips verbatim, never trimmed.
+#[test]
+fn blank_terminal_secret_is_absent_on_read_and_write_doors() {
+    let conn = fresh();
+    for (id, secret) in [
+        ("t-empty", ""),
+        ("t-spaces", "   "),
+        ("t-tabs", "\t\n"),
+        ("t-padded", " s3cret "),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, ?3, 1)",
+            rusqlite::params![id, format!("dev-{id}"), secret],
+        )
+        .unwrap();
+    }
+    let store = store(&conn);
+    for id in ["t-empty", "t-spaces", "t-tabs"] {
+        assert_eq!(
+            store.get_terminal(id).unwrap().unwrap().terminal_secret,
+            None,
+            "blank stored secret for {id} must read as absent"
+        );
+        assert_eq!(
+            store
+                .get_terminal_by_device_id(&format!("dev-{id}"))
+                .unwrap()
+                .unwrap()
+                .terminal_secret,
+            None,
+            "blank stored secret for {id} must read as absent by device"
+        );
+    }
+    let listed = store.list_terminals().unwrap();
+    for id in ["t-empty", "t-spaces", "t-tabs"] {
+        assert_eq!(
+            listed.iter().find(|t| t.id == id).unwrap().terminal_secret,
+            None,
+            "blank stored secret for {id} must list as absent"
+        );
+    }
+    assert_eq!(
+        store
+            .get_terminal("t-padded")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some(" s3cret "),
+        "a padded real secret is exact credential material, kept verbatim"
+    );
+
+    // Write doors: a blank secret is the clear/absent spelling the
+    // bridge update door already accepts; it must land as NULL, not
+    // as a stored empty credential.
+    let mut minted = make_terminal("t-minted", "Minted POS", "dev-minted");
+    minted.terminal_secret = Some("  ".to_string());
+    store.create_terminal(&minted).unwrap();
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT terminal_secret FROM terminals WHERE id = 't-minted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, None, "create must not persist a blank secret");
+
+    let mut cleared = store.get_terminal("t-padded").unwrap().unwrap();
+    cleared.terminal_secret = Some(String::new());
+    store.update_terminal(&cleared).unwrap();
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT terminal_secret FROM terminals WHERE id = 't-padded'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, None, "update must not persist a blank secret");
+}

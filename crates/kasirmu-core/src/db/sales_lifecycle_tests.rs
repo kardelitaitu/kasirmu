@@ -1644,3 +1644,228 @@ fn finalize_fully_refunded_pending_sale_accrues_no_spend() {
         .unwrap();
     assert_eq!(spent, 700, "a fully refunded sale accrues nothing");
 }
+
+// ── Twin of c80518043: planned deductions compose on this door too ──
+
+/// Seed one ingredient (10 on hand) plus two dishes whose recipes each
+/// need 2 per unit, mirroring the checkout-door fixture in
+/// `sales_checkout_tests.rs`. Returns the ingredient product id.
+fn seed_shared_ingredient_dishes(conn: &Connection, s: &Store<'_>) -> String {
+    let ing_id = uuid::Uuid::now_v7().to_string();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+         VALUES (?1, 'RAW-CHEESE-SF', 'Cheese', 100, 'USD', 'retail')",
+        rusqlite::params![ing_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR IGNORE INTO inventory_locations (id, name, type) VALUES (?1, 'Default', 'store')",
+        rusqlite::params![crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, 10)",
+        rusqlite::params![ing_id, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+    )
+    .unwrap();
+    for (sku, name) in [("DISH-SF-A", "Dish A"), ("DISH-SF-B", "Dish B")] {
+        let dish_id = uuid::Uuid::now_v7().to_string();
+        conn.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type) \
+             VALUES (?1, ?2, ?3, 1000, 'USD', 'restaurant')",
+            rusqlite::params![dish_id, sku, name],
+        )
+        .unwrap();
+        s.set_recipe(
+            &dish_id,
+            &[crate::recipe::RecipeIngredientInput {
+                ingredient_product_id: ing_id.clone(),
+                quantity_required: 2,
+                unit: "pcs".to_string(),
+            }],
+        )
+        .expect("set_recipe must succeed");
+    }
+    ing_id
+}
+
+fn cheese_remaining(conn: &Connection, ing_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+        rusqlite::params![ing_id, crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Two unresolved dishes sharing one ingredient on the shortfall-retry
+/// door: each needs 8 of 10 alone, together 16. Phase 1 used to plan
+/// -8 + -8 against the untouched DB stock and let `adjust_stock_batch`
+/// refuse the whole sale — blocking a menu order the kitchen contract
+/// (and the checkout door since c80518043) says must proceed with a
+/// warning, deducting what is available.
+#[test]
+fn shortfall_door_two_dishes_sharing_ingredient_deducts_available_and_warns() {
+    let conn = fresh();
+    let s = store(&conn);
+    let ing_id = seed_shared_ingredient_dishes(&conn, &s);
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("DISH-SF-A"), 4, price(1000)))
+        .unwrap();
+    cart.add_line(CartLine::new(Sku::new("DISH-SF-B"), 4, price(1000)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    let result = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &tender(8000),
+            "cashier-2",
+            None,
+            &[],
+            &[],
+        )
+        .expect("shared-ingredient shortfall must warn, not block the menu order");
+
+    assert_eq!(
+        result.stock_warnings.len(),
+        1,
+        "{:?}",
+        result.stock_warnings
+    );
+    let warning = &result.stock_warnings[0];
+    assert_eq!(warning.sku, "RAW-CHEESE-SF");
+    assert_eq!(warning.requested_qty, 8);
+    assert_eq!(
+        warning.qty_available, 2,
+        "second dish sees stock net of the first dish's planned deduction"
+    );
+    assert_eq!(warning.deficit, 6);
+    assert_eq!(
+        cheese_remaining(&conn, &ing_id),
+        0,
+        "all 10 available cheese deducted exactly once"
+    );
+    assert_eq!(sale_count(&conn), 1);
+}
+
+/// Cross-arm composition: a cashier-resolved retail line for the
+/// ingredient itself (6 of 10) plus an unresolved dish needing 8 of
+/// the same ingredient. The dish must see 4 net, warn, and settle —
+/// not plan 8 against untouched stock and die in Phase 2.
+#[test]
+fn shortfall_door_resolved_line_and_dish_share_ingredient_stock() {
+    let conn = fresh();
+    let s = store(&conn);
+    let ing_id = seed_shared_ingredient_dishes(&conn, &s);
+
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("RAW-CHEESE-SF"), 6, price(100)))
+        .unwrap();
+    cart.add_line(CartLine::new(Sku::new("DISH-SF-A"), 4, price(1000)))
+        .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    let resolutions = vec![crate::sale_deduction::ResolvedShortfall {
+        sku: "RAW-CHEESE-SF".to_string(),
+        allocations: vec![crate::sale_deduction::LocationAllocation {
+            location_id: crate::inventory::LocationId::from(
+                crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+            ),
+            qty: 6,
+        }],
+    }];
+    let result = s
+        .complete_sale_with_resolved_shortfalls(
+            &sale,
+            None,
+            &tender(4600),
+            "cashier-2",
+            None,
+            &resolutions,
+            &[],
+        )
+        .expect("dish shortfall after a resolved line must warn, not block");
+
+    assert_eq!(
+        result.stock_warnings.len(),
+        1,
+        "{:?}",
+        result.stock_warnings
+    );
+    assert_eq!(result.stock_warnings[0].requested_qty, 8);
+    assert_eq!(
+        result.stock_warnings[0].qty_available, 4,
+        "dish sees stock net of the resolved line's planned deduction"
+    );
+    assert_eq!(result.stock_warnings[0].deficit, 4);
+    assert_eq!(cheese_remaining(&conn, &ing_id), 0);
+    assert_eq!(sale_count(&conn), 1);
+}
+
+/// Duplicate retail lines on this door, resolved and unresolved: the
+/// second line's Phase-1 check must see stock net of the first
+/// (available 4, requested +6) and refuse there — not slip Phase 1
+/// line-by-line and surface Phase 2's signed-delta refusal.
+#[test]
+fn shortfall_door_duplicate_retail_lines_compose_in_phase_one() {
+    for resolved in [false, true] {
+        let conn = fresh();
+        let s = store(&conn);
+        seed_stocked_product(&conn, "SF-DUP");
+
+        let mut cart = Cart::new(usd());
+        cart.add_line(CartLine::new(Sku::new("SF-DUP"), 6, price(1000)))
+            .unwrap();
+        let mut sale = Sale::from_cart(&cart).unwrap();
+        let mut second = sale.lines[0].clone();
+        second.id = uuid::Uuid::now_v7().to_string();
+        second.line_position = 2;
+        sale.lines.push(second);
+        sale.total = price(12000);
+
+        let resolutions = if resolved {
+            vec![crate::sale_deduction::ResolvedShortfall {
+                sku: "SF-DUP".to_string(),
+                allocations: vec![crate::sale_deduction::LocationAllocation {
+                    location_id: crate::inventory::LocationId::from(
+                        crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                    ),
+                    qty: 6,
+                }],
+            }]
+        } else {
+            vec![]
+        };
+        let err = s
+            .complete_sale_with_resolved_shortfalls(
+                &sale,
+                None,
+                &tender(12000),
+                "cashier-2",
+                None,
+                &resolutions,
+                &[],
+            )
+            .expect_err("6 + 6 against 10 on hand must refuse");
+        let CoreError::InsufficientStockAtLocation {
+            sku,
+            requested_delta,
+            available_qty,
+            ..
+        } = err
+        else {
+            panic!("expected InsufficientStockAtLocation, got {err:?}");
+        };
+        assert_eq!(sku, "SF-DUP");
+        assert_eq!(
+            requested_delta, 6,
+            "Phase 1 reports the requested qty (resolved={resolved})"
+        );
+        assert_eq!(
+            available_qty, 4,
+            "second line sees stock net of the first (resolved={resolved})"
+        );
+        assert_eq!(sale_count(&conn), 0);
+    }
+}

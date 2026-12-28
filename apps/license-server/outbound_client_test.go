@@ -87,3 +87,23 @@ func TestOutboundClientSurfacesRedirectWithoutContactingTarget(t *testing.T) {
 		t.Errorf("redirect target contacted %d time(s), want 0", targetHits)
 	}
 }
+
+// TestOutboundClientSharesTransportAndBoundsTimeout pins two resource
+// properties: every caller builds a client per request, so the transport
+// (and its connection pool) must be shared rather than cloned per call —
+// a fresh pool per request defeats keep-alive and leaves idle sockets
+// lingering per transport — and a non-positive caller timeout must not
+// silently mean "no timeout" for a credential-bearing upstream call.
+func TestOutboundClientSharesTransportAndBoundsTimeout(t *testing.T) {
+	a := outboundClient(time.Second)
+	b := outboundClient(2 * time.Second)
+	if a.Transport != b.Transport {
+		t.Error("outboundClient clones a new transport per call; connection pooling is defeated")
+	}
+	if got := outboundClient(0).Timeout; got <= 0 {
+		t.Errorf("outboundClient(0).Timeout = %v, want a positive bound (0 means no timeout in net/http)", got)
+	}
+	if got := outboundClient(-time.Second).Timeout; got <= 0 {
+		t.Errorf("outboundClient(-1s).Timeout = %v, want a positive bound", got)
+	}
+}

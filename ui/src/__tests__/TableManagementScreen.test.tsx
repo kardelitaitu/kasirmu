@@ -2009,6 +2009,19 @@ describe('TableManagementScreen', () => {
         customer_name: 'Sarah Connor',
       },
     ]);
+    // The reservation read must ANSWER: seating refuses a reservation it
+    // cannot read, and an unmocked getHeldCart resolves undefined.
+    mockGetHeldCart.mockResolvedValue({
+      id: 'bill-res-1',
+      label: 'Table 1 · Res: Sarah Connor (20:00) [4p]',
+      cart_data: JSON.stringify({ lines: [], customerName: 'Sarah Connor' }),
+      item_count: 0,
+      total_minor: 0,
+      currency: 'IDR',
+      created_at: new Date().toISOString(),
+      bill_type: 'open_bill',
+      customer_name: 'Sarah Connor',
+    });
 
     mockGetHeldCart.mockResolvedValue({
       id: 'bill-res-1',
@@ -2085,6 +2098,8 @@ describe('TableManagementScreen', () => {
         customer_name: 'Sarah Connor',
       },
     ]);
+    // The reservation read must ANSWER: seating refuses a reservation it
+    // cannot read, and an unmocked getHeldCart resolves undefined.
     mockGetHeldCart.mockResolvedValue({
       id: 'bill-res-1',
       label: 'Table 1 · Res: Sarah Connor (20:00) [4p]',

@@ -634,9 +634,10 @@ pub(super) fn build_base_paths() -> Value {
         // Added 2026-10-23. These three routes were registered by d83614830 and
         // documented nowhere: every_registered_route_is_documented was red because
         // the router sources name them and this file did not. All three require the
-        // `topology:write` key -- including the pull, which is a READ, because the
-        // registry declares no `topology:read` for this family and inventing one here
-        // would name an unregistered key (crates/kasirmu-api/src/read_tiers.rs:130-141).
+        // `topology:write` key -- including the pull, which is a READ: the
+        // registry's `topology:read` (2026-12-28) gates the bridge read doors,
+        // while this pull stays on the write key its replication tokens carry
+        // (crates/kasirmu-api/src/read_tiers.rs).
         "/api/v1/topology/plan": {
             "post": {
                 "tags": ["Topology"],
@@ -683,7 +684,7 @@ pub(super) fn build_base_paths() -> Value {
             "get": {
                 "tags": ["Topology"],
                 "summary": "Pull a topology revision by watermark",
-                "description": "Terminal-side replication pull: returns the revision a terminal should apply given the watermark it already holds. Requires the `topology:write` key, not a read key -- the topology family declares no read key.",
+                "description": "Terminal-side replication pull: returns the revision a terminal should apply given the watermark it already holds. Requires the `topology:write` key for terminal replication; `topology:read` gates the bridge read doors and does not open this pull.",
                 "operationId": "getTopologyRevisionsPull",
                 "security": [{ "bearerAuth": [] }],
                 "parameters": [

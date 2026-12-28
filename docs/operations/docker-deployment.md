@@ -332,7 +332,7 @@ needed.
 | `OZ_API_PORT` | `3099` | pos-cloud-server | HTTP listen port |
 | `RUST_LOG` | `info` | pos-cloud-server | Log level (debug, info, warn, error) |
 | `OZ_DB_PATH` | `var/kasir.db` (compose sets `/data/kasir.db`) | pos-cloud-server | SQLite database path — the compiled default at `apps/cloud-server/src/config.rs:527` is relative, which is why compose pins an absolute path (`ops/docker/docker-compose.yml:72`) |
-| `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:606`) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:391`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:86`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
+| `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:607`); a blank or whitespace value counts as unset and a padded value is trimmed, as for `SQUARE_WEBHOOK_URL` (blank there means the Square webhook answers 500 not-configured rather than failing signatures) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:391`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:86`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
 
 > **Not a variable: `REDIS_CACHE_TTL`.** This table used to list it as a server knob.
 > It has no reader in any language here — the only surviving trace is the settings key
@@ -398,11 +398,15 @@ curl -s http://localhost:8080/api/health | jq '.admin.source'
 `apps/cloud-server/src/config.rs` — fail-closed boot unless both secrets are
 set, implies DB TLS) but it appears in **no artifact of this guide**:
 `ops/docker/docker-compose.yml` does not pass it through (neither does
-`ops/docker/docker-compose.prod.yml`), and the Go license-server ignores it entirely.
+`ops/docker/docker-compose.prod.yml`), and the Go license-server reads it too (see below).
 The Compose stack gets its fail-closed guarantee from the `:?`
 required-variable syntax instead; an operator who wants the flag must add it
 to the service environment via an override file. Where the flag *is* set in
 production, see the Northflank runbook ([`runbook.md`](./runbook.md) §6.2).
+Licence server: `1`/`true`/`yes`/`on` (case and padding forgiven) mean
+production; unset/`0`/`false`/`no`/`off` mean not; any other value refuses
+licence-server boot. The Rust sync service accepts the same true spellings
+but does not refuse typos — set `1`.
 
 ---
 

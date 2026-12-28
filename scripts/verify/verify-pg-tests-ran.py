@@ -174,43 +174,26 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # +1 measured 2026-12-26 (PR #160 round 5): b093c6b4b added one loud
 # eprintln! skip arm in email_pg_tests.rs (15 -> 16) with the renamed-SKU
 # popularity PG test; membership unchanged, floor stays put.
-# +1 measured 2026-12-27 (PR #161 repair): 2c696e0bf added one loud
-# eprintln! skip arm in email_pg/queue_worker_tests.rs (0 -> 1), the
-# queue_worker_pg_pool helper behind the scheduled-email whole-cycle PG
-# cases (return None without pg-tests, panic! with it). Per-file census
-# at the 158 pin (d69c08875) vs HEAD attributes the whole delta to that
-# arm; membership is unchanged -- the file sits in apps/cloud-server, a
-# tree the census already walks -- so this is population size, not
-# scope, and the floor stays put.
-# +1 measured 2026-12-27 (PR #161 round 2): 1ff41be4f added one loud
-# eprintln! skip arm in crates/kasirmu-api/src/pg/memos_tests.rs (0 -> 1,
-# new file), the throwaway_test_pool guard behind the cross-tenant memo
-# sync PG case (return without pg-tests, panic! with it). Per-file census
-# at the 159 pin (6283dd585) vs HEAD attributes the whole delta to that
-# arm; membership is unchanged -- the file sits in crates/kasirmu-api, a
-# tree the census already walks -- so this is population size, not
-# scope, and the floor stays put.
-# +7 measured 2026-12-27 (PR #167): per-file census at the 160 pin
-# (origin/main) vs HEAD attributes the whole delta to committed
-# kasirmu-api PG test code -- pg/memos_tests.rs 1 -> 4, pg/sales_tests.rs
-# 11 -> 13, and one arm each in the new pg/plans_tests.rs and
-# pg/terminals_tests.rs. Every arm is the loud eprintln! skip shape this
-# census counts, the silent channel still measures 0, and all four files
-# sit in crates/kasirmu-api, a tree the census already walks, so
-# membership is unchanged -- population size, not scope -- and the floor
-# stays put.
-# +3 measured 2026-12-28 (PR #169): per-file census at the 167 pin
-# (origin/main) vs HEAD attributes the whole delta to committed PG
-# test code -- migrate_sqlite_to_pg_tests.rs 6 -> 8 (ebff81edf, the
-# run_with_args copy/verify/rerun and verification-refusal cases) and
-# routes/sales_tenant_tests.rs 0 -> 1 (51a5ee942, the pg_ctx helper
-# behind the PG sale-door tenant-scoping case). Every arm is the loud
-# eprintln! skip shape this census counts (return/None without
-# pg-tests, panic! with it), the silent channel still measures 0, and
-# both files sit in trees the census already walks
-# (apps/cloud-server, crates/kasirmu-api), so membership is unchanged
-# -- population size, not scope -- and the floor stays put.
-ARM_BASELINE = 170  # measured 2026-12-28 -- see the census history above
+# +19 measured 2026-12-28: per-file census at the 158 pin (d69c08875) vs
+# HEAD (170) attributes +12 to committed PG test code added since --
+# migrate_sqlite_to_pg_tests.rs 6 -> 8, email_pg/queue_worker_tests.rs
+# 0 -> 1, pg/memos_tests.rs 0 -> 4, pg/plans_tests.rs 0 -> 1,
+# pg/sales_tests.rs 11 -> 13, pg/terminals_tests.rs 0 -> 1 and
+# routes/sales_tenant_tests.rs 0 -> 1 (28 -> 33 files) -- plus +1 in this
+# slice (pg_init_reconciliation.rs, the legacy boolean-flag convergence
+# case), and +6 more that were always there but invisible: counts_as_arm
+# searched one line at a time, so a rustfmt-wrapped eprintln!( / "SKIP: ..."
+# arm never counted (pg_init_reconciliation.rs memo case, db_tests.rs
+# cutover case, pg_tests.rs concurrent-adjust case, routes/settings_tests.rs
+# three cases; this slice's own arm was the seventh wrapped one, which is
+# how the blindness was found). The predicate now searches the joined
+# pair of lines, with a self-test fixture. Every arm is the loud
+# eprintln! skip shape this
+# census counts, the silent channel still measures 0, and every file sits
+# in a tree the census already walks (apps/cloud-server, crates/kasirmu-api),
+# so membership is unchanged -- population size, not scope -- and the
+# floor stays put.
+ARM_BASELINE = 177  # measured 2026-12-28 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -283,7 +266,26 @@ def counts_as_arm(lines: list[str], i: int) -> bool:
     made the fixture prove something the census does not do.
     """
     line = lines[i]
-    if not ARM_RE.search(line) or is_comment_line(line):
+    if is_comment_line(line):
+        return False
+    # rustfmt wraps a long eprintln! as `eprintln!(` / `"SKIP: ..."` on
+    # two lines, and a per-line ARM_RE cannot see that arm at all
+    # (measured 2026-12-28: 7 live arms were invisible this way, in
+    # pg_init_reconciliation.rs, db_tests.rs, pg_tests.rs and
+    # routes/settings_tests.rs, while the silent channel -- which
+    # searches joined body text -- saw them fine). Search the line
+    # joined with its successor; ARM_RE still requires the quote
+    # immediately after the paren, so a following unrelated string
+    # cannot fabricate an arm.
+    # Join ONLY the wrapped shape (the line ends at the open paren):
+    # joining every line with its successor also matches at the line
+    # BEFORE a one-line arm, double-counting the whole census
+    # (measured: 170 -> 346 on the first attempt).
+    if re.search(r"eprintln!\s*\(\s*$", line) and i + 1 < len(lines):
+        joined = line + "\n" + lines[i + 1]
+    else:
+        joined = line
+    if not ARM_RE.search(joined):
         return False
     return arm_abandons(lines, i)
 
@@ -529,7 +531,7 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2026-12-10 across 16 files in 3 crates).\n"
+            f"      {ARM_BASELINE} measured 2026-12-28 across 33 files in 3 crates).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"
@@ -1018,6 +1020,19 @@ def self_test() -> int:
     )
     expect("a // INSIDE the message string does not suppress a real arm",
            arms_in(url_string) == 1)
+
+    wrapped = (
+        'fn t() {\n'
+        '    let Some(p) = pool().await else {\n'
+        '        eprintln!(\n'
+        '            "SKIP: PostgreSQL unreachable — a message long enough to wrap"\n'
+        '        );\n'
+        '        return;\n'
+        '    };\n'
+        '}\n'
+    )
+    expect("a rustfmt-wrapped eprintln! arm IS counted (per-line blindness)",
+           arms_in(wrapped) == 1)
 
     # (3d) the baseline is asserted, not merely printed. When the tree legitimately
     #      changes -- the `slow-tests` migration Phase 5 files, for instance, which

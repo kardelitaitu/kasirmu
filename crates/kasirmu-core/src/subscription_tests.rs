@@ -336,6 +336,85 @@ fn compute_max_ledger_timestamp_prefers_recent_over_older() {
     assert!(ts.contains("2025-07-01"), "expected July, got: {ts}");
 }
 
+/// The ledger maximum is an INSTANT maximum, not a string maximum.
+///
+/// `created_at` is free text and more than one spelling reaches these
+/// tables: local producers write `...T...Z`, but a synced/imported row
+/// can carry a numeric offset. `2026-12-28T10:00:00+07:00` is 03:00Z —
+/// EARLIER than `2026-12-28T05:00:00.000Z` — yet it sorts after it as a
+/// string (`10` > `05`), so a string MAX understates the anti-rollback
+/// floor by hours and a clock rolled back into that gap passes
+/// `validate_clock_rollback` despite a later sale existing.
+#[test]
+fn compute_max_ledger_timestamp_compares_instants_not_strings() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+
+    // Two sales rows: the offset spelling is the string maximum but the
+    // earlier instant; the Z spelling is the true ledger maximum.
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-offset', 'completed', 1000, 'USD', 1, '2026-12-28T10:00:00+07:00', '2026-12-28T10:00:00+07:00')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-zulu', 'completed', 1000, 'USD', 1, '2026-12-28T05:00:00.000Z', '2026-12-28T05:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let ts = TenantSubscription::compute_max_ledger_timestamp(&conn).unwrap();
+    let instant = chrono::DateTime::parse_from_rfc3339(&ts)
+        .unwrap_or_else(|e| panic!("ledger timestamp {ts:?} must parse as RFC3339: {e}"))
+        .with_timezone(&chrono::Utc);
+    assert_eq!(
+        instant,
+        chrono::DateTime::parse_from_rfc3339("2026-12-28T05:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        "the floor is the latest instant (05:00Z), not the largest string (10:00+07:00 = 03:00Z)"
+    );
+}
+
+/// The SQLite space spelling (`YYYY-MM-DD HH:MM:SS`, UTC — the
+/// `CURRENT_TIMESTAMP` shape `stamp_is_newer` in `db/locations.rs`
+/// already accepts) must count by its instant too: as a string it
+/// sorts below every `T`-spelled stamp on the same day, and alone it
+/// does not parse as RFC3339 at all, which used to fail every licence
+/// verdict closed on a perfectly readable ledger.
+#[test]
+fn compute_max_ledger_timestamp_reads_the_space_spelling_by_instant() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-early', 'completed', 1000, 'USD', 1, '2026-12-28T01:00:00.000Z', '2026-12-28T01:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO audit_log (id, action, user_id, created_at)
+         VALUES ('a-late', 'login', 'user-1', '2026-12-28 23:00:00')",
+        [],
+    )
+    .unwrap();
+
+    let ts = TenantSubscription::compute_max_ledger_timestamp(&conn).unwrap();
+    let instant = chrono::DateTime::parse_from_rfc3339(&ts)
+        .unwrap_or_else(|e| panic!("ledger timestamp {ts:?} must parse as RFC3339: {e}"))
+        .with_timezone(&chrono::Utc);
+    assert_eq!(
+        instant,
+        chrono::DateTime::parse_from_rfc3339("2026-12-28T23:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+        "the 23:00 space-spelled audit row is the latest instant"
+    );
+}
+
 // ── Offline Grace Period ──────────────────────────────
 
 #[test]
@@ -926,6 +1005,48 @@ fn test_connection_aware_grace_and_pos_read_only() {
         SubscriptionTier::Free
     );
     assert!(sub_recent.pos_read_only_for_connection(&conn));
+}
+
+#[test]
+fn stale_ledger_does_not_freeze_grace_at_last_sale() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+
+    // Plus tier, expired 20 days ago: the 14-day offline grace ended
+    // 6 days ago by the wall clock. The newest ledger row is a sale
+    // from BEFORE expiry, and nothing has been written since (an idle
+    // till, or one only reading entitlements).
+    let expiry = chrono::Utc::now() - chrono::Duration::days(20);
+    let sub = TenantSubscription {
+        tenant_id: "default".into(),
+        tier: SubscriptionTier::Plus,
+        status: "active".into(),
+        expires_at: Some(expiry.to_rfc3339()),
+        max_locations: 1,
+        max_pos_instances: 2,
+        allowed_types_json: "[]".into(),
+        signature: "BOOTSTRAP_FREE".into(),
+        signed_payload: String::default(),
+        api_key: String::new(),
+        updated_at: String::default(),
+    };
+    let last_sale = (expiry - chrono::Duration::days(1)).to_rfc3339();
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-stale', 'completed', 500, 'USD', 1, ?1, ?1)",
+        rusqlite::params![last_sale],
+    )
+    .unwrap();
+
+    // The ledger is the anti-rollback floor for "now", never a freeze:
+    // effective time is max(wall clock, ledger max), so a stale ledger
+    // cannot hold grace open past its deadline.
+    assert!(!sub.is_within_grace_period_for_connection(&conn));
+    assert_eq!(
+        sub.effective_tier_for_connection(&conn),
+        SubscriptionTier::Free
+    );
+    assert!(sub.pos_read_only_for_connection(&conn));
 }
 
 // ── SubscriptionTier feature-flag coverage ─────────────────────────

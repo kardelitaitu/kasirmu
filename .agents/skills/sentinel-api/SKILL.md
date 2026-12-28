@@ -14,7 +14,8 @@ description: >
      (skills/sentinel-api/) at commit 335482179ca35c6059c87fdac0a4076f531e9f9d,
      MIT License, Copyright (c) 2026 DeepSource Corp. SKILL.md, references/ and
      scripts/ are kept verbatim from upstream; kasir.mu-specific rules live in
-     the final section so an upstream re-sync is a diff of everything above it.
+     the final section so an upstream re-sync is a diff of everything above it,
+     apart from the audit footer at the end.
      Scripts were read before vendoring: they contact only
      sentinel.deepsource.com and the signed upload URL it returns, and read the
      API key solely from the SENTINEL_API_KEY environment variable. -->
@@ -164,4 +165,4 @@ For detailed endpoint documentation, request/response schemas, pagination, and e
 - **Secrets findings:** never paste a suspected secret value into chat, a commit message, or a suppression. Name the file and line, treat the value as compromised until the owner rotates it, and remember a full-history bundle means Sentinel may surface secrets from old commits, not only the current tree.
 - **Report with evidence:** state the refs analysed, issue counts by category, the returned `cost`, which fixes were applied versus rejected and why, and the commit hash of any fix that landed.
 
-> last audited 27-12-26 by skill-drift-guard
+> last audited 28-12-26 by skill-drift-guard

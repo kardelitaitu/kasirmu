@@ -263,8 +263,12 @@ def compare(current: dict[str, int], baseline_counts: dict[str, int]) -> tuple[l
     """Return (increases, decreases) as human-readable lines."""
     increases, decreases = [], []
     for name in sorted(set(current) | set(baseline_counts)):
-        old = int(baseline_counts.get(name, 0))
-        new = int(current.get(name, 0))
+        # No coercion: load_baseline has already refused a count that is
+        # not a non-negative integer, and measure() only produces ints,
+        # so a malformed ceiling can never be silently read as a wider
+        # (or narrower) allowance here.
+        old = baseline_counts.get(name, 0)
+        new = current.get(name, 0)
         if new > old:
             suffix = " (new file)" if name not in baseline_counts else ""
             increases.append(f"{name}: {new} > {old} (+{new - old}){suffix}")
@@ -298,9 +302,20 @@ def load_baseline(path: Path) -> dict[str, int] | None:
         return None
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid baseline JSON at {path}: {exc}") from exc
-    if not isinstance(document.get("counts"), dict):
+    if not isinstance(document, dict) or not isinstance(
+            document.get("counts"), dict):
         raise ValueError(f"baseline has no counts object at {path}")
-    return {str(k): int(v) for k, v in document["counts"].items()}
+    counts: dict[str, int] = {}
+    for name, count in document["counts"].items():
+        # type(...) is int, not isinstance: bool is an int subclass, and
+        # int() coercion read true/1.0/1.9/"1" as a ceiling of 1 and
+        # "999" as a ceiling of 999. Zero stays a legitimate ceiling.
+        if type(count) is not int or count < 0:
+            raise ValueError(
+                f"baseline count for {name!r} must be a non-negative "
+                f"integer (got {count!r}) at {path}")
+        counts[str(name)] = count
+    return counts
 
 
 def self_test() -> int:
@@ -362,10 +377,51 @@ def self_test() -> int:
         assert count_defaults('#[serde(default_value = "x")] struct E;') == 0
         assert count_defaults("#[serde(default)] struct E;") == 1
 
+        # Malformed baseline counts must refuse (exit 2), never coerce.
+        # load_baseline used to int()-coerce every count: true, 1.0, 1.9
+        # and "1" all read as a ceiling of 1, "999" silently widened a
+        # ceiling to 999, and null/list/dict died as a bare TypeError
+        # (traceback, exit 1) instead of the documented bad-baseline
+        # refusal. A non-object baseline crashed the same way on .get.
+        # Counts are non-negative integers; 0 is a real ceiling (any
+        # default in that file fails), so it must keep loading.
+        def baseline_refused(name, document):
+            path = root / "baseline-fixture.json"
+            path.write_text(json.dumps(document), encoding="utf-8")
+            try:
+                load_baseline(path)
+            except ValueError:
+                return
+            raise AssertionError(
+                f"{name}: load_baseline accepted a baseline it must refuse")
+
+        for bad_count in (True, 1.0, 1.9, "1", "999", -1, None, [1],
+                          {"n": 1}):
+            baseline_refused(
+                f"count {bad_count!r}",
+                {"counts": {f"{SCOPE}/a.rs": bad_count}})
+        baseline_refused("non-object baseline", ["counts"])
+        fixture_baseline = root / "baseline-fixture.json"
+        fixture_baseline.write_text(
+            json.dumps({"counts": {f"{SCOPE}/a.rs": 0,
+                                   f"{SCOPE}/queue/b.rs": 3}}),
+            encoding="utf-8")
+        assert load_baseline(fixture_baseline) == {
+            f"{SCOPE}/a.rs": 0, f"{SCOPE}/queue/b.rs": 3}
+        # Through main(): a string count that int() would coerce into an
+        # exact-fit ceiling must exit 2, not pass the fixture tree.
+        fixture_baseline.write_text(
+            json.dumps({"counts": {f"{SCOPE}/a.rs": "3",
+                                   f"{SCOPE}/queue/b.rs": 1}}),
+            encoding="utf-8")
+        assert main(["--root", str(root),
+                     "--baseline-file", str(fixture_baseline)]) == 2
+
     print(
         "SELF-TEST OK (counting, comment/string stripping, cfg(test) "
         "exclusion, test-file exclusion, clean/decrease pass, "
-        "increase/new-file fail)"
+        "increase/new-file fail, 10 refused malformed baselines, "
+        "zero ceiling loads, string-count main() refusal)"
     )
     return 0
 

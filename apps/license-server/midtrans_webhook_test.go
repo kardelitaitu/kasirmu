@@ -1007,3 +1007,194 @@ func TestFetchMidtransStatusDoesNotFollowRedirect(t *testing.T) {
 		t.Errorf("redirect target was contacted %d time(s)", targetHits)
 	}
 }
+
+// ── State-machine / replay hardening (slice A) ───────────────────────
+
+// A settlement replayed after the subscription was downgraded to grace
+// (refund/expire) and the in-memory dedup was forgotten (restart/TTL)
+// must not resurrect entitlement or extend expiry: the order already
+// provisioned once, whatever status the record is in now.
+func TestMidtransWebhook_ReplayAfterGraceDoesNotResurrect(t *testing.T) {
+	resetMidtransDedup()
+	resetRateLimiters()
+	setMidtransEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	restore := stubReceiptEmail(t, new(string))
+	defer restore()
+
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-RG1", "plus", "year", "", "1490000", "rgrace@example.com")
+	settle := midtransSignedBody("test-midtrans-server-key", "txn_mt_rg01", "OZ-PLUS-1755-RG1",
+		"sub_mt_rg01", "settlement", "200", "1490000", "plus", "rgrace@example.com")
+	if rec := serveMidtrans(t, se, settle); rec.Code != http.StatusOK {
+		t.Fatalf("settlement: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_rg02",
+		"OZ-PLUS-1755-RG2", "sub_mt_rg01", "cancel", "410", "1490000", "plus", "rgrace@example.com")); rec.Code != http.StatusOK {
+		t.Fatalf("cancel: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, err := app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_rg01")
+	if err != nil || subRec.GetString("status") != "grace_period" {
+		t.Fatalf("want grace_period after cancel, got %v err=%v", subRec, err)
+	}
+	expiry := subRec.GetDateTime("expires_at").Time()
+
+	resetMidtransDedup() // restart: in-memory dedup forgotten
+	time.Sleep(1100 * time.Millisecond)
+	rec := serveMidtrans(t, se, settle)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "duplicate") {
+		t.Fatalf("replay after grace: expected 200 duplicate, got %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ = app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_rg01")
+	if subRec.GetString("status") != "grace_period" {
+		t.Errorf("replay resurrected subscription to %q, want grace_period", subRec.GetString("status"))
+	}
+	if got := subRec.GetDateTime("expires_at").Time(); !got.Equal(expiry) {
+		t.Errorf("replay extended expiry %v -> %v", expiry, got)
+	}
+}
+
+// A replay of the FIRST order after a renewal overwrote
+// midtrans_order_id must not re-provision at the first charge's terms:
+// the transaction was already recorded as revenue, which only happens
+// after provisioning succeeded.
+func TestMidtransWebhook_ReplayOldOrderAfterRenewalDoesNotExtend(t *testing.T) {
+	resetMidtransDedup()
+	resetRateLimiters()
+	setMidtransEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	restore := stubReceiptEmail(t, new(string))
+	defer restore()
+
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-RO1", "plus", "year", "", "1490000", "rold@example.com")
+	first := midtransSignedBody("test-midtrans-server-key", "txn_mt_ro01", "OZ-PLUS-1755-RO1",
+		"sub_mt_ro01", "settlement", "200", "1490000", "plus", "rold@example.com")
+	if rec := serveMidtrans(t, se, first); rec.Code != http.StatusOK {
+		t.Fatalf("first charge: %d %s", rec.Code, rec.Body.String())
+	}
+	// Recurring renewal: fresh order, no intent, known subscription.
+	if rec := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_ro02",
+		"OZ-PLUS-1755-RO2", "sub_mt_ro01", "settlement", "200", "1490000", "plus", "rold@example.com")); rec.Code != http.StatusOK {
+		t.Fatalf("renewal: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, err := app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_ro01")
+	if err != nil {
+		t.Fatalf("subscription: %v", err)
+	}
+	expiry := subRec.GetDateTime("expires_at").Time()
+
+	resetMidtransDedup()
+	time.Sleep(1100 * time.Millisecond)
+	rec := serveMidtrans(t, se, first)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "duplicate") {
+		t.Fatalf("old-order replay: expected 200 duplicate, got %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ = app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_ro01")
+	if got := subRec.GetDateTime("expires_at").Time(); !got.Equal(expiry) {
+		t.Errorf("old-order replay extended expiry %v -> %v", expiry, got)
+	}
+	if subRec.GetString("midtrans_order_id") != "OZ-PLUS-1755-RO2" {
+		t.Errorf("old-order replay rewound order id to %q", subRec.GetString("midtrans_order_id"))
+	}
+}
+
+// midtransSetGrace mirrors paddleDowngradeSubscription: terminal records
+// (revoked/expired/paused) are untouched, and a repeated failure never
+// extends an existing (shorter) grace_until.
+func TestMidtransWebhook_SetGraceTerminalAndMonotonic(t *testing.T) {
+	resetMidtransDedup()
+	resetRateLimiters()
+	setMidtransEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	restore := stubReceiptEmail(t, new(string))
+	defer restore()
+
+	seedMidtransCheckoutIntent(t, app, "OZ-PLUS-1755-TG1", "plus", "year", "", "1490000", "tgrace@example.com")
+	if rec := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_tg01",
+		"OZ-PLUS-1755-TG1", "sub_mt_tg01", "settlement", "200", "1490000", "plus", "tgrace@example.com")); rec.Code != http.StatusOK {
+		t.Fatalf("settlement: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, err := app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_tg01")
+	if err != nil {
+		t.Fatalf("subscription: %v", err)
+	}
+	// Admin-terminal state, then a late expire notification.
+	subRec.Set("status", "revoked")
+	if err := app.Save(subRec); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+	if rec := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_tg02",
+		"OZ-PLUS-1755-TG2", "sub_mt_tg01", "expire", "407", "1490000", "plus", "tgrace@example.com")); rec.Code != http.StatusOK {
+		t.Fatalf("expire: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ = app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_tg01")
+	if subRec.GetString("status") != "revoked" {
+		t.Errorf("late expire resurrected revoked subscription to %q", subRec.GetString("status"))
+	}
+
+	// Monotonic grace: shorten grace_until, a second failure must not
+	// push it back out to expires_at.
+	subRec.Set("status", "grace_period")
+	shortGrace := time.Now().UTC().AddDate(0, 0, 1).Truncate(time.Second)
+	subRec.Set("grace_until", shortGrace.Format(time.RFC3339))
+	if err := app.Save(subRec); err != nil {
+		t.Fatalf("shorten grace: %v", err)
+	}
+	if rec := serveMidtrans(t, se, midtransSignedBody("test-midtrans-server-key", "txn_mt_tg03",
+		"OZ-PLUS-1755-TG3", "sub_mt_tg01", "cancel", "410", "1490000", "plus", "tgrace@example.com")); rec.Code != http.StatusOK {
+		t.Fatalf("second cancel: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ = app.FindFirstRecordByData("subscriptions", "midtrans_sub_id", "sub_mt_tg01")
+	if got := subRec.GetDateTime("grace_until").Time(); !got.Equal(shortGrace) {
+		t.Errorf("repeated failure extended grace_until %v -> %v", shortGrace, got)
+	}
+}
+
+// Concurrent duplicate deliveries: exactly one caller claims the
+// transaction; a failed claim holder releases so the provider retry
+// re-enters; a remembered transaction stays claimed.
+func TestMidtransDedupClaimIsAtomic(t *testing.T) {
+	resetMidtransDedup()
+	if !midtransDedup.claim("txn_claim_1") {
+		t.Fatal("first claim should succeed")
+	}
+	if midtransDedup.claim("txn_claim_1") {
+		t.Fatal("concurrent duplicate claim should fail")
+	}
+	midtransDedup.release("txn_claim_1")
+	if !midtransDedup.claim("txn_claim_1") {
+		t.Fatal("claim after release (failed provisioning) should succeed")
+	}
+	midtransDedup.remember("txn_claim_1")
+	if midtransDedup.claim("txn_claim_1") {
+		t.Fatal("claim after remember should fail")
+	}
+}
+
+// Unknown tier/period spellings and duplicate amount keys in
+// MIDTRANS_PRICE_TIERS are operator typos that must fail loudly at
+// parse time, not mint an unknown tier or silently last-win.
+func TestMidtransPriceTiers_RejectsUnknownTierPeriodAndDuplicates(t *testing.T) {
+	for _, cfg := range []string{
+		"49000:plsu:month",
+		"49000:plus:yaer",
+		"49000:plus:month,49000:pro:month",
+		"49000:plus:month,49000:plus:month",
+	} {
+		t.Setenv("MIDTRANS_PRICE_TIERS", cfg)
+		if _, err := midtransPriceTiers(); err == nil {
+			t.Errorf("midtransPriceTiers(%q) succeeded, want error", cfg)
+		}
+	}
+	// A grandfathered amount for the same tier:period must not make
+	// checkout nondeterministically refuse when the published amount
+	// is also mapped (map iteration order decided before).
+	t.Setenv("MIDTRANS_PRICE_TIERS", "500000:plus:year,490000:plus:year")
+	for i := 0; i < 50; i++ {
+		if amt, ok := midtransAmountForTier("plus", "year", ""); !ok || amt != "490000" {
+			t.Fatalf("midtransAmountForTier with grandfathered entry = (%q,%v), want (490000,true)", amt, ok)
+		}
+	}
+}

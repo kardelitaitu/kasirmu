@@ -486,6 +486,19 @@ impl Store<'_> {
         let mut line_tracks_inventory: HashMap<String, bool> = HashMap::new();
         let mut shortfalls: Vec<Shortfall> = Vec::new();
         let mut stock_warnings: Vec<crate::sale_deduction::StockWarning> = Vec::new();
+        // Planned deductions COMPOSE within one checkout, exactly as
+        // `adjust_stock_batch` composes them in Phase 2 and as the
+        // inventory handler's per-line UPDATEs compose inside its
+        // transaction: a later line sharing a product (duplicate retail
+        // lines, two dishes sharing an ingredient, a dish plus a direct
+        // sale of its ingredient) must be checked against stock NET of
+        // what earlier lines already plan to deduct. Checking every
+        // line against the untouched DB stock planned -8 + -8 against
+        // 10 on hand; Phase 2 then refused the whole sale with a bare
+        // InsufficientStockAtLocation — blocking a kitchen order that
+        // must proceed with a warning, and denying the cashier the
+        // shortfall-resolution dialog a single overselling line gets.
+        let mut planned: HashMap<(String, String), i64> = HashMap::new();
 
         // Batch-lookup all SKUs in a single query (avoids N+1 per-line SELECT).
         let skus: Vec<&str> = sale.lines.iter().map(|l| l.sku.as_str()).collect();
@@ -525,10 +538,22 @@ impl Store<'_> {
 
             // 1. Check composite product stock if it tracks inventory
             if tracks_inventory {
-                let availability = stock_at_locations(&tx, pid, stock_locations)?;
+                let mut availability = stock_at_locations(&tx, pid, stock_locations)?;
+                for location in &mut availability {
+                    if let Some(&already) =
+                        planned.get(&(pid.clone(), location.location_id.as_str().to_owned()))
+                    {
+                        location.qty_available = location.qty_available.saturating_sub(already);
+                    }
+                }
                 if let Some(allocations) =
                     crate::sale_deduction::allocate_stock_in_route_order(line.qty, &availability)
                 {
+                    for allocation in &allocations {
+                        *planned
+                            .entry((pid.clone(), allocation.location_id.as_str().to_owned()))
+                            .or_insert(0) += allocation.qty;
+                    }
                     deductions.extend(allocations.iter().map(|allocation| StockDeduction {
                         sku: line.sku.clone(),
                         location_id: allocation.location_id.clone(),
@@ -604,17 +629,34 @@ impl Store<'_> {
                                 field: "qty",
                                 message: "ingredient deduction quantity overflow".into(),
                             })?;
-                            let availability = stock_at_locations(
+                            let mut availability = stock_at_locations(
                                 &tx,
                                 &ingredient.ingredient_product_id,
                                 stock_locations,
                             )?;
+                            for location in &mut availability {
+                                if let Some(&already) = planned.get(&(
+                                    ingredient.ingredient_product_id.clone(),
+                                    location.location_id.as_str().to_owned(),
+                                )) {
+                                    location.qty_available =
+                                        location.qty_available.saturating_sub(already);
+                                }
+                            }
                             if let Some(allocations) =
                                 crate::sale_deduction::allocate_stock_in_route_order(
                                     required_qty,
                                     &availability,
                                 )
                             {
+                                for allocation in &allocations {
+                                    *planned
+                                        .entry((
+                                            ingredient.ingredient_product_id.clone(),
+                                            allocation.location_id.as_str().to_owned(),
+                                        ))
+                                        .or_insert(0) += allocation.qty;
+                                }
                                 deductions.extend(allocations.iter().map(|allocation| {
                                     StockDeduction {
                                         sku: ing_sku.clone(),
@@ -638,6 +680,12 @@ impl Store<'_> {
                                 // Kitchen stock (recipe BOM ingredient) does not block ordering menu items.
                                 // It is only used as a warning/alarm. We deduct whatever is available.
                                 if available > 0 {
+                                    *planned
+                                        .entry((
+                                            ingredient.ingredient_product_id.clone(),
+                                            primary_location.as_str().to_owned(),
+                                        ))
+                                        .or_insert(0) += available;
                                     deductions.push(StockDeduction {
                                         sku: ing_sku.clone(),
                                         location_id: primary_location.clone(),

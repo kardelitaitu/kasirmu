@@ -271,3 +271,69 @@ func TestLoginLockout_EnvOverridesRefuseDisablingValues(t *testing.T) {
 		t.Errorf("loginLockout(100) with 0s overrides = %v, want default cap %v", got, loginMaxCooldownDefault)
 	}
 }
+
+// TestLoginLockout_EscalationSurvivesLockoutExpiry pins the escalating
+// scheme end to end: when a cooldown expires, the consecutive-failure
+// count must survive so the NEXT failure escalates (35s -> 65s -> ...).
+// Before this, lockoutUntil/sweep deleted the entry on expiry, so a
+// sequential attacker only ever faced the 35s tier: 3 guesses, wait 35s,
+// count reset, forever. The 65s+ tiers and the 15m cap were unreachable
+// without a parallel burst.
+func TestLoginLockout_EscalationSurvivesLockoutExpiry(t *testing.T) {
+	t.Setenv("LOGIN_LOCKOUT_DISABLED", "")
+	tracker := &loginLockoutTracker{entries: make(map[string]*loginFailures)}
+	const key = "email:escalate@test.com"
+
+	for i := 0; i < 3; i++ {
+		tracker.recordFailure(key)
+	}
+	if locked, _ := tracker.isLocked(key); !locked {
+		t.Fatal("expected locked after 3 failures")
+	}
+	// Simulate the cooldown expiring (backdate past lockoutUntil, but
+	// stay inside the idle-decay window).
+	tracker.mu.Lock()
+	f := tracker.entries[key]
+	f.lockoutUntil = time.Now().Add(-time.Second)
+	f.lastAttempt = time.Now().Add(-36 * time.Second)
+	tracker.mu.Unlock()
+
+	if locked, _ := tracker.isLocked(key); locked {
+		t.Fatal("expected unlocked once the cooldown expired")
+	}
+	// The next failure is the 4th consecutive one: 65s tier, not a reset.
+	tracker.recordFailure(key)
+	locked, remaining := tracker.isLocked(key)
+	if !locked {
+		t.Fatal("expected locked after the 4th consecutive failure")
+	}
+	if remaining <= 35*time.Second {
+		t.Errorf("4th consecutive failure must escalate past the 35s tier, remaining=%v", remaining)
+	}
+}
+
+// TestLoginLockout_CheckReservesTheAttempt pins the minimum gap between
+// ATTEMPTS, not just between recorded failures: the gate check itself
+// must atomically reserve the attempt slot, or a parallel burst all
+// passes checkLoginLockout before any failure is recorded and the 5s
+// gap (and the escalation) is bypassed by concurrency alone.
+func TestLoginLockout_CheckReservesTheAttempt(t *testing.T) {
+	t.Setenv("LOGIN_LOCKOUT_DISABLED", "")
+	resetRateLimiters()
+	const email = "parallel-burst@test.com"
+	clearLoginLockout(email)
+	t.Cleanup(func() { clearLoginLockout(email) })
+
+	if locked, _ := checkLoginLockout(email); locked {
+		t.Fatal("first attempt must pass the gate")
+	}
+	// A second attempt inside the minimum gap — with NO failure recorded
+	// yet, exactly the parallel-burst interleaving — must be refused.
+	if locked, retryAfter := checkLoginLockout(email); !locked || retryAfter <= 0 {
+		t.Errorf("second attempt inside the minimum gap must be locked, locked=%v retryAfter=%d", locked, retryAfter)
+	}
+	// Case/whitespace variants are the same identity and share the slot.
+	if locked, _ := checkLoginLockout("  Parallel-Burst@Test.com "); !locked {
+		t.Error("case/whitespace variant must share the reserved attempt slot")
+	}
+}

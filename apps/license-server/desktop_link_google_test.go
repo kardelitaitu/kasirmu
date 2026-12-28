@@ -307,3 +307,24 @@ func TestDesktopLinkPreActivationAllowsUnactivatedDevice(t *testing.T) {
 		t.Errorf("expected tenantId to be non-empty")
 	}
 }
+
+// TestLoopbackRedirectRefusesQueryFragmentUserinfoAndBadPort: the
+// callback builds the handoff by string concatenation
+// (redirectURI + "?link_code=...&state=..."), so a redirect_uri already
+// carrying a query or fragment swallows the code into a place the
+// loopback listener never parses (fragment) or misparses (second "?"),
+// and userinfo/port shapes a browser refuses or reinterprets must not
+// be minted into a pending flow.
+func TestLoopbackRedirectRefusesQueryFragmentUserinfoAndBadPort(t *testing.T) {
+	for _, uri := range []string{
+		"http://127.0.0.1:49152/callback?next=/x",
+		"http://127.0.0.1:49152/callback#frag",
+		"http://user:pass@127.0.0.1:49152/callback",
+		"http://127.0.0.1:0/callback",
+		"http://127.0.0.1:99999/callback",
+	} {
+		if loopbackRedirect(uri) {
+			t.Errorf("loopbackRedirect(%q) = true, want false", uri)
+		}
+	}
+}

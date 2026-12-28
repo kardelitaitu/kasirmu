@@ -864,3 +864,449 @@ async fn wave5_offline_enqueue_ignores_caller_tenant_id() {
         "caller tenant_id must be ignored, not filed under another tenant"
     );
 }
+
+/// The tablet retry body carries its OWN plan-gate arm (the bridge twin
+/// routes through `sync_client::undelivered_batch`), and until now nothing
+/// on this shell pinned it. A free tenant is gated, not broken: the 403
+/// `plan_required` verdict must report `plan_required`, sync and fail
+/// nothing, and leave the queued sale pending with its row untouched so it
+/// syncs automatically after an upgrade. Marking it `failed` here would
+/// strand the sale terminally — nothing ever writes `status = pending`
+/// again — which is the mutation this pin exists to catch.
+#[tokio::test]
+async fn retry_offline_sync_scoped_plan_required_leaves_the_batch_pending() {
+    use crate::commands::sync::{UpdateSyncSettingsArgs, update_sync_settings_data};
+    use crate::state::AppState;
+    use kasirmu_core::Store;
+    use kasirmu_core::auth;
+    use kasirmu_core::migrations;
+    use kasirmu_core::session::SessionContext;
+    use platform_core::StoreDatabaseManager;
+    use tauri::Manager as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Fake push server: the cloud plan gate, not a per-item rejection.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buffer = vec![0_u8; 16 * 1024];
+        let _ = socket.read(&mut buffer).await;
+        let body = r#"{"error":"plan_required"}"#;
+        let response = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    });
+
+    let conn = migrations::fresh_db();
+    let sync_user_id = {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        let hash = auth::hash_pin("1234").unwrap();
+        store
+            .create_user("sync-admin", &hash, "Sync Admin", "role-owner")
+            .unwrap()
+            .id
+    };
+
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(temp_dir.path().to_path_buf(), migrations::ALL);
+    state.session_store.write().unwrap().insert(
+        "retry-plan-token".into(),
+        SessionContext::new(
+            sync_user_id,
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    {
+        let state = app.state::<AppState>();
+        let conn_arc = state.resolve_store("retry-plan-token").unwrap();
+        let db_guard = conn_arc.lock().unwrap();
+        update_sync_settings_data(
+            &db_guard,
+            &UpdateSyncSettingsArgs {
+                server_url: Some(server_url),
+                api_key: Some("test-key".into()),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        Store::new(&db_guard)
+            .enqueue_offline("complete_sale", r#"{"id":"gated-sale"}"#)
+            .unwrap();
+    }
+
+    let result = retry_offline_sync_scoped("retry-plan-token".into(), app.state()).await;
+    task.await.expect("the fake server task must finish");
+
+    let result = result.expect("a plan gate is reported, not a command abort");
+    assert!(
+        result.plan_required,
+        "the 403 plan gate must surface as such"
+    );
+    assert_eq!(result.synced_count, 0, "nothing was accepted");
+    assert_eq!(
+        result.failed_count, 0,
+        "a plan gate is not a per-item rejection: counting it as terminal \
+         would strand the queued sale past the tenant's upgrade"
+    );
+    assert_eq!(result.total_count, 1);
+
+    let state = app.state::<AppState>();
+    let conn_arc = state.resolve_store("retry-plan-token").unwrap();
+    let db_guard = conn_arc.lock().unwrap();
+    let store = Store::new(&db_guard);
+    let items = store.list_all_offline().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].status,
+        OfflineQueueStatus::Pending,
+        "the gated sale must stay pending so it syncs after the upgrade"
+    );
+    assert_eq!(items[0].retry_count, 0, "the gate must not mutate the row");
+    assert!(items[0].last_error.is_none());
+    assert_eq!(store.pending_offline_count().unwrap(), 1);
+}
+// ── The doors themselves (round 14) ─────────────────────────────────
+//
+// The cases above drive the core store helpers on a bare connection. The nine
+// command bodies - session resolve, the SYNC_MANAGE grant, the store lock, the
+// summary projection and the retry phases - had never run here, and four of the
+// nine are tablet-native precisely because delegating them would erase a
+// gate-debt row. A shell that never enters them cannot tell a broken body from a
+// working one.
+
+use std::sync::Arc;
+
+use kasirmu_core::Store;
+use kasirmu_core::session::SessionContext;
+use platform_core::StoreDatabaseManager;
+use tauri::Manager as _;
+
+const OFFLINE_TOKEN: &str = "tok-offline-shim";
+const OFFLINE_VIEWER_TOKEN: &str = "tok-offline-viewer";
+
+fn offline_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    let dir = tempdir();
+    let conn = migrations::fresh_db();
+    migrations::seed_provisioned_baseline(&conn);
+    Store::new(&conn).seed_default_roles().unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-offline', 'offline', 'hash', 'Offline Operator', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO roles (id, name, permissions, created_at, updated_at)
+         VALUES ('role-offline-viewer', 'Offline Viewer', '[\"reports:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-offline-viewer', 'offline-viewer', 'hash', 'Viewer', 'role-offline-viewer', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    let mut state = crate::state::AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
+    {
+        let store_db = state.db_manager.open_store("default").unwrap();
+        let db = store_db.lock().unwrap();
+        migrations::seed_provisioned_baseline(&db);
+    }
+    {
+        let mut sessions = state.session_store.write().unwrap();
+        for (token, user, role) in [
+            (OFFLINE_TOKEN, "user-offline", "role-owner"),
+            (
+                OFFLINE_VIEWER_TOKEN,
+                "user-offline-viewer",
+                "role-offline-viewer",
+            ),
+        ] {
+            sessions.insert(
+                token.to_string(),
+                SessionContext::new(
+                    user.to_string(),
+                    role.to_string(),
+                    "terminal-1".to_string(),
+                    "default".to_string(),
+                    "default-store-pos".to_string(),
+                    "store-pos".to_string(),
+                    None,
+                    0,
+                ),
+            );
+        }
+    }
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, dir)
+}
+
+fn offline_ok<T: std::fmt::Debug>(door: &str, result: Result<T, AppError>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{door} failed: {error:?}"),
+    }
+}
+
+fn enqueue_args(action: &str, payload: &str, priority: Option<&str>) -> EnqueueOfflineArgs {
+    EnqueueOfflineArgs {
+        action: action.into(),
+        payload: payload.into(),
+        tenant_id: Some("a-foreign-tenant".into()),
+        priority: priority.map(Into::into),
+    }
+}
+
+fn store_conn(state: &crate::state::AppState) -> Arc<std::sync::Mutex<rusqlite::Connection>> {
+    state.db_manager.open_store("default").unwrap()
+}
+
+#[tokio::test]
+async fn the_queue_doors_enqueue_list_and_summarise() {
+    let (app, _dir) = offline_state();
+    let state = app.state::<crate::state::AppState>();
+    let token = OFFLINE_TOKEN.to_string();
+
+    let blank_action =
+        enqueue_offline_scoped(token.clone(), enqueue_args("", "{}", None), state.clone()).await;
+    assert!(
+        matches!(&blank_action, Err(AppError::Invalid(message)) if message.contains("action")),
+        "a blank action must be named, got {blank_action:?}"
+    );
+    let blank_payload = enqueue_offline_scoped(
+        token.clone(),
+        enqueue_args("complete_sale", "", None),
+        state.clone(),
+    )
+    .await;
+    assert!(
+        matches!(&blank_payload, Err(AppError::Invalid(message)) if message.contains("payload")),
+        "a blank payload must be named, got {blank_payload:?}"
+    );
+
+    let critical = offline_ok(
+        "enqueue critical",
+        enqueue_offline_scoped(
+            token.clone(),
+            enqueue_args("complete_sale", "{\"sale\":1}", Some("critical")),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(critical.action, "complete_sale");
+    assert_eq!(critical.status, "pending");
+    assert_eq!(
+        critical.tenant_id, "default",
+        "the staged tenant is always default"
+    );
+    assert_eq!(critical.priority, "critical");
+
+    let normal = offline_ok(
+        "enqueue normal",
+        enqueue_offline_scoped(
+            token.clone(),
+            enqueue_args("void_sale", "{\"sale\":2}", None),
+            state.clone(),
+        )
+        .await,
+    );
+    assert_eq!(normal.priority, "normal", "a missing priority is Normal");
+
+    let pending = offline_ok(
+        "list_pending_offline_scoped",
+        list_pending_offline_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(pending.len(), 2);
+    let all = offline_ok(
+        "list_all_offline_scoped",
+        list_all_offline_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(all.len(), 2);
+    let count = offline_ok(
+        "pending_offline_count_scoped",
+        pending_offline_count_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(count, 2);
+
+    let summary = offline_ok(
+        "offline_queue_status_summary_scoped",
+        offline_queue_status_summary_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(summary.pending_count, 2);
+    assert_eq!(summary.synced_count, 0);
+    assert_eq!(summary.failed_count, 0);
+    assert!(summary.oldest_pending_at.is_some());
+}
+
+#[tokio::test]
+async fn deleting_and_requeueing_answer_from_the_store() {
+    let (app, _dir) = offline_state();
+    let state = app.state::<crate::state::AppState>();
+    let token = OFFLINE_TOKEN.to_string();
+
+    let first = offline_ok(
+        "enqueue",
+        enqueue_offline_scoped(
+            token.clone(),
+            enqueue_args("complete_sale", "{}", None),
+            state.clone(),
+        )
+        .await,
+    );
+
+    offline_ok(
+        "delete_offline_item_scoped",
+        delete_offline_item_scoped(token.clone(), first.id.clone(), state.clone()).await,
+    );
+    let count_after = offline_ok(
+        "count after delete",
+        pending_offline_count_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(count_after, 0);
+
+    let blank_id = delete_offline_item_scoped(token.clone(), "  ".into(), state.clone()).await;
+    assert!(matches!(blank_id, Err(AppError::Invalid(_))));
+    // The store deletes by id and does not check the affected count, so removing
+    // an id that is not there is a no-op rather than a refusal. Pinned as the
+    // behaviour it is, not as the one this test first assumed.
+    offline_ok(
+        "delete an absent id",
+        delete_offline_item_scoped(token.clone(), "ghost-item".into(), state.clone()).await,
+    );
+
+    // A dead-lettered remote item is the only requeueable shape.
+    {
+        let conn = store_conn(&state);
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .record_remote_failure("remote-1", "complete_sale", "{}", "permanent", 1)
+            .unwrap();
+    }
+    let failures = offline_ok(
+        "list_remote_failures_scoped",
+        list_remote_failures_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].item_id, "remote-1");
+    assert!(failures[0].dead_lettered);
+
+    offline_ok(
+        "requeue_remote_failure_scoped",
+        requeue_remote_failure_scoped(
+            token.clone(),
+            RequeueRemoteFailureArgs {
+                item_id: "remote-1".into(),
+            },
+            state.clone(),
+        )
+        .await,
+    );
+    let emptied = offline_ok(
+        "list_remote_failures_scoped after requeue",
+        list_remote_failures_scoped(token.clone(), state.clone()).await,
+    );
+    assert!(emptied.is_empty());
+
+    let non_dead = requeue_remote_failure_scoped(
+        token,
+        RequeueRemoteFailureArgs {
+            item_id: "never-seen".into(),
+        },
+        state.clone(),
+    )
+    .await;
+    assert!(
+        non_dead.is_err(),
+        "an item with no failure row cannot be requeued"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_with_no_cloud_configuration_leaves_the_items_pending() {
+    let (app, _dir) = offline_state();
+    let state = app.state::<crate::state::AppState>();
+    let token = OFFLINE_TOKEN.to_string();
+
+    offline_ok(
+        "enqueue",
+        enqueue_offline_scoped(
+            token.clone(),
+            enqueue_args("complete_sale", "{\"sale\":3}", Some("low")),
+            state.clone(),
+        )
+        .await,
+    );
+
+    let result = retry_offline_sync_scoped(token.clone(), state.clone()).await;
+    assert!(
+        matches!(&result, Err(AppError::Invalid(message)) if message.contains("Sync is not configured")),
+        "an unconfigured store must refuse the retry, got {result:?}"
+    );
+
+    let count = offline_ok(
+        "count after retry",
+        pending_offline_count_scoped(token.clone(), state.clone()).await,
+    );
+    assert_eq!(count, 1, "the item must still be pending");
+}
+
+#[tokio::test]
+async fn every_queue_door_refuses_a_session_without_sync_manage() {
+    let (app, _dir) = offline_state();
+    let state = app.state::<crate::state::AppState>();
+    let viewer = OFFLINE_VIEWER_TOKEN.to_string();
+
+    let no_enqueue = enqueue_offline_scoped(
+        viewer.clone(),
+        enqueue_args("complete_sale", "{}", None),
+        state.clone(),
+    )
+    .await;
+    assert!(matches!(no_enqueue, Err(AppError::PermissionDenied(_))));
+    let no_pending = list_pending_offline_scoped(viewer.clone(), state.clone()).await;
+    assert!(matches!(no_pending, Err(AppError::PermissionDenied(_))));
+    let no_all = list_all_offline_scoped(viewer.clone(), state.clone()).await;
+    assert!(matches!(no_all, Err(AppError::PermissionDenied(_))));
+    // The summary door is tablet-native and carries NO gate: it resolves the store
+    // scope and reads counts, so a viewer may call it. That is a recorded
+    // divergence from its eight neighbours, not an oversight this suite can fix.
+    let summary = offline_queue_status_summary_scoped(viewer.clone(), state.clone()).await;
+    assert!(
+        summary.is_ok(),
+        "the summary door is ungated by design, got {summary:?}"
+    );
+    let no_delete =
+        delete_offline_item_scoped(viewer.clone(), "item-1".into(), state.clone()).await;
+    assert!(matches!(no_delete, Err(AppError::PermissionDenied(_))));
+    let no_failures = list_remote_failures_scoped(viewer.clone(), state.clone()).await;
+    assert!(matches!(no_failures, Err(AppError::PermissionDenied(_))));
+
+    let invalid = list_all_offline_scoped("not-a-session".into(), state.clone()).await;
+    assert!(matches!(invalid, Err(AppError::InvalidSession)));
+}

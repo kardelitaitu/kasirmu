@@ -20,7 +20,7 @@ strict layering rule — the dependency edges below show the real order:
 |---|---|
 | `foundation/` | The types everything else shares: `Money`, `Currency`, `Sku`, `Cart`, contracts, errors, identity normalisation/classification, topology validation + workspace types (moved from kasirmu-core 2026-12-25). No I/O. |
 | `platform/` | The application machinery: migrations and pool (`core`), module lifecycle (`kernel`), startup wiring (`startup`), offline sync (`sync`), the single-instance guard. |
-| `modules/` | The 14 business verticals. Each is a self-contained shell that registers with the kernel. |
+| `modules/` | The business verticals. Each is a self-contained shell that registers with the kernel. |
 | `crates/` | Everything else that is a library: hardware, security, payments, Lua, reporting, the API surface, the command bridge. This tier spans the whole range — `kasirmu-crypto` is a leaf, `kasirmu-bridge` sits near the shells. |
 | `apps/` | Deployable processes: the two Tauri shells, the Axum cloud server, the Go license server, and the container glue. |
 
@@ -113,4 +113,4 @@ the shape of the workspace rather than its third-party surface.
 | `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync`, `qris-core` | yes |
 | `apps/unified` | `apps/unified` | (no manifest description) | - | yes |
 
-_46 component(s), derived 2026-12-08._
+_46 component(s), derived by this generator._
