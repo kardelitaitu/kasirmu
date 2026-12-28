@@ -86,9 +86,9 @@ pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 /// bound does not exist in `kasirmu-core`:
 ///
 /// * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
-///   -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:494`)
+///   -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:504`)
 ///   builds its clause from a `FROM …` fragment and forwards to the private
-///   `list_sales_sql` (`:538`), which appends no LIMIT. Its callers are
+///   `list_sales_sql` (`:548`), which appends no LIMIT. Its callers are
 ///   `crates/kasirmu-bridge/src/history.rs:66` (the DESKTOP path, now the
 ///   bounded form), this file at `:140`, and `crates/kasirmu-core/src/db/sales_tests.rs:178,187`.
 ///   Five call sites, so adding `Option<u64>` bounds is feasible here — but it
@@ -96,7 +96,7 @@ pub use kasirmu_bridge::history::{EodReport, PaymentBreakdown};
 ///   the same sibling method (`…_paged`) rather than a param change.
 /// * The precedent to mirror already exists: `Store::list_sales_for_customer`
 ///   runs a real `ORDER BY created_at DESC LIMIT ?2 OFFSET ?3`
-///   (`crates/kasirmu-core/src/db/sales_crud.rs:633`).
+///   (`crates/kasirmu-core/src/db/sales_crud.rs:652`).
 ///
 /// What bounds the read TODAY is the tier's history window
 /// (`sales_history_days()`: Free 3 months, Plus 1 year, Pro 5 years), which

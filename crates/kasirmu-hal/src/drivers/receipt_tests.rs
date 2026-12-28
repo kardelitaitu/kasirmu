@@ -194,7 +194,7 @@ fn group_thousands_places_the_boundary_correctly() {
 
 #[test]
 fn thousands_separator_parses_the_stored_vocabulary() {
-    // `platform/core/src/settings/typed.rs:766` names these four values.
+    // `platform/core/src/settings/typed.rs:786` names these four values.
     assert_eq!(
         ThousandSeparator::from_setting("dot"),
         ThousandSeparator::Dot
