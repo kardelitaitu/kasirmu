@@ -438,6 +438,62 @@ fn bigquery_payload_wraps_each_row_as_json() {
 }
 
 #[test]
+fn bigquery_payload_insert_ids_are_deterministic_per_row() {
+    // insertAll deduplicates on insertId, so a retry of the same
+    // bundle (the unknown-outcome case above) must resend the same
+    // ids or every row lands twice. The id is derived from the row
+    // content and its position: identical rows in one bundle stay
+    // distinct, a changed row gets a new id, and key order in the
+    // row object must not change it.
+    let row = serde_json::json!({
+        "exported_at": "2026-12-27T00:00:00.000Z",
+        "tenant_id": "tenant-1",
+        "report_type": "daily_revenue",
+        "data": { "seq": 1, "total": 42 },
+    });
+    let reordered = serde_json::json!({
+        "data": { "total": 42, "seq": 1 },
+        "report_type": "daily_revenue",
+        "tenant_id": "tenant-1",
+        "exported_at": "2026-12-27T00:00:00.000Z",
+    });
+    let changed = serde_json::json!({
+        "exported_at": "2026-12-27T00:00:00.000Z",
+        "tenant_id": "tenant-1",
+        "report_type": "daily_revenue",
+        "data": { "seq": 1, "total": 43 },
+    });
+
+    let first = bigquery_insert_payload(&[row.clone(), row.clone(), changed]);
+    let retry = bigquery_insert_payload(&[reordered, row, first["rows"][2]["json"].clone()]);
+
+    let ids: Vec<&str> = first["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            r["insertId"]
+                .as_str()
+                .expect("every row carries an insertId")
+        })
+        .collect();
+    assert!(ids.iter().all(|id| !id.is_empty()));
+    let retry_ids: Vec<&str> = retry["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            r["insertId"]
+                .as_str()
+                .expect("every row carries an insertId")
+        })
+        .collect();
+    assert_eq!(ids, retry_ids, "a retry must resend identical insertIds");
+    assert_ne!(ids[0], ids[1], "identical rows in one bundle stay distinct");
+    assert_ne!(ids[0], ids[2], "a changed row gets a new insertId");
+}
+
+#[test]
 fn bigquery_result_classifies_success_and_failure_bodies() {
     let cfg = BigQueryConfig::new("proj", "ds", "tbl", "k", "US");
     let ok = bigquery_export_result(true, "200 OK", &serde_json::json!({}), &cfg, 7);
