@@ -44,7 +44,7 @@ Five operations an operator needs are impossible without direct DB access:
 | `tenants` fields: email (EmailField), phone, api_key, status(active/suspended/revoked), email_verified, created | `handler_test.go:54` mirrors production schema |
 | `subscriptions` requires `signed_payload` + `signature`; status values include active/expired/grace_period/revoked/paused; relation `tenant_id` set as `[]string` | `handler_test.go:100` |
 | Subscription creation + signing template: build `SubscriptionPayload`, `signSubscription`, set quotas via `tierQuotas(tier, bundle)`, grace via `calculateGraceUntil(expiresAt)` | `paddle_webhook.go` (`signSubscription` call sites at :1108, :1301, :1351, :1406) |
-| Device revoke (idempotent, sets `revoked_at`, ownership check) | `web_dashboard.go:191` |
+| Device revoke (idempotent, sets `revoked_at`, ownership check; unknown/cross-tenant both 404, DB lookup failure 500) | `web_dashboard.go:193` (`handleWebRevokeDevice`) |
 | `license_keys.activated_by` relation → tenants (MaxSelect 1, not required) | `handler_test.go:82` |
 | `otpStore.sessions[tokenHash] → webSession{tenantID}`; `deleteSession(hash)` exists, no by-tenant sweep | `web_otp.go:94-151` (`webOtpStore` at :100) |
 | B29 renew anchor: `max(now, expires_at)` + days | `admin_dashboard.go:293-297` |

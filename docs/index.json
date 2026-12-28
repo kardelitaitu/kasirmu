@@ -1637,7 +1637,7 @@
     "Phase 2/3 — Dashboard SPAs + API (Implemented)",
     "5. Open Questions"
    ],
-   "keywords": "access account astro billing cashier cloudflare count devices email history httponly invoice kasir langganan licence lisensi log login marketing page panel pengguna pos post public redirect single site status subscription tenant tests tier usage v1 web webhook worker",
+   "keywords": "access account astro billing cashier cloudflare count device devices email history httponly invoice kasir langganan licence lisensi log login page panel pengguna pos post redirect revoke single site status subscription tenant tests tier usage v1 web webhook worker",
    "audited": "2026-10-11"
   },
   {
