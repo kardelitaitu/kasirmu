@@ -94,6 +94,9 @@ function healthError(error: string): Response {
   return jsonResponse({ ok: false, error }, 502);
 }
 
+/** Upstream 3xx = failure: never follow (credential/body replay) nor relay it. */
+const isRedirect = (res: Response): boolean => res.status >= 300 && res.status < 400;
+
 /** 302 that must not be cached and must not leak the referring URL. */
 function redirectNoStore(location: string): Response {
   return new Response(null, {
@@ -255,7 +258,7 @@ async function sessionIsAccepted(token: string, env: Env): Promise<boolean> {
   try {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5000),
+      redirect: 'manual', signal: AbortSignal.timeout(5000),
     });
     return res.status === 200;
   } catch {
@@ -323,7 +326,7 @@ async function exchangeCodeForSession(opts: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ code: opts.code }),
-      signal: AbortSignal.timeout(6000),
+      redirect: 'manual', signal: AbortSignal.timeout(6000),
     });
     if (res.status === 200) {
       const body = await res.json() as { token?: string };
@@ -368,7 +371,7 @@ async function sessionResponse(request: Request, env: Env, hintDomain?: string, 
     try {
       const res = await fetch((env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/session', {
         headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(3000),
+        redirect: 'manual', signal: AbortSignal.timeout(3000),
       });
       if (res.status === 401) {
         signedIn = false;
@@ -414,7 +417,7 @@ async function logoutResponse(opts: {
     try {
       const res = await fetch((opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/logout', {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, Origin: 'https://kasir.mu' },
-        signal: AbortSignal.timeout(3000),
+        redirect: 'manual', signal: AbortSignal.timeout(3000),
       });
       revoked = res.ok;
     } catch { /* handled by host policy below */ }
@@ -501,10 +504,13 @@ async function bffProxy(opts: {
   try {
     res = await fetch((opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + opts.upstreamPath, {
       method: request.method, headers, body: body || undefined,
-      signal: AbortSignal.timeout(15000),
+      redirect: 'manual', signal: AbortSignal.timeout(15000),
     });
   } catch {
     return jsonResponse({ error: 'license api unreachable' }, 502);
+  }
+  if (isRedirect(res)) {
+    return jsonResponse({ error: opts.trial ? 'enterprise trial unavailable' : 'license api unreachable' }, 502);
   }
   const respHeaders = new Headers(JSON_HEADERS);
   const retry = res.headers.get('Retry-After');
@@ -819,11 +825,12 @@ export default {
           res = await fetch((env.LICENSE_API_URL ?? 'https://license.kasir.mu') + url.pathname + url.search, {
             method: request.method, headers: reqHeaders,
             body: request.method === 'GET' ? undefined : request.body,
-            redirect: 'follow', signal: AbortSignal.timeout(30000),
+            redirect: 'manual', signal: AbortSignal.timeout(30000),
           });
         } catch {
           return jsonResponse({ error: 'license api unreachable' }, 502);
         }
+        if (isRedirect(res)) return jsonResponse({ error: 'license api unreachable' }, 502);
         const respHeaders = new Headers(res.headers);
         respHeaders.delete('Set-Cookie');
         respHeaders.set('Cache-Control', 'no-store');
@@ -899,7 +906,7 @@ export default {
         try {
           const nfRes = await fetch(target, {
             headers: { Authorization: `Bearer ${env.NF_API_KEY}` },
-            signal: AbortSignal.timeout(8000),
+            redirect: 'manual', signal: AbortSignal.timeout(8000),
           });
           if (!nfRes.ok) {
             const detail = nfRes.status === 401
@@ -932,7 +939,7 @@ export default {
         try {
           const cfRes = await fetch(cfUrl, {
             headers: { Authorization: `Bearer ${env.CF_API_KEY}` },
-            signal: AbortSignal.timeout(8000),
+            redirect: 'manual', signal: AbortSignal.timeout(8000),
           });
           if (!cfRes.ok) {
             return healthError(`Cloudflare responded ${cfRes.status}`);
@@ -973,7 +980,7 @@ export default {
         try {
           const res = await fetch(`https://api.northflank.com/v1/projects/${NF_PROJECT}/services/${NF_SERVICE}`, {
             headers: { Authorization: `Bearer ${env.NF_API_KEY}` },
-            signal: AbortSignal.timeout(8000),
+            redirect: 'manual', signal: AbortSignal.timeout(8000),
           });
           if (!res.ok) {
             return healthError(`Northflank responded ${res.status}`);
@@ -1021,9 +1028,10 @@ export default {
         const checks = await Promise.all([['license api', 'https://license.kasir.mu/api/health']].map(async ([name, target]) => {
           const t0 = Date.now();
           try {
-            const res = await fetch(target, { method: 'GET', redirect: 'follow', signal: AbortSignal.timeout(6000) });
+            const res = await fetch(target, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(6000) });
             const ms = Date.now() - t0;
-            return { name, up: res.status < 500, ms, status: res.status, error: res.status >= 500 ? `HTTP ${res.status}` : '', vantage: 'edge' };
+            const up = res.status < 500 && !isRedirect(res);
+            return { name, up, ms, status: res.status, error: up ? '' : `HTTP ${res.status}`, vantage: 'edge' };
           } catch (e) {
             return { name, up: false, ms: Date.now() - t0, status: 0, error: e instanceof Error ? e.message : 'network error', vantage: 'edge' as const };
           }
@@ -1051,7 +1059,7 @@ export default {
             method: 'POST',
             headers: { Authorization: `Bearer ${env.CF_API_KEY}`, 'Content-Type': 'application/json' },
             body: qBody,
-            signal: AbortSignal.timeout(10000),
+            redirect: 'manual', signal: AbortSignal.timeout(10000),
           });
           if (!res.ok) {
             return healthError(`Cloudflare responded ${res.status}`);
@@ -1101,7 +1109,7 @@ export default {
             method: 'POST',
             headers: { Authorization: `Bearer ${env.CF_API_KEY}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(gql),
-            signal: AbortSignal.timeout(10000),
+            redirect: 'manual', signal: AbortSignal.timeout(10000),
           });
           if (!res.ok) {
             return healthError(`Cloudflare responded ${res.status}`);
@@ -1398,7 +1406,7 @@ export default {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }),
-          signal: AbortSignal.timeout(6000),
+          redirect: 'manual', signal: AbortSignal.timeout(6000),
         });
       } catch {
         // Webhook unreachable is a gateway failure, not a bad request.
