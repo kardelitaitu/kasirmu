@@ -84,7 +84,19 @@ object QrisNotificationParser {
         "transfer keluar", "pembelian", "beli pulsa", "pulsa", "tagihan",
         "anda telah membayar", "kamu telah bayar", "saldo terpotong",
         "kamu telah kirim", "debet", "debit", "otp", "kode rahasia",
-        "jangan berikan", "pin anda", "kode verifikasi"
+        "jangan berikan", "pin anda", "kode verifikasi",
+        // Outgoing phrasing that carries a payment keyword ("berhasil"):
+        // "kamu telah kirim" does not match "kamu telah mengirim", so a
+        // sent transfer or cash withdrawal read as money arriving and
+        // could auto-confirm a pending sale. Subject-anchored so a
+        // sender-subject incoming text ("BUDI mengirim ..., dana masuk")
+        // still parses.
+        "kamu mengirim", "anda mengirim",
+        "kamu telah mengirim", "anda telah mengirim",
+        "kamu berhasil mengirim", "anda berhasil mengirim",
+        "kamu berhasil kirim", "anda berhasil kirim",
+        "kamu berhasil membayar", "anda berhasil membayar",
+        "penarikan", "tarik tunai"
     )
 
     // Labels marking an Rp figure as something other than the paid amount:

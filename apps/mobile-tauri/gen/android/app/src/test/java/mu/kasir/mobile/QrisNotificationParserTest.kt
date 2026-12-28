@@ -326,6 +326,40 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingSendAndWithdrawalNeverParseAsPayment() {
+        // Outgoing phrasing carrying the "berhasil" payment keyword used
+        // to parse as money arriving: "kamu telah kirim" does not match
+        // "mengirim", and cash withdrawals matched nothing at all. A sent
+        // transfer auto-confirming a pending sale of the same amount is
+        // goods released against money that left, not arrived.
+        for (text in listOf(
+            "Anda berhasil mengirim Rp 50.000 ke BUDI SANTOSO",
+            "Kamu berhasil kirim Rp 50.000 ke BUDI",
+            "Kamu berhasil membayar Rp 50.000 ke TOKO MAJU",
+            "QRIS: kamu telah mengirim Rp 50.000 ke BUDI",
+            "Penarikan tunai Rp 50.000 berhasil",
+            "Tarik tunai Rp 50.000 berhasil di ATM"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Sender-subject incoming text still parses: the reject phrases
+        // are anchored on kamu/anda, not on "mengirim" alone.
+        val incoming = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "BUDI mengirim Rp 50.000, dana masuk diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(incoming)
+        assertEquals(50000L, incoming!!.amountMinor)
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",
