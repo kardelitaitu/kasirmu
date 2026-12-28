@@ -16659,3 +16659,41 @@ Lessons:
   believing a module header.
 - Reordering call arguments with regex works only for single-line calls; a balanced-paren splitter
   handles `enqueue_args(…, Some("critical"))` where `[^)]*` does not.
+
+## Round 296 — the desktop receivables doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/receivables.rs` measured **0/106** — the last generated domain with
+no shell suite on either side. Eight doors, all delegates to `kasirmu_bridge::receivables`, gated
+`receivables:view` / `:collect` / `:create` / `:writeoff`.
+
+Four door cases on a provisioned fixture:
+
+1. **read doors** — empty list; create 50,000 IDR (open, paid 0, balance = amount, customer id);
+   the open filter lists it and the paid filter does not; the per-customer list has it; get by id;
+   a ghost id answers None; the customer summary reports `open_count 1` / 50,000 outstanding /
+   `has_overdue false`.
+2. **payment door** — 20,000 records as `partial` with a 30,000 balance, the remaining 30,000
+   settles it to `paid`, and a further payment on a settled receivable refuses.
+3. **write-off + aging** — the aging report puts the open balance in a bucket, `write_off` moves one
+   receivable to `written_off`, the open filter then lists only the kept one, and the aging total
+   drops to the kept 10,000.
+4. **refusals** — six doors refuse an unknown session with `InvalidSession`; the status filter
+   rejects `bogus` as `Invalid`; a create against a ghost customer fails; a declared `USD` on an IDR
+   store is refused by the derived-currency gate.
+
+| Before | After |
+|---|---|
+| 0/106 lines (0.0%) | **98/106 (92.5%)** |
+| no suite | 4 door cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Three fixture facts that each cost a run:
+
+- The receivable doors read the **GLOBAL** db (`ctx.lock_global()`), not the session store — the
+  default currency and the customer row must both live in the global connection, or create refuses
+  "this store has no configured currency (currency.default)".
+- `ReceivableAgingReport` has `summary` (Vec<ReceivableAgingBucket>), not `buckets`, and the totals
+  are `total_outstanding_minor` — one bucket per CURRENCY (AR-AGING-MIXED-CURRENCY-01).
+- A due date in the past makes `has_overdue` true on the summary; the fixture uses 2027-02-01 so the
+  clean-reading assertion is about the field, not about today.
