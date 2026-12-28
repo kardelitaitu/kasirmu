@@ -1034,3 +1034,91 @@ fn core_terminal_lookup_and_mirror_refuse_inexact_identity() {
     );
     assert_eq!(store.count_terminals().unwrap(), 3, "no mirror row minted");
 }
+
+/// A blank terminal secret is no secret, on every core door: the
+/// modules-terminal twin already reads a blank stored secret as
+/// absent (1c16d8a8c), but core `row_to_terminal` presented
+/// `Some("")` — a credential any blank presentation matches — and
+/// create/update persisted the blank verbatim, so the row was
+/// mintable through the register/update doors. Blank (empty or
+/// whitespace-only) must read as absent from get/list/by-device and
+/// must not persist as a stored value; a padded real secret is exact
+/// credential material and round-trips verbatim, never trimmed.
+#[test]
+fn blank_terminal_secret_is_absent_on_read_and_write_doors() {
+    let conn = fresh();
+    for (id, secret) in [
+        ("t-empty", ""),
+        ("t-spaces", "   "),
+        ("t-tabs", "\t\n"),
+        ("t-padded", " s3cret "),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, ?3, 1)",
+            rusqlite::params![id, format!("dev-{id}"), secret],
+        )
+        .unwrap();
+    }
+    let store = store(&conn);
+    for id in ["t-empty", "t-spaces", "t-tabs"] {
+        assert_eq!(
+            store.get_terminal(id).unwrap().unwrap().terminal_secret,
+            None,
+            "blank stored secret for {id} must read as absent"
+        );
+        assert_eq!(
+            store
+                .get_terminal_by_device_id(&format!("dev-{id}"))
+                .unwrap()
+                .unwrap()
+                .terminal_secret,
+            None,
+            "blank stored secret for {id} must read as absent by device"
+        );
+    }
+    let listed = store.list_terminals().unwrap();
+    for id in ["t-empty", "t-spaces", "t-tabs"] {
+        assert_eq!(
+            listed.iter().find(|t| t.id == id).unwrap().terminal_secret,
+            None,
+            "blank stored secret for {id} must list as absent"
+        );
+    }
+    assert_eq!(
+        store
+            .get_terminal("t-padded")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some(" s3cret "),
+        "a padded real secret is exact credential material, kept verbatim"
+    );
+
+    // Write doors: a blank secret is the clear/absent spelling the
+    // bridge update door already accepts; it must land as NULL, not
+    // as a stored empty credential.
+    let mut minted = make_terminal("t-minted", "Minted POS", "dev-minted");
+    minted.terminal_secret = Some("  ".to_string());
+    store.create_terminal(&minted).unwrap();
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT terminal_secret FROM terminals WHERE id = 't-minted'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, None, "create must not persist a blank secret");
+
+    let mut cleared = store.get_terminal("t-padded").unwrap().unwrap();
+    cleared.terminal_secret = Some(String::new());
+    store.update_terminal(&cleared).unwrap();
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT terminal_secret FROM terminals WHERE id = 't-padded'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(raw, None, "update must not persist a blank secret");
+}

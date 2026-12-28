@@ -333,7 +333,7 @@ impl Store<'_> {
                 terminal.id,
                 terminal.name,
                 terminal.device_id,
-                terminal.terminal_secret,
+                present_terminal_secret(terminal.terminal_secret.as_deref()),
                 i64::from(terminal.is_active),
                 terminal.last_seen_at,
                 terminal.metadata,
@@ -411,7 +411,7 @@ impl Store<'_> {
             params![
                 terminal.name,
                 terminal.device_id,
-                terminal.terminal_secret,
+                present_terminal_secret(terminal.terminal_secret.as_deref()),
                 i64::from(terminal.is_active),
                 terminal.last_seen_at,
                 terminal.metadata,
@@ -594,7 +594,14 @@ impl Store<'_> {
             id: row.get("id")?,
             name: row.get("name")?,
             device_id: row.get("device_id")?,
-            terminal_secret: row.get("terminal_secret")?,
+            // A blank stored secret is no secret (the modules-terminal
+            // twin reads it absent): presenting Some("") would hand
+            // callers an empty credential any blank presentation
+            // matches. A padded real secret is exact credential
+            // material and round-trips verbatim.
+            terminal_secret: row
+                .get::<_, Option<String>>("terminal_secret")?
+                .filter(|secret| !secret.trim().is_empty()),
             is_active: row.get::<_, i64>("is_active")? != 0,
             last_seen_at: row.get("last_seen_at")?,
             metadata: row.get("metadata")?,
@@ -602,6 +609,14 @@ impl Store<'_> {
             updated_at: row.get("updated_at")?,
         })
     }
+}
+
+/// A blank secret is the absent/clear spelling, never a stored
+/// credential: create/update land it as NULL so no door can mint the
+/// empty credential the read doors refuse to present. A padded real
+/// secret is exact material and is stored verbatim.
+fn present_terminal_secret(secret: Option<&str>) -> Option<&str> {
+    secret.filter(|secret| !secret.trim().is_empty())
 }
 
 /// The exact identity guard shared by the terminal create and update
