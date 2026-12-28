@@ -253,3 +253,108 @@ func TestExchangeConsume_RefusesPastAbsoluteDeadline(t *testing.T) {
 		t.Errorf("no token may be issued past the absolute deadline: %s", rec.Body.String())
 	}
 }
+
+func TestExchangeIssue_RefusesDisallowedOriginAndUnknownSession(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	_, token := seedDashboardTenant(t, app, "exchange-origin@test.com")
+
+	rec := doJSONBrowser(mux, http.MethodPost, "/api/v1/web/exchange-issue",
+		"https://evil.example", "Bearer "+token, "")
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed origin, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue",
+		"Bearer 0000000000000000000000000000000000000000000000000000000000000000", "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unknown session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("WWW-Authenticate") == "" {
+		t.Error("expected WWW-Authenticate challenge on 401")
+	}
+}
+
+func TestExchangeConsume_RefusalArms(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, token := seedDashboardTenant(t, app, "exchange-refusals@test.com")
+
+	cases := []struct {
+		name string
+		body string
+		want int
+	}{
+		{"malformed JSON", `{"code":`, http.StatusBadRequest},
+		{"blank code", `{"code":"   "}`, http.StatusBadRequest},
+		{"short code", `{"code":"` + strings.Repeat("a", 31) + `"}`, http.StatusBadRequest},
+		{"unknown code", `{"code":"` + strings.Repeat("b", 48) + `"}`, http.StatusUnauthorized},
+		{"oversized body", `{"code":"` + strings.Repeat("c", 20*1024) + `"}`, http.StatusBadRequest},
+	}
+	for _, tc := range cases {
+		rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", tc.body)
+		if rec.Code != tc.want {
+			t.Errorf("%s: expected %d, got %d: %s", tc.name, tc.want, rec.Code, rec.Body.String())
+		}
+		if tc.want == http.StatusUnauthorized &&
+			!strings.Contains(rec.Body.String(), "invalid or expired code") {
+			t.Errorf("%s: expected uniform error, got %s", tc.name, rec.Body.String())
+		}
+	}
+
+	// Expired code: same uniform 401 as unknown.
+	expired, err := webExchangeStore.mint(tenantID, time.Now(), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	webExchangeStore.mu.Lock()
+	webExchangeStore.entries[expired].expiresAt = time.Now().Add(-time.Second)
+	webExchangeStore.mu.Unlock()
+	rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+expired+`"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("expired code: expected 401, got %d", rec.Code)
+	}
+
+	// Code bound to a tenant that no longer exists: same uniform 401.
+	orphan, err := webExchangeStore.mint("no-such-tenant", time.Now(), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+orphan+`"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("missing tenant: expected 401, got %d", rec.Code)
+	}
+
+	// Disallowed origin refuses BEFORE the code is spent: the same code
+	// still consumes successfully afterwards.
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+token, "")
+	var minted struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &minted); err != nil || minted.Code == "" {
+		t.Fatalf("mint failed: %v %s", err, rec.Body.String())
+	}
+	rec = doJSONBrowser(mux, http.MethodPost, "/api/v1/web/exchange-consume",
+		"https://evil.example", "", `{"code":"`+minted.Code+`"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for disallowed origin, got %d", rec.Code)
+	}
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+minted.Code+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("origin refusal must not burn the code, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestExchangeStoreSweep_RemovesOnlyExpired(t *testing.T) {
+	s := &exchangeStore{entries: map[string]*exchangeEntry{
+		"expired": {tenantID: "t1", expiresAt: time.Now().Add(-time.Second)},
+		"live":    {tenantID: "t2", expiresAt: time.Now().Add(time.Minute)},
+	}}
+	s.sweep()
+	if _, ok := s.entries["expired"]; ok {
+		t.Error("expired entry must be swept")
+	}
+	if _, ok := s.entries["live"]; !ok {
+		t.Error("live entry must survive the sweep")
+	}
+}
