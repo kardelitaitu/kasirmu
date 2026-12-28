@@ -294,6 +294,8 @@ one (`drivers/scale.rs`, `drivers/edc/`), which is what the "v1.0" heading conce
 | `EdcTerminal` | `traits/edc.rs:99` | Card-present payment terminal. `authorize` and `capture` are **separate** because a terminal can hold a funds authorisation without taking the money; `sale` covers the common case in one call |
 | `ProtocolCodec` | `drivers/edc/protocol/mod.rs:71` | **PLANNED — do not implement against it.** Encodes/decodes a vendor-specific EDC protocol, and every method currently returns `HalError::Unsupported` until a real vendor protocol lands |
 
+Printer status is tri-state. A driver with no status channel reports the default `PaperStatus::Unknown`: `is_ready()` is false, but it is not a proven fault (`has_fault()` is false), so callers may warn and still print — never fabricate paper-ok. `cover_open`/`drawer_open` false means "no open reported", not proven closed; an open drawer is neither a print fault nor a readiness blocker, and never conflates with cover state. The default `cut()` refuses with `HalError::Unsupported` rather than claiming a cut that did not happen. `PrinterKickCashDrawer`'s pin is a selector — `0` = pin 2, `1` = pin 5 — and any other value (including the physical pin number `2`) refuses with `HalError::Unsupported` and kicks nothing, rather than falling through to pin 5.
+
 ### Implementing a Custom Driver
 
 See `crates/kasirmu-hal/examples/custom_barcode_scanner.rs` for a complete,

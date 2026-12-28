@@ -140,6 +140,8 @@ replaying a refund (`platform/sync/src/queue/appliers_refund.rs:132-138`, the
 history would reject legitimate items. The bound is the originator's, and the
 converged pair must not compound it — which is what the adversarial test asserts.
 
+**PG filing.** Cloud materialization stamps every line with its own header id — `sale_lines.sale_id` from the sale header (`crates/kasirmu-api/src/pg/sales.rs:344`), `refund_lines.refund_id` from the refund header (`crates/kasirmu-api/src/pg/sales.rs:488`) — and ignores the caller-claimed `line.sale_id` / `line.refund_id` rather than refusing. A line filed under a foreign header would evade its own refund bounds and mint foreign refundable quantity; re-stamping keeps every line inside the bounds above, the cloud twin of the core filing rule.
+
 ---
 
 ## 4. Sync convergence is order-independent
