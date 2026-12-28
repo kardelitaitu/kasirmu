@@ -369,7 +369,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// `free`-stamped row.
 ///
 /// A command that propagates the seeded subscription row (`sub.verify_signature()?` -
-/// `staff.rs:804`, `auth.rs:1251`, `terminals.rs:528`, `workspaces.rs:412`,
+/// `staff.rs:804`, `auth.rs:1251`, `terminals.rs:528`, `workspaces.rs:318`,
 /// `inventory` create-location and the profile-scoped location commands) returns an
 /// ERROR when the row it reads does not verify. Since 19-09-26 that is NOT the release
 /// profile: `verify_signature` honours the bootstrap sentinel whenever `tier_key()` is
