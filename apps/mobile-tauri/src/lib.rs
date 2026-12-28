@@ -28,6 +28,11 @@ mod setup_daemons;
 #[cfg(not(test))]
 mod setup_lan;
 
+/// The audit retention sweep's tier gate, kept out of
+/// `setup_daemons` so it is testable (same reason as `sync_origin`:
+/// `setup_daemons` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod audit_retention;
 /// All `#[tauri::command]` handlers.
 pub mod commands;
 /// Single error type for every Tauri command.
