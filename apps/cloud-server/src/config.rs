@@ -820,11 +820,11 @@ fn parse_price_id_list(raw: Option<String>) -> Vec<String> {
 /// fallback. Inner spaces belong to the value and survive; no case
 /// folding.
 fn parse_trimmed_optional(raw: Option<String>) -> Option<String> {
-    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+    foundation::identity::trimmed_identity(raw)
 }
 
 fn parse_qris_acquirer(raw: Option<String>) -> Option<String> {
-    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+    foundation::identity::trimmed_identity(raw)
 }
 
 /// The acquirer names Midtrans documents for `qris.acquirer`

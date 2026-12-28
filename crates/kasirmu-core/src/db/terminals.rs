@@ -6,7 +6,9 @@ findings: clean CRUD + HMAC binding signature for tamper detection; terminal_sec
 next: none | perf: N/A
 */
 
-use foundation::identity::{classify_identity, trimmed_identity_strict_control};
+use foundation::identity::{
+    classify_identity, present_verbatim, present_verbatim_ref, trimmed_identity_strict_control,
+};
 use rusqlite::{OptionalExtension, params};
 
 use crate::Terminal;
@@ -333,7 +335,7 @@ impl Store<'_> {
                 terminal.id,
                 terminal.name,
                 terminal.device_id,
-                present_terminal_secret(terminal.terminal_secret.as_deref()),
+                present_verbatim_ref(terminal.terminal_secret.as_deref()),
                 i64::from(terminal.is_active),
                 terminal.last_seen_at,
                 terminal.metadata,
@@ -411,7 +413,7 @@ impl Store<'_> {
             params![
                 terminal.name,
                 terminal.device_id,
-                present_terminal_secret(terminal.terminal_secret.as_deref()),
+                present_verbatim_ref(terminal.terminal_secret.as_deref()),
                 i64::from(terminal.is_active),
                 terminal.last_seen_at,
                 terminal.metadata,
@@ -599,9 +601,7 @@ impl Store<'_> {
             // callers an empty credential any blank presentation
             // matches. A padded real secret is exact credential
             // material and round-trips verbatim.
-            terminal_secret: row
-                .get::<_, Option<String>>("terminal_secret")?
-                .filter(|secret| !secret.trim().is_empty()),
+            terminal_secret: present_verbatim(row.get::<_, Option<String>>("terminal_secret")?),
             is_active: row.get::<_, i64>("is_active")? != 0,
             last_seen_at: row.get("last_seen_at")?,
             metadata: row.get("metadata")?,
@@ -609,14 +609,6 @@ impl Store<'_> {
             updated_at: row.get("updated_at")?,
         })
     }
-}
-
-/// A blank secret is the absent/clear spelling, never a stored
-/// credential: create/update land it as NULL so no door can mint the
-/// empty credential the read doors refuse to present. A padded real
-/// secret is exact material and is stored verbatim.
-fn present_terminal_secret(secret: Option<&str>) -> Option<&str> {
-    secret.filter(|secret| !secret.trim().is_empty())
 }
 
 /// The exact identity guard shared by the terminal create and update
