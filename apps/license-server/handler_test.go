@@ -1279,6 +1279,13 @@ func resetRateLimiters() {
 	exchangeConsumeLimiter.entries = make(map[string]*windowEntry)
 	exchangeConsumeLimiter.mu.Unlock()
 
+	// Pending OAuth/link state is insert-only (state-fixation guard), so a
+	// live state leaked by one test would refuse the next test's start
+	// for the same state value. Clear all three stores with the limiters.
+	desktopLinkState.clear()
+	desktopLinkCodes.clear()
+	googleOAuthState.clear()
+
 	webResumeLimiter.mu.Lock()
 	webResumeLimiter.entries = make(map[string]*windowEntry)
 	webResumeLimiter.mu.Unlock()

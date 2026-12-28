@@ -103,6 +103,13 @@ func handleDesktopLinkEmailConsume(app core.App) func(e *core.RequestEvent) erro
 		if !ok {
 			return nil
 		}
+		// The request door refuses a non-active account; consume must too,
+		// or an account suspended inside the code TTL still earns its
+		// verified mark and terminal credential. Checked before the code
+		// is taken, so a reactivated account can still spend it.
+		if tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
+		}
 		email := normalizeEmail(tenant.GetString("email"))
 		code := strings.TrimSpace(req.Code)
 		if !is6DigitCode(code) {

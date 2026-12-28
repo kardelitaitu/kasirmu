@@ -35,9 +35,17 @@ func newPendingStore[T pendingEntry](max int) *pendingStore[T] {
 
 // put records a pending flow, dropping anything already expired.
 //
-// Returns false at the ceiling. The start endpoints are unauthenticated (web) or
-// cheap to call (desktop), so an unbounded map would let one caller hold the
-// process's memory for a TTL window.
+// Insert-only: a state that is already live is refused, never overwritten.
+// The desktop link state is client-chosen and its start endpoint admits
+// pre-activation callers, so an overwriting put was a fixation door — a
+// caller naming a victim device's state could replace the tenant, verifier
+// and redirect the authenticated device recorded under it, and the callback
+// would then complete against the attacker's pending record. An EXPIRED
+// occupant is swept first, so insert-only never wedges a state value.
+//
+// Returns false at the ceiling too. The start endpoints are unauthenticated
+// (web) or cheap to call (desktop), so an unbounded map would let one caller
+// hold the process's memory for a TTL window.
 func (s *pendingStore[T]) put(state string, p T) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -46,6 +54,9 @@ func (s *pendingStore[T]) put(state string, p T) bool {
 		if now.After(entry.expires()) {
 			delete(s.pending, key)
 		}
+	}
+	if _, exists := s.pending[state]; exists {
+		return false
 	}
 	if len(s.pending) >= s.max {
 		return false
@@ -72,6 +83,15 @@ func (s *pendingStore[T]) take(state string) (T, bool) {
 		return zero, false
 	}
 	return p, true
+}
+
+// clear drops every pending flow (tests and diagnostics). Test isolation
+// needs it now that put is insert-only: a live state leaked by one test
+// would refuse the next test's start for the same state value.
+func (s *pendingStore[T]) clear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending = make(map[string]T)
 }
 
 // len reports how many flows are in flight (tests and diagnostics).

@@ -102,6 +102,14 @@ func handleAttest(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// Fail closed in the handler, not by panicking into the router
+		// recovery layer: signDetached dereferences the key, and a
+		// server that somehow booted without one must answer a plain
+		// 500 the client reads as "do not send the credential".
+		if privateKey == nil {
+			log.Printf("/license/attest: signing key not configured")
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not sign"})
+		}
 		signature, err := signDetached([]byte(attestPayload(req.Nonce)))
 		if err != nil {
 			log.Printf("/license/attest: signing failed: %v", err)
