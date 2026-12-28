@@ -1261,3 +1261,27 @@ async fn decorator_forwards_refund_void_receipt_and_identity() {
     assert_eq!(proc.device_info().vendor, "Mock");
     assert!(!proc.sale_is_keyed());
 }
+
+// ── Success resets the consecutive-failure count ──────────────
+// The threshold is on CONSECUTIVE failures: without the reset in
+// record_success, failures separated by successes accumulate and
+// the breaker opens on a gateway that is mostly healthy.
+// Mutation-found: deleting the reset survived the whole lib suite.
+
+#[tokio::test]
+async fn a_success_resets_the_consecutive_failure_count() {
+    let breaker = CircuitBreaker::new(3, Duration::from_secs(30));
+    breaker.record_failure(true).await;
+    breaker.record_failure(true).await;
+    breaker.record_success().await;
+    // Two failures after the success are below the threshold of
+    // three consecutive failures; cumulatively they would be four.
+    breaker.record_failure(true).await;
+    breaker.record_failure(true).await;
+    assert_eq!(breaker.state().await, CircuitState::Closed);
+    assert!(breaker.allow_request().await.is_ok());
+    // The third consecutive failure still opens it.
+    breaker.record_failure(true).await;
+    assert_eq!(breaker.state().await, CircuitState::Open);
+    assert!(breaker.allow_request().await.is_err());
+}
