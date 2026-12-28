@@ -547,3 +547,55 @@ fn verify_terminal_credentials_storage_failure_is_an_error_not_unknown() {
         "a missing sync_terminals table must surface as Err, not Ok(None): {result:?}"
     );
 }
+
+// -- valid_terminal_id: strict identity classification + domain rules --
+
+#[test]
+fn valid_terminal_id_accepts_ordinary_ids_up_to_the_cap() {
+    for id in ["a", "term-1", "term_2-A", "T1"] {
+        assert!(valid_terminal_id(id), "{id:?} must stay accepted");
+    }
+    assert!(valid_terminal_id(&"t".repeat(64)), "64 is the cap, not 63");
+}
+
+#[test]
+fn valid_terminal_id_refuses_empty_blank_padded_and_control_ids() {
+    // The handlers trim before calling, so this pins the wrapper itself:
+    // a padded id handed to it is refused, never repaired into the
+    // terminal it almost names.
+    for id in [
+        "",
+        " ",
+        " term-1",
+        "term-1 ",
+        "term 1",
+        "\t",
+        "term\t1",
+        "term\n1",
+        "\u{a0}term-1",
+        "term-1\u{a0}",
+        "\u{1}",
+        "term\u{1}1",
+        "\0",
+    ] {
+        assert!(
+            !valid_terminal_id(id),
+            "{id:?}: a blank, padded or garbled terminal id must be refused"
+        );
+    }
+}
+
+#[test]
+fn valid_terminal_id_refuses_charset_and_cap_violations_beyond_the_seam() {
+    assert!(
+        !valid_terminal_id(&"t".repeat(65)),
+        "a 65-byte terminal id must be refused"
+    );
+    for id in ["a:b", "a/b", "a.b", "term!", "term-\u{e9}"] {
+        assert!(
+            !valid_terminal_id(id),
+            "{id:?}: outside [A-Za-z0-9_-], so it must not propagate \
+             into the store or a query path"
+        );
+    }
+}
