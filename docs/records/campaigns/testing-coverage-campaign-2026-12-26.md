@@ -15457,3 +15457,39 @@ the edit as a TEXT replacement ("test_modules": {"desktop": "inventory_tests"} -
 the generator to prove the intended four-line diff. Also: an UNQUOTED bash heredoc
 (`<<PY`) expands backticks, so a doc comment that mentions inventory.rs inside it is
 executed as a command instead of reaching Python; use `<<'PY'`.
+## Round 267 — the tablet POS shims, and one door with the arguments the other way round (2026-12-28)
+
+apps/mobile-tauri/src/commands/pos.rs measured **59 / 219 lines (26.9 %)**. It is
+twenty-one #[tauri::command] shims over `kasirmu_bridge::pos` plus exactly one piece of
+shell logic — the sync-daemon nudge after a SUCCESSFUL completion (`if result.is_ok()`),
+which makes a refused completion and a committed one two arms of the same shim. The
+existing pos_tests.rs is 767 lines of pure DTO and serde cases: it had never entered a
+single command body.
+
+Round 263 covered the desktop twin with four cases; this round PORTS that suite to
+apps/mobile-tauri/src/commands/pos_shim_tests.rs (a second `#[cfg(test)]` module in
+pos.rs, so the pure suite stays untouched) and adapts it to the tablet:
+
+| case | doors | what it pins |
+|---|---|---|
+| cart lifecycle | start_sale, add_line, set_line_course, set_cart_discount, override_line_price, get/override_cart_deduction_location, preview_promoted_total | the start door locks the deduction location; a priced line answers its total (2 x 5000 = 10 000); a 101 % discount is refused with "between 0 and 100"; an override STAMPS `overridden_at` without moving the locked id; the preview adds the tip on top |
+| tax and lines preview | compute_cart_tax, preview_promoted_total_from_lines | an unconfigured store answers zero tax rather than panicking; a reconstructed cart prices its lines and produces no discount rows without promotion ids |
+| holds | hold_cart, list_held_carts, get_held_cart, list_open_bills, delete_held_cart | a parked cart round trips (label, item_count, total, currency, raw cart_data); a store-pos session may neither HOLD nor LIST an open bill; a ghost id neither reads nor deletes |
+| completions | complete_sale, publish_course_fired, complete_sale_with_resolved_shortfalls | a real sale commits (1 line, 10 000 minor); the fired-course door accepts the sale id it just returned; a ghost cart is refused (the false arm of the nudge); the shortfall retry commits a second sale from its request body |
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-mobile --all-features -E
+"test(commands::pos::)"`, report /Volumes/External/kasirmu-tmp/mpos267.json): pos.rs
+**59 / 219 (26.9 %) -> 201 / 219 (91.8 %)**, dark 115 -> 36 (attribute and `.await`
+continuation lines). 17 pos tests pass (13 existing + 4 new).
+
+What did NOT port cleanly, and why it is worth knowing:
+
+* `get_cart_deduction_location_scoped` takes **(session_token, cart_id, state)** on the
+  tablet and **(cart_id, token, state)** on the desktop — the tablet door predates ADR #7
+  and kept its argument order. Two call sites, four compile errors, all naming the DTO
+  rather than the order.
+* `default_bill_type` is re-exported by the desktop pos.rs and NOT by the tablet one, so
+  the tablet test imports it from `kasirmu_bridge::pos` directly.
+* the tablet pos.rs has no `line_unit_price` / `run_override_line_price_unchecked` dead
+  helpers (they are desktop-shell wrappers), so the last case drops the block that calls
+  them and says why.

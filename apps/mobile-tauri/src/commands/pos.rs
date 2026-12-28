@@ -314,3 +314,7 @@ pub async fn complete_sale_scoped(
 #[cfg(test)]
 #[path = "pos_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pos_shim_tests.rs"]
+mod shim_tests;
