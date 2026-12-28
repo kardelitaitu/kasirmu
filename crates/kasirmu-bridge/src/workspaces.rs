@@ -914,20 +914,20 @@ pub async fn get_user_workspace_instances_scoped(
 /// List workspace instances in an explicitly named store for the session user.
 ///
 /// Authenticated replacement for the terminal-management screen's use of the
-/// pre-session picker command (which hardcoded `role-owner`). The session
-/// token binds the caller; the requested store is opened through
-/// `StoreDatabaseManager` and the caller's `user_location_access` set is
-/// enforced before any row is read, so a session can only enumerate
-/// stores it may see (gate-debt batch 2 — previously only the assignment
-/// filter ran, despite this doc claiming otherwise).
+/// pre-session picker command (which hardcoded `role-owner`), gated on
+/// TERMINALS_READ like that screen's sibling doors — the gate re-derives
+/// the role from the account row, so a session minted before a demotion
+/// cannot ride its cached role_id into the owner bypass below. The
+/// caller's `user_location_access` set is enforced before any row is read
+/// (gate-debt batch 2 — previously only the assignment filter ran).
 pub async fn list_workspaces_for_store_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     store_id: String,
 ) -> Result<Vec<WorkspaceDto>, BridgeError> {
-    // ungated-ok: picker read; the named store is scope-filtered through the user's
-    // assignment before any row is returned.
     let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
+        .await?;
     // The user's assignment lives in the GLOBAL identity DB (ADR #35 D5 / spec
     // 0048) — load it before opening the requested store so the listing can be
     // scope-filtered below.

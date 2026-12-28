@@ -210,13 +210,23 @@ async fn list_workspaces_for_store_scoped_rejects_invalid_session() {
 }
 
 #[tokio::test]
-async fn list_workspaces_for_store_scoped_uses_session_role() {
+async fn list_workspaces_for_store_scoped_refuses_a_session_without_terminals_read() {
+    // The sole UI caller is the terminal-management screen, whose sibling
+    // doors (list/get/ping terminals, device binding) all require
+    // TERMINALS_READ. This cross-store picker named no permission, so any
+    // authenticated session could enumerate a named store's instances --
+    // and trigger the read-repair write into it. Worse, the listing keyed
+    // on the SESSION's cached role_id: a session minted before a demotion
+    // (here modelled directly: the account is role-lite, the session still
+    // claims role-owner) took the owner bypass and saw every instance.
+    // The gate re-derives the role from the account row, so the stale
+    // claim must not answer.
     let tb = picker_state(|_| {});
     tb.sessions().write().unwrap().insert(
         "cashier-token".into(),
         kasirmu_core::session::SessionContext::new(
             "user-cashier".into(),
-            "role-lite".into(),
+            "role-owner".into(),
             "terminal-1".into(),
             "store-a".into(),
             "ws-a-1".into(),
@@ -226,14 +236,35 @@ async fn list_workspaces_for_store_scoped_uses_session_role() {
         ),
     );
 
-    // The session token binds the real role — a limited session listing
-    // store-a must not see owner-level instances (same as the ticket path).
     let listed =
         list_workspaces_for_store_scoped(&tb.ctx(), "cashier-token", "store-a".into()).await;
-    // Broken-seed fallback, not a profile fork: since 19-09-26 the seeded Free
-    // row verifies in BOTH profiles, so the listing below returns in both and
-    // the empty-list claim is made in both. This arm is reached only when the
-    // row exists but does not verify - there is no list to make the claim about.
+    assert!(
+        matches!(listed, Err(BridgeError::PermissionDenied(_))),
+        "a session whose account holds no terminals:read must be refused, \
+         whatever role the session claims: {listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_workspaces_for_store_scoped_admits_terminals_read_and_still_role_filters() {
+    // The gate is TERMINALS_READ (Owner/Manager/Admin presets), not
+    // owner-only: a terminals reader whose role carries no workspace-type
+    // grants is admitted and still sees no instances -- admission and
+    // role filtering are separate questions.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES \
+                ('role-term', 'Terminals', 'Terminal reader', '[\"terminals:read\"]', \
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'); \
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES \
+                ('user-term', 'term', 'hash', 'Term', 'role-term', 1, \
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    });
+    mint_session(&tb, "term-token", "user-term", "role-term", "store-a");
+
+    let listed = list_workspaces_for_store_scoped(&tb.ctx(), "term-token", "store-a".into()).await;
     if !seeded_row_loads() {
         assert_refused_by_the_seeded_row(&tb, listed, "free").await;
         return;
@@ -241,7 +272,7 @@ async fn list_workspaces_for_store_scoped_uses_session_role() {
     let rows = listed.unwrap();
     assert!(
         rows.is_empty(),
-        "cashier session must not enumerate store-a instances, got {rows:?}"
+        "terminals reader with no workspace-type grants sees no instances, got {rows:?}"
     );
 }
 

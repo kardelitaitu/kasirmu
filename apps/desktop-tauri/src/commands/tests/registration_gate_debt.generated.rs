@@ -82,10 +82,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     (
-        "workspaces::list_workspaces_for_store_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "workspaces::get_workspace_instance_scoped",
         "resolves_session_names_no_permission",
     ),
