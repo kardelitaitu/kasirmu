@@ -231,7 +231,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`verify_pin`** [D+T] — Verify the current session user's PIN.
 
 - **`list_organizations`** [D+T] — Enumerate the Organizations (legal entities) this device knows about.
-- **`switch_organization`** [D+T] — Switch the active Organization (legal entity) for an authenticated session. Full re-authentication (PIN, no credential carryover); a deactivated account is refused as not found, the same posture as `staff_login`, so a live token plus PIN cannot mint a fresh session past account revalidation.
+- **`switch_organization`** [D+T] — Switch the active Organization (legal entity) for an authenticated session. Full re-authentication (PIN, no credential carryover); a deactivated account is refused as not found, the same posture as `staff_login`, so a live token plus PIN cannot mint a fresh session past account revalidation. The PIN attempt is recorded in the shared per-account login limiter (5 attempts/60s, the `staff_login`/`verify_pin` bucket) before comparison and cleared on success; an armed limiter refuses `Too many attempts. Try again in {n}s.` before the PIN is compared, and wrong switch PINs arm the login/`verify_pin` lockout.
 
 ### `commands::avatars` (3)
 
@@ -292,8 +292,8 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`create_backup_scoped`** [D] — Create backup, resolved from a session token (the ungated `create_backup` was deleted 2026-12-26).
 - **`export_data`** [D+T] — Export data.
 - **`get_backup_status_scoped`** [D] — Get backup status, resolved from a session token (the ungated `get_backup_status` was deleted 2026-12-26).
-- **`import_data`** [D+T] — Import data.
-- **`import_preview`** [D+T] — Import preview.
+- **`import_data`** [D+T] — Import data. Preflight refuses a package carrying a negative product price/cost or a negative customer loyalty-points/total-spent value, naming the row (e.g. `package customer {id} carries negative loyalty points ({v})`); nothing is imported.
+- **`import_preview`** [D+T] — Import preview. Runs the same preflight, so the same negative product/customer values refuse here too.
 
 - **`create_backup_to`** [T] — Backup the database to an operator-chosen destination (tablet only).
 - **`export_data_without_session`** [D+T] — Session-free export twin for the revoked state only (ADR #58): refuses unless persisted revoked-state proof exists (cached device verdict or tenant subscription in the `Revoked` lifecycle); on a healthy install use the session-gated `export_data`. Also refuses to write onto an existing file or a database file.
@@ -757,7 +757,7 @@ compiled cold-boot market profile.
 
 ### `commands::security` (2)
 
-- **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped).
+- **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped). A blank or whitespace-only stored secret reads as no key (`has_key=false`); a padded real secret still counts.
 - **`rotate_encryption_key_scoped`** [D] — Session-scoped variant of [`rotate_encryption_key`].
 
 ### `commands::settings` (18)
@@ -881,22 +881,22 @@ compiled cold-boot market profile.
 
 ### `commands::sync` (16)
 
-- **`get_pg_sync_settings_scoped`** [D] — Get PG sync settings (scoped).
+- **`get_pg_sync_settings_scoped`** [D] — Get PG sync settings (scoped). A blank or whitespace-only stored password reads unconfigured (`has_password=false`).
 - **`get_sync_plan_scoped`** [D+T] — Get sync plan (scoped).
 - **`get_sync_settings_scoped`** [D+T] — Get sync settings resolved from a session token. ADR #7.
 - **`pg_sync_start_scoped`** [D] — PG sync start (scoped).
 - **`pg_sync_status_scoped`** [D] — PG sync status (scoped — SYNC_MANAGE, like the start/stop pair).
 - **`pg_sync_stop_scoped`** [D] — PG sync stop (scoped).
-- **`request_sync_token_scoped`** [D+T] — Request a sync token (scoped).
+- **`request_sync_token_scoped`** [D+T] — Request a sync token (scoped). A blank or whitespace-only stored server URL reads unconfigured (`ok=false`, status `No server URL configured`); no token request is sent.
 - **`sync_pull_scoped`** [D+T] — Sync pull (scoped — 4-phase with auth refresh + backup).
 - **`sync_run_scoped`** [D+T] — Sync run (scoped — 3-phase with auth refresh).
-- **`test_sync_connection`** [D+T] — Test the cloud sync connection by pinging the configured server.
-- **`test_sync_connection_scoped`** [D+T] — Test sync connection (scoped).
+- **`test_sync_connection`** [D+T] — Test the cloud sync connection by pinging the configured server. A stored URL the enabled-target validator would refuse (e.g. embedded credentials, query, or fragment) is not probed: it answers `ok=false`, status `Configured sync server URL is not usable`, with no egress and no credential presented.
+- **`test_sync_connection_scoped`** [D+T] — Test sync connection (scoped). Same unusable-stored-URL refusal without egress as `test_sync_connection`.
 - **`update_pg_sync_settings_scoped`** [D] — Update PG sync settings (scoped).
 - **`update_sync_settings_scoped`** [D+T] — Update sync settings (scoped).
 
-- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built.
-- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict. Returns `false` when the row was not open. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built.
+- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built. A blank or whitespace-only stored sync API key sends no `Authorization` bearer.
+- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict. Returns `false` when the row was not open. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built. A blank or whitespace-only stored sync API key sends no `Authorization` bearer.
 
 ### `commands::tables` (11)
 
@@ -978,7 +978,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 - **`list_workspace_screens`** [D+T] — List screens (nav items) for a workspace type during boot/workspace
 - **`list_workspace_screens_scoped`** [D] — List screens for a workspace type from the store-scoped database. ADR #7.
 - **`list_workspaces`** [D+T] — List workspace instances for the pre-session workspace picker. Tier-disallowed types are filtered out (not greyed out), matching the scoped listings and session creation, on every listing path including the primary-location fallback.
-- **`list_workspaces_for_store_scoped`** [D] — List workspace instances in an explicitly named store for the session user.
+- **`list_workspaces_for_store_scoped`** [D] — List workspace instances in an explicitly named store for the session user. Requires `terminals:read` (role re-derived from the account row, so a demoted session cannot ride its cached role); the caller's assignment scope and workspace-type grants still filter the result.
 - **`list_workspaces_scoped`** [D] — List workspace instances accessible to the session user within their store. ADR #7.
 - **`recover_workspace_instances_scoped`** [D] — Recover `QuotaSuspended` workspace instances after a tier upgrade. ADR #5 Phase 3b.
 - **`resolve_boot_store`** [D+T] — Resolve the active store and instance from device binding. With no device id available (no caller id and no `COMPUTERNAME`/`HOSTNAME`), resolves to the primary store unbound instead of erroring.
