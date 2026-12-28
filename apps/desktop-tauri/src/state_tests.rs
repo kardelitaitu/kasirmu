@@ -507,10 +507,16 @@ fn seed_primary_store_seeds_promotes_and_respects_existing_primary() {
         .unwrap();
     assert_eq!(primary, "default");
 
-    // Migration-seeded default (is_primary = 0) is promoted.
+    // Migration-seeded default (is_primary = 0) is promoted. (fresh_db
+    // ships no locations row, so seed the placeholder explicitly --
+    // an UPDATE over the empty table would silently test the insert.)
     let mut conn = kasirmu_core::migrations::fresh_db();
-    conn.execute("UPDATE locations SET is_primary = 0", [])
-        .unwrap();
+    conn.execute(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('default', 'Main Store', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01')",
+        [],
+    )
+    .unwrap();
     seed_primary_store(&mut conn).unwrap();
     let flag: i64 = conn
         .query_row(
@@ -537,6 +543,77 @@ fn seed_primary_store_seeds_promotes_and_respects_existing_primary() {
         })
         .unwrap();
     assert_eq!(primary, "store-b");
+}
+
+#[test]
+fn seed_primary_store_promotes_sole_location_when_no_primary_and_no_default() {
+    // Locations exist but none is primary and there is no 'default' row
+    // to promote (placeholder deleted while secondary, restored/cloud
+    // copy with every flag forced to 0, ...). Seeding must still leave
+    // exactly one primary: booting with none makes
+    // get_primary_location() return None for the life of the process.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "DELETE FROM locations;
+         INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("exactly one primary must exist after seeding");
+    assert_eq!(primary, "store-b");
+}
+
+#[test]
+fn seed_primary_store_prefers_merchant_location_over_placeholder() {
+    // Zero primaries with the untouched install placeholder beside a
+    // merchant location: promoting the placeholder boots into an empty
+    // store that owns no workspaces (the 2026-12-14 incident the repair
+    // migration exists for). The merchant location must win.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "DELETE FROM locations;
+         INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('default', 'Main Store', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01'),
+                ('merchant', 'Merchant', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("exactly one primary must exist after seeding");
+    assert_eq!(primary, "merchant");
+}
+
+#[test]
+fn seed_primary_store_ambiguous_zero_primary_picks_workspace_owner() {
+    // Several non-default locations, none primary: the repair choice is
+    // the location that owns workspaces (same ordering as the
+    // 20261214 repair migration), not merely the oldest row, so the
+    // boot fallback lands on a store that can mint a session.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "DELETE FROM locations;
+         INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('store-old', 'Old', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01'),
+                ('store-live', 'Live', '', '', 'USD', 'UTC', 0, '2026-02-01', '2026-02-01');
+         INSERT INTO workspace_instances (id, type_key, location_id, name)
+         VALUES ('ws-live', 'store-pos', 'store-live', 'Live POS');",
+    )
+    .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("exactly one primary must exist after seeding");
+    assert_eq!(primary, "store-live");
 }
 
 // ── Session lifecycle: logout / PIN rotation / prune / poison ──────

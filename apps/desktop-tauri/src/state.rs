@@ -609,7 +609,10 @@ fn reconcile_default_tenant_subscription(conn: &Connection) -> Result<bool, rusq
 /// promote it to primary with an explicit `UPDATE`, because an
 /// `INSERT OR IGNORE` cannot change the existing `is_primary` value — leaving
 /// `get_primary_location()` (which queries `is_primary = 1`) returning `None`
-/// and breaking boot on a fresh install.
+/// and breaking boot on a fresh install. The same guarantee covers the
+/// zero-primary state with no `'default'` row at all: exactly one existing
+/// location is promoted (see the repair ordering inline) rather than
+/// booting primary-less.
 fn seed_primary_store(conn: &mut Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let count: i64 = tx.query_row("SELECT COUNT(*) FROM locations", [], |r| r.get(0))?;
@@ -622,19 +625,43 @@ fn seed_primary_store(conn: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         tracing::info!("seeded default primary store profile");
     } else {
-        // Promote the canonical 'default' store to primary. The unique partial
-        // index on is_primary = 1 allows at most one primary store, so only
-        // promote when no other store is already primary (multi-store case).
-        let affected = tx.execute(
-            "UPDATE locations SET is_primary = 1
-             WHERE id = 'default'
-               AND NOT EXISTS (
-                 SELECT 1 FROM locations WHERE is_primary = 1 AND id != 'default'
-               )",
-            [],
-        )?;
-        if affected > 0 {
-            tracing::info!("promoted 'default' store profile to primary");
+        // Locations exist: leave exactly one primary. The unique partial
+        // index on is_primary = 1 allows at most one, so an existing
+        // primary is never displaced. With zero primaries the old code
+        // promoted only the 'default' row and silently booted with NO
+        // primary when that row was absent (deleted while secondary, a
+        // restored/cloud copy with every flag forced to 0) --
+        // get_primary_location() then returns None for the life of the
+        // process. Repair instead, with the 20261214 repair migration's
+        // ordering: a merchant location beats the untouched install
+        // placeholder (promoting that boots into an empty store owning
+        // no workspaces), then the canonical 'default', then the
+        // location owning the most workspaces, oldest first.
+        let promoted: Option<String> = tx
+            .query_row(
+                "UPDATE locations SET is_primary = 1
+                 WHERE id = (
+                   SELECT l.id FROM locations l
+                   ORDER BY
+                     CASE WHEN l.id = 'default'
+                            AND l.name IN ('Main Store', 'Default Store')
+                            AND EXISTS (SELECT 1 FROM locations o WHERE o.id != 'default')
+                          THEN 1 ELSE 0 END,
+                     CASE WHEN l.id = 'default' THEN 0 ELSE 1 END,
+                     (SELECT COUNT(*) FROM workspace_instances wi
+                       WHERE wi.location_id = l.id) DESC,
+                     l.created_at ASC,
+                     l.id ASC
+                   LIMIT 1
+                 )
+                   AND NOT EXISTS (SELECT 1 FROM locations WHERE is_primary = 1)
+                 RETURNING id",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = promoted {
+            tracing::info!(location_id = %id, "promoted store profile to primary");
         }
     }
     tx.commit()?;
