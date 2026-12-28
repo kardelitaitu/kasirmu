@@ -18,7 +18,6 @@ import (
 	"log"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -122,14 +121,6 @@ func parseMidtransGrossAmountMinor(gross string) int64 {
 		return 0
 	}
 	return int64(v + 0.5)
-}
-
-// revenueEventCreatedAt returns the settlement time if parseable, else now.
-func revenueEventCreatedAt(ts string) time.Time {
-	if t, err := time.Parse(time.RFC3339, ts); err == nil {
-		return t
-	}
-	return time.Now().UTC()
 }
 
 // round2 rounds to 2 decimal places for money values.
