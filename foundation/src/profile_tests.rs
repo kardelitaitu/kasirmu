@@ -1,5 +1,9 @@
 use super::*;
 
+/// One required-field case: clears the field, paired with the name
+/// `validate` must report for it.
+type MissingFieldCase = (fn(&mut UserProfile), &'static str);
+
 fn complete() -> UserProfile {
     UserProfile {
         date_of_birth: Some("1990-05-17".into()),
@@ -31,7 +35,7 @@ fn complete_profile_validates_and_optional_fields_do_not_affect_completeness() {
 
 #[test]
 fn each_missing_required_field_is_refused_by_name_and_incomplete() {
-    let cases: [(fn(&mut UserProfile), &str); 8] = [
+    let cases: [MissingFieldCase; 8] = [
         (|p| p.date_of_birth = None, "date_of_birth"),
         (|p| p.phone = None, "phone"),
         (|p| p.national_id_type = None, "national_id_type"),

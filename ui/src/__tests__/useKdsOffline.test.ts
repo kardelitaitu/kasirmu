@@ -861,20 +861,29 @@ describe('useKdsOffline', () => {
     });
 
     it('handles localStorage getItem throwing', () => {
-      // The live store's own getItem is the one the hook calls (see OFF-08).
+      // Spy on both shapes (see OFF-08): an instance-only spy is silently
+      // ignored when the live store is jsdom's Storage, which left this case
+      // passing against an empty store without any read ever throwing.
       const originalGetItem = localStorage.getItem.bind(localStorage);
       let callCount = 0;
-      const getItemMock = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      const refuse = () => {
         callCount++;
         if (callCount <= 3) throw new Error('Storage error');
         return originalGetItem('');
-      });
+      };
+      const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+        ? vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse)
+        : null;
+      const getItemMock = vi.spyOn(localStorage, 'getItem').mockImplementation(refuse);
 
       const { result } = renderHook(() => useKdsOffline());
       expect(result.current.cachedOrders).toBeNull();
       expect(result.current.pendingActions).toEqual([]);
+      // The refusal really fired, rather than the store merely being empty.
+      expect(callCount).toBeGreaterThanOrEqual(3);
 
       getItemMock.mockRestore();
+      protoSpy?.mockRestore();
     });
 
     it('recovers from offline to online after a successful wrapFetch', async () => {
@@ -970,13 +979,32 @@ describe('useKdsOffline', () => {
       deadLetterAt: freshIso(),
       ...over,
     });
-    /** Refuse only writes whose key starts with prefix; everything else still lands. */
+    /**
+     * Refuse only writes whose key starts with prefix; everything else still lands.
+     *
+     * Spy on BOTH shapes, as OFF-08 above does: when the live store is jsdom's
+     * Storage instance an own-property instance spy is silently ignored (the
+     * write lands and storageUnavailable correctly stays false), while the
+     * plain-object memory store test-setup.ts installs on some Node versions
+     * is only reachable through the instance. An instance-only spy here made
+     * these three cases fail against a hook that was behaving correctly.
+     */
     const failWritesFor = (prefix: string) => {
       const original = localStorage.setItem.bind(localStorage);
-      return vi.spyOn(localStorage, 'setItem').mockImplementation((key: string, value: string) => {
+      const refuse = (key: string, value: string) => {
         if (String(key).startsWith(prefix)) throw new Error('QuotaExceededError');
         original(key, value);
-      });
+      };
+      const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+        ? vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse)
+        : null;
+      const instanceSpy = vi.spyOn(localStorage, 'setItem').mockImplementation(refuse);
+      return {
+        mockRestore: () => {
+          instanceSpy.mockRestore();
+          protoSpy?.mockRestore();
+        },
+      };
     };
 
     it('scopedActions keeps legacy rows and the matching store, and returns the input when unscoped', () => {

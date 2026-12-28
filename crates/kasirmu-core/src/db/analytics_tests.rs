@@ -100,11 +100,11 @@ fn summary_respects_date_range() {
     assert_eq!(rows[0].shift_count, 1);
 
     // An empty range yields nothing.
-    assert!(
+    assert_eq!(
         store
             .staff_analytics_summary("2020-01-01", "2020-01-02")
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 }
 
@@ -165,7 +165,7 @@ fn daily_series_groups_shifts_and_sales_by_day() {
     assert_eq!(rows[1].day, "2026-07-11");
     assert_eq!(rows[1].sale_count, 0);
     // A shift-only day carries no sale totals at all.
-    assert!(rows[1].sale_totals_by_currency.is_empty());
+    assert_eq!(rows[1].sale_totals_by_currency, []);
     assert_eq!(rows[1].shift_count, 1);
     assert_eq!(rows[1].shift_sales_minor, 5000);
 }
@@ -201,11 +201,11 @@ fn daily_series_respects_date_range() {
     seed(&conn);
     let store = Store::new(&conn);
 
-    assert!(
+    assert_eq!(
         store
             .staff_analytics_daily("u-alice", "2020-01-01", "2020-01-02")
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 }
 
@@ -246,7 +246,7 @@ fn sale_totals_split_by_currency() {
     let dan = rows.iter().find(|r| r.user_id == "u-dan").unwrap();
     assert_eq!(dan.shift_count, 1);
     assert_eq!(dan.sale_count, 0);
-    assert!(dan.sale_totals_by_currency.is_empty());
+    assert_eq!(dan.sale_totals_by_currency, []);
 
     // The per-day series splits the same day the same way.
     let daily = store

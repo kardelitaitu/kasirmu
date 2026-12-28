@@ -286,13 +286,8 @@ async fn save_then_get_roundtrip_scoped() {
     let cleared = save_kds_routing_rules(&app.ctx(), "tok", vec![])
         .await
         .unwrap();
-    assert!(cleared.is_empty());
-    assert!(
-        get_kds_routing_rules(&app.ctx(), "tok")
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(cleared, []);
+    assert_eq!(get_kds_routing_rules(&app.ctx(), "tok").await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -310,12 +305,7 @@ async fn save_validation_surfaces_as_core_error() {
         "validation must surface as Core: {err:?}"
     );
     // And nothing was written.
-    assert!(
-        get_kds_routing_rules(&app.ctx(), "tok")
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(get_kds_routing_rules(&app.ctx(), "tok").await.unwrap(), []);
 }
 
 #[tokio::test]
@@ -573,11 +563,11 @@ async fn slice12c_rules_are_isolated_between_restaurants() {
             Some("terminal-2".into()),
         ),
     );
-    assert!(
+    assert_eq!(
         get_kds_routing_rules(&app.ctx(), "other-tok")
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     save_kds_routing_rules(&app.ctx(), "other-tok", vec![])
         .await

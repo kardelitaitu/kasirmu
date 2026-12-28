@@ -541,7 +541,16 @@ async fn enabled_tick_http_failure_sets_the_error_and_stores_nothing() {
         "expected an HTTP failure status, got: {error}"
     );
     drop(s);
-    assert!(stored_rates(&db).is_empty());
+    assert_eq!(
+        stored_rates(&db),
+        [] as [(
+            std::string::String,
+            std::string::String,
+            i64,
+            std::string::String,
+            std::string::String
+        ); 0]
+    );
 }
 
 #[tokio::test]
@@ -560,7 +569,16 @@ async fn enabled_tick_invalid_json_sets_a_parse_error_and_stores_nothing() {
         "expected a parse failure status, got: {error}"
     );
     drop(s);
-    assert!(stored_rates(&db).is_empty());
+    assert_eq!(
+        stored_rates(&db),
+        [] as [(
+            std::string::String,
+            std::string::String,
+            i64,
+            std::string::String,
+            std::string::String
+        ); 0]
+    );
 }
 
 #[tokio::test]

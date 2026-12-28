@@ -109,7 +109,7 @@ fn one_time_tier_records_nothing() {
         )
         .unwrap();
     assert!(!recorded);
-    assert!(rows(&conn).is_empty());
+    assert_eq!(rows(&conn), []);
 }
 
 #[test]
@@ -388,7 +388,7 @@ fn recorded_events_honour_the_retention_window() {
         )
         .unwrap();
     assert_eq!(deleted, 1, "the expired security event is swept");
-    assert!(rows(&conn).is_empty());
+    assert_eq!(rows(&conn), []);
 }
 
 #[test]
@@ -505,7 +505,7 @@ fn confirmed_free_still_excludes_staff_events() {
         )
         .unwrap();
     assert!(!recorded);
-    assert!(rows(&conn).is_empty());
+    assert_eq!(rows(&conn), []);
 }
 
 #[test]
@@ -671,7 +671,7 @@ fn an_empty_action_allow_list_matches_nothing() {
         .list_audit_entries_page(None, None, None, None, 50, Some(&[]))
         .unwrap();
     assert_eq!(total, 0);
-    assert!(items.is_empty());
+    assert_eq!(items, []);
 }
 
 #[test]

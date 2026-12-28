@@ -1984,7 +1984,7 @@ export const commands = {
 	 *  (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
 	 *  shell logs `"offline queue item deleted"` (line 491 here) where the bridge logs
 	 *  `"offline queue item deleted (scoped)"`
-	 *  (`crates/kasirmu-bridge/src/offline.rs:429`). §4 pins log text byte-identical, and
+	 *  (`crates/kasirmu-bridge/src/offline.rs:287`). §4 pins log text byte-identical, and
 	 *  the `resolve_boot_store` refusal set that precedent.
 	 * 
 	 *  This is a **decision rather than work**: reconcile the `(scoped)` suffix on
@@ -2001,7 +2001,7 @@ export const commands = {
 	 *  bridge's own helper — and the gate matches, so nothing but the log text
 	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 	 *  against `"dead-lettered remote item requeued (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
+	 *  (`crates/kasirmu-bridge/src/offline.rs:309`). §4 pins log text byte-identical.
 	 */
 	requeueRemoteFailureScoped: (sessionToken: string, args: RequeueRemoteFailureArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { sessionToken, args }, options),
 	/**
@@ -2220,8 +2220,11 @@ export const commands = {
 	/**
 	 *  Dispatched when Android OS reports memory pressure (onTrimMemory / onLowMemory).
 	 * 
-	 *  Levels >= 10 (`TRIM_MEMORY_RUNNING_LOW` or higher) cause background sync
-	 *  to back off, conserving process memory and thread pool resources for cashier checkout.
+	 *  Levels >= 40 (`TRIM_MEMORY_BACKGROUND` or higher) cause background
+	 *  sync to skip ticks, conserving process memory for cashier checkout;
+	 *  the reported level halves every 60s with no fresher report, so a
+	 *  stale trim event cannot wedge sync. Below 40 the cashier is active
+	 *  and the queue keeps draining.
 	 */
 	notifyMemoryPressure: (level: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("notify_memory_pressure", { level }, options),
 	/**
@@ -8200,7 +8203,7 @@ export type MarkAuditReviewedArgs = {
  *  Display cadence served with the memo list. The backend is the single
  *  source of truth for the notification intervals — the UI schedules its polls
  *  from these values and never duplicates the literals (the spec's "coded as
- *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ *  2× the shared base interval" lives in `crate::memo`, not in TypeScript).
  */
 export type MemoCadenceDto = {
 	/**  Base notification interval in seconds (all non-KDS surfaces). */

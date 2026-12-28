@@ -258,7 +258,7 @@ async fn s23a_builders_reach_the_ctx_and_default_matches_new() {
     assert_eq!(ctx.media_cache_dir, None);
     assert!(ctx.emitter.is_none());
     assert_eq!(ctx.terminal_id().await, None);
-    assert!(ctx.picker_ticket_secret.is_empty());
+    assert_eq!(ctx.picker_ticket_secret, [] as [u8; 0]);
     assert!(matches!(
         ctx.resolve_session("no-such-token"),
         Err(BridgeError::InvalidSession)

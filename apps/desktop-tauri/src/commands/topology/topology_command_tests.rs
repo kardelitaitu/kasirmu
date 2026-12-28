@@ -95,7 +95,10 @@ async fn tauri_save_topology_persists_and_load_returns_it() {
     let data = loaded.unwrap();
     assert_eq!(data["nodes"].as_array().unwrap().len(), 1);
     assert_eq!(data["nodes"][0]["id"], "n1");
-    assert!(data["wires"].as_array().unwrap().is_empty());
+    assert_eq!(
+        data["wires"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[tokio::test]
@@ -761,7 +764,7 @@ fn save_accepts_empty_node_id_when_unique() {
     save_topology_data(&conn, vec![n], vec![]).unwrap();
     let loaded = load_topology_data(&conn).unwrap().unwrap();
     assert_eq!(loaded.nodes.len(), 1);
-    assert!(loaded.nodes[0].id.is_empty());
+    assert_eq!(loaded.nodes[0].id, "");
 }
 
 // ── Save is idempotent: identical data saves twice without drift ───
@@ -840,9 +843,9 @@ fn large_valid_graph_with_wires_passes_validation() {
     assert_eq!(loaded.nodes.len(), 200);
     assert_eq!(loaded.wires.len(), 199);
     // Chain integrity: wire i connects n-i → n-(i+1).
-    for i in 0..199 {
-        assert_eq!(loaded.wires[i].from_node_id, format!("n-{i}"));
-        assert_eq!(loaded.wires[i].to_node_id, format!("n-{}", i + 1));
+    for (i, wire) in loaded.wires.iter().enumerate() {
+        assert_eq!(wire.from_node_id, format!("n-{i}"));
+        assert_eq!(wire.to_node_id, format!("n-{}", i + 1));
     }
 }
 
@@ -2103,7 +2106,8 @@ async fn apply_naming_a_foreign_store_records_which_database_receives_the_writes
     let mut state = AppState::for_test_with_conn(global);
     state.db_manager =
         platform_core::StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
-    // A store database is created by MIGRATIONS ONLY (manager.rs:116), so it is
+    // A store database is created by MIGRATIONS ONLY
+    // (platform/core/src/database/manager.rs), so it is
     // unprovisioned under §2.6 as well. Seed both stores the Apply below can reach,
     // because an instance written into one carries a location FK into that same database.
     for sid in [store_a, store_b] {
@@ -2329,7 +2333,8 @@ async fn self_describing_store_passes_the_ownership_gate() {
 async fn session_registry_row_still_authorizes_the_fresh_branch() {
     // The forever-reject guard (green BEFORE and AFTER the alignment — its
     // job is to make a wrong fix fail): a freshly scoped-created profile
-    // lives ONLY in the session registry (locations_tests.rs:148-154). The
+    // lives ONLY in the session registry
+    // (crates/kasirmu-bridge/src/locations_tests.rs). The
     // aligned gate keeps that arm, so the same apply that works today must
     // still work after the target registry joins the slice.
     let dir = tempdir().unwrap();

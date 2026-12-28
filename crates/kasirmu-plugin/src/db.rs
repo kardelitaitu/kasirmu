@@ -694,6 +694,8 @@ fn extract_table_references(sql: &str) -> Vec<String> {
         // Only the DO-/ON-prefixed forms are skipped, so a statement
         // opening `UPDATE set SET ...` still names its table.
         {
+            // INVARIANT: captures_iter yields a Captures whose group 0 is
+            // always the whole match, so get(0) cannot be None.
             let before = sql[..cap.get(0).expect("whole match").start()].trim_end();
             let prev_word_start = before
                 .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')

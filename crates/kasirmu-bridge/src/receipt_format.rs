@@ -135,7 +135,7 @@ pub struct ReceiptLayoutArgs {
 fn primary_location_id(
     conn: &std::sync::Mutex<rusqlite::Connection>,
 ) -> Result<String, BridgeError> {
-    let guard = lock_store_db(&conn)?;
+    let guard = lock_store_db(conn)?;
     let store = Store::new(&guard);
     store.get_primary_location()?.map(|p| p.id).ok_or_else(|| {
         BridgeError::Invalid("no primary location to resolve the entity from".into())

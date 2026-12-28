@@ -218,7 +218,7 @@ fn set_cart_discount_args_debug() {
 fn start_sale_args_default_currency() {
     let json = r#"{}"#;
     let args: StartSaleArgs = serde_json::from_str(json).unwrap();
-    assert!(args.currency.is_empty());
+    assert_eq!(args.currency, "");
 }
 
 #[test]
@@ -640,7 +640,10 @@ fn runtime_plan_selects_stock_target_for_pos_source() {
         runtime_stock_target_instances(&plan, "pos-main"),
         vec!["warehouse-main"]
     );
-    assert!(runtime_stock_target_instances(&plan, "other-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "other-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -673,7 +676,10 @@ fn runtime_plan_does_not_treat_operation_feed_to_kds_as_stock() {
             "target_node_kind": "workspace"
         }]
     });
-    assert!(runtime_stock_target_instances(&plan, "restaurant-pos").is_empty());
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "restaurant-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]
@@ -5994,11 +6000,7 @@ async fn s20d_add_line_without_deduction_lock_refused() {
         matches!(err, BridgeError::Invalid(ref m) if m.contains("deduction location lock")),
         "got {err:?}"
     );
-    assert!(
-        load_cart(&bridge, "s20d-no-lock", &cart_id)
-            .lines()
-            .is_empty()
-    );
+    assert_eq!(load_cart(&bridge, "s20d-no-lock", &cart_id).lines(), []);
 }
 
 #[tokio::test]
@@ -8863,9 +8865,7 @@ fn s31e_lock_store_db_poisoned_is_internal_and_control_answers() {
         panic!("s31e deliberate poison");
     });
     assert!(poisoner.join().is_err());
-    let err = lock_store_db(&conn)
-        .err()
-        .expect("a poisoned lock must refuse");
+    let err = lock_store_db(&conn).expect_err("a poisoned lock must refuse");
     assert!(
         matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
         "got {err:?}"
@@ -8906,8 +8906,7 @@ fn s31e_resolve_stock_locations_dedups_in_order_and_faults_on_unknown() {
     // An unknown routed instance faults: silently skipping it would
     // deduct from the remaining locations as if the route were whole.
     let err = resolve_stock_locations(&conn, &["wh-s31e-ghost".to_string()])
-        .err()
-        .expect("an unknown routed instance must fault");
+        .expect_err("an unknown routed instance must fault");
     assert!(
         format!("{err:?}").contains("wh-s31e-ghost"),
         "the fault names the unknown instance, got {err:?}"

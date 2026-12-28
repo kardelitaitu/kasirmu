@@ -21,7 +21,7 @@ import terminalsFtl from '@/locales/terminals.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import type { TerminalDto } from '@/api/terminals';
 
-const { api, workspaces } = vi.hoisted(() => ({
+const { api, workspaces, capsRef } = vi.hoisted(() => ({
   api: {
     list: vi.fn(),
     register: vi.fn(),
@@ -36,6 +36,7 @@ const { api, workspaces } = vi.hoisted(() => ({
     locations: vi.fn(),
   },
   workspaces: vi.fn(),
+  capsRef: { caps: null as null | Record<string, unknown> },
 }));
 
 vi.mock('@/api/terminals', () => ({
@@ -61,6 +62,9 @@ vi.mock('@/contexts/WorkspaceContext', () => ({
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ session: { user_id: 'user-1' } }),
+}));
+vi.mock('@/contexts/SubscriptionContext', () => ({
+  useSubscription: () => ({ caps: capsRef.caps, state: 'active', loading: false, refresh: vi.fn() }),
 }));
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
 
@@ -301,15 +305,9 @@ describe('TerminalManagementScreen stamps', () => {
     expect(screen.getByText('not-a-date')).toBeInTheDocument();
   });
 
+});
+
 // ── Rejected reads, the limit banner and the two form writers (round 142) ──
-
-const { capsRef } = vi.hoisted(() => ({
-  capsRef: { caps: null as null | Record<string, unknown> },
-}));
-
-vi.mock('@/contexts/SubscriptionContext', () => ({
-  useSubscription: () => ({ caps: capsRef.caps, state: 'active', loading: false, refresh: vi.fn() }),
-}));
 
 describe('TerminalManagementScreen rejected reads and the register limit', () => {
   const openEdit = async () => {
@@ -405,7 +403,6 @@ describe('TerminalManagementScreen rejected reads and the register limit', () =>
       capsRef.caps = null;
     }
   });
-});
 });
 
 // ── The validation arms and the register latch (round 119) ────────────

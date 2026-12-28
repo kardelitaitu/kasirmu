@@ -308,7 +308,7 @@ fn application_serde_zero_discount() {
     let json = serde_json::to_string(&a).unwrap();
     let back: PromotionApplication = serde_json::from_str(&json).unwrap();
     assert_eq!(back.discount_minor, 0);
-    assert!(back.description.is_empty());
+    assert_eq!(back.description, "");
 }
 
 #[test]
@@ -614,7 +614,7 @@ fn promotion_empty_name() {
         name: String::new(),
         ..sample_promotion()
     };
-    assert!(p.name.is_empty());
+    assert_eq!(p.name, "");
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn promotion_empty_description() {
         description: String::new(),
         ..sample_promotion()
     };
-    assert!(p.description.is_empty());
+    assert_eq!(p.description, "");
 }
 
 #[test]
@@ -632,7 +632,7 @@ fn promotion_empty_promo_type() {
         promo_type: String::new(),
         ..sample_promotion()
     };
-    assert!(p.promo_type.is_empty());
+    assert_eq!(p.promo_type, "");
     // from_str on empty string should return None
     assert_eq!(PromotionType::from_str(&p.promo_type), None);
 }

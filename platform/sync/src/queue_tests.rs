@@ -28,7 +28,7 @@ fn queue_empty_pending() {
     let store = setup_store(&store_conn);
     let queue = SyncQueue::new();
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn queue_mark_synced() {
     queue.mark_synced(&store, &item.id).unwrap();
 
     let pending = queue.list_pending(&store).unwrap();
-    assert!(pending.is_empty());
+    assert_eq!(pending, []);
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn queue_delete_removes_item() {
     let item = queue.enqueue(&store, "test", "{}").unwrap();
     queue.delete(&store, &item.id).unwrap();
     let all = queue.list_all(&store).unwrap();
-    assert!(all.is_empty());
+    assert_eq!(all, []);
 }
 
 #[test]
@@ -726,7 +726,7 @@ fn apply_remote_atomic_clears_stale_failure_after_success() {
 
     assert!(queue.apply_remote_atomic(&store, &remote).unwrap());
     assert_eq!(inventory_qty(&store, "COFFEE"), 49);
-    assert!(store.list_remote_failures().unwrap().is_empty());
+    assert_eq!(store.list_remote_failures().unwrap(), []);
 }
 
 #[test]
@@ -2439,7 +2439,7 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 /// them at the ingest door drops no working traffic: sync_server_url's five writers
 /// are crates/kasirmu-bridge/src/sync.rs:198, apps/mobile-tauri/src/commands/sync.rs:106
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:725 and platform/sync/src/daemon_tick.rs:392,
+/// crates/kasirmu-core/src/sync_auth.rs:672 and platform/sync/src/daemon_tick.rs:392,
 /// none of which calls Store::enqueue_settings_update_superseding
 /// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
@@ -4248,7 +4248,7 @@ fn a_remote_customer_erasure_scrubs_locally_and_tolerates_an_absent_one() {
         )
         .unwrap();
     assert_eq!(points, 0, "receiver forfeits the points balance");
-    assert!(store.list_customers().unwrap().is_empty());
+    assert_eq!(store.list_customers().unwrap(), []);
     let echoed: i64 = store
         .conn()
         .query_row(
@@ -6530,7 +6530,7 @@ fn enqueue_refuses_garbage_action_and_payload_and_queues_nothing() {
         0,
         "a refused enqueue must queue nothing"
     );
-    assert!(queue.list_all(&store).unwrap().is_empty());
+    assert_eq!(queue.list_all(&store).unwrap(), []);
 }
 
 /// Dedup keyed on payload BYTES misses the same effect re-serialised:
@@ -8865,31 +8865,30 @@ fn apply_remote_atomic_refuses_interior_whitespace_in_envelope_identities() {
         );
     }
 
-    for (raw_sale, raw_id) in [("sale 1", "remote-sale-space")] {
-        let remote = OfflineQueueItem {
-            id: raw_id.into(),
-            action: "stock.adjusted".into(),
-            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
-            sale_id: Some(raw_sale.into()),
-            ..OfflineQueueItem::new("stock.adjusted", "{}")
-        };
-        let err = queue
-            .apply_remote_atomic(&store, &remote)
-            .expect_err("a space-bearing sale id must refuse");
-        assert!(
-            matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
-            "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
-        );
-        assert_eq!(
-            inventory_qty(&store, "COFFEE"),
-            50,
-            "sale {raw_sale:?} must not apply its mutation"
-        );
-        assert!(
-            !store.is_remote_item_applied(raw_id).unwrap(),
-            "sale {raw_sale:?} must not leave an applied receipt"
-        );
-    }
+    let (raw_sale, raw_id) = ("sale 1", "remote-sale-space");
+    let remote = OfflineQueueItem {
+        id: raw_id.into(),
+        action: "stock.adjusted".into(),
+        payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+        sale_id: Some(raw_sale.into()),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
+    };
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a space-bearing sale id must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+        "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "sale {raw_sale:?} must not apply its mutation"
+    );
+    assert!(
+        !store.is_remote_item_applied(raw_id).unwrap(),
+        "sale {raw_sale:?} must not leave an applied receipt"
+    );
 
     // The shared helper covers the other two exact-match identities
     // the same way: a space-bearing envelope id or origin terminal.

@@ -106,9 +106,8 @@ impl Module for OtherModule {
 #[test]
 fn settings_module_default_constructs_the_same_module() {
     let mut kernel = Kernel::new();
-    kernel
-        .register(Box::new(SettingsModule::default()))
-        .unwrap();
+    let module: SettingsModule = Default::default();
+    kernel.register(Box::new(module)).unwrap();
     assert!(kernel.is_registered("settings"));
     kernel.load_all().unwrap();
     kernel.start_all().unwrap();

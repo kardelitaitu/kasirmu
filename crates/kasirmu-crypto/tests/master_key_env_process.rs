@@ -62,9 +62,8 @@ fn master_key_env_child_entry() {
 
     match kind {
         "absent" => {
-            assert_eq!(
-                master_key_from_env_checked().expect("absent is not an error"),
-                false,
+            assert!(
+                !master_key_from_env_checked().expect("absent is not an error"),
                 "no usable master key must report Ok(false)"
             );
             assert!(
@@ -73,9 +72,8 @@ fn master_key_env_child_entry() {
             );
         }
         "valid" => {
-            assert_eq!(
+            assert!(
                 master_key_from_env_checked().expect("valid is not an error"),
-                true,
                 "a well-formed master key must report Ok(true)"
             );
             assert!(
