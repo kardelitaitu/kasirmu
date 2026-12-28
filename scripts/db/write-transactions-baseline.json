@@ -191,7 +191,7 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/locations.rs:559), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE locations SET ticket_prefix = ?1, updated_at = strftime('%Y-%m-"
     },
-    "crates/kasirmu-core/src/db/loyalty.rs:178:.execute": {
+    "crates/kasirmu-core/src/db/loyalty.rs:189:.execute": {
       "fn": "fn get_or_create_loyalty_account",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/loyalty.rs:258, platform/startup/src/event_handlers.rs:479), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT OR IGNORE INTO loyalty_accounts (id, customer_id, tier_id, upda"
