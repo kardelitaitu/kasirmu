@@ -303,3 +303,17 @@ fn discovered_ticket_with_a_line_naming_another_ticket_is_refused() {
         &[line("l-1", 1)]
     ));
 }
+
+#[test]
+fn placed_ticket_with_no_items_is_refused() {
+    // A placed event carries no header count: the count and summary are
+    // derived from its lines, so zero lines build a pending ticket with
+    // item_count 0 and an empty summary — a phantom on the kitchen
+    // queue, and on re-place ingest would overwrite a real ticket's
+    // summary/count with those empties while its lines remain. The
+    // discovery twin already requires a positive count and core
+    // refuses empty line_items / non-positive item_count; a producer
+    // mints a ticket only for a zone with items.
+    assert!(order_from_placed(&placed(vec![])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
+}

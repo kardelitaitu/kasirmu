@@ -16,10 +16,14 @@ use kasirmu_core::{KdsLineItem, KdsOrder};
 use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled};
 
 /// The pending ticket row for a placed event, or `None` when its lines
-/// cannot describe a real ticket: impossible quantities, or a line
-/// naming another ticket (ingest upserts lines by id and rewrites
-/// `kds_order_id` from the payload, so a foreign line would be moved
-/// off its real ticket here).
+/// cannot describe a real ticket: no lines at all (the count and
+/// summary are derived from the lines, so an empty event would build a
+/// phantom pending ticket with `item_count` 0 — and on re-place,
+/// ingest would overwrite a real ticket's summary/count with those
+/// empties), impossible quantities, or a line naming another ticket
+/// (ingest upserts lines by id and rewrites `kds_order_id` from the
+/// payload, so a foreign line would be moved off its real ticket
+/// here).
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     if placed
         .items
@@ -29,6 +33,9 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
         return None;
     }
     let item_count = line_item_count(&placed.items)?;
+    if item_count < 1 {
+        return None;
+    }
     Some(KdsOrder {
         id: placed.kds_order_id.clone(),
         sale_id: placed.sale_id.clone(),
