@@ -41,6 +41,9 @@ fn reporting_module_id() {
 }
 
 #[test]
+// The point of this test is the `Default` construction path itself, so
+// constructing the unit struct directly would delete what it pins.
+#[allow(clippy::default_constructed_unit_structs)]
 fn reporting_module_default_matches_new() {
     // `Default` is the only construction path startup-style generic code
     // can use without naming `new`; it must yield the same shell, not a
@@ -60,7 +63,7 @@ fn reporting_module_has_no_domain_surface() {
     // constant so it is testable rather than prose-only: flipping it back
     // must be a deliberate act that also restores a domain surface, not a
     // silent edit. Aggregates live in `kasirmu_core::db::reports`.
-    assert!(!HAS_DOMAIN_SURFACE);
+    const { assert!(!HAS_DOMAIN_SURFACE) };
 }
 
 #[test]

@@ -7,9 +7,9 @@
 //! `crate::regional::…` / `kasirmu_core::regional::…` path is unchanged, and
 //! keeps the two pieces that genuinely belong to core:
 //!
-//! - [`validate_regional_axis_value`], wrapped to preserve the exact
-//!   `CoreError::Validation` field/message semantics its callers match on
-//!   (the foundation function returns `foundation::ValidationError`);
+//! - [`validate_regional_axis_value`](crate::regional::validate_regional_axis_value),
+//!   wrapped to preserve the exact `CoreError::Validation` field/message
+//!   semantics its callers match on (foundation: `foundation::ValidationError`);
 //! - the two `rusqlite` functions, [`load_active_market_profile`] and
 //!   [`verify_regional_mutation_allowed`].
 //!

@@ -217,7 +217,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         // the whole ticket rather than
                                         // landing a wrapped item_count on
                                         // the kitchen queue.
-                                        match crate::kds_ticket::order_from_placed(&placed) {
+                                        match crate::kds_ticket::order_from_placed(placed) {
                                             Some(order) => {
                                                 if let Err(e) = store.ingest_kds_order(
                                                     &order,

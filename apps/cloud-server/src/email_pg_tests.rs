@@ -417,17 +417,18 @@ async fn pg_integration_email_loop_reads_postgres() {
             .unwrap();
         }
         // (id, threshold, product, qty, status, triggered_at, ack_at, ack_by, resolved_at)
-        let alerts: [(
-            &str,
+        type AlertRow<'a> = (
+            &'a str,
             String,
-            &str,
+            &'a str,
             i64,
-            &str,
-            &str,
-            Option<&str>,
-            Option<&str>,
-            Option<&str>,
-        ); 4] = [
+            &'a str,
+            &'a str,
+            Option<&'a str>,
+            Option<&'a str>,
+            Option<&'a str>,
+        );
+        let alerts: [AlertRow<'_>; 4] = [
             (
                 &alert_ack_id,
                 format!("{ns}-threshold"),

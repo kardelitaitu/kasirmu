@@ -31,7 +31,8 @@ fn complete_profile_validates_and_optional_fields_do_not_affect_completeness() {
 
 #[test]
 fn each_missing_required_field_is_refused_by_name_and_incomplete() {
-    let cases: [(fn(&mut UserProfile), &str); 8] = [
+    type ClearCase = (fn(&mut UserProfile), &'static str);
+    let cases: [ClearCase; 8] = [
         (|p| p.date_of_birth = None, "date_of_birth"),
         (|p| p.phone = None, "phone"),
         (|p| p.national_id_type = None, "national_id_type"),

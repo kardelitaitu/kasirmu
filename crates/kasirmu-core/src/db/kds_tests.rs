@@ -4138,11 +4138,12 @@ fn replicated_line(id: &str, order_id: &str, status: &str) -> KdsLineItem {
 #[test]
 fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
     // (mutator label, expected field) — each case poisons one identity.
-    let cases: Vec<(
-        &str,
-        &str,
+    type PoisonCase = (
+        &'static str,
+        &'static str,
         Box<dyn Fn(&mut KdsOrder, &mut KdsLineItem, &mut Vec<String>)>,
-    )> = vec![
+    );
+    let cases: Vec<PoisonCase> = vec![
         (
             "blank order id",
             "kds_order_id",
@@ -4241,7 +4242,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
             .expect_err(label);
         match err {
             CoreError::Validation { field, .. } => {
-                assert_eq!(field, want_field, "{label}")
+                assert_eq!(field, want_field, "{label}");
             }
             other => panic!("{label}: expected Validation, got {other:?}"),
         }

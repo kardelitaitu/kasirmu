@@ -8863,9 +8863,7 @@ fn s31e_lock_store_db_poisoned_is_internal_and_control_answers() {
         panic!("s31e deliberate poison");
     });
     assert!(poisoner.join().is_err());
-    let err = lock_store_db(&conn)
-        .err()
-        .expect("a poisoned lock must refuse");
+    let err = lock_store_db(&conn).expect_err("a poisoned lock must refuse");
     assert!(
         matches!(&err, BridgeError::Internal(m) if m.contains("store db lock")),
         "got {err:?}"
@@ -8906,8 +8904,7 @@ fn s31e_resolve_stock_locations_dedups_in_order_and_faults_on_unknown() {
     // An unknown routed instance faults: silently skipping it would
     // deduct from the remaining locations as if the route were whole.
     let err = resolve_stock_locations(&conn, &["wh-s31e-ghost".to_string()])
-        .err()
-        .expect("an unknown routed instance must fault");
+        .expect_err("an unknown routed instance must fault");
     assert!(
         format!("{err:?}").contains("wh-s31e-ghost"),
         "the fault names the unknown instance, got {err:?}"

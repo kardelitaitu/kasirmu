@@ -1705,9 +1705,7 @@ fn s31e_serialize_json_fault_is_internal_naming_the_payload() {
         "topology runtime plan",
         "topology recovery",
     ] {
-        let err = serialize_json(&Boom, label)
-            .err()
-            .expect("a failing serializer must refuse");
+        let err = serialize_json(&Boom, label).expect_err("a failing serializer must refuse");
         assert!(
             matches!(&err, BridgeError::Internal(m)
                 if m.contains(&format!("serialize {label}:")) && m.contains("boom-serialize")),

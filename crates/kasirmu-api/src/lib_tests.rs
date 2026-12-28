@@ -3245,8 +3245,7 @@ async fn serve_refusal(
     .expect("startup refusal must return, not bind and serve");
     let _ = std::fs::remove_dir_all(&dir);
     result
-        .err()
-        .expect("this configuration must refuse to serve")
+        .expect_err("this configuration must refuse to serve")
         .to_string()
 }
 

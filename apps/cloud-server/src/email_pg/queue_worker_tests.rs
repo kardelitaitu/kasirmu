@@ -724,7 +724,15 @@ async fn pg_integration_refusal_arms_never_burn_the_period() {
         .to_string();
 
     // (label, send_at, recipients, host, from, expected error fragment)
-    let cases: Vec<(&str, String, Vec<String>, &str, &str, Option<&str>)> = vec![
+    type RefusalCase<'a> = (
+        &'a str,
+        String,
+        Vec<String>,
+        &'a str,
+        &'a str,
+        Option<&'a str>,
+    );
+    let cases: Vec<RefusalCase<'_>> = vec![
         (
             "empty-recipients",
             due_now.clone(),

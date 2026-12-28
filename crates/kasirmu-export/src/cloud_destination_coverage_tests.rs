@@ -1270,12 +1270,15 @@ fn bigquery_insert_sends_bearer_and_classifies_the_response() {
 
 // ── GCP token exchange over a scripted transport ─────────────────────────
 
+/// One recorded form POST: the URL and its form fields.
+type RecordedFormPost = (String, Vec<(String, String)>);
+
 /// Scripted [`GcpTokenHttp`]: replays queued bodies and records every
 /// form POST, so the exchange is pinned without Google or a runtime.
 struct ScriptedTokenHttp {
     responses:
         std::sync::Mutex<std::collections::VecDeque<Result<(u16, serde_json::Value), String>>>,
-    requests: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>,
+    requests: std::sync::Mutex<Vec<RecordedFormPost>>,
 }
 
 impl ScriptedTokenHttp {
@@ -1286,7 +1289,7 @@ impl ScriptedTokenHttp {
         }
     }
 
-    fn requests(&self) -> Vec<(String, Vec<(String, String)>)> {
+    fn requests(&self) -> Vec<RecordedFormPost> {
         self.requests.lock().unwrap().clone()
     }
 }

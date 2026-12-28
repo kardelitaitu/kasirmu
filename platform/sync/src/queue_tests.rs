@@ -8865,31 +8865,30 @@ fn apply_remote_atomic_refuses_interior_whitespace_in_envelope_identities() {
         );
     }
 
-    for (raw_sale, raw_id) in [("sale 1", "remote-sale-space")] {
-        let remote = OfflineQueueItem {
-            id: raw_id.into(),
-            action: "stock.adjusted".into(),
-            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
-            sale_id: Some(raw_sale.into()),
-            ..OfflineQueueItem::new("stock.adjusted", "{}")
-        };
-        let err = queue
-            .apply_remote_atomic(&store, &remote)
-            .expect_err("a space-bearing sale id must refuse");
-        assert!(
-            matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
-            "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
-        );
-        assert_eq!(
-            inventory_qty(&store, "COFFEE"),
-            50,
-            "sale {raw_sale:?} must not apply its mutation"
-        );
-        assert!(
-            !store.is_remote_item_applied(raw_id).unwrap(),
-            "sale {raw_sale:?} must not leave an applied receipt"
-        );
-    }
+    let (raw_sale, raw_id) = ("sale 1", "remote-sale-space");
+    let remote = OfflineQueueItem {
+        id: raw_id.into(),
+        action: "stock.adjusted".into(),
+        payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+        sale_id: Some(raw_sale.into()),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
+    };
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a space-bearing sale id must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+        "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "sale {raw_sale:?} must not apply its mutation"
+    );
+    assert!(
+        !store.is_remote_item_applied(raw_id).unwrap(),
+        "sale {raw_sale:?} must not leave an applied receipt"
+    );
 
     // The shared helper covers the other two exact-match identities
     // the same way: a space-bearing envelope id or origin terminal.

@@ -556,7 +556,7 @@ impl TenantSubscription {
     /// Verify the subscription signature and ensure neither tenant nor device is revoked in the CRL.
     ///
     /// Checks the cached Certificate/Licence Revocation List (ADR #58 §2.1/§2.2),
-    /// matched against the SERVER tenant (see [`Self::crl_tenant_identity`]),
+    /// matched against the SERVER tenant (see `Self::crl_tenant_identity`),
     /// never the row key. If the tenant or device is present in the CRL, or
     /// if the subscription status is already `"revoked"`, returns
     /// [`CoreError::LicenseRevoked`].

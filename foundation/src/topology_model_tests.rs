@@ -7,6 +7,12 @@
 //! save-time validation rejects) rather than being silently read as a real
 //! value.
 
+// The `float_cmp` assertions here compare against EXACT coordinate
+// literals the serde guard writes (0.0) or preserves verbatim (12.5).
+// An epsilon would weaken the roundtrip pin; same rationale as
+// `popularity_tests.rs`.
+#![allow(clippy::float_cmp)]
+
 use super::*;
 
 fn node_json(x: &str, y: &str) -> String {
@@ -80,7 +86,7 @@ fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
     assert_eq!(NodeType::from("warehouse"), NodeType::Warehouse);
     assert_eq!(NodeType::from("hardware"), NodeType::Hardware);
     assert_eq!(NodeType::from("spaceship"), NodeType::Unknown);
-    assert!(NodeType::Store == "store");
+    assert_eq!(NodeType::Store, "store");
     assert!(NodeType::Store != "workspace");
     // The catch-all equals no spelling — not even its own name — so a
     // comparison against a known kind can never pass for a corrupt node.
@@ -92,11 +98,11 @@ fn unknown_node_and_port_spellings_land_in_the_catch_all_and_match_nothing() {
     assert_eq!(PortName::from("bottom"), PortName::Bottom);
     assert_eq!(PortName::from("left"), PortName::Left);
     assert_eq!(PortName::from("middle"), PortName::Unknown);
-    assert!(PortName::Left == "left");
+    assert_eq!(PortName::Left, "left");
     assert!(PortName::Unknown != "unknown");
 
     assert_eq!(WireDirection::from("one-way"), WireDirection::OneWay);
-    assert!(WireDirection::TwoWay == "two-way");
+    assert_eq!(WireDirection::TwoWay, "two-way");
     assert!(WireDirection::Unknown != "unknown");
     // A corrupt stored direction reads Unknown (rejected on save), never
     // a guessed flow: guessing one-way would silently reverse a wire.
@@ -130,7 +136,7 @@ fn every_variant_equals_exactly_its_own_wire_spelling() {
                 assert!(variant != other, "{variant:?} must not equal {other:?}");
             }
         }
-        assert!(NodeType::Unknown != *spelling);
+        assert_ne!(NodeType::Unknown, *spelling);
         assert_eq!(NodeType::from(*spelling), *variant);
     }
 
@@ -146,7 +152,7 @@ fn every_variant_equals_exactly_its_own_wire_spelling() {
                 assert!(variant != other, "{variant:?} must not equal {other:?}");
             }
         }
-        assert!(WireDirection::Unknown != *spelling);
+        assert_ne!(WireDirection::Unknown, *spelling);
         assert_eq!(WireDirection::from(*spelling), *variant);
     }
 
@@ -163,7 +169,7 @@ fn every_variant_equals_exactly_its_own_wire_spelling() {
                 assert!(variant != other, "{variant:?} must not equal {other:?}");
             }
         }
-        assert!(PortName::Unknown != *spelling);
+        assert_ne!(PortName::Unknown, *spelling);
         assert_eq!(PortName::from(*spelling), *variant);
     }
 }

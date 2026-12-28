@@ -20,9 +20,9 @@ use tauri::Manager as _;
 
 const TERMINALS_TOKEN: &str = "tok-terminals-shim";
 const STORE: &str = "store-a";
+
 /// One terminal per Free store: each case registers the single terminal it uses
 /// (the tier gate refuses a second), so no INSERT is seeded here to collide with.
-
 fn terminals_state() -> (AppState, tempfile::TempDir) {
     let conn = migrations::fresh_db();
     migrations::seed_provisioned_baseline(&conn);

@@ -5789,13 +5789,14 @@ async fn s28b_impersonate_clock_refusal_records_and_mints_nothing() {
         matches!(&err, BridgeError::Internal(m) if m.contains("session store lock poisoned")),
         "got {err:?}"
     );
-    let sessions = app.sessions();
-    let map = sessions
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert_eq!(map.len(), 1, "only the operator session exists");
-    assert!(map.contains_key("op-tok"));
-    drop(map);
+    {
+        let sessions = app.sessions();
+        let map = sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(map.len(), 1, "only the operator session exists");
+        assert!(map.contains_key("op-tok"));
+    }
     let rows = audit_rows(&app).await;
     assert_eq!(rows.len(), 1, "the start event precedes the mint: {rows:?}");
     assert!(

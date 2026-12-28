@@ -104,6 +104,9 @@ impl Module for OtherModule {
 /// registration code may build it that way): a default-constructed module
 /// must be the same module `new()` builds — same id, same lifecycle.
 #[test]
+// The point of this test is the `Default` construction path itself, so
+// constructing the unit struct directly would delete what it pins.
+#[allow(clippy::default_constructed_unit_structs)]
 fn settings_module_default_constructs_the_same_module() {
     let mut kernel = Kernel::new();
     kernel

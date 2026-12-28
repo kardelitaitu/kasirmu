@@ -153,12 +153,7 @@ async fn seeded_cart(app: &tauri::App<tauri::test::MockRuntime>) -> (CartId, Lin
     );
     let added = pos_ok(
         "add_line_scoped",
-        add_line_scoped(
-            POS_TOKEN.into(),
-            add_line_args(start.cart_id.clone()),
-            app.state(),
-        )
-        .await,
+        add_line_scoped(POS_TOKEN.into(), add_line_args(start.cart_id), app.state()).await,
     );
     (start.cart_id, added.line_id)
 }
@@ -186,12 +181,7 @@ async fn the_cart_lifecycle_doors_answer_on_one_locked_cart() {
 
     let added = pos_ok(
         "add_line_scoped",
-        add_line_scoped(
-            POS_TOKEN.into(),
-            add_line_args(start.cart_id.clone()),
-            app.state(),
-        )
-        .await,
+        add_line_scoped(POS_TOKEN.into(), add_line_args(start.cart_id), app.state()).await,
     );
     assert_eq!(
         added
@@ -207,8 +197,8 @@ async fn the_cart_lifecycle_doors_answer_on_one_locked_cart() {
         set_line_course_scoped(
             POS_TOKEN.into(),
             SetLineCourseArgs {
-                cart_id: start.cart_id.clone(),
-                line_id: added.line_id.clone(),
+                cart_id: start.cart_id,
+                line_id: added.line_id,
                 course: Some("appetizer".into()),
                 coursing_status: Some("fired".into()),
             },
@@ -222,7 +212,7 @@ async fn the_cart_lifecycle_doors_answer_on_one_locked_cart() {
         set_cart_discount_scoped(
             POS_TOKEN.into(),
             SetCartDiscountScopedArgs {
-                cart_id: start.cart_id.clone(),
+                cart_id: start.cart_id,
                 percent: 10,
                 label: Some("Manager".into()),
             },
@@ -235,7 +225,7 @@ async fn the_cart_lifecycle_doors_answer_on_one_locked_cart() {
     let too_much = set_cart_discount_scoped(
         POS_TOKEN.into(),
         SetCartDiscountScopedArgs {
-            cart_id: start.cart_id.clone(),
+            cart_id: start.cart_id,
             percent: 101,
             label: None,
         },
@@ -253,8 +243,8 @@ async fn the_cart_lifecycle_doors_answer_on_one_locked_cart() {
         override_line_price_scoped(
             POS_TOKEN.into(),
             OverrideLinePriceScopedArgs {
-                cart_id: start.cart_id.clone(),
-                line_id: added.line_id.clone(),
+                cart_id: start.cart_id,
+                line_id: added.line_id,
                 new_price_minor: 4_500,
             },
             app.state(),
@@ -264,8 +254,7 @@ async fn the_cart_lifecycle_doors_answer_on_one_locked_cart() {
 
     let info = pos_ok(
         "get_cart_deduction_location_scoped",
-        get_cart_deduction_location_scoped(start.cart_id.clone(), POS_TOKEN.into(), app.state())
-            .await,
+        get_cart_deduction_location_scoped(start.cart_id, POS_TOKEN.into(), app.state()).await,
     )
     .expect("the cart carries the location the start door locked");
     assert_eq!(info.location_id, locked);
@@ -274,17 +263,11 @@ async fn the_cart_lifecycle_doors_answer_on_one_locked_cart() {
 
     pos_ok(
         "override_cart_deduction_location_scoped",
-        override_cart_deduction_location_scoped(
-            POS_TOKEN.into(),
-            start.cart_id.clone(),
-            app.state(),
-        )
-        .await,
+        override_cart_deduction_location_scoped(POS_TOKEN.into(), start.cart_id, app.state()).await,
     );
     let after = pos_ok(
         "get_cart_deduction_location_scoped",
-        get_cart_deduction_location_scoped(start.cart_id.clone(), POS_TOKEN.into(), app.state())
-            .await,
+        get_cart_deduction_location_scoped(start.cart_id, POS_TOKEN.into(), app.state()).await,
     )
     .expect("the override records on the same cart");
     assert_eq!(

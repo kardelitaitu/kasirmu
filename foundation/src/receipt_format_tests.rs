@@ -124,7 +124,8 @@ fn validate_layout_paper_width_bounds_are_inclusive() {
 
 #[test]
 fn validate_layout_refuses_each_negative_margin_by_name() {
-    let setters: [(&str, fn(&mut ReceiptLayout)); 4] = [
+    type MarginSetter = (&'static str, fn(&mut ReceiptLayout));
+    let setters: [MarginSetter; 4] = [
         ("margin_top_mm", |l| l.margin_top_mm = Some(-1)),
         ("margin_bottom_mm", |l| l.margin_bottom_mm = Some(-1)),
         ("margin_left_mm", |l| l.margin_left_mm = Some(-1)),
