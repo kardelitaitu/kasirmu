@@ -22,7 +22,16 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Currency info. */
 	currencyInfo: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyInfo>("currency_info", { code }, options),
-	/**  List currencies resolved from a session token. ADR #7. */
+	/**
+	 *  List currencies resolved from a session token. ADR #7.
+	 * 
+	 *  Requires `SALES_PROCESS` (payment UI, Staff) or `SETTINGS_READ`
+	 *  (settings screens, Manager/Admin/Auditor): every preset holds at
+	 *  least one, so no legitimate caller loses the catalogue, and a
+	 *  session holding neither no longer reads it on session alone. The
+	 *  bridge twin is ungated (`ungated-ok: documented split`), so the
+	 *  gate is enforced here rather than via delegation.
+	 */
 	listCurrenciesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyDto[]>("list_currencies_scoped", { sessionToken }, options),
 	/**  Get default currency. */
 	getDefaultCurrency: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_default_currency", undefined, options),
@@ -1811,19 +1820,36 @@ export const commands = {
 	 * 
 	 *  Enabling binds `127.0.0.1:<port>` against the PRIMARY STORE's
 	 *  database; a port conflict returns an error and leaves the setting
-	 *  off. Loopback-only by design — LAN exposure is not part of this
-	 *  surface (see the guide §10).
+	 *  off. A failure to persist the enabled intent likewise leaves the
+	 *  prior state intact in both directions: a failed disable keeps the
+	 *  server up and enabled, a failed enable stops what it just started.
+	 *  Loopback-only by design — LAN exposure is not part of this surface
+	 *  (see the guide §10).
 	 */
 	localApiSetEnabledScoped: (sessionToken: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_enabled_scoped", { sessionToken, enabled }, options),
 	/**
-	 *  Change the listen port. When the server is running it is restarted
-	 *  on the new port; a failed restart returns an error and leaves the
-	 *  new port persisted (the next enable/boot retries it).
+	 *  Change the listen port. Setting the port the server already
+	 *  serves only re-persists it and reports status — no restart, so
+	 *  in-flight clients survive a no-change save. Otherwise, when the
+	 *  server is running it is restarted
+	 *  on the new port; a failed restart returns an error and rolls back
+	 *  to the previous port with the old server restored, so a taken port
+	 *  never kills a working API. When the restart inputs no longer
+	 *  resolve (e.g. the served store became unopenable), the change is
+	 *  refused before the persisted port or the running server is
+	 *  touched. When stopped, the new port is simply persisted for the
+	 *  next enable/boot.
 	 */
 	localApiSetPortScoped: (sessionToken: string, port: number, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_port_scoped", { sessionToken, port }, options),
 	/**
 	 *  Choose which store the local API serves. Empty string resets to the
-	 *  primary store. Running servers restart against the new target.
+	 *  primary store. Setting the store already served only re-persists
+	 *  it and reports status — no restart, so in-flight clients survive
+	 *  a no-change save. Otherwise running servers restart against the
+	 *  new target; a
+	 *  target whose database cannot be opened is refused before the
+	 *  persisted setting or the running server is touched, and a restart
+	 *  failure restores the previous selection + old server.
 	 */
 	localApiSetStoreScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_store_scoped", { sessionToken, storeId }, options),
 	/**
@@ -1834,7 +1860,13 @@ export const commands = {
 	 *  the merchant before calling. When the server is running it restarts
 	 *  on the same port with the new secret (the secret lives in the serve
 	 *  state, not the socket); minted tokens must be regenerated from the
-	 *  panel afterwards.
+	 *  panel afterwards. When the restart inputs no longer resolve (e.g.
+	 *  the served store became unopenable), rotation is refused before the
+	 *  persisted secret or the running server is touched; if the restart
+	 *  itself fails (bind race), the old secret is restored and the old
+	 *  server restarted before the error is reported. If restoring the
+	 *  old secret also fails, the rotated secret stands persisted and
+	 *  the server is restarted serving it, still reporting the failure.
 	 */
 	localApiRotateSecretScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_rotate_secret_scoped", { sessionToken }, options),
 	/**
@@ -2049,7 +2081,10 @@ export const commands = {
 	 *  ADR #5: Filters results by subscription tier entitlement.
 	 */
 	listWorkspacesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_scoped", { sessionToken }, options),
-	/**  Get a single workspace instance. `is_default` reflects the session user. ADR #7. */
+	/**
+	 *  Get a single workspace instance in the session store and assignment
+	 *  scope. `is_default` reflects the session user. ADR #7.
+	 */
 	getWorkspaceInstanceScoped: (sessionToken: string, instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize>("get_workspace_instance_scoped", { sessionToken, instanceId }, options),
 	/**
 	 *  Create a new workspace instance (admin). Permission from session. ADR #7.
