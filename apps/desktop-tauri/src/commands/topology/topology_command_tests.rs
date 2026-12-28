@@ -749,19 +749,23 @@ fn legacy_unknown_direction_loads_then_save_rejects() {
     );
 }
 
-// ── Empty-string ids are still accepted (no spurious rejection) ────
+// ── Empty-string ids are refused by the identity gate ─────────────
 
 #[test]
-fn save_accepts_empty_node_id_when_unique() {
+fn save_refuses_an_empty_node_id() {
     let conn = fresh_conn();
-    // A single empty-id node is unusual but not ambiguous; only
-    // duplicates should be rejected.
+    // e847e4304 (2026-12-28) replaced the older "only duplicates are
+    // ambiguous" policy: the identity gate classifies every id verbatim, so a
+    // blank one is refused with the same structured code the semantic gate
+    // uses rather than being stored under an id nothing can name.
     let mut n = node("", "store");
     n.id = String::new();
-    save_topology_data(&conn, vec![n], vec![]).unwrap();
-    let loaded = load_topology_data(&conn).unwrap().unwrap();
-    assert_eq!(loaded.nodes.len(), 1);
-    assert!(loaded.nodes[0].id.is_empty());
+    let error = save_topology_data(&conn, vec![n], vec![]).unwrap_err();
+    let rendered = format!("{error:?}");
+    assert!(rendered.contains("invalid-identity"), "got {rendered}");
+    assert!(rendered.contains("non-empty identity"), "got {rendered}");
+    // A refused save persists nothing: there is no topology row to load.
+    assert!(load_topology_data(&conn).unwrap().is_none());
 }
 
 // ── Save is idempotent: identical data saves twice without drift ───
