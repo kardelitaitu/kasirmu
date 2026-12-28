@@ -40,6 +40,7 @@ pub const TABLE_OWNERS: &[(&str, &[&str])] = &[
     ("promotions", &["promotions", "promotion_applications"]),
     ("purchasing", &["purchase_orders", "purchase_order_lines"]),
     ("reporting", &[]),
+    ("topology", &["topology_revisions"]),
 ];
 
 /// The owning module for a table, or `None` when the map does not name it.

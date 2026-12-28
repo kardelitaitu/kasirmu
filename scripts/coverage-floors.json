@@ -36,7 +36,7 @@
     "critical_90": ["kasirmu-core", "platform-sync", "kasirmu-payment", "qris-core", "kasirmu-crypto", "kasirmu-security", "modules-sales", "modules-inventory", "modules-tax", "modules-currency", "kasirmu-license", "kasirmu-cloud"],
     "foundation_97": ["foundation"],
     "platform_api_85": ["platform-core", "platform-kernel", "platform-startup", "platform-instance-guard", "kasirmu-api", "kasirmu-bridge", "kasirmu-local-api", "kasirmu-lan", "kasirmu-plugin", "kasirmu-lua", "kasirmu-hal"],
-    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
+    "modules_support_80": ["modules-crm", "modules-staff", "modules-settings", "modules-loyalty", "modules-terminal", "modules-reporting", "modules-topology", "kasirmu-notification", "kasirmu-media", "kasirmu-logging", "kasirmu-cli", "kasirmu-reporting", "kasirmu-export"]
   },
   "_measured_2026_12_25": {
     "date": "2026-12-25",
@@ -410,6 +410,7 @@
     "modules-staff": 96.8,
     "modules-terminal": 91.2,
     "modules-settings": 93.3,
+    "modules-topology": 80.0,
     "kasirmu-license": 93.3,
     "kasirmu-media": 96.4,
     "kasirmu-logging": 93.8,
@@ -525,7 +526,11 @@
     "date": "2026-12-26",
     "decision": "Recorded act per _moving_a_floor: floor modules-crm, modules-loyalty, modules-reporting, modules-staff and modules-terminal for the first time at the proposed measured-minus-2 values. Modules/support target stays 80; all five floors sit above target, so they freeze that level.",
     "method": "Canonical protocol per _measurement_protocol: phantom-clean denominator, per-crate --all-features dev profile, sequential; figures supplied by the measuring lane.",
-    "floors": {
+    "_floor_topology_2026_12_28": {
+    "decision": "modules-topology created 2026-12-28 by extracting the topology DB layer (persistence/revisions/semantics) from kasirmu-bridge. Floored at 80.0, the modules/support tier target, on creation so the workspace-membership guard covers it from day one; this is NOT a measured-minus-2 ratchet yet. The copied module suites (116 tests) plus the bridge topology suites (499 tests) exercise the moved bodies, so the canonical workspace measurement is expected well above the floor; ratchet to measured-minus-2 at the next canonical coverage run.",
+    "modules-topology": "none -> 80.0 (new crate, Modules/support target 80, pending canonical measurement)"
+  },
+  "floors": {
       "modules-crm": "none -> 92.7 (new floor, Modules/support target 80)",
       "modules-loyalty": "none -> 93.0 (new floor, Modules/support target 80)",
       "modules-reporting": "none -> 85.5 (new floor, Modules/support target 80)",

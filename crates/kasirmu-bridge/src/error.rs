@@ -176,6 +176,37 @@ impl From<modules_sales::pos_helpers::PosHelperError> for BridgeError {
     }
 }
 
+impl From<modules_topology::TopologyError> for BridgeError {
+    fn from(e: modules_topology::TopologyError) -> Self {
+        // Arm-for-arm: core failures keep their typed discriminator and
+        // message, raw SQLite faults keep the Core/Db `sqlite: ` shape,
+        // and Invalid/PermissionDenied/Internal/TopologyValidation are
+        // rebuilt field-for-field — the wire shape the topology bodies
+        // produced before they moved to modules-topology.
+        use modules_topology::TopologyError as E;
+        match e {
+            E::Core(core) => core.into(),
+            E::Db(db) => db.into(),
+            E::Invalid(message) => Self::Invalid(message),
+            E::PermissionDenied(message) => Self::PermissionDenied(message),
+            E::TopologyValidation {
+                code,
+                node_id,
+                wire_id,
+                port_id,
+                message,
+            } => Self::TopologyValidation {
+                code,
+                node_id,
+                wire_id,
+                port_id,
+                message,
+            },
+            E::Internal(message) => Self::Internal(message),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for BridgeError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Core {

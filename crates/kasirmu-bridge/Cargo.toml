@@ -28,6 +28,7 @@ modules-inventory = { workspace = true }
 modules-sales = { workspace = true }
 modules-staff = { workspace = true }
 modules-tax = { workspace = true }
+modules-topology = { workspace = true }
 kasirmu-core = { workspace = true }
 kasirmu-crypto = { workspace = true }
 kasirmu-hal = { workspace = true }

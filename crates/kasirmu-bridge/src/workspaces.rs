@@ -60,25 +60,11 @@ pub struct WorkspaceScreenDto {
     pub sort_order: i32,
 }
 
-/// Request body for creating a workspace instance.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
-pub struct CreateInstanceRequest {
-    /// Unique identifier.
-    pub id: String,
-    /// Type Key.
-    pub type_key: String,
-    /// ID of the associated store.
-    pub store_id: String,
-    /// Display name.
-    pub name: String,
-    /// Controlled business purpose, independent from the technical type and label.
-    #[serde(default)]
-    pub purpose_key: Option<String>,
-    /// Human-readable description.
-    pub description: Option<String>,
-    /// Colour.
-    pub colour: Option<String>,
-}
+/// Request body for creating a workspace instance; the type lives in
+/// `modules_topology::model` (it is hashed into the topology Apply
+/// fingerprint and persisted in the recovery journal) and is
+/// re-exported here at its old path, serde/Specta shape unchanged.
+pub use modules_topology::model::CreateInstanceRequest;
 
 /// DTO returned by `resolve_boot_store`.
 #[derive(Debug, Serialize, specta::Type)]

@@ -1,0 +1,36 @@
+[package]
+name = "modules-topology"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "kasir.mu Topology Module: diagram envelope and template persistence, revision history, Apply recovery journal and compensation."
+
+# Inherits [workspace.lints] from the root Cargo.toml (missing_docs = warn).
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+foundation = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+kasirmu-core = { workspace = true }
+platform-core = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+# CreateInstanceRequest derives specta::Type for the Apply command
+# bindings, exactly as it did in kasirmu-bridge (modules-tax/currency
+# carry the same edge for their command DTOs).
+specta = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+platform-kernel = { workspace = true }
+serde_json = { workspace = true }

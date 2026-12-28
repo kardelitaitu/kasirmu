@@ -144,6 +144,7 @@ pub fn init_module_system(
         k.register(Box::new(modules_promotions::PromotionsModule::new()))?;
         k.register(Box::new(modules_giftcards::GiftCardsModule::new()))?;
         k.register(Box::new(modules_kitchen::KitchenModule::new()))?;
+        k.register(Box::new(modules_topology::TopologyModule::new()))?;
 
         // ── Phase 2 P3: declare the wiring owner's capabilities ──────────
         //

@@ -145,6 +145,7 @@ TABLE_OWNERS: dict[str, tuple[str, ...]] = {
     "promotions": ("promotions", "promotion_applications"),
     "purchasing": ("purchase_orders", "purchase_order_lines"),
     "reporting": (),
+    "topology": ("topology_revisions",),
 }
 
 # Inverted once at import: table -> owning module.
