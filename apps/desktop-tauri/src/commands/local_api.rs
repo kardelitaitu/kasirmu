@@ -103,6 +103,26 @@ pub(crate) async fn start_and_store(
     Ok(())
 }
 
+/// Take the running handle out of its slot (callers hold the op lock).
+/// Scoped take: `if let Some(h) = lock.await.take()` keeps the slot
+/// guard alive through the whole body, and `start_and_store` re-locks
+/// the slot — the task would deadlock against its own guard.
+async fn take_running(state: &AppState) -> Option<local_api::LocalApiHandle> {
+    state.local_api.lock().await.take()
+}
+
+/// Restart the running server on its current port (secret rotation /
+/// store switch: the changed state lives in the serve state, not the
+/// socket). No-op when stopped.
+async fn restart_running(state: &AppState, image_dir: PathBuf) -> Result<(), AppError> {
+    if let Some(handle) = take_running(state).await {
+        let port = handle.port;
+        handle.stop_async().await;
+        start_and_store(state, image_dir, port).await?;
+    }
+    Ok(())
+}
+
 /// Build the status snapshot from current settings + running handle.
 async fn build_status(state: &AppState) -> Result<LocalApiStatus, AppError> {
     let (enabled, port, store_id) = {
@@ -134,11 +154,7 @@ async fn run_set_enabled(
     let _op = state.local_api_op.lock().await;
 
     if !enabled {
-        // Scoped take (see run_rotate_secret for why).
-        let running = {
-            let mut slot = state.local_api.lock().await;
-            slot.take()
-        };
+        let running = take_running(state).await;
         if let Some(handle) = running {
             handle.stop_async().await;
         }
@@ -183,27 +199,35 @@ async fn run_set_port(
     }
     let _op = state.local_api_op.lock().await;
 
-    {
+    let previous = {
         let db = state.db.lock().await;
+        let previous = local_api::resolve_port(&db).map_err(AppError::Internal)?;
         persist_setting(&db, local_api::SETTINGS_PORT, &port.to_string())?;
-    }
+        previous
+    };
 
     // Restart if running so the new port takes effect immediately.
     // stop_async guarantees the old listener is gone before re-binding
     // (review MED-3: rapid disable→enable on the same port).
-    let was_running = {
-        let mut slot = state.local_api.lock().await;
-        match slot.take() {
-            Some(handle) => {
-                drop(slot); // skipcq: RS-E1011 -- release the slot before start + re-lock
-                handle.stop_async().await;
-                true
-            }
-            None => false,
-        }
+    let Some(handle) = take_running(state).await else {
+        return build_status(state).await;
     };
-    if was_running {
-        start_and_store(state, image_dir, port).await?;
+    let old_port = handle.port;
+    handle.stop_async().await;
+    if let Err(err) = start_and_store(state, image_dir.clone(), port).await {
+        // Roll back: a taken new port must not kill a working server
+        // or leave the persisted setting describing a dead one.
+        let restored = async {
+            let db = state.db.lock().await;
+            persist_setting(&db, local_api::SETTINGS_PORT, &previous.to_string())?;
+            drop(db); // skipcq: RS-E1011 -- start_and_store re-locks the DB
+            start_and_store(state, image_dir, old_port).await
+        }
+        .await;
+        return Err(match restored {
+            Ok(()) => err,
+            Err(rb) => AppError::Internal(format!("{err}; rollback to {old_port} failed: {rb}")),
+        });
     }
     build_status(state).await
 }
@@ -221,21 +245,8 @@ async fn run_rotate_secret(
     }
 
     // Running server still holds the OLD secret in its AppState —
-    // restart it so the new key takes effect immediately. Take in a
-    // scoped block: `if let Some(h) = lock.await.take()` keeps the slot
-    // guard alive through the whole body (the edition-2024
-    // scrutinee-temporary change was reverted before stabilization),
-    // and `start_and_store` re-locks the slot — the task would deadlock
-    // against its own guard.
-    let running = {
-        let mut slot = state.local_api.lock().await;
-        slot.take()
-    };
-    if let Some(handle) = running {
-        let port = handle.port;
-        handle.stop_async().await;
-        start_and_store(state, image_dir, port).await?;
-    }
+    // restart it so the new key takes effect immediately.
+    restart_running(state, image_dir).await?;
     build_status(state).await
 }
 
@@ -263,15 +274,7 @@ async fn run_set_store(
         }
     }
 
-    let running = {
-        let mut slot = state.local_api.lock().await;
-        slot.take()
-    };
-    if let Some(handle) = running {
-        let port = handle.port;
-        handle.stop_async().await;
-        start_and_store(state, image_dir, port).await?;
-    }
+    restart_running(state, image_dir).await?;
     build_status(state).await
 }
 
@@ -307,8 +310,10 @@ pub async fn local_api_set_enabled_scoped(
 }
 
 /// Change the listen port. When the server is running it is restarted
-/// on the new port; a failed restart returns an error and leaves the
-/// new port persisted (the next enable/boot retries it).
+/// on the new port; a failed restart returns an error and rolls back
+/// to the previous port with the old server restored, so a taken port
+/// never kills a working API. When stopped, the new port is simply
+/// persisted for the next enable/boot.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_set_port_scoped(

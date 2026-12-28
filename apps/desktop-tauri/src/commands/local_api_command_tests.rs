@@ -247,6 +247,47 @@ async fn set_port_restarts_running_server_on_new_port() {
 }
 
 #[tokio::test]
+async fn set_port_to_taken_port_rolls_back_to_running_server() {
+    // A failed restart must not kill a working server: the merchant
+    // scripts keep hitting the old port, and the persisted setting
+    // must keep describing the server that is actually up.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    // Squat on the target port so the restart bind fails.
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = squatter.local_addr().unwrap().port();
+    assert_ne!(taken_port, old_port);
+
+    let err = run_set_port(&state, image_dir.clone(), taken_port).await;
+    assert!(err.is_err(), "bind conflict must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must be restored after failed restart"
+    );
+    assert_eq!(s.port, old_port, "persisted port must roll back");
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{old_port}/api/v1"))
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "rolled-back server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(old_port.to_string())
+    );
+    drop(squatter);
+}
+
+#[tokio::test]
 async fn rotate_secret_swaps_key_and_keeps_server_up() {
     let (state, image_dir, port, _scratch) = lifecycle_state();
     run_set_enabled(&state, image_dir.clone(), true)
