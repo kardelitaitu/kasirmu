@@ -235,7 +235,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 
 ### `commands::avatars` (3)
 
-- **`clear_avatar_scoped`** [D+T] — Clear `user_id`'s avatar back to the initials fallback. Writing your own avatar needs no grant; writing another user's requires scope-aware `staff:update` plus H3 staff reach over the target (the `update_staff_scoped` rule), refused `PermissionDenied` before any image ingest, without disclosing out-of-reach existence.
+- **`clear_avatar_scoped`** [D+T] — Clear `user_id`'s avatar back to the initials fallback. Writing your own avatar needs no grant; writing another user's requires scope-aware `staff:update` plus H3 staff reach over the target (the `update_staff_scoped` rule), refused `PermissionDenied` before any image ingest, without disclosing out-of-reach existence. On both arms the target must be on the live roster: an absent or trashed (`deleted_at`) target answers `NotFound` for the user before any ingest or write, so a pre-trash session cannot set a photo that surfaces on restore or clear the hash restore should keep; a merely deactivated target stays writable, as through `update_staff_scoped`.
 - **`get_own_avatar_scoped`** [D+T] — Read the SESSION user's own avatar hash, or null when none is set.
 - **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`. Same self-vs-cross-user gate as `clear_avatar_scoped`.
 
@@ -582,7 +582,7 @@ The terminal memo board. Authoring and publishing are desktop-side; acknowledgem
 - **`offline_queue_status_summary_scoped`** [D+T] — Get a summary of the offline queue status (scoped). Requires any one of `sales:process`, `settings:read`, or `sync:manage` on both shells (StatusBar badge, settings screens and queue operators respectively; every preset holds at least one); the count/summary reads carry no payloads, so they are not `sync:manage`-only like the payload-bearing list doors.
 - **`pending_offline_count_scoped`** [D+T] — Get the count of pending offline items (scoped). Same any-of gate as the summary read.
 - **`requeue_remote_failure_scoped`** [D+T] — Requeue a dead-lettered remote item (scoped).
-- **`retry_offline_sync_scoped`** [D+T] — Attempt to sync all pending offline items (scoped).
+- **`retry_offline_sync_scoped`** [D+T] — Attempt to sync all pending offline items (scoped). A stored sync URL the enabled-target validator would refuse (embedded credentials, query, fragment, non-http(s), or no host) reads as not configured: the door refuses `Invalid` ("Sync is not configured or disabled — items remain pending") with no egress and no credential presented, and the items stay pending.
 
 
 ### `commands::payables` (4)
@@ -688,8 +688,8 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 
 Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 
-- **`qris_auto_charge_scoped`** [D+T] — Issue a dynamic Midtrans QRIS charge for a sale (scoped, ADR #7).
-- **`qris_auto_status_scoped`** [D+T] — Poll a charge's settlement status (scoped, ADR #7).
+- **`qris_auto_charge_scoped`** [D+T] — Issue a dynamic Midtrans QRIS charge for a sale (scoped, ADR #7). A stored sync URL the enabled-target validator would refuse reads as not configured and refuses `Invalid` ("Cloud sync is not configured — QRIS Auto needs the server URL and API token") before the sale-total binding check, with no egress and no credential presented; no QR is issued.
+- **`qris_auto_status_scoped`** [D+T] — Poll a charge's settlement status (scoped, ADR #7). Same unusable-stored-URL not-configured refusal as `qris_auto_charge_scoped`; no poll is sent.
 
 ### `commands::qris_listener` (3)
 
@@ -882,21 +882,21 @@ compiled cold-boot market profile.
 ### `commands::sync` (16)
 
 - **`get_pg_sync_settings_scoped`** [D] — Get PG sync settings (scoped). A blank or whitespace-only stored password reads unconfigured (`has_password=false`).
-- **`get_sync_plan_scoped`** [D+T] — Get sync plan (scoped).
+- **`get_sync_plan_scoped`** [D+T] — Get sync plan (scoped). A stored URL the enabled-target validator would refuse reads as not configured (`ok=false`, status `Sync is not configured`); the stored key is not presented and no request is sent.
 - **`get_sync_settings_scoped`** [D+T] — Get sync settings resolved from a session token. ADR #7. A blank or whitespace-only stored URL reads as unset and a blank stored key reports `has_api_key=false` (padded real values reported trimmed); at the runtime door (`SyncConfig::from_settings`) a blank URL is unconfigured and a blank key absent, with padded real values preserved verbatim. The PG twin reads blank host/port/dbname/user as unset the same way.
 - **`pg_sync_start_scoped`** [D] — PG sync start (scoped).
 - **`pg_sync_status_scoped`** [D] — PG sync status (scoped — SYNC_MANAGE, like the start/stop pair).
 - **`pg_sync_stop_scoped`** [D] — PG sync stop (scoped).
-- **`request_sync_token_scoped`** [D+T] — Request a sync token (scoped). A blank or whitespace-only stored server URL reads unconfigured (`ok=false`, status `No server URL configured`); no token request is sent.
-- **`sync_pull_scoped`** [D+T] — Sync pull (scoped — 4-phase with auth refresh + backup).
-- **`sync_run_scoped`** [D+T] — Sync run (scoped — 3-phase with auth refresh).
+- **`request_sync_token_scoped`** [D+T] — Request a sync token (scoped). A blank or whitespace-only stored server URL reads unconfigured (`ok=false`, status `No server URL configured`), and a present but unusable stored URL (embedded credentials, query, fragment, non-http(s), or no host) answers `ok=false`, status `Configured sync server URL is not usable`; either way no token request is sent and no admin key or URL credential is presented. A usable URL is trimmed before the request.
+- **`sync_pull_scoped`** [D+T] — Sync pull (scoped — 4-phase with auth refresh + backup). A stored URL the enabled-target validator would refuse reads as not configured (zero counts, error `Sync is not configured or disabled`): no fetch, no credential presented, and no pre-pull backup is taken. The 401-retry re-read applies the same rule, so a URL turned unusable mid-flight is not retried under the fresh key.
+- **`sync_run_scoped`** [D+T] — Sync run (scoped — 3-phase with auth refresh). A stored URL the enabled-target validator would refuse returns the not-configured outcome with the queue untouched and no credential presented; the 401-retry re-read applies the same rule.
 - **`test_sync_connection`** [D+T] — Test the cloud sync connection by pinging the configured server. A stored URL the enabled-target validator would refuse (e.g. embedded credentials, query, or fragment) is not probed: it answers `ok=false`, status `Configured sync server URL is not usable`, with no egress and no credential presented.
 - **`test_sync_connection_scoped`** [D+T] — Test sync connection (scoped). Same unusable-stored-URL refusal without egress as `test_sync_connection`.
 - **`update_pg_sync_settings_scoped`** [D] — Update PG sync settings (scoped).
-- **`update_sync_settings_scoped`** [D+T] — Update sync settings (scoped).
+- **`update_sync_settings_scoped`** [D+T] — Update sync settings (scoped). Saving with sync enabled validates the target URL and refuses an unusable one; saving disabled stores the spelling as given (the egress doors above then read it as not configured until it is fixed). Storing a linked terminal credential follows the same rule: the terminal id and secret are stored atomically, but a present-but-unusable stored URL leaves sync disabled (even if it was enabled) and mints no token, preserving the stored URL and any prior API key for the operator to fix; a blank URL is pre-config and still enables.
 
-- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built. A blank or whitespace-only stored sync API key sends no `Authorization` bearer.
-- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict. Returns `false` when the row was not open. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built. A blank or whitespace-only stored sync API key sends no `Authorization` bearer.
+- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built. A blank or whitespace-only stored sync API key sends no `Authorization` bearer, and a stored URL the enabled-target validator would refuse returns an empty list with no egress and no bearer presented.
+- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict. Returns `false` when the row was not open. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built. A blank or whitespace-only stored sync API key sends no `Authorization` bearer, and a stored URL the enabled-target validator would refuse returns `false` with no egress and no bearer presented.
 
 ### `commands::tables` (11)
 
@@ -970,10 +970,10 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 
 ### `commands::workspaces` (16)
 
-- **`archive_workspace_instance_scoped`** [D] — Archive (soft-delete) a workspace instance (admin). ADR #7.
-- **`create_workspace_instance_scoped`** [D] — Create a new workspace instance (admin). Permission from session. ADR #7.
+- **`archive_workspace_instance_scoped`** [D] — Archive (soft-delete) a workspace instance (admin). ADR #7. Same row-scope refusal as `update_workspace_instance_scoped`: a foreign-store or out-of-assignment row is refused `PermissionDenied` ("instance outside session scope"), a missing row still answers `NotFound`.
+- **`create_workspace_instance_scoped`** [D] — Create a new workspace instance (admin). Permission from session. ADR #7. The requested store and type must sit inside the caller's assignment scope, refused `PermissionDenied` ("instance outside session scope") before the quota check so a tier limit cannot mask the scope refusal; global/legacy assignments pass, mirroring the read doors.
 - **`get_user_workspace_instances_scoped`** [D] — Get instance IDs assigned to a user. Permission check from session. ADR #7.
-- **`get_workspace_instance_scoped`** [D] — Get a single workspace instance. `is_default` reflects the session user. ADR #7. Refuses `PermissionDenied` ("instance outside session scope") when the instance is in another store, outside the caller's assignment scope, or of a type the subscription tier does not allow; the tier check verifies the subscription (clock-rollback and signature) and an absent subscription row defaults to Free.
+- **`get_workspace_instance_scoped`** [D] — Get a single workspace instance. `is_default` reflects the session user. ADR #7. Refuses `PermissionDenied` ("session account is not live") when the session's account row is missing or inactive — session revalidation is windowed, so the get door re-reads the live account like the listings — and `PermissionDenied` ("instance outside session scope") when the instance is in another store, outside the caller's assignment scope, or of a type the subscription tier does not allow; the tier check verifies the subscription (clock-rollback and signature) and an absent subscription row defaults to Free.
 - **`list_all_workspaces_scoped`** [D+T] — List all workspace types resolved from a session token. ADR #7. Deliberately not entitlement-filtered: this is the type catalogue (key/name/description/icon, no instances) the staff screens use to name and edit scopes for downgraded or not-yet-entitled types; entitlement is enforced where instances are listed, fetched, created, or entered.
 - **`list_workspace_screens`** [D+T] — List screens (nav items) for a workspace type during boot/workspace
 - **`list_workspace_screens_scoped`** [D] — List screens for a workspace type from the store-scoped database. ADR #7.
@@ -984,7 +984,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 - **`resolve_boot_store`** [D+T] — Resolve the active store and instance from device binding. With no device id available (no caller id and no `COMPUTERNAME`/`HOSTNAME`), resolves to the primary store unbound instead of erroring.
 - **`set_user_workspace_instances_scoped`** [D] — Replace all instance assignments for a user. Caller permission from session. ADR #7.
 - **`suspend_surplus_workspace_instances_scoped`** [D] — Suspend surplus workspace instances after a tier downgrade. ADR #5 Phase 3c.
-- **`update_workspace_instance_scoped`** [D] — Update the editable fields of a workspace instance (admin). ADR #7.
+- **`update_workspace_instance_scoped`** [D] — Update the editable fields of a workspace instance (admin). ADR #7. The named row must belong to the session store and sit inside the caller's assignment scope, refused `PermissionDenied` ("instance outside session scope"); a missing row still answers `NotFound`, and an in-scope archived row keeps its existing update behaviour.
 - **`write_off_receivable_scoped`** [D+T] — Write off a receivable (forgive the remaining balance) — a money-destruction action, terminal and audited. ADR #7.
 
 
