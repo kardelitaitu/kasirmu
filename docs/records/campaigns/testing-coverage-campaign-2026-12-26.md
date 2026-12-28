@@ -14462,3 +14462,45 @@ flips nothing against the pair is reverted rather than kept as redundant — the
 The transferable fact: on the Rust side, rank by DARK LINES only. There is no branch counter to
 rank by, which is why the UI rounds (v8, with per-arm counts) can hunt single arms and the Rust
 rounds cannot.
+
+## Round 251 — three dead arms in the retail screen, and a ranking that finally runs at HEAD (2026-12-28)
+
+The retail POS screen was ranked from a FRESH targeted run of its own seven suites rather than
+from the round-241 pair, because the pair's line numbers had drifted: 222 tests, `RetailPosScreen.tsx`
+1203 statements with **62 dark** and **117 dark arms**. Three candidates were chased; all three are
+dead, and each proof is a measurement rather than an opinion.
+
+### `:392` — the undo bar's empty-stack guard
+
+`handleUndoRemove` returns early when the undo stack is empty. The only route would be tapping Undo
+while the bar animates out, so the case was written to do exactly that: remove a line, tap Undo (stack
+empties, `useExitAnimation` starts the exit), then look for the button again. Measured: after the tap
+the `.retail-undo-bar` is already GONE from the DOM (`stillMounted` null), so the second tap cannot
+happen — `:392` reads 0 hits while `:393`/`:401` read 1. A guard whose control unmounts with the
+state it guards.
+
+A related observation from the first draft of that case, worth recording because it looks like a bug
+and is not one: two clicks dispatched in ONE `act()` both see the pre-flush stack and restore the
+line twice. React flushes between two real events, and the bar is gone after the first, so no operator
+can produce it.
+
+### `:2014` / `:2015` — the Escape cascade's credit and quick-return arms
+
+The screen's Escape handler closes the credit-reminders panel and the quick-return panel. Both panels
+open without closing anything else, yet the cascade never runs: the handler's FIRST line is
+`if (isAnyModalOpen()) return;` (`1988`, an `[aria-modal="true"]` query via modal-guard), and both
+overlays are `role="dialog" aria-modal="true"` — `RetailModals.tsx:418-426` for credit,
+`:871-880` for quick return — each carrying its own `onKeyDown` Escape. Measured with the test in
+place: `:2014` 0, `:2015` 0, while the shortcut that OPENS the credit panel (`:2068`) reads 1.
+
+This is the third instance of one class in this campaign: an Escape arm below an ARIA-modal guard,
+where the modal itself owns the key. Rounds 226 and 232 found the same shape on the restaurant menu
+editor and in PosScreen's overlay cascade.
+
+### What changed about the method
+
+Two of the three candidates above were written as tests first and measured second, and both tests
+were REVERTED once the targeted report showed zero new lines. The cheap order is the other way
+round: read the handler, then run its own suite with coverage on that one file, and only then write
+anything. A file-scoped coverage run costs about 40 seconds and answers the question the doc used to
+answer after the fact.
