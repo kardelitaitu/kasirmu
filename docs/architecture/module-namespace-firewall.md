@@ -103,7 +103,7 @@ split live in `scripts/core-size-baseline.json` — read them there, not here. C
 db raises only with named attribution (30102 → 30323, +221 attributed in the
 baseline); ceiling is derived db + non-db. Shell/bridge ceilings live in
 `scripts/shell-size-baseline.json` (read the bridge/desktop/mobile figures there);
-a shell raise must pair with a bridge extraction. (Recurrence #6 of this page's
+a shell raise must pair with a bridge extraction. **Buffer policy (2026-12-28, delegated decision):** ceilings are banked with a small buffer above measured — core +150 lines, bridge/desktop/mobile at the same ratio (about 0.37%) — not measured-exact with zero headroom, which turned the next landed slice into a red gate and forced a re-bank decision per PR. The buffer absorbs ordinary drift between PRs only. Growth beyond the buffer is extraction-first: extract cheap logic into foundation/modules/reporting (or, for a shell, into the bridge) before any raise; a raise beyond the buffer still needs named attribution for db lines, an extraction at least equal to the raise for non-db core lines, and the shell/bridge pairing rules above. When an extraction banks lines, lower the ceiling back toward measured-plus-buffer so headroom does not silently accumulate into slack. Current figures live in the two baseline files, as always — quote the checker, not this paragraph. (Recurrence #6 of this page's
 own "prose ceiling has no gate" lesson — quote the baseline, not this number.) QUOTE THE CHECKER, NOT THE NUMBER: this paragraph's own
 history (raised 2026-12-22 — 41603 → 41631, +28 attributable to round 20's CRDT writer
 (db/offline/crdt.rs +27, db/offline.rs +1); before that 41439 → 41603, +164 attributable to four
