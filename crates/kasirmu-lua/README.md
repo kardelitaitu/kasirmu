@@ -49,6 +49,7 @@ end
 
 - Native memory limit enforced at **10 MiB** via `lua.set_memory_limit`.
 - Instruction limit enforced at **100,000 instructions** via `lua.set_hook`.
+- Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) is work-budgeted: a guard estimates matcher work from subject length and pattern quantifier/back-reference count and refuses exponential-backtracking pairs as a catchable Lua error, since one pattern C call cannot be interrupted by the instruction hook or deadline. The guard also checks the invocation deadline before each call. Ordinary patterns (anchored prefixes, captures, plain find) are unaffected.
 - Fifteen globals are set to **nil** by the sandbox: `io`, `loadfile`, `dofile`, `require`,
   `package`, `debug`, `rawget`, `rawset`, `rawequal`, `rawlen`, `collectgarbage`, `module`, `load`,
   `print`, `warn` (ungated stdout/stderr channels; plugin output goes through the

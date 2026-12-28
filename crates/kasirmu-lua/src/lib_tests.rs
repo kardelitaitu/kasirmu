@@ -2647,3 +2647,139 @@ fn sandbox_blocks_print_and_warn_output_channels() {
         "print/warn must stay nil inside a plugin env: {via_env:?}"
     );
 }
+
+/// LUA-PATTERN-BACKTRACKING-DOS-01: pattern matching is one C call
+/// the instruction hook and the wall-clock deadline cannot
+/// interrupt mid-call, so nested quantifiers over a failing subject
+/// backtrack exponentially and freeze checkout despite the
+/// 250 ms / 100K-instruction budgets (measured pre-fix: n=20 about
+/// a second, n=28 about 23 s, n around 40 hours). The sandbox must
+/// refuse a pattern/subject pair whose estimated matcher work is
+/// over budget, for every pattern door — `string.find`/`match`/
+/// `gmatch`/`gsub` and method syntax, which resolves through the
+/// same table. The subject here is deliberately small enough that
+/// the pre-fix call finishes in about a second (bounded Red), yet
+/// far over any defensible work budget.
+#[test]
+fn sandbox_refuses_exponential_pattern_backtracking() {
+    let lua = runtime();
+    let evil = "local s = string.rep('a', 20) \
+                local p = '^' .. string.rep('.*', 8) .. 'x' ";
+    for call in [
+        "return string.find(s, p)",
+        "return string.match(s, p)",
+        "return s:match(p)",
+        "for _ in string.gmatch(s, p) do end",
+        "return string.gsub(s, p, 'y')",
+    ] {
+        let started = std::time::Instant::now();
+        let result = lua.load_str(&format!("{evil} {call}"));
+        assert!(
+            result.is_err(),
+            "exponential pattern via `{call}` must refuse, got {result:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "refusal via `{call}` must be prompt, took {:?}",
+            started.elapsed()
+        );
+    }
+    // The refusal is an ordinary catchable Lua error, so a plugin
+    // can fall back instead of losing the whole hook.
+    let fallback = lua.load_str(
+        "local s = string.rep('a', 20) \
+         local p = '^' .. string.rep('.*', 8) .. 'x' \
+         local ok = pcall(string.match, s, p) \
+         assert(ok == false, 'pcall must observe the refusal')",
+    );
+    assert!(
+        fallback.is_ok(),
+        "refusal must be pcall-catchable: {fallback:?}"
+    );
+}
+
+/// The guard must not take away the documented plugin pattern API:
+/// anchored prefix matches (the shipped examples), captures,
+/// plain find, `gsub` with a function replacement, and `gmatch`
+/// iteration all keep working, including a plain find whose
+/// pattern text would be exponential if it were a pattern.
+#[test]
+fn sandbox_keeps_legitimate_pattern_use_working() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(('CIG-001'):match('^CIG') == 'CIG') \
+         assert(('FOOD-001'):match('^FOOD%-') == 'FOOD-') \
+         local a, b = ('2026-12'):match('^(%d+)%-(%d+)$') \
+         assert(a == '2026' and b == '12') \
+         assert(('  hello  '):match('^%s*(.-)%s*$') == 'hello') \
+         local i, j = string.find('hello world', 'o w', 1, true) \
+         assert(i == 5 and j == 7) \
+         local s = string.rep('a', 40) \
+         local p = '^' .. string.rep('.*', 8) .. 'x' \
+         assert(string.find(s, p, 1, true) == nil) \
+         assert(string.gsub('a  b   c', '%s+', ' ') == 'a b c') \
+         assert(string.gsub('a1 b2', '%d', function(d) \
+           return tostring(tonumber(d) + 1) end) == 'a2 b3') \
+         local words = {} \
+         for w in string.gmatch('one two three', '%w+') do \
+           words[#words + 1] = w \
+         end \
+         assert(#words == 3 and words[2] == 'two')",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate pattern use must work: {result:?}"
+    );
+}
+
+/// Repeated individually-admitted pattern calls must not outrun
+/// the hook deadline: the counting hook only fires every 1 000
+/// instructions, so a loop of C calls could otherwise run far
+/// past the budget before any check. The pattern door itself
+/// checks the deadline before delegating. A zero hook budget
+/// makes the first pattern call already past deadline, while the
+/// few instructions before it never trip the counting hook.
+#[test]
+fn pattern_calls_check_the_hook_deadline_before_running() {
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           local m = string.match('CIG-001', '^CIG') \
+           if m then return {} end \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "a pattern call past the hook deadline must abort, got {result:?}"
+    );
+}
+
+/// Estimator pins: quantifier characters that are literals (inside
+/// a `[...]` set, or `%`-escaped) must not inflate the estimate —
+/// otherwise ordinary patterns like `^[%*%+%-]+$` would refuse —
+/// while back-references and balanced matches, which each scan or
+/// compare a subject span, must count. Plain find pays only the
+/// literal scan term whatever the pattern text contains.
+#[test]
+fn pattern_work_estimate_counts_only_real_quantifiers() {
+    // Anchored, one real quantifier over a set of literal `*+-`:
+    // work is (20 + 1)^1 plus the pattern-length scan term.
+    assert_eq!(pattern_work_estimate(20, br"^[%*%+%-]+$", false), 21 + 11);
+    // Escaped quantifier characters are literals: no quantifier,
+    // anchored, so only the scan term.
+    assert_eq!(pattern_work_estimate(20, br"^%*%+", false), 1 + 5);
+    // `%b()` adds one subject factor; a quantified capture plus
+    // its back-reference adds two: (20 + 1)^2 plus scan.
+    assert_eq!(pattern_work_estimate(20, br"^%b()", false), 21 + 5);
+    assert_eq!(pattern_work_estimate(20, br"^(a*)%1$", false), 21 * 21 + 8);
+    // Plain find: literal scan only, even for exponential text.
+    assert_eq!(
+        pattern_work_estimate(40, br"^.*.*.*.*.*.*.*.*x", true),
+        41 + 40 * 18
+    );
+    // The exponential shape estimates far over budget.
+    assert!(pattern_work_estimate(20, br"^.*.*.*.*.*.*.*.*x", false) > MAX_PATTERN_WORK);
+}

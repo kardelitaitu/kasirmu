@@ -39,9 +39,23 @@ next: none — crate stable | perf: N/A
 //!   budget (loads get a larger one). On breach the VM is poisoned —
 //!   every further instruction errors — so the abort unwinds through
 //!   any nesting of `pcall` instead of being caught and retried. A
-//!   single long-running C call (e.g. a huge `string.gsub`) cannot be
-//!   interrupted mid-call; the deadline fires on the next instruction
-//!   after it returns.
+//!   single long-running C call cannot be interrupted mid-call; the
+//!   deadline fires on the next instruction after it returns, which
+//!   is why the one C call whose cost is exponential in its inputs
+//!   is budgeted before it starts (next bullet).
+//! - **Pattern work budget**: `string.find`/`match`/`gmatch`/`gsub`
+//!   (including method syntax) run through a guard that estimates
+//!   matcher work from the subject length and the pattern's
+//!   quantifier/back-reference count and refuses — as an ordinary
+//!   catchable Lua error — pairs whose estimate exceeds the
+//!   sandbox budget. Nested quantifiers over a failing subject
+//!   otherwise backtrack exponentially inside one uninterruptible
+//!   C call (measured: about 23 s at subject length 28, hours
+//!   around 40), freezing checkout despite the budgets above. The
+//!   guard also checks the invocation deadline before delegating,
+//!   so repeated admitted calls cannot outrun it between
+//!   counting-hook firings. Ordinary patterns (anchored prefixes,
+//!   captures, plain find) are unaffected.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
 //!
@@ -179,6 +193,241 @@ fn install_budget_hook(lua: &mlua::Lua, state: &Arc<Mutex<InvocationState>>) -> 
     )
 }
 
+/// Budget for one pattern-matching call, in estimated matcher
+/// steps (see [`pattern_work_estimate`]). The estimate deliberately
+/// over-counts — it charges `(subject + 1)` per quantifier where
+/// the real partition count divides by the quantifier factorial —
+/// so an admitted call's true matcher work stays in the low
+/// millions of simple C steps (tens of milliseconds at most,
+/// measured), a small fraction of the 250 ms hook budget. The
+/// exponential shapes this refuses estimate in the billions.
+/// Legitimate plugin patterns sit far below it: an anchored SKU
+/// prefix estimates in single digits, a trim pattern
+/// (`^%s*(.-)%s*$`) on a 100-byte subject around a million, an
+/// email-shaped pattern on a 30-byte subject under a million.
+const MAX_PATTERN_WORK: u64 = 4_000_000;
+
+/// Estimate the matcher work of one pattern call, saturating above
+/// [`MAX_PATTERN_WORK`].
+///
+/// Lua's matcher backtracks over every way the quantified items
+/// can partition the subject, so work grows as roughly
+/// `(subject_len + 1) ^ k` for `k` quantified items, times another
+/// `subject_len` factor when the pattern is unanchored (the matcher
+/// retries at every start position; `gsub`/`gmatch` likewise scan).
+/// Back-references (`%1`..`%9`) and balanced matches (`%bxy`) each
+/// add a subject-length factor of their own and count as
+/// quantified items; frontier patterns (`%f[set]`) count too,
+/// conservatively, though each check is constant-time. A literal scan term
+/// (`subject_len * pattern_len`, or just `pattern_len` when
+/// anchored) covers quantifier-free patterns. Plain find is a
+/// literal search, so it pays only the scan term. The count is
+/// conservative by design: quantifier characters inside `[...]`
+/// sets and escaped with `%` are literals and do not count, but a
+/// quantifier after a capture group (a literal in Lua patterns)
+/// does — refusing a rare odd pattern beats admitting an
+/// exponential one.
+fn pattern_work_estimate(subject_len: usize, pattern: &[u8], plain: bool) -> u64 {
+    let anchored = !plain && pattern.first() == Some(&b'^');
+    let mut quantified: u32 = 0;
+    if !plain {
+        let mut i = 0;
+        while i < pattern.len() {
+            match pattern[i] {
+                b'%' if i + 1 < pattern.len() => {
+                    match pattern[i + 1] {
+                        // `%bxy` balanced match: scans the subject.
+                        b'b' => {
+                            quantified += 1;
+                            i += 4;
+                        }
+                        // `%f[set]` frontier: set follows the escape.
+                        b'f' => {
+                            quantified += 1;
+                            i += 2;
+                            i = skip_pattern_set(pattern, i);
+                        }
+                        // Back-reference: compares a captured span.
+                        b'1'..=b'9' => {
+                            quantified += 1;
+                            i += 2;
+                        }
+                        // Escaped literal or character class (`%d`).
+                        _ => i += 2,
+                    }
+                }
+                b'[' => i = skip_pattern_set(pattern, i),
+                _ => i += 1,
+            }
+            // A quantifier binds to the item just consumed.
+            if i < pattern.len() && matches!(pattern[i], b'*' | b'+' | b'-' | b'?') {
+                quantified += 1;
+                i += 1;
+            }
+        }
+    }
+    let exponent = quantified + u32::from(!anchored);
+    let base = subject_len as u64 + 1;
+    let mut work: u64 = 1;
+    for _ in 0..exponent {
+        work = work.saturating_mul(base);
+        if work > MAX_PATTERN_WORK {
+            return work;
+        }
+    }
+    let scan = if anchored {
+        pattern.len() as u64
+    } else {
+        (subject_len as u64).saturating_mul(pattern.len() as u64)
+    };
+    work.saturating_add(scan)
+}
+
+/// Index just past the `[...]` set starting at `i` (or past the end
+/// of the pattern for an unterminated set, which the real matcher
+/// then refuses as malformed).
+fn skip_pattern_set(pattern: &[u8], mut i: usize) -> usize {
+    if pattern.get(i) != Some(&b'[') {
+        return i;
+    }
+    i += 1;
+    if pattern.get(i) == Some(&b'^') {
+        i += 1;
+    }
+    // A `]` immediately after `[` or `[^` is a literal member.
+    if pattern.get(i) == Some(&b']') {
+        i += 1;
+    }
+    while i < pattern.len() && pattern[i] != b']' {
+        // `%x` inside a set is an escape/class, never the closer.
+        i += if pattern[i] == b'%' { 2 } else { 1 };
+    }
+    i + 1
+}
+
+/// Refuse a pattern call whose estimated matcher work exceeds
+/// [`MAX_PATTERN_WORK`], as an ordinary Lua error the plugin can
+/// `pcall`-catch and fall back from.
+fn check_pattern_budget(subject_len: usize, pattern: &[u8], plain: bool) -> mlua::Result<()> {
+    if pattern_work_estimate(subject_len, pattern, plain) > MAX_PATTERN_WORK {
+        return Err(mlua::Error::RuntimeError(format!(
+            "pattern matching refused: estimated matcher work exceeds the sandbox budget ({MAX_PATTERN_WORK} steps); simplify the pattern or shorten the subject"
+        )));
+    }
+    Ok(())
+}
+
+/// The deadline half of the pattern guard: the counting hook only
+/// fires every [`HOOK_INTERVAL`] instructions, so a loop of
+/// individually admitted C calls could otherwise run far past the
+/// invocation deadline before any check. Checking here bounds the
+/// overshoot to the single call already in flight. A breach
+/// poisons the invocation exactly as the hook's does.
+fn check_invocation_deadline(state: &Arc<Mutex<InvocationState>>) -> mlua::Result<()> {
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.poisoned {
+        return Err(mlua::Error::RuntimeError(
+            "script aborted: invocation budget exceeded".to_string(),
+        ));
+    }
+    if state.deadline.is_some_and(|d| Instant::now() >= d) {
+        state.poisoned = true;
+        return Err(mlua::Error::RuntimeError(
+            "script aborted: invocation deadline exceeded".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Byte length of a value the string library would coerce to a
+/// string (strings and numbers), or `None` for values the real
+/// function refuses instantly with a type error.
+fn coercible_string_len(value: &mlua::Value) -> Option<usize> {
+    match value {
+        mlua::Value::String(s) => Some(s.as_bytes().len()),
+        mlua::Value::Integer(i) => Some(i.to_string().len()),
+        mlua::Value::Number(f) => Some(f.to_string().len()),
+        _ => None,
+    }
+}
+
+/// Bytes of a coercible pattern argument; see
+/// [`coercible_string_len`].
+fn coercible_string_bytes(value: &mlua::Value) -> Option<Vec<u8>> {
+    match value {
+        mlua::Value::String(s) => Some(s.as_bytes().to_vec()),
+        mlua::Value::Integer(i) => Some(i.to_string().into_bytes()),
+        mlua::Value::Number(f) => Some(f.to_string().into_bytes()),
+        _ => None,
+    }
+}
+
+/// Wrap the four pattern functions in the real `string` table with
+/// the work-budget and deadline guard, before the read-only proxy
+/// is layered over the table — so `string.match(...)` and
+/// `subject:match(...)` (which resolves through the same table)
+/// both reach the guard, and no plugin can recover the unwrapped
+/// originals (`debug` is removed, the proxy and string metatable
+/// are protected). Arguments and results pass through untouched,
+/// including `gsub` replacement functions/tables and captures;
+/// the `gmatch` iterator is wrapped the same way so each step
+/// re-checks the deadline.
+fn install_pattern_guards(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    let string_tbl: mlua::Table = lua
+        .globals()
+        .get("string")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    for name in ["find", "match", "gmatch", "gsub"] {
+        let original: mlua::Function = string_tbl
+            .get(name)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let state = Arc::clone(state);
+        let is_find = name == "find";
+        let is_gmatch = name == "gmatch";
+        let wrapper = lua
+            .create_function(
+                move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                    check_invocation_deadline(&state)?;
+                    if let (Some(subject_len), Some(pattern)) = (
+                        args.first().and_then(coercible_string_len),
+                        args.get(1).and_then(coercible_string_bytes),
+                    ) {
+                        // `string.find(s, p, init, plain)`: any truthy
+                        // fourth argument makes it a literal search.
+                        let plain = is_find
+                            && args.get(3).is_some_and(|v| {
+                                !matches!(v, mlua::Value::Nil | mlua::Value::Boolean(false))
+                            });
+                        check_pattern_budget(subject_len, &pattern, plain)?;
+                    }
+                    let mut results: Vec<mlua::Value> =
+                        original.call::<mlua::Variadic<mlua::Value>>(args)?.into_iter().collect();
+                    if is_gmatch
+                        && let Some(mlua::Value::Function(iterator)) = results.first().cloned()
+                    {
+                        let state = Arc::clone(&state);
+                        let guarded = lua.create_function(
+                            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                                check_invocation_deadline(&state)?;
+                                iterator.call(args)
+                            },
+                        )?;
+                        results[0] = mlua::Value::Function(guarded);
+                    }
+                    Ok(mlua::Variadic::from(results))
+                },
+            )
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        string_tbl
+            .set(name, wrapper)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
@@ -286,6 +535,10 @@ impl LuaRuntime {
         lua.set_memory_limit(MEMORY_LIMIT)
             .map_err(|e| LuaError::Init(format!("set memory limit failed: {e}")))?;
 
+        // Invocation budget state first: the pattern guards installed
+        // in the sandbox below capture it for their deadline check.
+        let state = Arc::new(Mutex::new(InvocationState::default()));
+
         // Sandbox: strip dangerous globals.
         {
             let globals = lua.globals();
@@ -348,6 +601,11 @@ impl LuaRuntime {
                 .set("os", safe_os)
                 .map_err(|e| LuaError::Init(e.to_string()))?;
 
+            // Pattern work budget (LUA-PATTERN-BACKTRACKING-DOS-01):
+            // wrap find/match/gmatch/gsub in the real string table
+            // before the read-only proxy below seals it.
+            install_pattern_guards(&lua, &state)?;
+
             // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
             // `__index` to these globals, so every plugin resolves
             // `string`/`table`/`math`/`utf8`/`os` to the SAME tables:
@@ -405,7 +663,6 @@ impl LuaRuntime {
             .map_err(|e| LuaError::Init(e.to_string()))?;
         }
 
-        let state = Arc::new(Mutex::new(InvocationState::default()));
         install_budget_hook(&lua, &state).map_err(|e| LuaError::Init(e.to_string()))?;
 
         Ok(Self {
