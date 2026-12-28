@@ -19,7 +19,9 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -136,7 +138,9 @@ func adminAuth(app core.App, e *core.RequestEvent) bool {
 	if adminEmail == "" {
 		adminEmail = defaultAdminEmail
 	}
-	if strings.EqualFold(tenant.GetString("email"), adminEmail) {
+	// A revoked/suspended admin tenant must not keep admin access
+	// through a session minted before the revocation.
+	if tenant.GetString("status") == "active" && strings.EqualFold(tenant.GetString("email"), adminEmail) {
 		return true
 	}
 	return fail(http.StatusForbidden, "account is not an admin")
@@ -159,8 +163,14 @@ func handleAdminListTenants(app core.App) func(e *core.RequestEvent) error {
 		if page < 1 {
 			page = 1
 		}
+		if page > 10000 {
+			page = 10000
+		}
 
 		search := strings.TrimSpace(e.Request.URL.Query().Get("search"))
+		if len(search) > 254 {
+			search = search[:254]
+		}
 		filter := "status != ''"
 		var params map[string]any
 		if search != "" {
@@ -194,7 +204,7 @@ func handleAdminListTenants(app core.App) func(e *core.RequestEvent) error {
 				"email":         rec.GetString("email"),
 				"status":        rec.GetString("status"),
 				"emailVerified": rec.GetBool("email_verified"),
-				"license":       licenseSummary(app, rec.Id),
+				"license":       maskedLicenseSummary(app, rec.Id),
 				"subscription":  subscriptionSummary(app, rec.Id),
 				"health":        tenantHealth(app, rec),
 				"created":       rec.GetDateTime("created").Time().Format(time.RFC3339),
@@ -280,7 +290,7 @@ func handleAdminActivate(app core.App) func(e *core.RequestEvent) error {
 		if err := app.Save(tenant); err != nil {
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "activate failed"})
 		}
-		log.Printf("/admin/tenants/%s/activate: tenant %q activated", tenant.Id, tenant.GetString("email"))
+		log.Printf("/admin/tenants/%s/activate: tenant %s activated", tenant.Id, maskEmail(tenant.GetString("email")))
 		return e.JSON(http.StatusOK, map[string]any{"status": "active"})
 	}
 }
@@ -314,7 +324,14 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 		var req renewRequest
 		if e.Request.Body != nil {
 			e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-			_ = json.NewDecoder(e.Request.Body).Decode(&req)
+			if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				// Malformed/oversized body must not silently renew
+				// for the 365-day default.
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+			}
+		}
+		if req.Days < 0 || req.Days > 3650 {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "days must be between 1 and 3650"})
 		}
 		if req.ExpiresAt != "" && req.Days > 0 {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "use days or expires_at, not both"})
@@ -337,6 +354,9 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			}
 			if !t.After(time.Now().UTC()) {
 				return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be in the future"})
+			}
+			if t.After(time.Now().UTC().AddDate(10, 0, 0)) {
+				return e.JSON(http.StatusBadRequest, map[string]any{"error": "expires_at must be within 10 years"})
 			}
 			newExpiry = t
 		} else {
@@ -385,8 +405,8 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "renew failed"})
 		}
 
-		log.Printf("/admin/tenants/%s/renew: tenant %q renewed to %s",
-			tenant.Id, tenant.GetString("email"), newExpiryStr)
+		log.Printf("/admin/tenants/%s/renew: tenant %s renewed to %s",
+			tenant.Id, maskEmail(tenant.GetString("email")), newExpiryStr)
 		return e.JSON(http.StatusOK, map[string]any{
 			"status":     "active",
 			"expires_at": newExpiryStr,
@@ -410,7 +430,10 @@ func handleAdminRevoke(app core.App) func(e *core.RequestEvent) error {
 		if err := app.Save(tenant); err != nil {
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "revoke failed"})
 		}
-		log.Printf("/admin/tenants/%s/revoke: tenant %q revoked", tenant.Id, tenant.GetString("email"))
+		// Revocation must kill live web sessions now, not at TTL:
+		// session resolution does not re-check tenant status.
+		dropped := webOtpStore.deleteSessionsForTenant(tenant.Id)
+		log.Printf("/admin/tenants/%s/revoke: tenant %s revoked (sessions_dropped=%d)", tenant.Id, maskEmail(tenant.GetString("email")), dropped)
 		return e.JSON(http.StatusOK, map[string]any{"status": "revoked"})
 	}
 }
@@ -451,22 +474,58 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 		if _, known := TierPriceUSD[req.TierKey]; !known {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "unknown tier_key"})
 		}
+		if len([]rune(req.Reason)) > 1024 {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
+		}
 
-		// Update the latest subscription's tier.
+		// Update the latest subscription's tier. A missing row or a
+		// failed read is NOT a successful override.
 		subs, err := app.FindRecordsByFilter("subscriptions",
 			"tenant_id = {:tid}", "-starts_at", 1, 0,
 			map[string]any{"tid": tenant.Id})
-		if err == nil && len(subs) > 0 {
-			sub := subs[0]
-			sub.Set("tier_key", req.TierKey)
-			sub.Set("status", "active")
-			if err := app.Save(sub); err != nil {
-				return e.JSON(http.StatusInternalServerError, map[string]any{"error": "tier override failed"})
-			}
+		if err != nil {
+			log.Printf("/admin/tenants/%s/tier-override: subscription lookup failed: %v", tenant.Id, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "tier override failed"})
+		}
+		if len(subs) == 0 {
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "no subscription found"})
+		}
+		sub := subs[0]
+		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
+		sub.Set("tier_key", req.TierKey)
+		sub.Set("status", "active")
+		sub.Set("max_stores", maxStores)
+		sub.Set("max_pos_instances", maxPOS)
+		if b, merr := json.Marshal(allowedTypes); merr == nil {
+			sub.Set("allowed_types", string(b))
+		}
+		// Re-sign so row and signed payload agree (renew precedent):
+		// without this the POS keeps enforcing the old tier offline.
+		payload := SubscriptionPayload{
+			TenantID:        tenant.Id,
+			TierKey:         req.TierKey,
+			Status:          "active",
+			MaxLocations:    maxStores,
+			MaxPOSInstances: maxPOS,
+			AllowedTypes:    allowedTypes,
+			StartsAt:        formatDateField(sub, "starts_at"),
+			ExpiresAt:       formatDateField(sub, "expires_at"),
+			GraceUntil:      formatDateField(sub, "grace_until"),
+			IssuedAt:        time.Now().UTC().Format(time.RFC3339),
+			Features:        featureGrantsForTenant(app, tenant.Id),
+		}
+		payloadStr, signature, signErr := signSubscription(payload)
+		if signErr != nil {
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "tier override failed"})
+		}
+		sub.Set("signed_payload", payloadStr)
+		sub.Set("signature", signature)
+		if err := app.Save(sub); err != nil {
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "tier override failed"})
 		}
 
-		log.Printf("/admin/tenants/%s/tier-override: tenant %q → %s (reason: %q)",
-			tenant.Id, tenant.GetString("email"), req.TierKey, req.Reason)
+		log.Printf("/admin/tenants/%s/tier-override: tenant %s → %s (reason: %q)",
+			tenant.Id, maskEmail(tenant.GetString("email")), req.TierKey, req.Reason)
 		return e.JSON(http.StatusOK, map[string]any{"status": "ok", "tier_key": req.TierKey})
 	}
 }
@@ -492,6 +551,26 @@ func handleAdminHealth(app core.App) func(e *core.RequestEvent) error {
 			"smtp_host": os.Getenv("OZ_SMTP_HOST") != "",
 		})
 	}
+}
+
+// maskedLicenseSummary is licenseSummary with the bearer key masked:
+// the tenant LIST must not bulk-disclose every tenant's full key to
+// anyone holding an admin session; the detail view keeps the full key
+// for support work on one tenant at a time.
+func maskedLicenseSummary(app core.App, tenantID string) any {
+	v := licenseSummary(app, tenantID)
+	m, ok := v.(map[string]any)
+	if !ok {
+		return v
+	}
+	out := make(map[string]any, len(m))
+	for k, val := range m {
+		out[k] = val
+	}
+	if key, ok := out["key"].(string); ok && key != "" {
+		out["key"] = maskLicenseKey(key)
+	}
+	return out
 }
 
 // atoiDefault parses s as an int, returning def when empty/invalid.

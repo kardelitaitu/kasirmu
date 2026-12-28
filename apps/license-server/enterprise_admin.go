@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -55,9 +56,13 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 		// ── Parse request body ─────────────────────────────────
 		var req GenerateCodeRequest
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, adminMaxBodyBytes)
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			// Allow empty body — all fields are optional
-			req = GenerateCodeRequest{}
+		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			// Only a truly empty body means "all fields optional".
+			// Malformed or oversized JSON must not silently mint a
+			// code the operator never described.
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "invalid JSON body",
+			})
 		}
 
 		// ── Generate or validate code ──────────────────────────
@@ -83,13 +88,33 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 				"error": "custom_code must be at most 64 characters",
 			})
 		}
+		// Custom codes are bearer-shaped and logged (masked): keep them
+		// to the generated alphabet so a code cannot carry CR/LF or
+		// other log-forging / URL-breaking characters.
+		for _, c := range code {
+			if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return e.JSON(http.StatusBadRequest, map[string]any{
+					"error": "custom_code must contain only A-Z, 0-9 and '-'",
+				})
+			}
+		}
 		email := strings.ToLower(strings.TrimSpace(req.Email))
+		if email != "" && !isValidEmail(email) {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "email is not a valid address",
+			})
+		}
 		if utf8.RuneCountInString(email) > 254 {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "email must be at most 254 characters",
 			})
 		}
 		prospect := strings.TrimSpace(req.ProspectName)
+		if strings.ContainsAny(prospect, "\r\n\t") {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "prospect_name must not contain control characters",
+			})
+		}
 		if utf8.RuneCountInString(prospect) > 256 {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "prospect_name must be at most 256 characters",
@@ -139,13 +164,13 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 			})
 		}
 
-		log.Printf("enterprise-admin: generated approval code %s for %s (by %s)", code[:4]+"****",
-			email, who)
+		log.Printf("enterprise-admin: generated approval code %s for %s (by %s)", maskLicenseKey(code),
+			maskEmail(email), maskAdminWho(who))
 
 		return e.JSON(http.StatusOK, GenerateCodeResponse{
 			Code:         code,
-			Email:        req.Email,
-			ProspectName: req.ProspectName,
+			Email:        email,
+			ProspectName: prospect,
 			Status:       "unused",
 			CreatedAt:    time.Now().UTC().Format(time.RFC3339),
 		})
@@ -190,7 +215,7 @@ func handleListEnterpriseCodes(app core.App) func(e *core.RequestEvent) error {
 			Status       string `json:"status"`
 			CreatedAt    string `json:"created_at"`
 		}
-		var entries []codeEntry
+		entries := make([]codeEntry, 0, len(records))
 		for _, r := range records {
 			entries = append(entries, codeEntry{
 				Code:         r.GetString("code"),
@@ -245,4 +270,13 @@ func adminIdentity(app core.App, e *core.RequestEvent) string {
 		return "unknown"
 	}
 	return tenant.GetString("email")
+}
+
+// maskAdminWho masks an admin identity for logging: the shared-key and
+// unknown labels are safe constants, an email identity is masked.
+func maskAdminWho(who string) string {
+	if strings.Contains(who, "@") {
+		return maskEmail(who)
+	}
+	return who
 }

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"os"
@@ -74,11 +76,23 @@ func handleAddLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		if utf8.RuneCountInString(req.LicenseKey) > 100 {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "license_key must be at most 100 characters",
+			})
+		}
+
 		// ── Find the license key ──────────────────────────────
 		keyRec, err := app.FindFirstRecordByData("license_keys", "key", req.LicenseKey)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "license key not found",
+			if errors.Is(err, sql.ErrNoRows) {
+				return e.JSON(http.StatusNotFound, map[string]any{
+					"error": "license key not found",
+				})
+			}
+			log.Printf("addon-admin: license key lookup failed: %v", err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to look up license key",
 			})
 		}
 
@@ -116,7 +130,7 @@ func handleAddLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		log.Printf("addon-admin: added addon %s to key %s", req.AddonID, req.LicenseKey[:8]+"****") // key-log:masked prefix mask predates maskLicenseKey; switching would expose 8 random chars instead of 1
+		log.Printf("addon-admin: added addon %q to key %s", req.AddonID, maskLicenseKey(req.LicenseKey))
 
 		return e.JSON(http.StatusOK, map[string]any{
 			"status":      "addon_added",
@@ -155,11 +169,29 @@ func handleRemoveLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// B44 parity: the remove path caps addon_id like the add path.
+		if utf8.RuneCountInString(req.AddonID) > addonIDMax {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "addon_id must be at most 64 characters",
+			})
+		}
+		if utf8.RuneCountInString(req.LicenseKey) > 100 {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "license_key must be at most 100 characters",
+			})
+		}
+
 		// ── Find the license key ──────────────────────────────
 		keyRec, err := app.FindFirstRecordByData("license_keys", "key", req.LicenseKey)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{
-				"error": "license key not found",
+			if errors.Is(err, sql.ErrNoRows) {
+				return e.JSON(http.StatusNotFound, map[string]any{
+					"error": "license key not found",
+				})
+			}
+			log.Printf("addon-admin: license key lookup failed: %v", err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to look up license key",
 			})
 		}
 
@@ -190,7 +222,7 @@ func handleRemoveLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		log.Printf("addon-admin: removed addon %s from key %s", req.AddonID, req.LicenseKey[:8]+"****") // key-log:masked prefix mask predates maskLicenseKey; switching would expose 8 random chars instead of 1
+		log.Printf("addon-admin: removed addon %q from key %s", req.AddonID, maskLicenseKey(req.LicenseKey))
 
 		return e.JSON(http.StatusOK, map[string]any{
 			"status":      "addon_removed",
@@ -288,7 +320,9 @@ func authenticateAdmin(app core.App, e *core.RequestEvent) bool {
 	if adminEmail == "" {
 		adminEmail = defaultAdminEmail
 	}
-	if strings.EqualFold(tenant.GetString("email"), adminEmail) {
+	// A revoked/suspended admin tenant must not keep admin access
+	// through a session minted before the revocation.
+	if tenant.GetString("status") == "active" && strings.EqualFold(tenant.GetString("email"), adminEmail) {
 		return true
 	}
 	adminAuthFailureLimiter.allow(ip)

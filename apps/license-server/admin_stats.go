@@ -179,7 +179,7 @@ func marketPriceTiers() (map[string]map[string]float64, map[string]error) {
 				break
 			}
 			amt, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
-			if err != nil || amt < 0 {
+			if err != nil || amt < 0 || math.IsNaN(amt) || math.IsInf(amt, 0) {
 				bad = fmt.Errorf("PRICE_TIERS_%s entry %q has a non-numeric amount — expected tier=amount pairs", cur, strings.TrimSpace(pair))
 				break
 			}
@@ -674,6 +674,9 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			"status = 'grace_period' && tier_key != 'free'",
 			"-updated", 20, 0)
 		for _, gs := range graceSubs {
+			if len(needsAttention) >= 20 {
+				break
+			}
 			tenantID := gs.GetString("tenant_id")
 			tenant, err := app.FindRecordById("tenants", tenantID)
 			if err != nil {
@@ -702,12 +705,34 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			if len(needsAttention) >= 20 {
 				break
 			}
-			subID := es.Id
-			// Find an active license key bound to this subscription.
-			key, err := app.FindFirstRecordByFilter("license_keys",
-				"status = 'active' && (paddle_sub_id = {:sid} || midtrans_sub_id = {:sid})",
-				map[string]any{"sid": subID})
-			if err != nil || key == nil {
+			// Find a still-usable license key bound to this
+			// subscription. Key statuses are unused/activated (never
+			// "active"), and webhook keys carry the PROVIDER
+			// subscription id, not the PocketBase record id.
+			var key *core.Record
+			for _, sid := range []string{es.Id, es.GetString("paddle_sub_id"), es.GetString("midtrans_sub_id")} {
+				if sid == "" {
+					continue
+				}
+				k, kerr := app.FindFirstRecordByFilter("license_keys",
+					"(status = 'activated' || status = 'unused') && revoked_at = null && (paddle_sub_id = {:sid} || midtrans_sub_id = {:sid})",
+					map[string]any{"sid": sid})
+				if kerr == nil && k != nil {
+					key = k
+					break
+				}
+			}
+			if key == nil {
+				// Also match keys activated by the tenant directly
+				// (manual/trial grants carry no provider id).
+				k, kerr := app.FindFirstRecordByFilter("license_keys",
+					"(status = 'activated' || status = 'unused') && revoked_at = null && activated_by = {:tid}",
+					map[string]any{"tid": es.GetString("tenant_id")})
+				if kerr == nil {
+					key = k
+				}
+			}
+			if key == nil {
 				continue
 			}
 			expiredWithKey++
@@ -719,7 +744,7 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 				Type:   "expired_active",
 				Email:  tenant.GetString("email"),
 				Tier:   es.GetString("tier_key"),
-				Detail: "expired but key " + key.GetString("key") + " still active",
+				Detail: "expired but key " + maskLicenseKey(key.GetString("key")) + " still active",
 				At:     es.GetDateTime("expires_at").Time().Format("2006-01-02"),
 			})
 		}
@@ -731,6 +756,9 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 			"-created", 10, 0,
 			map[string]any{"cutoff": refundCutoff})
 		for _, ar := range adjSubs {
+			if len(needsAttention) >= 20 {
+				break
+			}
 			tenantID := ar.GetString("tenant_id")
 			email := ""
 			if tenantID != "" {

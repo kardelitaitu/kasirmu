@@ -1,5 +1,10 @@
 package main
 
+import (
+	"strings"
+	"unicode"
+)
+
 // maskLicenseKey renders a license key for logging without handing over the
 // key itself.
 //
@@ -43,5 +48,34 @@ func maskLicenseKey(key string) string {
 	if len(r) <= tailChars*2 {
 		return "***"
 	}
-	return "..." + string(r[len(r)-tailChars:])
+	// Sanitize the tail: callers pass attacker-controlled request
+	// values, and a tail carrying CR/LF would forge whole log lines.
+	// Control runes become "?" so the fixed-width shape survives.
+	tail := r[len(r)-tailChars:]
+	for i, c := range tail {
+		if unicode.IsControl(c) {
+			tail[i] = '?'
+		}
+	}
+	return "..." + string(tail)
+}
+
+// maskEmail renders an email for logging: first rune of the local part
+// plus the domain ("p***@example.com"). Admin log lines already carry
+// the tenant id; the full address is PII that log aggregation does not
+// need. Malformed input (no single @, empty side, control chars) masks
+// entirely rather than echoing attacker text into the log stream.
+func maskEmail(email string) string {
+	email = strings.TrimSpace(email)
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return "***"
+	}
+	for _, c := range email {
+		if unicode.IsControl(c) || unicode.IsSpace(c) {
+			return "***"
+		}
+	}
+	r := []rune(local)
+	return string(r[0]) + "***@" + domain
 }
