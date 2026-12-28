@@ -365,13 +365,17 @@ pub async fn create_product(
     ) {
         Ok(product) => {
             // Stamp tenant_id from the JWT so snapshot filtering works.
+            // Address the row by the SKU the store actually stored
+            // (trimmed): the raw body spelling matched zero rows for a
+            // padded create and silently left the product in the
+            // default tenant.
             if let Err(e) = db.execute(
                 "UPDATE products SET tenant_id = ?1 WHERE sku = ?2",
-                rusqlite::params![tenant_id, body.sku],
+                rusqlite::params![tenant_id, product.sku.as_str()],
             ) {
                 tracing::warn!(
                     tenant_id = tenant_id,
-                    sku = %body.sku,
+                    sku = %product.sku,
                     error = %e,
                     "failed to stamp tenant_id on product — snapshot scoping may be affected"
                 );

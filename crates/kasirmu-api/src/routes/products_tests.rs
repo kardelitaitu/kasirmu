@@ -280,3 +280,47 @@ async fn product_db_failure_is_500_not_empty() {
     .await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// The store trims the SKU it stores, so the tenant stamp must address
+/// the trimmed SKU: stamping `WHERE sku = <raw body sku>` matched zero
+/// rows for a padded create, silently leaving the product in the
+/// default tenant where snapshot scoping cannot see it.
+#[tokio::test]
+async fn create_product_padded_sku_still_stamps_the_tenant() {
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    let claims = Extension(ApiTokenClaims {
+        sub: "test".into(),
+        jti: "jti-1".into(),
+        exp: 9_999_999_999,
+        iat: 1_000_000_000,
+        tenant_id: Some("tenant-a".into()),
+        terminal_id: None,
+        permissions: None,
+    });
+    let resp = create_product(
+        State(state.clone()),
+        HeaderMap::new(),
+        claims,
+        Json(CreateProductRequest {
+            sku: " PAD-1 ".into(),
+            name: "Padded".into(),
+            price: kasirmu_core::Money {
+                minor_units: 100,
+                currency: "USD".parse().unwrap(),
+            },
+            category_id: None,
+            barcode: None,
+            initial_stock: None,
+        }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let db = state.db.lock().await;
+    let (sku, tenant): (String, String) = db
+        .query_row("SELECT sku, tenant_id FROM products", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(sku, "PAD-1", "the stored SKU is the trimmed spelling");
+    assert_eq!(tenant, "tenant-a", "the stamp landed on the stored row");
+}

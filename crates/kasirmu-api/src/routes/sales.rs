@@ -319,7 +319,19 @@ pub async fn create_sale(
     let mut cart = Cart::new(first.unit_price.currency);
 
     for line in &body.lines {
-        let cl = CartLine::new(Sku::new(&line.sku), line.qty, line.unit_price);
+        // A blank SKU is the qty<=0 class one field over: `Sku::new`
+        // asserts non-empty after trimming and PANICS in the handler,
+        // so the fallible constructor refuses it as a 422 instead.
+        // A padded SKU stays legitimate — `try_new` trims it exactly
+        // as `new` did.
+        let Some(sku) = Sku::try_new(&line.sku) else {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"error": "sale line sku must not be empty"})),
+            )
+                .into_response();
+        };
+        let cl = CartLine::new(sku, line.qty, line.unit_price);
         if let Err(e) = cart.add_line(cl) {
             return (
                 StatusCode::UNPROCESSABLE_ENTITY,

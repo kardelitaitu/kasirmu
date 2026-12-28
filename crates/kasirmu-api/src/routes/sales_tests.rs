@@ -178,3 +178,51 @@ async fn sale_db_failure_is_500_not_null() {
     .await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+/// A blank line SKU must be a 422, never a panic: `Sku::new` asserts
+/// non-empty after trimming, so one untrusted blank string used to
+/// drop the connection inside the handler (the qty<=0 class beside
+/// it). Every line is judged, and no sale is booked.
+#[tokio::test]
+async fn create_sale_blank_line_sku_is_422_not_a_panic() {
+    let state = AppState::test(kasirmu_core::migrations::fresh_db());
+    let claims = || {
+        Extension(ApiTokenClaims {
+            sub: "test".into(),
+            jti: "jti-1".into(),
+            exp: 9_999_999_999,
+            iat: 1_000_000_000,
+            tenant_id: Some("tenant-a".into()),
+            terminal_id: None,
+            permissions: None,
+        })
+    };
+    let line = |sku: &str| CreateSaleLine {
+        sku: sku.into(),
+        qty: 1,
+        unit_price: Money {
+            minor_units: 100,
+            currency: "USD".parse().unwrap(),
+        },
+    };
+    for lines in [
+        vec![line("")],
+        vec![line("   ")],
+        vec![line("\t\n")],
+        vec![line("SKU-1"), line(" ")],
+    ] {
+        let resp = create_sale(
+            State(state.clone()),
+            claims(),
+            HeaderMap::new(),
+            Json(CreateSaleRequest { lines }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let db = state.db.lock().await;
+    let sales: i64 = db
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales, 0, "a refused blank-SKU sale books nothing");
+}
