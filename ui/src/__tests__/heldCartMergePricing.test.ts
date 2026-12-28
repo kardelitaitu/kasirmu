@@ -95,6 +95,42 @@ describe('mergePriceConflict', () => {
     ).toBeNull();
   });
 
+  it('allows a merge when a stored rate is negative, because it charges nothing', () => {
+    // The cart arithmetic floors every rate at zero: `discountedTotal`
+    // returns the subtotal for a discount at or below 0, and
+    // `cartChargeAmounts` charges service and tip only when the percent is
+    // above 0. A legacy or other-writer record carrying a negative rate
+    // therefore prices exactly like a tab with no rate at all, so refusing
+    // the merge blocks a floor-plan action that changes no bill -- the same
+    // false refusal the service-off case above removed, one sign over.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart() },
+        { currency: 'IDR', cartData: cart({ discountPercent: -10 }) },
+      ),
+    ).toBeNull();
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart() },
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: true, serviceChargePercent: -5 }) },
+      ),
+    ).toBeNull();
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ tipPercent: 0 }) },
+        { currency: 'IDR', cartData: cart({ tipPercent: -5 }) },
+      ),
+    ).toBeNull();
+    // A negative rate still refuses against a rate that does charge: the
+    // floor is at zero, not a blanket ignore of the stored value.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ discountPercent: 10 }) },
+        { currency: 'IDR', cartData: cart({ discountPercent: -10 }) },
+      ),
+    ).toBe('discount');
+  });
+
   it('refuses on a tip difference', () => {
     expect(
       mergePriceConflict(
