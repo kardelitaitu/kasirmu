@@ -145,8 +145,10 @@ pub async fn store_linked_terminal(
         let tx = conn.unchecked_transaction()?;
         Settings::set_sync_terminal_id(&tx, terminal_id)?;
         Settings::set_sync_terminal_secret(&tx, device_secret)?;
-        Settings::set_sync_enabled(&tx, true)?;
         let server_url = Settings::get_sync_server_url(&tx)?.unwrap_or_default();
+        // Blank/absent is pre-config and still enables; a present but
+        // unusable target must not claim sync is on (egress refuses it).
+        Settings::set_sync_enabled(&tx, sync_target_usable(Some(&server_url)) != Some(false))?;
         tx.commit()?;
         server_url
     };

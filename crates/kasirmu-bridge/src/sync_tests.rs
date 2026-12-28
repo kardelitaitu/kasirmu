@@ -3265,6 +3265,60 @@ async fn s20b_store_linked_terminal_whitespace_server_url_still_stores() {
 }
 
 #[tokio::test]
+async fn store_linked_terminal_unusable_stored_url_stores_but_stays_disabled() {
+    // Present-but-unusable is not blank pre-config: the earned
+    // credential still lands, but claiming sync is on while every
+    // egress door refuses the target is a misleading enabled state.
+    // The stored URL and prior key are preserved (disabled-save
+    // semantics); no mint is attempted against the unusable target.
+    for (label, url) in [
+        ("credential", "https://user:pass@sync.example.com"),
+        ("query", "https://sync.example.com?tenant=1"),
+        ("fragment", "https://sync.example.com#frag"),
+        ("garbage", "not a url"),
+    ] {
+        let bridge = crate::testing::TestBridge::new();
+        let ctx = bridge.ctx();
+        {
+            let global = ctx.lock_global().await;
+            Settings::set_sync_server_url(&global, url).unwrap();
+            Settings::set_sync_api_key(&global, "prior-key").unwrap();
+            Settings::set_sync_enabled(&global, true).unwrap();
+        }
+        let cred = kasirmu_core::desktop_link::TerminalCredential {
+            issued: true,
+            terminal_id: Some(format!("term-{label}")),
+            device_secret: Some("secret-unusable".into()),
+            reason: None,
+        };
+        assert!(
+            store_linked_terminal(&ctx, Some(&cred)).await.unwrap(),
+            "{label}: issued credential still stores"
+        );
+        let global = ctx.lock_global().await;
+        assert!(
+            !Settings::is_sync_enabled(&global).unwrap(),
+            "{label}: unusable stored URL must not leave sync enabled"
+        );
+        assert_eq!(
+            Settings::get_sync_terminal_id(&global).unwrap().as_deref(),
+            Some(format!("term-{label}").as_str()),
+            "{label}"
+        );
+        assert_eq!(
+            Settings::get_sync_server_url(&global).unwrap().as_deref(),
+            Some(url),
+            "{label}: stored URL preserved for the operator to fix"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&global).unwrap().as_deref(),
+            Some("prior-key"),
+            "{label}: no mint, prior key preserved"
+        );
+    }
+}
+
+#[tokio::test]
 async fn s20b_get_sync_settings_empty_rows_read_absent() {
     // Cleared rows are present-but-empty: the scoped read reports
     // them as absent, exactly like a never-configured install.
