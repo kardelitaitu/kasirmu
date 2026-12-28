@@ -542,12 +542,12 @@ impl Store<'_> {
         )?;
 
         for line in &refund.lines {
-            // Canonical header code: line currencies were validated
-            // equal to it at the door, so this stores one spelling.
+            // Canonical header id/currency, never the line claim: a
+            // foreign refund_id hides it from the cumulative qty bound.
             tx.execute(
                 "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![line.id, line.refund_id, line.sale_line_id, line.sku, line.qty,
+                params![line.id, refund.id, line.sale_line_id, line.sku, line.qty,
                         line.unit_price.minor_units, line.line_total.minor_units, cur_str, line.created_at],
             )?;
         }
