@@ -9,7 +9,8 @@ branch-scoped diagram envelope, compiled runtime plan, diagram
 templates, request ledger and cross-database Apply recovery journal in
 the settings namespace, the immutable `topology_revisions` history
 (ADR #46), semantic-validation error mapping, the Apply fingerprint,
-and workspace compensation on a failed Apply.
+workspace compensation on a failed Apply, and the terminal
+replication client (ADR-66).
 
 The session/permission doors, entitlement and quota gate order, and
 the IPC wire shapes stay in `kasirmu-bridge`
@@ -38,6 +39,9 @@ template key listing (grant-marked in `src/persistence.rs`).
   workspace snapshot/compensation, ownership and capacity gates.
 - `src/revisions.rs` — `topology_revisions` reads/writes, signing,
   pinning, retention cleanup, Apply audit.
+- `src/replication.rs` — terminal replication client: transport
+  abstraction, signature verification, watermark tracking, atomic
+  apply of web-authored revisions.
 - `src/semantics.rs` — semantic-validation mapping, Apply fingerprint,
   ledger/envelope helpers, current-revision read.
 - `src/model.rs` — `CreateInstanceRequest`, the Apply creation shape

@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "kasir.mu Topology Module: diagram envelope and template persistence, revision history, Apply recovery journal and compensation."
+description = "kasir.mu Topology Module: diagram envelope and template persistence, revision history, Apply recovery journal and compensation, terminal replication."
 
 # Inherits [workspace.lints] from the root Cargo.toml (missing_docs = warn).
 [lints]

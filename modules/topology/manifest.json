@@ -2,7 +2,7 @@
   "id": "topology",
   "name": "Topology",
   "version": "1.0.0",
-  "description": "Topology module: branch diagram envelope and template persistence, revision history, Apply recovery journal and workspace compensation.",
+  "description": "Topology module: branch diagram envelope and template persistence, revision history, Apply recovery journal and workspace compensation, terminal replication.",
   "author": "kasir.mu contributors",
   "dependencies": [
     "settings"

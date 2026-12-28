@@ -1,12 +1,15 @@
-//! Topology Module — node-topology persistence, revision history, and
-//! Apply orchestration support.
+//! Topology Module — node-topology persistence, revision history,
+//! Apply orchestration support, and terminal replication.
 //!
 //! This module owns the topology database layer: branch-scoped diagram
 //! envelope and template persistence in the settings namespace
 //! ([`persistence`]), the immutable `topology_revisions` history
 //! ([`revisions`]), the semantic-validation mapping and Apply
-//! fingerprint/ledger helpers ([`semantics`]), and the Apply
-//! cross-database recovery journal with workspace compensation.
+//! fingerprint/ledger helpers ([`semantics`]), the Apply
+//! cross-database recovery journal with workspace compensation, and
+//! the terminal replication client ([`replication`], ADR-66:
+//! transport abstraction, signature verification, watermark tracking
+//! and atomic application of web-authored revisions).
 //!
 //! The session/permission doors, entitlement and quota gate order, and
 //! the IPC wire shapes stay in `kasirmu-bridge`
@@ -28,6 +31,7 @@
 pub mod error;
 pub mod model;
 pub mod persistence;
+pub mod replication;
 pub mod revisions;
 pub mod semantics;
 

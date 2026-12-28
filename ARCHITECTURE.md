@@ -675,7 +675,7 @@ Each app crate has an identical command surface, wired through `platform-startup
 
 ### modules/ (Business Modules)
 15 modules wired via the event bus in `platform-startup`:
-- **sales**, **inventory**, **crm**, **tax**, **settings**, **staff**, **reporting**, **terminal**, **currency**, **giftcards**, **kitchen**, **loyalty**, **promotions**, **purchasing**, **topology** (diagram envelope/template persistence, revision history, Apply recovery; session/permission doors stay in the bridge)
+- **sales**, **inventory**, **crm**, **tax**, **settings**, **staff**, **reporting**, **terminal**, **currency**, **giftcards**, **kitchen**, **loyalty**, **promotions**, **purchasing**, **topology** (diagram envelope/template persistence, revision history, Apply recovery, terminal replication; session/permission doors stay in the bridge)
 - Each module registers event handlers (e.g. `SaleCompleted` → stock decrement, audit log, report update).
 - **Currency module** (`modules/currency`): Manages exchange rates, currency listings, and currency-format settings via `CurrencyRepository`. Provides `ExchangeRateRow`, `CurrencyDto`, `CurrencyError` (with `Platform`, `Db`, `Validation`, `NotFound` variants), and 15+ typed DB methods. All settings delegate to `platform_core::settings::Settings`. The original 15 `kasirmu-core` Store wrappers are `#[deprecated]` in favour of direct `CurrencyRepository` calls.
 
