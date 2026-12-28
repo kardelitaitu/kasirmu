@@ -41,15 +41,14 @@ fn sync_config_from_settings_disabled() {
 #[cfg(feature = "sync-http")]
 #[test]
 fn fetch_tenant_plan_returns_plan_from_server() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0_u8; 8192];
-        let _ = stream.read(&mut buffer).unwrap();
+        read_full_http_request(&mut stream);
         let body = r#"{"tenant_id":"tenant-a","plan":"pro"}"#;
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -76,15 +75,14 @@ fn fetch_tenant_plan_returns_plan_from_server() {
 #[cfg(feature = "sync-http")]
 #[test]
 fn fetch_tenant_plan_reports_server_error() {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0_u8; 8192];
-        let _ = stream.read(&mut buffer).unwrap();
+        read_full_http_request(&mut stream);
         let body = r#"{"error":"invalid_token"}"#;
         let response = format!(
             "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1157,6 +1155,54 @@ fn probe_auth_reports_unauthenticated_without_a_key() {
 // decompress without limit. The caps are per endpoint (push ack / error
 // 1 MiB); these tests pin the refusal at the public surface.
 
+/// Consume one whole HTTP request — headers plus the
+/// `Content-Length` body, however the bytes are fragmented across
+/// TCP segments — before the fake server responds.
+///
+/// A single `read()` is not enough: it may wake on a partial request
+/// (headers only, body still in flight), and responding then closing
+/// with unread request bytes in the receive buffer makes the kernel
+/// send RST instead of FIN. The reset can discard the response
+/// before the client reads it, so the test outcome depended on
+/// segment timing under load (the `oversized_error_body...` flake:
+/// `Network` where the canned 500 `Server` verdict was expected).
+/// Reading to EOF instead would deadlock — the client holds the
+/// connection open awaiting the response — so the request is framed
+/// by its headers and `Content-Length` (absent means no body, e.g.
+/// GET). Chunked request bodies are not framed here; reqwest sends
+/// a known-length JSON body, and a future chunked caller must extend
+/// this rather than fall back to a single read. If the client goes
+/// away mid-request there is nothing to answer: return and let the
+/// caller's write fail ignored, so the test's own assertion surfaces
+/// the failure.
+#[cfg(feature = "sync-http")]
+fn read_full_http_request(stream: &mut std::net::TcpStream) {
+    use std::io::Read;
+    let mut received: Vec<u8> = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        if let Some(header_end) = received
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map(|position| position + 4)
+        {
+            let content_length = String::from_utf8_lossy(&received[..header_end])
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if received.len() >= header_end + content_length {
+                return;
+            }
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return,
+            Ok(read) => received.extend_from_slice(&chunk[..read]),
+        }
+    }
+}
+
 /// Serve one canned HTTP response on loopback; returns the base URL.
 #[cfg(feature = "sync-http")]
 fn serve_once_capped(
@@ -1164,20 +1210,23 @@ fn serve_once_capped(
     headers: &'static str,
     body: Vec<u8>,
 ) -> (String, std::thread::JoinHandle<()>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::net::TcpListener;
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let handle = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0_u8; 8192];
-        let _ = stream.read(&mut buffer).unwrap();
+        read_full_http_request(&mut stream);
         let head = format!(
             "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         let _ = stream.write_all(head.as_bytes());
+        // The capped client stops reading at its cap and drops the
+        // connection, so this write may fail part-way; that is the
+        // behaviour under test, not a server error.
         let _ = stream.write_all(&body);
+        let _ = stream.shutdown(std::net::Shutdown::Write);
     });
     (format!("http://127.0.0.1:{port}"), handle)
 }
@@ -1259,6 +1308,70 @@ async fn oversized_error_body_is_taken_capped_not_buffered_whole() {
         }
         other => panic!("expected Server error, got: {other}"),
     }
+}
+
+/// Regression pin for the `oversized_error_body...` flake: the fake
+/// server used to do a single `read()` and then respond + close. A
+/// single read may wake on a partial request (headers segment only,
+/// body still in flight); closing with unread request bytes in the
+/// receive buffer makes the kernel send RST instead of FIN, and the
+/// reset can discard the response before hyper reads it — surfacing
+/// as `SyncHttpError::Network` instead of the 500 `Server` verdict,
+/// depending purely on segment timing under load. The fake must
+/// consume the whole request (headers + `Content-Length` body,
+/// however fragmented) before responding. The sleeps only give a
+/// single-read server its chance to fire early; the fixed server
+/// cannot respond before the final fragment, so the green path is
+/// not timing-dependent.
+#[cfg(feature = "sync-http")]
+#[test]
+fn serve_once_capped_waits_for_the_full_request_before_responding() {
+    use std::io::{Read, Write};
+    let (base, server) = serve_once_capped("500 Internal Server Error", "", vec![b'x'; 4096]);
+    let addr = base.strip_prefix("http://").unwrap();
+    let mut stream = std::net::TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let assert_no_response_yet = |stream: &mut std::net::TcpStream| {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        stream.set_nonblocking(true).unwrap();
+        let mut probe = [0_u8; 1];
+        let early = stream.read(&mut probe);
+        stream.set_nonblocking(false).unwrap();
+        assert!(
+            matches!(&early, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "fake server responded before the full request arrived: {early:?}"
+        );
+    };
+    // Fragment 1: partial headers, no terminating blank line yet.
+    stream
+        .write_all(b"POST /api/sync/push HTTP/1.1\r\nContent-Length: 11\r\n")
+        .unwrap();
+    assert_no_response_yet(&mut stream);
+    // Fragment 2: rest of the headers plus half the body.
+    stream.write_all(b"\r\n{\"id\":").unwrap();
+    assert_no_response_yet(&mut stream);
+    // Final fragment completes the Content-Length body.
+    stream.write_all(b"\"1\"}\n").unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).unwrap();
+    server.join().unwrap();
+    assert!(
+        response.starts_with(b"HTTP/1.1 500"),
+        "expected the canned 500, got: {:?}",
+        String::from_utf8_lossy(&response[..response.len().min(64)])
+    );
+    let body_start = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    assert_eq!(
+        &response[body_start..],
+        vec![b'x'; 4096].as_slice(),
+        "the full canned body must arrive intact, not reset-truncated"
+    );
 }
 
 /// Every credential/body-bearing core client starts from the one
