@@ -15292,3 +15292,44 @@ commands::workspaces::tests` → 4 passed.
 3. A DTO field can come from a JOINed type row; when an update assertion fails, check
    whether the field is even editable before suspecting the writer.
 Open objectives: keep improving test coverage.
+## Round 263 — the POS doors, driven in the order a till drives them (2026-12-28, desktop shell)
+
+apps/desktop-tauri/src/commands/pos.rs was the fourth module in five rounds to cite a
+sibling test file that did not exist: line 17 reads "#[allow(unused_imports)] // sibling
+pos_tests.rs depends on it", the module doc says the same, and pair-256 measured the file at
+162 dark of 241 lines. The bridge suite owns the cart state machine; nothing ever entered the
+shell.
+
+Four #[tokio::test] cases in the new apps/desktop-tauri/src/commands/pos_tests.rs drive
+eighteen doors plus the two #[allow(dead_code)] helpers the module keeps for that file:
+
+| case | doors | what it pins |
+|---|---|---|
+| the cart lifecycle | start, add_line, set_line_course, set_cart_discount (both arms), override_line_price, get/override deduction location, preview_promoted_total | a cart is addable only because start_sale locked its deduction location (ADR-19 5.1); the override stamps overridden_at WITHOUT moving location_id; 101 % refuses with the range in the message |
+| tax and lines preview | compute_cart_tax, preview_promoted_total_from_lines | an unconfigured store answers zero tax rather than a panic; the reconstructed cart prices its lines and produces no discount rows for an empty promotion list |
+| hold doors | hold, list_held, get_held, delete_held, hold(open_bill), list_open_bills | the round trip, plus the vertical split: a store-pos session is refused on BOTH open-bill doors |
+| completion doors | complete_sale, publish_course_fired, complete_sale (ghost), complete_sale_with_resolved_shortfalls, and both helpers | a real sale commits and its receipt is publishable; a ghost cart refuses, which is the false arm of the shim own "if result.is_ok() { sync_daemon.nudge(); pg_sync_daemon.nudge(); }" |
+
+EVIDENCE (targeted cargo llvm-cov nextest -p kasirmu-app --all-features -E
+"test(commands::pos::tests)", report /Volumes/External/kasirmu-tmp/pos263.json):
+pos.rs **0 / 241 (0.0 %) -> 223 / 241 (92.5 %)**, dark lines 162 -> 38, and all 38 are
+declaration lines (36 #[tauri::command] / #[specta::specta] attribute lines plus the two
+helper signatures), not owed coverage. Four tests pass.
+
+Two fixture facts that cost a failed run each, both worth remembering:
+
+* **A completion refuses an untracked SKU.** The first run died with
+  "validation error on stock: {requiresResolution:true, shortfalls:[{... requestedQty:2,
+  primaryQtyAvailable:0, deficit:2 ...}]}" — a SKU with no stock_summary row reads as
+  zero available at the primary location, so the sale door asks for a shortfall resolution.
+  The fixture now seeds one products row at the catalog price plus a stock_summary row
+  (10 units) at kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID.
+* **The doors take the session token FIRST.** start_sale_scoped(token, args, state),
+  get_cart_deduction_location_scoped(cart_id, token, state) (cart first, because it predates
+  ADR #7), compute_cart_tax_scoped(token, lines, currency, state). Passing state first
+  compiles into 54 errors that name the DTO instead of the argument order.
+
+Also recorded while reading the DTOs: PreviewLineArgs.unit_price_currency is a plain
+String, while CartLineData.unit_price_currency (the shortfall reconstruction) is an
+Option<String> — two near-identical shapes that differ in exactly the field a copy-paste
+fixture gets wrong.

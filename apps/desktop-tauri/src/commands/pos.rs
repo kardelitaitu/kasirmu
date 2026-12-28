@@ -374,3 +374,7 @@ pub async fn complete_sale_scoped(
 
     result
 }
+
+#[cfg(test)]
+#[path = "pos_tests.rs"]
+mod tests;
