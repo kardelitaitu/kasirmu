@@ -267,6 +267,27 @@ fn build_preview_cart_guards_and_discount_clamp() {
 }
 
 #[test]
+fn build_preview_cart_total_reflects_qty_price_and_small_discount() {
+    // Mutation pin: the preview total must price every unit of every
+    // line (qty forced to 1 survived), a 1% discount must apply
+    // (threshold raised past 1 survived), and a zero-priced comped
+    // line must preview (price guard tightened to <= 0 survived).
+    let line = |sku: &str, qty: i64, minor: i64| PreviewCartLine {
+        sku: sku.into(),
+        qty,
+        unit_price_minor: minor,
+        unit_price_currency: "USD".into(),
+    };
+    let cart = build_preview_cart(&[line("SKU-1", 3, 1_000), line("COMP", 1, 0)], 1).unwrap();
+    assert_eq!(cart.discount_percent(), 1);
+    assert_eq!(
+        cart.total().map(|m| m.minor_units),
+        Some(2_970),
+        "3 x 1000 plus a comped line, less 1%"
+    );
+}
+
+#[test]
 fn bill_type_defaults() {
     assert_eq!(BILL_TYPE_OPEN_BILL, "open_bill");
     assert_eq!(default_bill_type(), "hold");
