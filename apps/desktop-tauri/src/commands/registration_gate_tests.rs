@@ -1657,11 +1657,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "boot provisioning state for the terminal",
     ),
     (
-        "products::record_product_search_scoped",
-        "session-justified",
-        "records caller's own product search",
-    ),
-    (
         "avatars::get_own_avatar_scoped",
         "session-justified",
         "caller's own avatar only",
