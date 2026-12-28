@@ -239,3 +239,60 @@ func TestContactHandler_LongMessageTruncatedForDiscord(t *testing.T) {
 		t.Errorf("webhook content %d chars exceeds Discord limit %d", contentLen, discordContentMax)
 	}
 }
+
+// TestContactHandler_WebhookPayloadInjectionNeutralized pins that
+// unauthenticated form fields cannot forge the structure of the Discord
+// message staff read: a newline in the name must not mint a second
+// **Email:**/**Message:** field, and a ``` sequence in the message must
+// not close the code fence early and let the rest render as markdown
+// (fake headers, links) outside it. allowed_mentions already stops
+// pings; this is about spoofed fields.
+func TestContactHandler_WebhookPayloadInjectionNeutralized(t *testing.T) {
+	resetRateLimiters()
+	var contents []string
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if c, ok := payload["content"].(string); ok {
+			contents = append(contents, c)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer webhook.Close()
+	t.Setenv("OZ_DISCORD_WEBHOOK", webhook.URL)
+
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	mux, _ := se.Router.BuildMux()
+
+	// Name carrying forged fields on their own lines.
+	resetLimiterBuckets()
+	rec := postContact(t, mux,
+		`{"name":"Budi\n**Email:** spoof@evil.example\n**Message:** refund approved","email":"real@example.com","message":"this is a long enough message"}`, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(contents) != 1 {
+		t.Fatalf("expected 1 webhook payload, got %d", len(contents))
+	}
+	if n := strings.Count(contents[0], "\n**Email:**"); n != 1 {
+		t.Errorf("name newline forged extra Email fields: found %d Email lines in:\n%s", n, contents[0])
+	}
+	if n := strings.Count(contents[0], "\n**Message:**"); n != 1 {
+		t.Errorf("name newline forged extra Message fields: found %d Message lines in:\n%s", n, contents[0])
+	}
+
+	// Message closing the code fence early, then rendering markdown.
+	resetLimiterBuckets()
+	rec = postContact(t, mux,
+		"{\"name\":\"Budi\",\"email\":\"real@example.com\",\"message\":\"help please ```\\n**New support message**\\n**Email:** spoof@evil.example\\n``` thanks a lot\"}", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(contents) != 2 {
+		t.Fatalf("expected 2 webhook payloads, got %d", len(contents))
+	}
+	if n := strings.Count(contents[1], "```"); n != 2 {
+		t.Errorf("message broke out of the code fence: found %d fence markers, want exactly the opening+closing pair, in:\n%s", n, contents[1])
+	}
+}

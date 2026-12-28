@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -143,10 +144,36 @@ func handleContact(app core.App) func(e *core.RequestEvent) error {
 	}
 }
 
+// discordInlineField flattens a form field that is interpolated on its
+// own "**Label:** value" line of the Discord message. Without this a
+// newline in the (unauthenticated) name mints forged **Email:** /
+// **Message:** lines above the real ones, and a backtick run can open a
+// code span swallowing the fields below. Control characters become
+// spaces and backticks become apostrophes; the text itself stays
+// readable for staff. Mentions are separately disabled via
+// allowed_mentions in postToDiscord.
+func discordInlineField(s string) string {
+	s = strings.ReplaceAll(s, "`", "'")
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
 // postToDiscord POSTs the support message to the channel webhook. The message
 // body is wrapped in a code block so Discord can't reinterpret user text as
 // markdown, and truncated to stay under Discord's content limit.
 func postToDiscord(webhook, name, email, message string) error {
+	name = discordInlineField(name)
+	email = discordInlineField(email)
+	// A ``` run inside the message would close the code fence early and
+	// let the remainder render as markdown (forged headers, links).
+	// Separate every backtick with a zero-width space so no run can form;
+	// done before truncation so the budget counts the expanded text.
+	message = strings.ReplaceAll(message, "`", "`\u200b")
+
 	const header = "**New support message**"
 	// Discord content limit is 2000; budget: header + name/email lines + code fence.
 	msgBudget := discordContentMax - len(header) - len(name) - len(email) - 64
