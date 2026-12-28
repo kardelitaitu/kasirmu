@@ -1539,12 +1539,12 @@ first one.
 1. **Quit the app completely** — not just close the window. The snapshot is taken by the app's
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
-   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1027`, tablet
+   `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1054`, tablet
    `resolve_db_path` at `apps/mobile-tauri/src/state.rs:618`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
-   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `state.rs:1040-1046`), so an old
+   `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `state.rs:1067-1073`), so an old
    install's data follows the identifier change by copy.
 3. **Free the disk** — see the 3× note above.
 4. **Take an independent copy anyway.** The app's own snapshot is taken at boot, which is
