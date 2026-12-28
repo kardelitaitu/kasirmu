@@ -560,7 +560,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     expect(screen.getAllByText('Main').length).toBeGreaterThan(0);
   });
 
-  it('adds a new section and reports the failure when the settings write is refused', async () => {
+  it('rolls back a new section and lets the retry persist when the settings write is refused', async () => {
     mockSetSetting.mockRejectedValueOnce(new Error('settings locked'));
     await openManageSections(['Main'], [makeTable({ id: 't-1', name: 'Table 1' })]);
     const input = (await screen.findByTestId('tables-new-section-input')) as HTMLInputElement;
@@ -578,6 +578,18 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     // The field keeps its text so the operator can retry without retyping.
     await waitFor(() => expect(input.value).toBe('Patio'));
     expect(await screen.findByText('Could not update this table.')).toBeDefined();
+    // The optimistic entry must not survive the refusal: a phantom 'Patio'
+    // in local state makes the retry below hit the duplicate-name branch,
+    // which selects the section WITHOUT persisting it — the section then
+    // vanishes on reload despite the operator having "added" it twice.
+    expect(screen.queryByTestId('tables-manage-section-Patio')).toBeNull();
+
+    // Retry with the write now succeeding: it must reach the settings
+    // store a second time, not short-circuit as a duplicate.
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    await waitFor(() => expect(mockSetSetting).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(input.value).toBe(''));
+    expect(screen.getByTestId('tables-manage-section-Patio')).toBeDefined();
   });
 
   // ── Detail panel: print the tab, seat a reservation, release a table ────

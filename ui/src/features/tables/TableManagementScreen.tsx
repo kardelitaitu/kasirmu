@@ -1601,6 +1601,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setSection(trimmed);
         setNewSectionInput('');
       } catch (err) {
+        // TAKE THE SECTION BACK OUT. It was added optimistically above, so a
+        // refused write left a phantom section in local state — and the
+        // retry the kept input text invites then hit the duplicate-name
+        // branch, selecting the section WITHOUT ever persisting it. Filter
+        // functionally rather than restoring the pre-await array, so a
+        // section added while this write was in flight survives the rollback.
+        setSections((prev) => prev.filter((s) => s !== trimmed));
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
