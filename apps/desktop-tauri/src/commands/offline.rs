@@ -152,3 +152,7 @@ pub async fn list_remote_failures_scoped(
     let _ = db;
     Ok(failures)
 }
+
+#[cfg(test)]
+#[path = "offline_tests.rs"]
+mod tests;

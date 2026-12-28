@@ -16630,3 +16630,32 @@ Lessons:
   is the account-enumeration defence.
 - The org id is TENANT-QUALIFIED (`default:<entity>`): the bare `default` id belongs to the local
   store, not the legal entity.
+
+## Round 295 — the desktop offline-queue doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/offline.rs` measured **0/109** — nine generated doors — and its
+module doc named an `offline_tests.rs` that did not exist (the phantom-suite pattern, fifth time
+this campaign). The tablet twin has a round-14 doors suite, so it was ported: four cases covering
+enqueue/list/summary, delete + requeue, a retry with no cloud configuration, and the SYNC_MANAGE
+refusal for every queue door.
+
+**Port break:** the desktop takes the domain argument FIRST on three doors
+(`enqueue_offline_scoped(args, token, state)`, `delete_offline_item_scoped(id, token, state)`,
+`requeue_remote_failure_scoped(args, token, state)`), while the tablet takes `session_token` first
+on all nine. A balanced-paren reorder script (`split_top` + depth scan) rewrote every call site
+safely; two `use` blocks then collided because the extracted section carried its own imports.
+
+| Before | After |
+|---|---|
+| 0/109 lines (0.0%) | **99/109 (90.8%)** |
+| no suite | 4 door cases |
+
+The nine dark lines left are the nine `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- The doc-comment claim "the three `run_*` adapters that `offline_tests.rs` calls directly" is a
+  testable statement, and it was false on this shell — grep for the sibling suite name before
+  believing a module header.
+- Reordering call arguments with regex works only for single-line calls; a balanced-paren splitter
+  handles `enqueue_args(…, Some("critical"))` where `[^)]*` does not.
