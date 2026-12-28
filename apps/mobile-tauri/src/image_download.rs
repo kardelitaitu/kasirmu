@@ -422,6 +422,44 @@ fn finish_client_build<E: std::fmt::Display>(
     }
 }
 
+/// Construction gates: canonical base URL + usable API key, or `None`
+/// to skip the cycle. Mirrors the sync transport / image-push gate
+/// (`validated_base_url` in platform-sync is crate-private, so the
+/// rule is restated here): a configured server URL that is not an
+/// absolute http(s) base URL — blank, garbage, non-http,
+/// credential-bearing, query/fragment — must be refused before the
+/// bearer token is sent to whatever the string names, and a key
+/// carrying whitespace/control characters (blank included) is not a
+/// credential. A padded/trailing-slash spelling of a real base URL
+/// canonicalises. Neither value is ever logged: both may carry
+/// credentials.
+fn validated_download_config(config: &SyncConfig) -> Option<(String, String)> {
+    let target = config.server_url.trim();
+    let url = reqwest::Url::parse(target).ok()?;
+    let is_base = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|host| !host.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !is_base {
+        tracing::warn!(
+            "image download: configured sync_server_url is not an absolute http(s) base URL"
+        );
+        return None;
+    }
+    let token = match &config.api_key {
+        Some(k) if !k.is_empty() && !k.chars().any(|c| c.is_whitespace() || c.is_control()) => {
+            k.clone()
+        }
+        _ => {
+            tracing::warn!("image download: no usable API key configured");
+            return None;
+        }
+    };
+    Some((target.trim_end_matches('/').to_owned(), token))
+}
+
 impl ImageDownloadManager {
     /// Create a new manager with the default 256 MB budget.
     pub fn new() -> Self {
@@ -467,7 +505,7 @@ impl ImageDownloadManager {
         let Some(config) = config else {
             return;
         };
-        let Some(token) = config.api_key.filter(|k| !k.is_empty()) else {
+        let Some((base_url, token)) = validated_download_config(&config) else {
             return;
         };
         if referenced.is_empty() {
@@ -558,7 +596,6 @@ impl ImageDownloadManager {
         // fetches one hash and returns its bytes; the caller writes the file
         // atomically and updates the LRU (self-healing on failure — the
         // missing set is recomputed every cycle).
-        let base_url = config.server_url.trim_end_matches('/').to_owned();
         self.download_missing(&missing, &base_url, &token, cache_dir)
             .await;
 

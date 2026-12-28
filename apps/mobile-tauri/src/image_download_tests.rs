@@ -927,3 +927,128 @@ async fn run_cycle_cache_hit_refreshes_lru_recency() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+// ── Config gates: base URL + api key (mirror of image-push) ──────────
+//
+// The sync transport and the image-push drain both refuse a configured
+// server URL that is not an absolute http(s) base URL (credential-
+// bearing, non-http, query/fragment) and an api key carrying
+// whitespace/control characters, before any bearer token is sent.
+// The tablet image download read `SyncConfig` directly with only an
+// `is_empty` token check and `trim_end_matches('/')` on the URL, so a
+// credential-bearing URL was fetched (basic-auth credentials plus the
+// bearer token) and a whitespace-only key rode as a blank bearer.
+
+#[tokio::test]
+async fn run_cycle_refuses_a_credential_bearing_server_url() {
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body).await;
+    let credential_url = url.replacen("http://", "http://user:pass@", 1);
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &credential_url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    assert!(
+        !path.exists(),
+        "a credential-bearing server URL must be refused before any download"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    // The refusal happens before the network: the server is never hit.
+    let contacted = tokio::time::timeout(std::time::Duration::from_millis(300), server).await;
+    assert!(
+        contacted.is_err(),
+        "the cycle must not contact a credential-bearing server URL"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_refuses_a_whitespace_only_api_key() {
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+    {
+        let guard = db.lock().await;
+        kasirmu_core::settings::Settings::set_sync_api_key(&guard, "   ").unwrap();
+    }
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    assert!(
+        !path.exists(),
+        "a whitespace-only api key is not a credential; the cycle must skip"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let contacted = tokio::time::timeout(std::time::Duration::from_millis(300), server).await;
+    assert!(
+        contacted.is_err(),
+        "the cycle must not send a blank bearer token to the server"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn validated_download_config_refuses_non_base_urls_and_unusable_keys() {
+    let cfg = |server_url: &str, api_key: Option<&str>| SyncConfig {
+        server_url: server_url.to_owned(),
+        api_key: api_key.map(str::to_owned),
+    };
+    // Padded / trailing-slash spellings of a real base canonicalise;
+    // a reverse-proxy path prefix stays legitimate.
+    assert_eq!(
+        validated_download_config(&cfg(" https://pos.example/ ", Some("sk-test"))),
+        Some(("https://pos.example".to_owned(), "sk-test".to_owned()))
+    );
+    assert_eq!(
+        validated_download_config(&cfg("http://127.0.0.1:3099/kasir/", Some("sk-test"))),
+        Some((
+            "http://127.0.0.1:3099/kasir".to_owned(),
+            "sk-test".to_owned()
+        ))
+    );
+    // Not absolute http(s) base URLs: refused before the bearer token
+    // is sent to whatever the string names.
+    for bad in [
+        "",
+        "   ",
+        "pos.example",
+        "/api/v1",
+        "ftp://pos.example",
+        "https://user@pos.example",
+        "https://user:pass@pos.example",
+        "https://pos.example?tenant=1",
+        "https://pos.example#frag",
+    ] {
+        assert_eq!(
+            validated_download_config(&cfg(bad, Some("sk-test"))),
+            None,
+            "{bad:?} must be refused"
+        );
+    }
+    // No usable key: absent, empty, whitespace/control-bearing.
+    for bad_key in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("sk test"),
+        Some("sk\ttest"),
+    ] {
+        assert_eq!(
+            validated_download_config(&cfg("https://pos.example", bad_key)),
+            None,
+            "{bad_key:?} must be refused"
+        );
+    }
+}
