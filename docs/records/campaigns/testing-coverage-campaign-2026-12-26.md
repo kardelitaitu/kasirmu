@@ -16544,7 +16544,7 @@ Four door cases on a provisioned store (owner `staff-gift` + one completed `sale
 1. **read doors** — empty list; issue `GC-DOOR-1` (10,000 IDR, active, one transaction); get by
    number AND by id; an unknown number answers `None` (not an error); status-filtered list has one;
    balance reports 10,000 / IDR / active.
-2. **value doors** — top-up 2,000 → 7,000; freeze makes status `frozen` and a redeem refuses;
+2. **value doors** — issue a second card at 2,000, top up 5,000 → 7,000; freeze makes status `frozen` and a redeem refuses;
    unfreeze returns `active`; the balance is still 7,000, so a refused redemption moved no money.
 3. **redeem refusals** — a redemption outside settlement refuses and the message names
    "settlement"; a negative top-up, a zero-value issue, a duplicate number and a ghost freeze all
@@ -16593,7 +16593,7 @@ Lessons:
 
 ## Round 294 — the desktop auth doors (2026-12-28, kasirmu-app)
 
-`apps/desktop-tauri/src/commands/auth.rs` measured **0/117** — twelve generated doors over
+`apps/desktop-tauri/src/commands/auth.rs` measured **0/117** — eleven generated doors over
 `kasirmu_bridge::auth`, with no desktop suite at all (the auth domain in
 `scripts/shell-shims/manifest.json` listed only `mobile: auth_tests`). The tablet suite had long
 pinned the same bodies through its own doors; the desktop surface had never resolved a context.
