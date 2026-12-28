@@ -265,11 +265,7 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
     platform_startup::spawn_once("hardware bootstrap", async move {
         let state = hardware_app_handle.state::<AppState>();
         let registry = state.registry.clone();
-        let base_dir = state
-            .db_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .to_path_buf();
+        let base_dir = crate::state::hardware_profile_base_dir(&state.db_path);
         let terminal_id = state
             .terminal_id
             .lock()
@@ -280,7 +276,20 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
             let conn = state.db.lock().await;
             let store = kasirmu_core::db::Store::new(&conn);
             (
-                platform_startup::hardware::load_profile(&conn, &terminal_id, &base_dir),
+                match &base_dir {
+                    Some(base_dir) => {
+                        platform_startup::hardware::load_profile(&conn, &terminal_id, base_dir)
+                    }
+                    None => {
+                        tracing::warn!(
+                            db_path = %state.db_path.display(),
+                            "database path has no absolute directory; registering no \
+                             hardware profile rather than reading one relative to \
+                             the launch directory"
+                        );
+                        None
+                    }
+                },
                 store.list_active_edc_terminals().unwrap_or_else(|e| {
                     tracing::warn!(
                         error = %e,
