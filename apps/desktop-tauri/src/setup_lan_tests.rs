@@ -559,3 +559,58 @@ fn distinct_tickets_from_two_stores_still_publish() {
     assert_eq!(guard.tickets.len(), 2);
     assert_ne!(guard.generated_at, "before");
 }
+
+#[test]
+fn malformed_identity_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Ticket and line ids are producer-minted UUIDs and station entries
+    // are device instance ids, all matched verbatim downstream: a peer
+    // bump/recall names the ticket/line id exactly, and a scoped peer
+    // matches a station entry against its strict-classified
+    // subscription. The duplicate guard compared spellings exactly, so
+    // a blank ticket or line id published as an identity naming
+    // nothing (a recall for "" then lands on that ticket in every
+    // store the uplink loop visits), a padded twin of a real ticket id
+    // published beside it as a second ticket no canonical bump can
+    // reach, and a blank station entry made the ticket look routed
+    // while matching no scoped peer. None of these is a trustworthy
+    // complete rebuild: refuse it like a duplicate-bearing one and
+    // keep the previous snapshot.
+    for poison in [
+        "blank-ticket",
+        "blank-line",
+        "blank-station",
+        "padded-ticket-twin",
+    ] {
+        let cache = seeded_cache();
+        let per_store = match poison {
+            "blank-ticket" => {
+                let mut ticket = cached_ticket();
+                ticket.order.id = "  ".to_string();
+                vec![Ok(vec![ticket])]
+            }
+            "blank-line" => {
+                let mut ticket = cached_ticket();
+                ticket.line_items[0].id = String::new();
+                vec![Ok(vec![ticket])]
+            }
+            "blank-station" => {
+                let mut ticket = cached_ticket();
+                ticket.stations = vec![" ".to_string()];
+                vec![Ok(vec![ticket])]
+            }
+            _ => {
+                let mut twin = cached_ticket();
+                twin.order.id = " kds-line-recall ".to_string();
+                vec![Ok(vec![cached_ticket()]), Ok(vec![twin])]
+            }
+        };
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, per_store),
+            "{poison}: malformed-identity rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].order.id, "kds-line-recall", "{poison}");
+    }
+}

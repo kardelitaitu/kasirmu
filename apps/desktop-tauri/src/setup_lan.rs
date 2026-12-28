@@ -1063,6 +1063,13 @@ fn collect_kds_tickets(
 /// one ticket carrying a line id twice, names two rows with one
 /// identity, so publishing both (or silently keeping one store's
 /// lines and routing) would misroute every peer bump/recall for it.
+/// A malformed identity is refused too: ticket/line ids are
+/// producer-minted UUIDs and station entries are device instance
+/// ids, all matched verbatim downstream, so a blank or padded
+/// spelling names nothing a peer bump/recall or scoped subscription
+/// can exact-match — publishing it would strand the ticket (or, for
+/// a blank station entry, make it look routed while no scoped peer
+/// can see it) instead of keeping the last trustworthy snapshot.
 fn apply_kds_snapshot_rebuild(
     cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
     per_store: Vec<Result<Vec<crate::lan_server::KdsQueueTicket>, String>>,
@@ -1087,7 +1094,17 @@ fn apply_kds_snapshot_rebuild(
     let mut ticket_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for ticket in &tickets {
         let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        if !ticket_ids.insert(ticket.order.id.as_str())
+        let malformed = foundation::identity::classify_identity(&ticket.order.id).is_err()
+            || ticket
+                .line_items
+                .iter()
+                .any(|item| foundation::identity::classify_identity(&item.id).is_err())
+            || ticket
+                .stations
+                .iter()
+                .any(|station| foundation::identity::classify_identity(station).is_err());
+        if malformed
+            || !ticket_ids.insert(ticket.order.id.as_str())
             || ticket
                 .line_items
                 .iter()
@@ -1095,7 +1112,7 @@ fn apply_kds_snapshot_rebuild(
         {
             tracing::warn!(
                 ticket = %ticket.order.id,
-                "kds-sync cache refresh: duplicate-bearing rebuild refused; keeping previous snapshot"
+                "kds-sync cache refresh: ambiguous rebuild refused; keeping previous snapshot"
             );
             return false;
         }
