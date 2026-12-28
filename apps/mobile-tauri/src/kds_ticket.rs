@@ -68,6 +68,48 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     })
 }
 
+/// Apply one replicated `kds.order_placed` event to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
+/// is testable against a real store without a Tauri app. The caller
+/// holds the db lock across the arm, so the residency check and the
+/// ingest cannot be split by another LAN event.
+pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) {
+    // Wire quantities are validated in `order_from_placed`: a zero,
+    // negative or overflowing line quantity refuses the whole ticket
+    // rather than landing a wrapped item_count on the kitchen queue.
+    let Some(order) = order_from_placed(placed) else {
+        tracing::warn!(
+            order = %placed.kds_order_id,
+            "refusing a replicated KDS ticket with impossible quantities or foreign lines"
+        );
+        return;
+    };
+    // The board-resident twin of the discovery gate: the event is
+    // self-consistent, but a line id it carries may already live on
+    // the board under a different ticket, and ingest upserts lines
+    // by id rewriting `kds_order_id` -- applying it would move the
+    // line off its resident ticket and strand that header. A
+    // producer mints a line under one ticket and never moves it, so
+    // the carrier is refused whole; carrying its own resident lines
+    // is the normal re-place refresh and applies.
+    if placed
+        .items
+        .iter()
+        .any(|line| line_resident_elsewhere(db, &line.id, &placed.kds_order_id))
+    {
+        tracing::warn!(
+            order = %placed.kds_order_id,
+            "refusing a replicated KDS ticket carrying a line resident on another ticket"
+        );
+        return;
+    }
+    let store = kasirmu_core::db::Store::new(db);
+    if let Err(e) = store.ingest_kds_order(&order, &placed.items, &placed.stations) {
+        tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
+    }
+}
+
 /// Apply one replicated `kds.order_recalled` event to the local store.
 ///
 /// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
@@ -200,19 +242,8 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
             .iter()
             .filter(|l| l.kds_order_id == ticket.order.id)
         {
-            let resident_owner: Result<Option<String>, rusqlite::Error> = db
-                .query_row(
-                    "SELECT kds_order_id FROM kds_line_items WHERE id = ?1",
-                    rusqlite::params![line.id],
-                    |row| row.get(0),
-                )
-                .optional();
-            match resident_owner {
-                Ok(Some(owner)) if owner == ticket.order.id => {}
-                Ok(None) => {}
-                Ok(Some(_)) | Err(_) => {
-                    duplicated.insert(ticket.order.id.as_str());
-                }
+            if line_resident_elsewhere(db, &line.id, &ticket.order.id) {
+                duplicated.insert(ticket.order.id.as_str());
             }
         }
     }
@@ -242,6 +273,25 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
 #[cfg(test)]
 #[path = "kds_ticket_tests.rs"]
 mod tests;
+
+/// Whether `line_id` already lives on the board under a ticket other
+/// than `owner_id`. Fail-closed: a lookup that fails counts as
+/// resident elsewhere, rather than ingesting blind over a line that
+/// may belong to another ticket.
+fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &str) -> bool {
+    let resident_owner: Result<Option<String>, rusqlite::Error> = db
+        .query_row(
+            "SELECT kds_order_id FROM kds_line_items WHERE id = ?1",
+            rusqlite::params![line_id],
+            |row| row.get(0),
+        )
+        .optional();
+    match resident_owner {
+        Ok(Some(owner)) => owner != owner_id,
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
 
 /// Whether a discovery-snapshot ticket can describe a real ticket: a
 /// positive header count, every line naming this ticket (ingest would

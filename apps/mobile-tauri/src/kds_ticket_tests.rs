@@ -1,6 +1,6 @@
 use super::{
-    apply_discovered_queue, apply_line_bumped, apply_recalled, discovered_ticket_plausible,
-    order_from_placed,
+    apply_discovered_queue, apply_line_bumped, apply_placed, apply_recalled,
+    discovered_ticket_plausible, order_from_placed,
 };
 use kasirmu_core::KdsLineItem;
 use kasirmu_core::KdsOrder;
@@ -543,4 +543,98 @@ fn discovered_ticket_refreshing_its_own_resident_line_still_ingests() {
     let lines = store.get_kds_order_lines("kds-a").unwrap();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].qty, 2);
+}
+
+fn placed_for(order_id: &str, items: Vec<KdsLineItem>) -> KdsOrderPlaced {
+    let mut event = placed(items);
+    event.kds_order_id = order_id.into();
+    event.sale_id = format!("sale-{order_id}");
+    event
+}
+
+#[test]
+fn placed_ticket_carrying_a_line_resident_on_another_ticket_is_refused() {
+    // The placed-event twin of the discovery board-resident hole: the
+    // event is self-consistent -- its line names the event's own
+    // ticket -- but that line id already lives on the board under a
+    // different ticket. Ingest upserts lines by id and rewrites
+    // kds_order_id, so applying the event would move the line off its
+    // resident ticket and strand that header counting dishes it no
+    // longer holds. The event is refused whole, fresh lines included;
+    // the resident ticket is untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    let mut moved = line("line-a", 3);
+    moved.kds_order_id = "kds-b".into();
+    let mut fresh = line("line-fresh", 1);
+    fresh.kds_order_id = "kds-b".into();
+    apply_placed(&db, &placed_for("kds-b", vec![moved, fresh]));
+    let store = kasirmu_core::db::Store::new(&db);
+    assert!(
+        store.get_kds_order("kds-b").unwrap().is_none(),
+        "the carrier of a board-resident line id is refused whole"
+    );
+    let kept = store
+        .get_kds_order("kds-a")
+        .unwrap()
+        .expect("the resident ticket stays");
+    assert_eq!(kept.items_summary, "Soup");
+    assert_eq!(kept.item_count, 1);
+    let kept_lines = store.get_kds_order_lines("kds-a").unwrap();
+    assert_eq!(kept_lines.len(), 1);
+    assert_eq!(kept_lines[0].id, "line-a");
+    assert_eq!(kept_lines[0].qty, 1);
+}
+
+#[test]
+fn placed_ticket_refreshing_its_own_resident_line_still_ingests() {
+    // A re-place of a ticket already on the board carries that
+    // ticket's own line ids; residency under the same ticket is the
+    // normal refresh, not a move, and must still apply.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    let mut refresh = line("line-a", 2);
+    refresh.kds_order_id = "kds-a".into();
+    apply_placed(&db, &placed_for("kds-a", vec![refresh]));
+    let store = kasirmu_core::db::Store::new(&db);
+    let refreshed = store
+        .get_kds_order("kds-a")
+        .unwrap()
+        .expect("the refreshed ticket stays");
+    assert_eq!(refreshed.items_summary, "2x Soup");
+    assert_eq!(refreshed.item_count, 2);
+    let lines = store.get_kds_order_lines("kds-a").unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].qty, 2);
+}
+
+#[test]
+fn placed_ticket_with_an_unreadable_resident_owner_is_refused() {
+    // Fail-closed: when the residency lookup itself fails, the event
+    // must not ingest blind -- the line it carries may be resident
+    // under another ticket. A blob owner is the lookup failure a
+    // corrupt row produces; ingest alone would happily upsert over it.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    db.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         UPDATE kds_line_items SET kds_order_id = x'00ff' WHERE id = 'line-a';",
+    )
+    .unwrap();
+    let mut moved = line("line-a", 3);
+    moved.kds_order_id = "kds-b".into();
+    apply_placed(&db, &placed_for("kds-b", vec![moved]));
+    let store = kasirmu_core::db::Store::new(&db);
+    assert!(
+        store.get_kds_order("kds-b").unwrap().is_none(),
+        "an unreadable resident owner refuses the carrier"
+    );
+    let owner_type: String = db
+        .query_row(
+            "SELECT typeof(kds_order_id) FROM kds_line_items WHERE id = 'line-a'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(owner_type, "blob", "the resident line is not moved");
 }
