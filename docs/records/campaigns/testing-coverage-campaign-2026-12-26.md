@@ -16911,3 +16911,18 @@ apps/desktop-tauri/src/commands/local_payment.rs 0/89 (0.0%) -> 83/89 (93.3%), 7
 3. Gate-refusal cases are a legitimate way to cover a wrapper whose allow path needs crypto or hardware - state the boundary in the campaign doc instead of pretending the door is fully tested.
 
 Commit: test(coverage): port the local-payment doors to the desktop shell.
+## Round 305 - the pre-session picker suite was stale against the tier entitlement
+
+Found while starting a full desktop-lib coverage sweep: cargo test -p kasirmu-app --lib failed 1 of 520 at commands::workspaces::tests::pre_session_picker_doors_answer_only_under_a_minted_ticket (apps/desktop-tauri/src/commands/workspaces_tests.rs:107), left: 3, right: 5. The assertion still said "the provisioned baseline seeds five instances".
+
+Root cause is the 2026-12-28 bridge change that applied the tier entitlement in the picker and get door (c5b2133ef fix(workspaces): apply tier entitlement in picker and get door): seed_provisioned_baseline still writes five instances (store-pos, restaurant-pos, warehouse, admin, kds) but the Free entitlement's allowed_types_json lists only store-pos / restaurant-pos / admin, so the picker lists three. The same file's scoped test had already been updated to 3 with that reasoning; the pre-session picker case was missed.
+
+### Repair
+
+The assertion now reads 3 with the entitlement wording (the ids printed are default-restaurant-pos, default-store-pos, default-admin), matching the scoped test one function below. cargo test -p kasirmu-app --lib pre_session_picker_doors_answer_only_under_a_minted_ticket: 1/1 green; the full 520-test desktop lib run that found it is the next measurement pass.
+
+### Lesson
+
+One behavioural change lands on every door that reads the same list: grep the baseline count ("five instances", listed.len()) across BOTH shell suites before calling an entitlement change done.
+
+Commit: fix(test): re-anchor the picker suite to the Free entitlement.

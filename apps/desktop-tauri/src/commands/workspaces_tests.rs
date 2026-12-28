@@ -106,8 +106,8 @@ async fn pre_session_picker_doors_answer_only_under_a_minted_ticket() {
     );
     assert_eq!(
         listed.len(),
-        5,
-        "the provisioned baseline seeds five instances: {:?}",
+        3,
+        "the picker applies the Free entitlement, so only store-pos / restaurant-pos / admin list: {:?}",
         ids(&listed)
     );
     assert!(ids(&listed).contains(&WS_INSTANCE.to_string()));
