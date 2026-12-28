@@ -289,7 +289,7 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
-def _ladder_rungs_1_to_5(entry, put, run, base, manifest, past, future) -> bool:
+def _ladder_rungs_1_to_5(entry, put, run, base, past) -> bool:
     # rung 1 -- the KILLING rung: an expired entry must fail rc 1 naming EXPIRED
     put([entry(expiry=past)])
     rc, text = run(root=base)
@@ -331,7 +331,7 @@ def _ladder_rungs_1_to_5(entry, put, run, base, manifest, past, future) -> bool:
     return True
 
 
-def _ladder_rungs_6_to_10(entry, put, run, base, manifest, past, future) -> bool:
+def _ladder_rungs_6_to_10(entry, put, run, base, manifest) -> bool:
     # rung 6 -- unparseable manifest fails rc 1
     put([entry()], raw="{not json")
     rc, text = run(root=base)
@@ -376,7 +376,7 @@ def _ladder_rungs_6_to_10(entry, put, run, base, manifest, past, future) -> bool
     return True
 
 
-def _ladder_rungs_11_to_14(entry, put, run, base, manifest, past, future) -> bool:
+def _ladder_rungs_11_to_14(entry, put, run, base, past) -> bool:
     # rung 11 -- a manifest with no 'entries' key at all must refuse rc 1,
     # not default to an empty registry. The typo'd-key shape is the live
     # hazard: 'entires' carrying an EXPIRED entry used to read as
@@ -465,10 +465,12 @@ def _shell_ladder_body() -> int:
                 return se.code, out.getvalue() + err.getvalue()
             return rc, out.getvalue() + err.getvalue()
 
-        for rungs in (_ladder_rungs_1_to_5, _ladder_rungs_6_to_10,
-                      _ladder_rungs_11_to_14):
-            if not rungs(entry, put, run, base, manifest, past, future):
-                return 1
+        if not _ladder_rungs_1_to_5(entry, put, run, base, past):
+            return 1
+        if not _ladder_rungs_6_to_10(entry, put, run, base, manifest):
+            return 1
+        if not _ladder_rungs_11_to_14(entry, put, run, base, past):
+            return 1
 
     print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest, missing-entries, non-integer-version, calendar-invalid-date, non-string-fields)" % shell)
     return 0

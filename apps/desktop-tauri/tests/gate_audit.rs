@@ -697,8 +697,10 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // doors, which carry a TABLES_EDIT gate each, and the pin was left at 6
         // (measured 2026-12-24 by the desktop round that added the same gates to
         // its own lease doors — DESKTOP-TABLE-LEASE-UNGATED-01).
+        // 8 -> 7: `0c6b98242` deduped the lease doors' gate calls behind one
+        // helper; the TABLES_EDIT key set is unchanged.
         "tables",
-        8,
+        7,
         &[
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
@@ -727,7 +729,9 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // 3 gate calls with settings keys, absent from the pin. A REAL unpinned gate:
     // unlike the zero-call rows above, this module enforces permissions no pin row
     // reviews.
-    ("updater", 3, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 3 -> 4: `62d0bcc2b` requires SETTINGS_EDIT for a caller-named update
+    // manifest, on top of the SETTINGS_READ every check already carried.
+    ("updater", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     (
         "terminals",
         10,

@@ -229,6 +229,11 @@ def load_baseline(path: Path) -> dict | None:
     return document
 
 
+def _check(condition, detail="") -> None:
+    if not condition:
+        raise AssertionError(detail)
+
+
 def self_test() -> int:
     def message(lint: str, file_name: str, line: int, primary: bool = True) -> str:
         return json.dumps({
@@ -253,15 +258,15 @@ def self_test() -> int:
         json.dumps({"reason": "compiler-artifact"}),
     ]
     parsed = parse_diagnostics(fixture)
-    assert parsed["counts"] == {"clippy::missing_errors_doc": 1}, parsed
-    assert parsed["total_diagnostics"] == 1, parsed
-    assert parsed["unique_locations"] == 1, parsed
+    _check(parsed["counts"] == {"clippy::missing_errors_doc": 1}, parsed)
+    _check(parsed["total_diagnostics"] == 1, parsed)
+    _check(parsed["unique_locations"] == 1, parsed)
 
     baseline = {"counts": {"a": 2, "b": 1}}
-    assert increases({"counts": {"a": 2, "b": 1}}, baseline) == []
-    assert increases({"counts": {"a": 1, "b": 1}}, baseline) == []
-    assert increases({"counts": {"a": 3, "b": 1}}, baseline) == ["a: 3 > 2 (+1)"]
-    assert increases({"counts": {"a": 2, "b": 1, "c": 1}}, baseline) == ["c: 1 > 0 (+1)"]
+    _check(increases({"counts": {"a": 2, "b": 1}}, baseline) == [])
+    _check(increases({"counts": {"a": 1, "b": 1}}, baseline) == [])
+    _check(increases({"counts": {"a": 3, "b": 1}}, baseline) == ["a: 3 > 2 (+1)"])
+    _check(increases({"counts": {"a": 2, "b": 1, "c": 1}}, baseline) == ["c: 1 > 0 (+1)"])
 
     # Negative cases: a measurement that did not run must refuse, not read as
     # zero findings. Each of these used to pass (or crash) before the guard.
@@ -296,7 +301,7 @@ def self_test() -> int:
         "manifest_path": "/repo/crates/kasirmu-core/Cargo.toml",
         "package_id": "path+file:///repo/crates/kasirmu-core#0.0.44",
     })])
-    assert clean["counts"] == {} and clean["total_diagnostics"] == 0, clean
+    _check(clean["counts"] == {} and clean["total_diagnostics"] == 0, clean)
 
     # Baseline validation: an inflated or foreign ceiling must refuse.
     def baseline_refused(name, document):
@@ -316,16 +321,16 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory(prefix="clippy-allow-budget-selftest-") as tmp:
         path = Path(tmp) / "baseline.json"
         path.write_text(json.dumps(good), encoding="utf-8")
-        assert load_baseline(path) == good
+        _check(load_baseline(path) == good)
         # main() over an empty diagnostics file refuses rc 2, and
         # --write-baseline from it leaves the existing baseline untouched.
         empty = Path(tmp) / "empty.jsonl"
         empty.write_text("", encoding="utf-8")
-        assert main(["--diagnostics-file", str(empty),
-                     "--baseline-file", str(path)]) == 2
-        assert main(["--diagnostics-file", str(empty), "--write-baseline",
-                     "--baseline-file", str(path)]) == 2
-        assert json.loads(path.read_text(encoding="utf-8")) == good
+        _check(main(["--diagnostics-file", str(empty),
+                     "--baseline-file", str(path)]) == 2)
+        _check(main(["--diagnostics-file", str(empty), "--write-baseline",
+                     "--baseline-file", str(path)]) == 2)
+        _check(json.loads(path.read_text(encoding="utf-8")) == good)
     baseline_refused("string count", {**good, "counts": {"clippy::doc_markdown": "99999"},
                                       "total_diagnostics": 99999})
     baseline_refused("bool count", {**good, "counts": {"clippy::doc_markdown": True},

@@ -1585,18 +1585,6 @@ function TableStatusTag(props: TableStatusTagProps) {
 
 /** Floor-plan tile classes: status/shape plus bill, SLA, arrange,
  *  dragging and selected modifiers. */
-function floorTableClassName(
-  t: Table, shape: string, hasBill: boolean, isSlaWarn: boolean,
-  isSlaCritical: boolean, arrangeMode: boolean, dragging: boolean,
-  arrangeSelected: boolean,
-): string {
-  const sla = isSlaCritical ? ' tables-table--sla-critical' : isSlaWarn ? ' tables-table--sla-warn' : '';
-  return `tables-table tables-table--${t.status} tables-table--${shape}`
-    + `${hasBill ? ' tables-table--has-bill' : ''}${sla}`
-    + `${arrangeMode ? ' tables-table--arranging' : ''}`
-    + `${dragging ? ' tables-table--dragging' : ''}`
-    + `${arrangeSelected ? ' tables-table--selected-arrange' : ''}`;
-}
 
 interface FloorTableButtonProps {
   t: Table;
@@ -1643,7 +1631,7 @@ function FloorTableButton(props: FloorTableButtonProps) {
   <Button
     variant="ghost"
     size="sm"
-    className={floorTableClassName(t, shape, Boolean(bill), isSlaWarn, isSlaCritical, arrangeMode, draggingTableId === t.id, isArrangeSelected)}
+    className={`tables-table tables-table--${t.status} tables-table--${shape}${bill ? ' tables-table--has-bill' : ''}${isSlaCritical ? ' tables-table--sla-critical' : isSlaWarn ? ' tables-table--sla-warn' : ''}${arrangeMode ? ' tables-table--arranging' : ''}${draggingTableId === t.id ? ' tables-table--dragging' : ''}${isArrangeSelected ? ' tables-table--selected-arrange' : ''}`}
     onClick={() => {
       if (arrangeMode) {
         setArrangeSelectedTableId(t.id);
