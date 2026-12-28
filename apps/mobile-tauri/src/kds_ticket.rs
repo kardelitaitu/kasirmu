@@ -1,0 +1,55 @@
+//! Building the local ticket row from a LAN `kds.order_placed` event.
+//!
+//! `setup_lan.rs` is compiled only for the real app (`#[cfg(not(test))]`), so
+//! this construction lived where no test could reach it — same extraction as
+//! `lan_backoff` and `sync_origin`. The event is wire input: in cleartext
+//! mode (no LAN PSK configured) any device on the store network can send
+//! one, and `KdsLineItem::qty` is documented as at least 1, so a ticket
+//! whose quantities are zero, negative, or sum past `i64` is not a ticket a
+//! producer minted. Refusing it whole keeps a wrapped or negative
+//! `item_count` (and a summary like "-5x Soup") out of the kitchen queue;
+//! the unchecked sum also panicked the LAN daemon task in debug builds.
+
+use kasirmu_core::KdsOrder;
+use kasirmu_lan::KdsOrderPlaced;
+
+/// The pending ticket row for a placed event, or `None` when its line
+/// quantities cannot describe a real ticket.
+pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
+    let mut item_count: i64 = 0;
+    for item in &placed.items {
+        if item.qty < 1 {
+            return None;
+        }
+        item_count = item_count.checked_add(item.qty)?;
+    }
+    Some(KdsOrder {
+        id: placed.kds_order_id.clone(),
+        sale_id: placed.sale_id.clone(),
+        store_id: placed.store_id.clone(),
+        target_instance_id: placed.stations.first().cloned(),
+        status: "pending".to_string(),
+        items_summary: placed
+            .items
+            .iter()
+            .map(|i| format!("{}x {}", i.qty, i.display_name))
+            .collect::<Vec<_>>()
+            .join(", "),
+        item_count,
+        display_number: placed.display_number,
+        ticket_prefix: placed.ticket_prefix.clone(),
+        received_at: placed.occurred_at.clone(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        prep_time_seconds: 0,
+        kitchen_zone: Some("kitchen".to_string()),
+        notes: placed.notes.clone(),
+        table_number: placed.table_number.clone(),
+        priority: placed.priority,
+    })
+}
+
+#[cfg(test)]
+#[path = "kds_ticket_tests.rs"]
+mod tests;
