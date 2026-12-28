@@ -4,7 +4,10 @@ scripts/verify/verify-flaky-quarantine.py — AUDIT-27 CI-09 enforcement gate.
 
 Validates scripts/flaky-quarantine.json:
   • schema sanity (version + entries; a missing 'entries' key refuses,
-    it does not default to an empty registry)
+    it does not default to an empty registry, and 'version' must be the
+    integer 1 -- true and 1.0 are malformed, not version 1)
+  • date/expiry are real calendar dates, not merely YYYY-MM-DD-shaped
+    (2026-02-30 refuses cleanly; it does not traceback or pass)
   • every entry has test, owner, issue, reason, date, expiry
   • every entry references a GitHub issue (URL or #NN)
   • no entry is expired (expiry >= today)
@@ -428,7 +431,46 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-    print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest, missing-entries)" % shell)
+        # rung 12 -- a non-integer 'version' must refuse rc 1 naming the
+        # field. bool is an int subclass in Python and 1.0 == 1, so
+        # {"version": true} and {"version": 1.0} both used to read as
+        # version 1 and PASS -- a malformed manifest judged clean.
+        shell += 1
+        for bad_version in (True, 1.0, "1"):
+            put([], raw=json.dumps({"version": bad_version, "entries": []}))
+            rc, text = run(root=base)
+            if rc != 1 or "'version' must be the integer 1" not in text or "PASS" in text:
+                print("  x rung 12: version %r must refuse rc 1 naming 'version' (rc=%r text=%r)"
+                      % (bad_version, rc, text[-90:]), file=sys.stderr)
+                return 1
+
+        # rung 13 -- a calendar-invalid date/expiry must refuse rc 1 naming
+        # the field. "2026-02-30" matches the YYYY-MM-DD shape, so expiry
+        # used to reach date.fromisoformat unguarded and die with a
+        # traceback, while the same value in 'date' was never parsed at
+        # all and PASSed. Neither is a clean refusal.
+        shell += 1
+        for field in ("expiry", "date"):
+            put([entry(**{field: "2026-02-30"})])
+            rc, text = run(root=base)
+            if rc != 1 or ("'%s' is not a real calendar date" % field) not in text or "PASS" in text:
+                print("  x rung 13: calendar-invalid %s must refuse rc 1 naming it (rc=%r text=%r)"
+                      % (field, rc, text[-90:]), file=sys.stderr)
+                return 1
+
+        # rung 14 -- non-string issue/expiry must refuse rc 1, not traceback.
+        # The required-field check already records the violation, but the
+        # issue/date checks then called .strip()/DATE_RE.match on the raw
+        # value and crashed before the violations could print.
+        shell += 1
+        put([entry(issue=42, expiry=20260230)])
+        rc, text = run(root=base)
+        if rc != 1 or "missing required field 'issue'" not in text or "PASS" in text:
+            print("  x rung 14: non-string issue/expiry must refuse rc 1 (rc=%r text=%r)"
+                  % (rc, text[-90:]), file=sys.stderr)
+            return 1
+
+    print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest, missing-entries, non-integer-version, calendar-invalid-date, non-string-fields)" % shell)
     return 0
 
 
@@ -488,8 +530,16 @@ def main(argv=None, root=None) -> int:
         print(f"FAIL: manifest is not valid JSON: {exc}  ({manifest})")
         return 1
 
-    if not isinstance(data, dict) or data.get("version") != 1:
-        print("FAIL: manifest must be an object with version = 1")
+    if not isinstance(data, dict):
+        print("FAIL: manifest must be an object with 'version' = 1")
+        return 1
+    # type(...) is int, not == 1: bool is an int subclass in Python and
+    # 1.0 == 1, so {"version": true} and {"version": 1.0} both used to
+    # read as version 1 and PASS. A non-integer version is a malformed
+    # manifest, refused naming the field, like every other unread input.
+    if type(data.get("version")) is not int or data["version"] != 1:
+        print(f"FAIL: manifest 'version' must be the integer 1 "
+              f"(got {data.get('version')!r})")
         return 1
 
     # A missing 'entries' key is a malformed manifest, not an empty registry:
@@ -524,21 +574,26 @@ def main(argv=None, root=None) -> int:
                 violations.append(f"{label}: missing required field '{field}'")
 
         issue = entry.get("issue")
-        if issue and not ISSUE_RE.match(issue.strip()):
+        if isinstance(issue, str) and issue and not ISSUE_RE.match(issue.strip()):
             violations.append(f"{label}: 'issue' must be a URL or #NN (got '{issue}')")
 
         for field in ("date", "expiry"):
             value = entry.get(field)
-            if value and not DATE_RE.match(value):
+            if not isinstance(value, str) or not value:
+                continue  # already recorded as a missing required field
+            if not DATE_RE.match(value):
                 violations.append(f"{label}: '{field}' must be YYYY-MM-DD (got '{value}')")
-
-        expiry = entry.get("expiry")
-        if expiry and DATE_RE.match(expiry):
-            exp_date = datetime.date.fromisoformat(expiry)
-            if exp_date < today:
+                continue
+            try:
+                parsed = datetime.date.fromisoformat(value)
+            except ValueError:
+                violations.append(
+                    f"{label}: '{field}' is not a real calendar date (got '{value}')")
+                continue
+            if field == "expiry" and parsed < today:
                 expired += 1
                 violations.append(
-                    f"{label}: EXPIRED on {expiry} — re-investigate the flake, "
+                    f"{label}: EXPIRED on {value} — re-investigate the flake, "
                     f"fix it, or renew the quarantine with an updated issue"
                 )
 
