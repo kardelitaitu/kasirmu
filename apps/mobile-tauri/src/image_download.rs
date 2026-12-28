@@ -395,6 +395,18 @@ fn build_image_client(
 ) -> Option<reqwest::Client> {
     finish_client_build(
         reqwest::Client::builder()
+            // The request carries the sync bearer token to a validated
+            // base URL; nothing may re-aim it afterwards. No env/system
+            // proxy (a proxy would receive the token in cleartext on an
+            // http base — the sync transport sets `no_proxy` for the
+            // same reason) and no redirects (reqwest's default follows
+            // up to 10 hops to any target — private/LAN, cleartext
+            // downgrade, attacker origin — making the tablet a confused
+            // deputy; the image endpoint serves bytes directly and
+            // server migration is a 421 JSON signal, never a 3xx, so a
+            // redirect is a refusal that retries next cycle).
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .pool_max_idle_per_host(4)
             .connect_timeout(connect_timeout)
             .read_timeout(read_timeout)

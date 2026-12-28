@@ -1052,3 +1052,63 @@ fn validated_download_config_refuses_non_base_urls_and_unusable_keys() {
         );
     }
 }
+
+#[tokio::test]
+async fn run_cycle_does_not_follow_a_redirect_to_another_origin() {
+    // The base URL is validated before the bearer token is sent, but a
+    // redirect re-aims the request afterwards: reqwest's default policy
+    // follows up to 10 hops to any target — a private/LAN address, a
+    // cleartext downgrade, an attacker origin — turning the tablet into
+    // a confused deputy that GETs whatever a compromised or
+    // misconfigured server (both in scope for this module) names. The
+    // image endpoint serves bytes directly and server migration is a
+    // 421 JSON signal, never an HTTP redirect, so a 3xx is a refusal:
+    // retry next cycle, cache nothing, and never contact the target —
+    // even when the target would serve a body that verifies.
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (target_url, target) = serve_body(body).await;
+    let redirect: &'static [u8] = Box::leak(
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target_url}/api/v1/images/{hash}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes()
+        .into_boxed_slice(),
+    );
+    let (url, server) = one_shot_server(redirect).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    let contacted = tokio::time::timeout(std::time::Duration::from_millis(200), target).await;
+
+    assert!(
+        contacted.is_err(),
+        "the redirect target must never be contacted"
+    );
+    assert!(
+        !tmp.join("images").join(format!("{hash}.webp")).exists(),
+        "a redirected body must not be cached"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn image_client_does_not_honour_env_proxy() {
+    // Behavioural proof would need mutating process env (HTTP_PROXY),
+    // which races parallel tests building clients; and reqwest does not
+    // expose its proxy config at runtime. The property is therefore
+    // pinned on the source, as the sync conflict-client bound is: the
+    // builder must disable env/system proxies so the bearer token can
+    // never be handed to a proxy the validated base URL never named.
+    let src = include_str!("image_download.rs");
+    assert!(
+        src.contains(".no_proxy()"),
+        "the image client must not honour env/system proxies"
+    );
+}
