@@ -158,12 +158,29 @@ pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBum
 /// routed to stations neither copy alone chose, with a phantom sale
 /// row minted for the losing copy. Refusing both keeps whatever the
 /// board already holds; unambiguous tickets in the batch still apply.
+/// The same refusal covers one line id carried by two different
+/// tickets: each is plausible alone, but ingest upserts lines by id
+/// and rewrites `kds_order_id`, so applying both would move the line
+/// onto the second ticket and strand the first header counting it.
 pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQueueTicket]) {
     let mut seen = std::collections::HashSet::with_capacity(tickets.len());
     let mut duplicated = std::collections::HashSet::new();
+    let mut line_owner = std::collections::HashMap::new();
     for ticket in tickets {
         if !seen.insert(ticket.order.id.as_str()) {
             duplicated.insert(ticket.order.id.as_str());
+        }
+        for line in ticket
+            .line_items
+            .iter()
+            .filter(|l| l.kds_order_id == ticket.order.id)
+        {
+            if let Some(owner) = line_owner.insert(line.id.as_str(), ticket.order.id.as_str()) {
+                if owner != ticket.order.id {
+                    duplicated.insert(owner);
+                    duplicated.insert(ticket.order.id.as_str());
+                }
+            }
         }
     }
     let store = kasirmu_core::db::Store::new(db);
@@ -171,7 +188,7 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
         if duplicated.contains(ticket.order.id.as_str()) {
             tracing::warn!(
                 order = %ticket.order.id,
-                "refusing a discovered KDS ticket whose id appears twice in one snapshot"
+                "refusing a discovered KDS ticket duplicated in one snapshot"
             );
             continue;
         }

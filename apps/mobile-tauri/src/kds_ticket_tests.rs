@@ -431,3 +431,48 @@ fn distinct_ticket_ids_in_one_discovery_batch_all_ingest() {
     assert!(store.get_kds_order("kds-a").unwrap().is_some());
     assert!(store.get_kds_order("kds-b").unwrap().is_some());
 }
+
+#[test]
+fn duplicate_line_ids_across_tickets_in_one_discovery_batch_are_refused() {
+    // Each ticket is plausible alone -- its line names its own ticket
+    // and no id repeats within it -- but one line id cannot belong to
+    // two tickets in one snapshot. Ingest upserts lines by id and
+    // rewrites kds_order_id, so applying both would move the shared
+    // line onto the second ticket, leaving the first header counting
+    // dishes it no longer holds. Like a duplicated ticket id, neither
+    // carrier is trusted: both are refused, the board keeps what it
+    // already holds, and unambiguous tickets still ingest.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-orig");
+    apply_discovered_queue(
+        &db,
+        &[
+            queue_ticket("kds-a", "sale-a2", "2x Soup", 2, "line-shared", 2, "grill"),
+            queue_ticket("kds-ok", "sale-ok", "1x Soup", 1, "line-ok", 1, "grill"),
+            queue_ticket("kds-b", "sale-b", "3x Steak", 3, "line-shared", 3, "fryer"),
+        ],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    let kept = store
+        .get_kds_order("kds-a")
+        .unwrap()
+        .expect("the pre-existing ticket stays");
+    assert_eq!(kept.items_summary, "Soup");
+    assert_eq!(kept.item_count, 1);
+    assert_eq!(kept.sale_id, "sale-kds-a");
+    let kept_lines: Vec<String> = store
+        .get_kds_order_lines("kds-a")
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(kept_lines, vec!["line-orig".to_string()]);
+    assert!(
+        store.get_kds_order("kds-b").unwrap().is_none(),
+        "the second carrier of the shared line id is refused too"
+    );
+    assert!(
+        store.get_kds_order("kds-ok").unwrap().is_some(),
+        "an unambiguous ticket in the same batch still ingests"
+    );
+}
