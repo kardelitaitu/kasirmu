@@ -116,21 +116,38 @@ async fn refresh_kds_queue_cache(
     // O-H16: Re-use cached line items and station routing for unchanged orders.
     // Each status transition or line bump only fetches what actually changed,
     // avoiding O(active tickets) awaited bridge round-trips on every keystroke.
-    let mut cached_tickets: std::collections::HashMap<_, _> = cache
-        .read()
-        .map(|guard| {
-            guard
-                .tickets
+    // An ambiguous cache entry is a miss, never a reuse: the snapshot
+    // is shared with the setup_lan rebuild, which appends tickets
+    // across every open store, so the same ticket id can appear twice
+    // (a plain collect would silently keep the last store's lines and
+    // routing) and a cached ticket can carry one line id twice (a
+    // peer bump/recall would name two rows). Either shape is dropped
+    // here and re-read from this store below, so the published
+    // snapshot carries exactly one ticket with the live rows.
+    let mut cached_tickets: std::collections::HashMap<_, _> = std::collections::HashMap::new();
+    if let Ok(guard) = cache.read() {
+        let mut ambiguous: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for ticket in &guard.tickets {
+            let order_id = ticket.order.id.as_str();
+            let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let duplicate_line = ticket
+                .line_items
                 .iter()
-                .map(|t| {
-                    (
-                        t.order.id.clone(),
-                        (t.line_items.clone(), t.stations.clone()),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+                .any(|item| !line_ids.insert(item.id.as_str()));
+            if ambiguous.contains(order_id)
+                || duplicate_line
+                || cached_tickets.contains_key(order_id)
+            {
+                cached_tickets.remove(order_id);
+                ambiguous.insert(order_id);
+            } else {
+                cached_tickets.insert(
+                    ticket.order.id.clone(),
+                    (ticket.line_items.clone(), ticket.stations.clone()),
+                );
+            }
+        }
+    }
 
     let mut tickets = Vec::with_capacity(orders.len());
     for order in orders {
