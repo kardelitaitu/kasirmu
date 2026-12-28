@@ -1967,7 +1967,7 @@
       "id": "clippy-allow-budget",
       "label": "clippy allow budget",
       "status": "required",
-      "_note": "Added 2026-12-23. kasirmu-core enables clippy::pedantic, and a normal cached cargo run can hide a suppressed lint behind freshness, so this checker forces a fresh pedantic pass and ratchets the per-lint counts in scripts/verify/clippy-allow-budget-baseline.json. Only its --self-test is wired here: the measuring run needs a full clippy compile and belongs to the pre-push clippy lane, not to a 35-second static-gates job.",
+      "_note": "Added 2026-12-23. kasirmu-core enables clippy::pedantic, and a normal cached cargo run can hide a suppressed lint behind freshness, so this checker forces a fresh pedantic pass and ratchets the per-lint counts in scripts/verify/clippy-allow-budget-baseline.json. Only its --self-test is wired here: the measuring run needs a full clippy compile and belongs to the pre-push clippy lane, not to a 35-second static-gates job. Fail-closed on malformed measurement streams (2026-12-28): a compiler-message must carry level/message text, a code object or null, and boolean is_primary span flags, and a clippy diagnostic must carry a primary span — anything else refuses rather than reading as zero findings (13 refused-stream self-test cases).",
       "runners": {
         "check.sh": [
           "clippy allow budget self-test"
