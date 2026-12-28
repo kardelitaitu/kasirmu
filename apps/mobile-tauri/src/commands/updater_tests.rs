@@ -2257,3 +2257,70 @@ fn a_custom_manifest_url_needs_settings_edit_not_just_read() {
         "both gates must run before any manifest fetch"
     );
 }
+
+#[test]
+fn download_and_install_doors_require_settings_edit_not_read() {
+    // Provenance audit: start_apk_download takes a renderer-supplied URL
+    // AND digest, so a self-consistent attacker pair verifies nothing by
+    // itself; what makes that acceptable is that naming the pair needs
+    // the same authority as naming a custom manifest or installing --
+    // SETTINGS_EDIT, never the SETTINGS_READ that suffices for the
+    // default-manifest check. prepare_and_launch_update is the install
+    // door and carries the same gate. The registration census counts a
+    // door as gated for ANY permission, so downgrading either gate to
+    // SETTINGS_READ would stay green without this pin. Behavioural
+    // session tests are impractical here (AppState + network/filesystem),
+    // so the door wiring is source-pinned, as elsewhere in this file.
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let door = |start_needle: &str, end_needle: Option<&str>| {
+        let start = live.find(start_needle).expect("door must exist");
+        let end = end_needle
+            .map(|needle| {
+                live[start..]
+                    .find(needle)
+                    .map(|offset| start + offset)
+                    .expect("door end must exist")
+            })
+            .unwrap_or(live.len());
+        &live[start..end]
+    };
+    let download = door(
+        "pub async fn start_apk_download(",
+        Some("const PRE_UPDATE_BACKUP_PREFIX"),
+    );
+    let edit_gate = download
+        .find("permissions::SETTINGS_EDIT")
+        .expect("start_apk_download must require SETTINGS_EDIT");
+    assert!(
+        !download.contains("permissions::SETTINGS_READ"),
+        "SETTINGS_READ must not suffice to name an APK URL and digest"
+    );
+    let validate = download
+        .find("validate_update_url(&url")
+        .expect("the download URL validation must exist");
+    assert!(
+        edit_gate < validate,
+        "the EDIT gate must run before any URL/digest handling"
+    );
+
+    let install = door("pub async fn prepare_and_launch_update(", None);
+    let edit_gate = install
+        .find("permissions::SETTINGS_EDIT")
+        .expect("prepare_and_launch_update must require SETTINGS_EDIT");
+    assert!(
+        !install.contains("permissions::SETTINGS_READ"),
+        "SETTINGS_READ must not suffice to install an APK"
+    );
+    let managed = install
+        .find("is_managed_apk_path(&path, &updates_dir)")
+        .expect("the managed-path confinement must exist");
+    assert!(
+        edit_gate < managed,
+        "the EDIT gate must run before the install path is acted on"
+    );
+}

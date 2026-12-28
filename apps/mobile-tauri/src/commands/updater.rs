@@ -354,6 +354,18 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
             .is_some_and(|name| name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk"))
 }
 
+/// Every entry directly inside `dir`, or none when it cannot be read: both
+/// pruners treat an unreadable cache directory as nothing to retire.
+async fn dir_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            paths.push(entry.path());
+        }
+    }
+    paths
+}
+
 /// Delete every downloaded APK except the one a download is about to use.
 ///
 /// The renderer names each download after the version and ABI it carries
@@ -368,11 +380,7 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
 /// effort for the same reason the backup pruner's is: a stale APK that will not
 /// delete is not a reason to fail a download the operator asked for.
 async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
-    let Ok(mut entries) = tokio::fs::read_dir(updates_dir).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
+    for path in dir_entries(updates_dir).await {
         if path == keep || path == keep_part {
             continue;
         }
@@ -426,15 +434,10 @@ pub fn decide_update(
     // still serves the device; with none trusted it reads as
     // release_without_asset, not as up to date.
     let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
-    let (abi_matched, download_url, file_size_bytes, sha256) = match selected_asset {
-        Some((platform, asset)) => (
-            Some(platform),
-            Some(asset.url),
-            Some(asset.size_bytes),
-            Some(asset.sha256),
-        ),
-        None => (None, None, None, None),
-    };
+    let (abi_matched, asset) = selected_asset.unzip();
+    let download_url = asset.as_ref().map(|asset| asset.url.clone());
+    let file_size_bytes = asset.as_ref().map(|asset| asset.size_bytes);
+    let sha256 = asset.map(|asset| asset.sha256);
 
     let below_min_supported =
         is_below_min_supported(current_version, manifest.min_supported_version.as_deref());
@@ -755,10 +758,17 @@ fn ensure_storage_for_download(updates_dir: &Path, apk_size_bytes: u64) -> Resul
     if required_storage_bytes(apk_size_bytes).is_none() {
         return Ok(());
     }
-    let Ok(space) = platform_instance_guard::get_disk_space(updates_dir) else {
-        return Ok(());
-    };
-    check_download_storage(space.available_bytes, apk_size_bytes)
+    probe_available_bytes(updates_dir).map_or(Ok(()), |available| {
+        check_download_storage(available, apk_size_bytes)
+    })
+}
+
+/// Free bytes on the volume holding `dir`, or `None` when the probe fails:
+/// both storage pre-flights fail open on an unreadable statvfs.
+fn probe_available_bytes(dir: &Path) -> Option<u64> {
+    platform_instance_guard::get_disk_space(dir)
+        .ok()
+        .map(|space| space.available_bytes)
 }
 
 /// Build the HTTP client used for the APK download.
@@ -1178,19 +1188,12 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
         return;
     }
 
-    let Ok(mut entries) = tokio::fs::read_dir(backup_dir).await else {
-        return;
-    };
-
-    let mut snapshots: Vec<PreUpdateSnapshot> = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
-        };
-        if let Some(snapshot) = parse_pre_update_snapshot(&name) {
-            snapshots.push(snapshot);
-        }
-    }
+    let mut snapshots: Vec<PreUpdateSnapshot> = dir_entries(backup_dir)
+        .await
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str())
+        .filter_map(parse_pre_update_snapshot)
+        .collect();
 
     if snapshots.len() <= keep {
         return;
@@ -1232,12 +1235,11 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
 /// error into a localized message and installs nothing, so the operator reads one
 /// sentence instead of losing the ability to roll back an APK swap.
 fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError> {
-    match backup_error {
-        None => Ok(()),
-        Some(error) => Err(AppError::Internal(format!(
+    backup_error.map_or(Ok(()), |error| {
+        Err(AppError::Internal(format!(
             "the pre-update safety backup failed ({error}); refusing to install an update with no recovery point"
-        ))),
-    }
+        )))
+    })
 }
 
 /// Headroom kept free alongside the pre-update snapshot (50 MiB).
@@ -1262,13 +1264,11 @@ pub fn required_backup_storage_bytes(db_size_bytes: u64) -> u64 {
 /// written by another connection), so this is the size `VACUUM INTO` will
 /// write rather than a possibly stale file length.
 fn current_database_size_bytes(conn: &rusqlite::Connection) -> u64 {
-    let page_count: i64 = conn
-        .query_row("PRAGMA page_count", [], |row| row.get(0))
-        .unwrap_or(0);
-    let page_size: i64 = conn
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .unwrap_or(4096);
-    (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64)
+    let pragma = |name: &str, fallback: i64| {
+        conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+            .unwrap_or(fallback)
+    };
+    (pragma("page_count", 0).max(0) as u64).saturating_mul(pragma("page_size", 4096).max(0) as u64)
 }
 
 /// Decide whether `available_bytes` can hold a pre-update snapshot of
@@ -1291,10 +1291,9 @@ pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<
 /// must not block an update the OS could still complete. A known shortfall is
 /// refused with [`AppError::InsufficientStorage`], before `VACUUM INTO` starts.
 fn ensure_storage_for_backup(backup_dir: &Path, db_size_bytes: u64) -> Result<(), AppError> {
-    let Ok(space) = platform_instance_guard::get_disk_space(backup_dir) else {
-        return Ok(());
-    };
-    check_backup_storage(space.available_bytes, db_size_bytes)
+    probe_available_bytes(backup_dir).map_or(Ok(()), |available| {
+        check_backup_storage(available, db_size_bytes)
+    })
 }
 
 /// A pre-update snapshot, as the pruner and the lookup see it.
