@@ -516,14 +516,34 @@ export default function TerminalManagementScreen() {
     if (overridesResettingRef.current || overrideSavingRef.current) return;
     overridesResettingRef.current = true;
     setOverridesResetting(true);
+    setOverridesError(null);
     try {
-      const promises = overrides.map((o) =>
-        deleteTerminalOverrideScoped(sessionToken, editingId, o.feature),
+      // allSettled, not all: the deletes are independent rows and the
+      // backend refuses deleting a row that is already gone, so a partial
+      // failure must reconcile the list with what actually remains --
+      // keeping the deleted rows listed makes every retry re-delete them,
+      // fail on their NotFound, and trap the operator with overrides the
+      // backend already cleared.
+      const results = await Promise.allSettled(
+        overrides.map((o) =>
+          deleteTerminalOverrideScoped(sessionToken, editingId, o.feature),
+        ),
       );
-      await Promise.all(promises);
-      setOverrides([]);
-    } catch {
-      setOverridesError(l10n.getString('terminal-error-override-reset'));
+      if (results.some((r) => r.status === 'rejected')) {
+        try {
+          const data = await listTerminalOverridesScoped(sessionToken, editingId);
+          setOverrides(asArray<typeof data[number]>(data));
+        } catch {
+          // The re-read failed too: at least drop the rows whose delete
+          // was confirmed, so a retry only re-attempts the rest.
+          setOverrides(
+            overrides.filter((_, i) => results[i]?.status !== 'fulfilled'),
+          );
+        }
+        setOverridesError(l10n.getString('terminal-error-override-reset'));
+      } else {
+        setOverrides([]);
+      }
     } finally {
       overridesResettingRef.current = false;
       setOverridesResetting(false);

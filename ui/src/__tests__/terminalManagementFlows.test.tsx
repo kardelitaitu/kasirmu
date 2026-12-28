@@ -303,6 +303,50 @@ describe('TerminalManagementScreen feature overrides', () => {
     await waitFor(() => expect(document.querySelector('[role="alert"]')).not.toBeNull());
     expect(screen.getByRole('button', { name: /reset all overrides/i })).toBeInTheDocument();
   });
+
+  it('reconciles a partially failed reset so the retry deletes only what remains', async () => {
+    // The backend delete refuses a row that is already gone (NotFound), so
+    // a reset that deletes one override and fails on the next must not
+    // keep listing the deleted one: the retry would re-delete it, fail
+    // again, and trap the operator with overrides the backend cleared.
+    const both = [
+      { feature: 'simple-retail', enabled: true, terminalId: 't-1' },
+      { feature: 'kitchen-display', enabled: false, terminalId: 't-1' },
+    ];
+    api.overrides
+      .mockResolvedValueOnce(both)
+      .mockResolvedValue([both[1]]);
+    let kitchenAttempts = 0;
+    api.deleteOverride.mockImplementation(
+      (_tok: string, _id: string, feature: string) =>
+        feature === 'kitchen-display' && ++kitchenAttempts === 1
+          ? Promise.reject(new Error('locked'))
+          : Promise.resolve(undefined),
+    );
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(within(rowOf('Front Counter')).getByRole('button', { name: /edit/i }));
+    await userEvent.click(await screen.findByRole('button', { name: /reset all overrides/i }));
+
+    // Failure is reported, but the deleted override stops being listed:
+    // only the kitchen override remains overridden, so Reset stays armed
+    // for exactly that row.
+    await waitFor(() => expect(document.querySelector('[role="alert"]')).not.toBeNull());
+    await waitFor(() => expect(screen.getAllByText('overridden')).toHaveLength(1));
+    const simple = document.querySelector('#toggle-simple-retail') as HTMLInputElement;
+    expect(simple.checked).toBe(false);
+    expect(screen.getByRole('button', { name: /reset all overrides/i })).toBeInTheDocument();
+
+    // The retry deletes only the remaining row and clears the stale alert.
+    await userEvent.click(screen.getByRole('button', { name: /reset all overrides/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /reset all overrides/i })).toBeNull(),
+    );
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    const deleted = api.deleteOverride.mock.calls.map((c: unknown[]) => c[2]);
+    expect(deleted.filter((f: unknown) => f === 'simple-retail')).toHaveLength(1);
+    expect(deleted.filter((f: unknown) => f === 'kitchen-display')).toHaveLength(2);
+  });
 });
 
 describe('TerminalManagementScreen stamps', () => {
