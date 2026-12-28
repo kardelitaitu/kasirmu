@@ -1125,3 +1125,152 @@ fn delete_and_counts_garbled_or_unknown_ids_refuse_and_preserve_the_rate() {
         .unwrap();
     assert_eq!(orphans, 0, "no orphan junction row was written");
 }
+
+// ── Mutation pins: flag projection, scope exclusivity, window routing ─
+
+/// `is_default` and `is_inclusive` are distinct money flags (the
+/// inclusive flag drives tax extraction from the shelf price), so
+/// every arm must forward and project them unswapped: legacy and
+/// scoped create, legacy and scoped update, and the list DTO.
+/// Mutation-proven: swapping the pair in `to_dto` or in either
+/// legacy forwarding call previously survived the whole crate.
+#[test]
+fn default_and_inclusive_flags_round_trip_unswapped_on_every_arm() {
+    let conn = temp_conn();
+
+    let mut create = create_args("Legacy flags", 1100);
+    create.is_default = true;
+    create.is_inclusive = false;
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+    assert!(
+        created.is_default && !created.is_inclusive,
+        "legacy create DTO swapped the flags"
+    );
+    let stored = Store::new(&conn)
+        .get_tax_rate(&created.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        stored.is_default && !stored.is_inclusive,
+        "legacy create stored swapped flags"
+    );
+
+    let mut update = update_args(&created.id, "Legacy flags 2", 1100);
+    update.is_default = false;
+    update.is_inclusive = true;
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    assert!(
+        !updated.is_default && updated.is_inclusive,
+        "legacy update DTO swapped the flags"
+    );
+    let stored = Store::new(&conn)
+        .get_tax_rate(&created.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !stored.is_default && stored.is_inclusive,
+        "legacy update stored swapped flags"
+    );
+
+    let mut scoped = create_args("Scoped flags", 900);
+    scoped.is_default = true;
+    scoped.is_inclusive = false;
+    scoped.location_id = Some("default".into());
+    let scoped = run_create_tax_rate(&conn, &scoped).unwrap();
+    assert!(
+        scoped.is_default && !scoped.is_inclusive,
+        "scoped create DTO swapped the flags"
+    );
+
+    let mut scoped_update = update_args(&scoped.id, "Scoped flags 2", 900);
+    scoped_update.is_default = false;
+    scoped_update.is_inclusive = true;
+    scoped_update.location_id = Some("default".into());
+    let scoped_updated = run_update_tax_rate(&conn, &scoped_update).unwrap();
+    assert!(
+        !scoped_updated.is_default && scoped_updated.is_inclusive,
+        "scoped update DTO swapped the flags"
+    );
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    let legacy = rows.iter().find(|r| r.id == created.id).unwrap();
+    assert!(!legacy.is_default && legacy.is_inclusive);
+    let scoped_row = rows.iter().find(|r| r.id == scoped.id).unwrap();
+    assert!(!scoped_row.is_default && scoped_row.is_inclusive);
+}
+
+/// A scoped DTO names exactly one scope target: the opposite
+/// field stays `None`, so a consumer routing on whichever field
+/// is present can never read a location rate as entity-scoped
+/// (or the reverse). Mutation-proven: populating both fields in
+/// either `scope_dto` arm previously survived.
+#[test]
+fn scoped_dto_names_exactly_one_scope_target() {
+    let conn = temp_conn();
+
+    let mut loc = create_args("Loc only", 700);
+    loc.location_id = Some("default".into());
+    let loc = run_create_tax_rate(&conn, &loc).unwrap();
+    let scope = loc.scope.as_ref().unwrap();
+    assert_eq!(scope.location_id.as_deref(), Some("default"));
+    assert!(
+        scope.legal_entity_id.is_none(),
+        "location scope must not also name a legal entity"
+    );
+
+    let mut ent = create_args("Ent only", 700);
+    ent.legal_entity_id = Some("default:default-legal-entity".into());
+    let ent = run_create_tax_rate(&conn, &ent).unwrap();
+    let scope = ent.scope.as_ref().unwrap();
+    assert_eq!(
+        scope.legal_entity_id.as_deref(),
+        Some("default:default-legal-entity")
+    );
+    assert!(
+        scope.location_id.is_none(),
+        "entity scope must not also name a location"
+    );
+
+    for row in run_list_tax_rates(&conn).unwrap() {
+        let scope = row.scope.as_ref().unwrap();
+        assert!(
+            scope.legal_entity_id.is_none() || scope.location_id.is_none(),
+            "listed scope for {} names both targets",
+            row.name
+        );
+    }
+}
+
+/// Window-only routing is symmetric: an `effective_to`-only
+/// create and an `effective_from`-only update both take the
+/// scoped arm and store the window, instead of falling into the
+/// legacy arm that drops it. Mutation-proven: dropping
+/// `effective_to` from the create routing predicate survived
+/// (the update twin was already pinned by the refusal matrix).
+#[test]
+fn window_only_create_to_and_update_from_keep_the_window() {
+    let conn = temp_conn();
+
+    let mut create = create_args("To only", 1100);
+    create.effective_to = Some("2027-01-01".into());
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+    assert_eq!(created.scope.as_ref().unwrap().scope, "global");
+    let window = created.window.as_ref().unwrap();
+    assert!(window.effective_from.is_none());
+    assert_eq!(window.effective_to.as_deref(), Some("2027-01-01"));
+
+    let mut update = update_args(&created.id, "From only", 1100);
+    update.effective_from = Some("2026-06-01".into());
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    let window = updated.window.as_ref().unwrap();
+    assert_eq!(window.effective_from.as_deref(), Some("2026-06-01"));
+    assert!(window.effective_to.is_none());
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].window.as_ref().unwrap().effective_from.as_deref(),
+        Some("2026-06-01"),
+        "the stored window agrees with the update DTO"
+    );
+}
