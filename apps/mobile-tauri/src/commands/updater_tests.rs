@@ -2045,6 +2045,7 @@ fn a_partially_malformed_version_never_shifts_its_components() {
     assert!(!is_version_newer("0.0.41", "0..42"));
     assert!(!is_version_newer("0.0.41", "0.0.42-beta"));
     assert!(!is_version_newer("0.0.41", "0.0.4294967296"));
+    assert!(!is_version_newer("0.0.41", "0.0.+42"));
     assert!(!is_below_min_supported("0.0.39", Some("0.x.40")));
     assert!(!is_below_min_supported("0.0.39", Some("0..40")));
     // The well-formed spellings the manifest generator emits still parse,
@@ -2197,4 +2198,62 @@ async fn a_manifest_at_the_cap_still_parses() {
         .await
         .expect("a manifest at the cap is legitimate");
     assert_eq!(manifest.version, "0.0.42");
+}
+
+#[test]
+fn a_custom_manifest_url_needs_settings_edit_not_just_read() {
+    // Provenance: check_app_update accepted a caller-named manifest under
+    // SETTINGS_READ alone, then returned that manifest's APK URL and
+    // SHA-256 as an available update. A read-only session could point the
+    // tablet at an attacker manifest (and make it fetch any HTTPS host);
+    // the digest an EDIT user later trusted came from the same manifest,
+    // so it verified nothing. Naming a non-default manifest is the same
+    // authority as downloading/installing from it: SETTINGS_EDIT. The
+    // default manifest stays SETTINGS_READ, and blank/default spellings
+    // are not custom. Behavioural session test is impractical here (the
+    // command needs AppState + network), so the classifier is tested
+    // directly and the door wiring is source-pinned, as elsewhere in
+    // this file.
+    assert_eq!(non_default_manifest(None), None);
+    assert_eq!(non_default_manifest(Some("")), None);
+    assert_eq!(non_default_manifest(Some("   ")), None);
+    assert_eq!(non_default_manifest(Some(DEFAULT_MANIFEST_URL)), None);
+    let padded_default = format!("  {DEFAULT_MANIFEST_URL}  ");
+    assert_eq!(non_default_manifest(Some(&padded_default)), None);
+    assert_eq!(
+        non_default_manifest(Some("  https://cdn.example.com/latest.json  ")),
+        Some("https://cdn.example.com/latest.json")
+    );
+
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let start = live
+        .find("pub async fn check_app_update(")
+        .expect("check_app_update must exist");
+    let end = live[start..]
+        .find("fn range_response_plan")
+        .map(|offset| start + offset)
+        .expect("range_response_plan must follow check_app_update");
+    let door = &live[start..end];
+    let read_gate = door
+        .find("permissions::SETTINGS_READ")
+        .expect("the default manifest check keeps its SETTINGS_READ gate");
+    let edit_gate = door
+        .find("permissions::SETTINGS_EDIT")
+        .expect("a custom manifest must additionally require SETTINGS_EDIT");
+    let fetch = door
+        .find(".get(manifest_url)")
+        .expect("the manifest fetch must exist");
+    assert!(
+        door.contains("non_default_manifest(custom_manifest_url.as_deref())"),
+        "the EDIT gate must key off the tested classifier, not a second spelling of the rule"
+    );
+    assert!(
+        read_gate < edit_gate && edit_gate < fetch,
+        "both gates must run before any manifest fetch"
+    );
 }

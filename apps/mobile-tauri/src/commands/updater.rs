@@ -99,10 +99,9 @@ pub const MAX_APK_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 /// back to [`MAX_APK_DOWNLOAD_BYTES`]; an absurd advertised size is
 /// clamped to the same ceiling rather than raising the cap past it.
 fn download_cap_bytes(expected_size_bytes: u64) -> u64 {
-    if expected_size_bytes == 0 {
-        MAX_APK_DOWNLOAD_BYTES
-    } else {
-        expected_size_bytes.min(MAX_APK_DOWNLOAD_BYTES)
+    match expected_size_bytes {
+        0 => MAX_APK_DOWNLOAD_BYTES,
+        n => n.min(MAX_APK_DOWNLOAD_BYTES),
     }
 }
 
@@ -291,10 +290,8 @@ pub fn is_version_newer(current: &str, remote: &str) -> bool {
 /// out of the update flow — the operator can still install. Returns false
 /// when the manifest states no minimum at all.
 pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
-    match (parse_version(current), minimum.and_then(parse_version)) {
-        (Some(running), Some(floor)) => running < floor,
-        _ => false,
-    }
+    let floor = minimum.and_then(parse_version);
+    matches!((parse_version(current), floor), (Some(r), Some(f)) if r < f)
 }
 
 /// Resolve updates cache directory: `$APPCACHE/updates/`.
@@ -500,6 +497,20 @@ async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateM
         .map_err(|e| AppError::Internal(format!("Invalid update manifest JSON: {e}")))
 }
 
+/// The caller-named manifest, when it is not the default one.
+///
+/// Blank and default spellings (after trimming) are not custom: they read
+/// the default manifest under SETTINGS_READ alone. Anything else names a
+/// new trust root for the APK URL and digest the card will offer, which is
+/// the same authority as downloading from it, so the check
+/// additionally requires SETTINGS_EDIT before fetching it. A custom CDN
+/// manifest stays possible for whoever could install from it anyway.
+fn non_default_manifest(custom: Option<&str>) -> Option<&str> {
+    custom
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && *u != DEFAULT_MANIFEST_URL)
+}
+
 /// Query release manifest and check for available Android updates.
 #[command]
 #[specta::specta]
@@ -511,9 +522,11 @@ pub async fn check_app_update(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
 
-    let manifest_url = custom_manifest_url
-        .as_deref()
-        .unwrap_or(DEFAULT_MANIFEST_URL);
+    let custom = non_default_manifest(custom_manifest_url.as_deref());
+    if custom.is_some() {
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    let manifest_url = custom.unwrap_or(DEFAULT_MANIFEST_URL);
     validate_update_url(manifest_url, "update manifest")?;
 
     let client = reqwest::Client::builder()
@@ -712,17 +725,21 @@ pub fn required_storage_bytes(apk_size_bytes: u64) -> Option<u64> {
 /// understate what the operator must free) and `available_mb` rounded down
 /// (never overstate what is free).
 fn check_download_storage(available_bytes: u64, apk_size_bytes: u64) -> Result<(), AppError> {
-    let Some(required_bytes) = required_storage_bytes(apk_size_bytes) else {
-        return Ok(());
-    };
-    if available_bytes < required_bytes {
-        const MIB: u64 = 1024 * 1024;
-        return Err(AppError::InsufficientStorage {
+    required_storage_bytes(apk_size_bytes)
+        .map_or(Ok(()), |required| check_storage(available_bytes, required))
+}
+
+/// The typed shortfall both storage pre-flights refuse with, in whole MiB:
+/// required rounded up (never understate what the operator must free),
+/// available rounded down (never overstate what is free).
+fn check_storage(available_bytes: u64, required_bytes: u64) -> Result<(), AppError> {
+    const MIB: u64 = 1024 * 1024;
+    (available_bytes >= required_bytes)
+        .then_some(())
+        .ok_or(AppError::InsufficientStorage {
             required_mb: required_bytes.div_ceil(MIB),
             available_mb: available_bytes / MIB,
-        });
-    }
-    Ok(())
+        })
 }
 
 /// Refuse an APK download the cache volume cannot hold.
@@ -1261,15 +1278,10 @@ fn current_database_size_bytes(conn: &rusqlite::Connection) -> u64 {
 /// (required rounded up, available rounded down), so the operator gets one
 /// localized "free up space" message for both phases.
 pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<(), AppError> {
-    let required_bytes = required_backup_storage_bytes(db_size_bytes);
-    if available_bytes < required_bytes {
-        const MIB: u64 = 1024 * 1024;
-        return Err(AppError::InsufficientStorage {
-            required_mb: required_bytes.div_ceil(MIB),
-            available_mb: available_bytes / MIB,
-        });
-    }
-    Ok(())
+    check_storage(
+        available_bytes,
+        required_backup_storage_bytes(db_size_bytes),
+    )
 }
 
 /// Refuse a pre-update snapshot the cache volume cannot hold.
