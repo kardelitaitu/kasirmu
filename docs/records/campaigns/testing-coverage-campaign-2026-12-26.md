@@ -15849,3 +15849,51 @@ attributes.
   its own import inside a nested test module.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 276 — the offline queue doors, and a summary that does not ask for the grant (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/offline.rs` measured **119/243 lines (49.0%)** in pair 271. Its
+987-line suite drives the CORE store helpers on bare connections; the nine command bodies — session
+resolve, the `SYNC_MANAGE` grant, the store lock, the summary projection and the retry phases — had
+never run here. Four of the nine are tablet-native on purpose (delegating them would erase a
+gate-debt row), so the shell is where they have to be tested.
+
+| | Before | After |
+|---|---|---|
+| `commands/offline.rs` lines | 119/243 (49.0%) | **217/243 (89.3%)** |
+
+Four cases:
+
+1. **enqueue/list/summary** — blank action and blank payload each refused naming their field; a
+   `critical` item stores `tenant_id: "default"` (the caller-supplied tenant is ignored) and
+   `priority: "critical"`; a missing priority is `"normal"`; pending/all/count all answer 2; the
+   summary reports 2 pending, 0 synced, 0 failed and a non-null `oldest_pending_at`.
+2. **delete + dead-letter requeue** — delete removes the row (count 0); a blank id is `Invalid`;
+   deleting an absent id is a **no-op, not a refusal** (the store deletes by id without checking the
+   affected count — pinned as behaviour, not as an aspiration); a `record_remote_failure(..., 1)`
+   row appears in `list_remote_failures` with `dead_lettered`, requeue empties the list, and
+   requeueing an id with no failure row refuses.
+3. **retry without a server** — with nothing configured the retry refuses
+   `Invalid("Sync is not configured or disabled — items remain pending")` and the item stays pending.
+4. **grants** — a `reports:view` viewer is refused on enqueue, list-pending, list-all, delete,
+   requeue and list-remote-failures; an unknown token is `InvalidSession`.
+
+### Finding recorded, not fixed
+
+`offline_queue_status_summary_scoped` carries **no permission gate**: it resolves the store scope and
+reads counts, so the `reports:view` viewer gets `Ok` where eight of its neighbours return
+`PermissionDenied`. The tablet-native comment explains why the door exists at all (the shell never
+registered it and the offline screen used to fail with "command not found"), and adding a gate would
+be an owner ruling, not a coverage change. The suite asserts the current shape and says so in the
+case, so a later gate lands as a deliberate edit rather than a surprise.
+
+### Lessons
+
+- A door that resolves a scope and takes no permission looks identical to a gated one when read from
+  the outside — only driving it with a viewer session tells them apart.
+- `delete_offline_item` returns `Ok` for a missing row. Asserting the refusal this test first
+  assumed is how a suite starts encoding wishes; the store had no count check to begin with.
+- An unconfigured retry is a refusal with a message, not an empty `SyncResult` — the shell guards
+  before the push, and the guard is now pinned.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
