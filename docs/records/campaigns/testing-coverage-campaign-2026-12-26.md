@@ -14037,3 +14037,69 @@ $ python3.12 scripts/verify/verify-coverage-floors.py --suggest --json cov/a.jso
 ratchet candidates from the PAIR (lower run - 2.0, floored to 0.1; RAISES only):
   raise  foundation                    97.0 ->  97.4   (measured 99.5% / 99.5%)
 ```
+
+## Round 240 — the first Rust pair of the campaign, and 18 crate floors ratcheted (2026-12-28)
+
+Six rounds of red-HEAD repair preceded this measurement, and that order was not optional: a
+workspace floor measured on a suite that aborts at test 4,500 is a number about the abort, not about
+the code.
+
+### The pair
+
+| run | tests | failures | workspace |
+|---|---|---|---|
+| A | 17,519 run, 17,519 passed, 17 skipped | 0 | 86.1% (123,939 / 143,961 lines) |
+| B | 17,519 run, 17,519 passed, 17 skipped | 0 | 86.0% (123,878 / 143,961 lines) |
+
+The DENOMINATOR is identical to the line -- 143,961 in both runs -- and the crate set is the same,
+which is the property that makes a pair meaningful. The numerator moves by 61 lines across TWO
+crates (`kasirmu-core` 92.7 -> 92.5, `platform-startup` 96.3 -> 96.4): the familiar one-flipped-arm
+jitter in a shared helper.
+
+Workspace coverage is **86.1%**, up from **84.7%** when the floors were last confirmed (round 156,
+2026-12-27) -- 1.4 points of real growth with no coverage-specific Rust work from this campaign.
+
+### The ratchet
+
+Eighteen floors moved, every one to `min(A, B) - 2.0`:
+
+| crate | floor | measured |
+|---|---|---|
+| kasirmu-crypto | 92.8 -> 97.7 | 99.7% |
+| modules-tax | 91.6 -> 96.3 | 98.4% |
+| platform-instance-guard | 90.1 -> 96.3 | 98.3% |
+| modules-inventory | 90.5 -> 96.0 | 98.0% |
+| kasirmu-notification | 94.6 -> 96.8 | 98.8% |
+| kasirmu-reporting | 96.1 -> 96.8 | 98.9% |
+| foundation | 97.0 -> 97.4 | 99.5% |
+| kasirmu-lan | 89.2 -> 91.6 | 93.6% |
+| kasirmu-logging | 90.9 -> 93.8 | 95.8% |
+| kasirmu-local-api | 92.3 -> 93.2 | 95.2% |
+| platform-sync | 90.1 -> 91.3 | 93.4% |
+| qris-core | 91.2 -> 93.0 | 95.1% |
+| kasirmu-api | 91.3 -> 92.4 | 94.5% |
+| kasirmu-cli | 92.4 -> 93.3 | 95.4% |
+| kasirmu-cloud | 89.3 -> 89.4 | 91.5% |
+| kasirmu-hal | 91.5 -> 92.2 | 94.3% |
+| kasirmu-payment | 92.6 -> 93.5 | 95.5% |
+| kasirmu-plugin | 93.4 -> 93.5 | 95.5% |
+
+The other twenty floors did not move, and the suggester is why we know that is right rather than
+lazy: every one already sits at `measured - 2.0`, so `--suggest` proposes nothing. Two crates
+illustrate the rounding discipline -- `kasirmu-core` reads 92.5% against a 90.4 floor (92.5 - 2.0 =
+90.5 at one decimal, but the unrounded 92.49 gives 90.4, so no row), and `platform-startup` reads
+96.3% against 94.4 (96.3 - 2.0 = 94.3, BELOW its floor, so nothing).
+
+After the write, the grader gates BOTH reports at the new floors and `--suggest --also` answers
+`nothing to raise` -- the manifest is exactly at its measurements again.
+
+### Lessons
+
+1. **A ratchet is only as good as the run behind it.** Five repairs and two environment fixes were
+   the price of a measurement; the numbers above are the first ones in six months that describe the
+   suite rather than its breakage.
+2. **Growth came from other lanes' tests, not from this campaign's.** Rust coverage rose 1.4 points
+   while the campaign worked on the UI floor -- worth stating plainly, because it means the Rust
+   floor had been drifting ABOVE the true value's slack, not below it.
+3. **The pair rule earned its keep immediately**: it is what kept `kasirmu-core` from being raised to
+   90.5 on run A's 92.7% when run B read 92.5%.
