@@ -123,6 +123,72 @@ def _blank(out: list[str], a: int, b: int) -> None:
             out[k] = " "
 
 
+def _at_word_boundary(src: str, i: int) -> bool:
+    return i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")
+
+
+def _rust_block_comment_end(src: str, i: int) -> int:
+    depth, j, n = 1, i + 2, len(src)
+    while j < n and depth:
+        if src[j:j + 2] == "/*":
+            depth += 1
+            j += 2
+        elif src[j:j + 2] == "*/":
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
+
+
+def _rust_raw_string_end(src: str, i: int) -> int | None:
+    m = RAW_STRING_RE.match(src, i)
+    if not m or not _at_word_boundary(src, i):
+        return None
+    close = '"' + (m.group(1) or "")
+    j = src.find(close, m.end())
+    return len(src) if j < 0 else j + len(close)
+
+
+def _rust_string_end(src: str, i: int) -> int | None:
+    n = len(src)
+    if src[i] == '"':
+        j = i + 1
+    elif src[i] == "b" and i + 1 < n and src[i + 1] == '"' and _at_word_boundary(src, i):
+        j = i + 2
+    else:
+        return None
+    while j < n:
+        if src[j] == "\\":
+            j += 2
+            continue
+        if src[j] == '"':
+            return j + 1
+        j += 1
+    return j
+
+
+def _rust_literal_end(src: str, i: int) -> int | None:
+    """End offset of the comment/literal starting at i, or None."""
+    two = src[i:i + 2]
+    if two == "//":
+        j = src.find("\n", i)
+        return len(src) if j < 0 else j
+    if two == "/*":
+        return _rust_block_comment_end(src, i)
+    end = _rust_raw_string_end(src, i)
+    if end is not None:
+        return end
+    end = _rust_string_end(src, i)
+    if end is not None:
+        return end
+    if src[i] == "'":
+        m2 = CHAR_RE.match(src, i)
+        if m2:
+            return m2.end()
+    return None
+
+
 def strip_rust(src: str) -> str:
     """Blank comments and string/char/raw-string literals, preserving
     offsets and newlines. A pin test asserting on the text
@@ -130,57 +196,12 @@ def strip_rust(src: str) -> str:
     out = list(src)
     i, n = 0, len(src)
     while i < n:
-        two = src[i:i + 2]
-        if two == "//":
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            _blank(out, i, j)
-            i = j
+        end = _rust_literal_end(src, i)
+        if end is None:
+            i += 1
             continue
-        if two == "/*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if src[j:j + 2] == "/*":
-                    depth += 1
-                    j += 2
-                elif src[j:j + 2] == "*/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            _blank(out, i, j)
-            i = j
-            continue
-        m = RAW_STRING_RE.match(src, i)
-        if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            close = '"' + (m.group(1) or "")
-            j = src.find(close, m.end())
-            j = n if j < 0 else j + len(close)
-            _blank(out, i, j)
-            i = j
-            continue
-        if src[i] == '"' or (
-                src[i] == "b" and i + 1 < n and src[i + 1] == '"'
-                and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))):
-            j = i + 1 if src[i] == '"' else i + 2
-            while j < n:
-                if src[j] == "\\":
-                    j += 2
-                    continue
-                if src[j] == '"':
-                    j += 1
-                    break
-                j += 1
-            _blank(out, i, j)
-            i = j
-            continue
-        if src[i] == "'":
-            m2 = CHAR_RE.match(src, i)
-            if m2:
-                _blank(out, i, m2.end())
-                i = m2.end()
-                continue
-        i += 1
+        _blank(out, i, end)
+        i = end
     return "".join(out)
 
 
@@ -444,6 +465,19 @@ def grade_rust_builder(rel: str, site: str, line: int, chain: str) -> dict | Non
         "in the baseline with a reviewed reason")
 
 
+def _rust_ctor_verdict(rel: str, site: str, line: int, label: str,
+                       is_builder: bool, chain: str) -> tuple[dict | None, int]:
+    """(finding or None, compliant count) for one reqwest constructor."""
+    if is_builder:
+        got = grade_rust_builder(rel, site, line, chain)
+        return got, 0 if got else 1
+    return finding(
+        rel, "rust-plain-client", site, label, line,
+        "a plain reqwest client follows redirects and honours "
+        "proxies; build through Client::builder() with "
+        ".no_proxy() and .redirect(Policy::none())"), 0
+
+
 def scan_rust_source(src: str, rel: str) -> tuple[list[dict], int]:
     """(findings, compliant builder count) for one Rust file."""
     if is_test_path(rel):
@@ -456,6 +490,13 @@ def scan_rust_source(src: str, rel: str) -> tuple[list[dict], int]:
 
     def graded(idx: int) -> bool:
         return not any(a <= idx <= b for a, b in test_spans)
+
+    def record(verdict: tuple[dict | None, int]) -> None:
+        nonlocal compliant
+        got, ok = verdict
+        if got:
+            findings.append(got)
+        compliant += ok
 
     # Qualified constructors.
     ctor_re = re.compile(
@@ -474,21 +515,12 @@ def scan_rust_source(src: str, rel: str) -> tuple[list[dict], int]:
                 rel, "rust-reqwest-get", site, "reqwest::get", line,
                 "reqwest::get builds a redirect-following, proxy-honouring "
                 "client; build a hardened Client instead"))
-        elif (m.group(1), m.group(2)) in (("Client", "builder"),
-                                          ("ClientBuilder", "new")):
-            got = grade_rust_builder(rel, site, line,
-                                     builder_chain(clean, m.end()))
-            if got:
-                findings.append(got)
-            else:
-                compliant += 1
-        else:
-            findings.append(finding(
-                rel, "rust-plain-client", site,
-                f"{m.group(1)}::{m.group(2)}", line,
-                "a plain reqwest client follows redirects and honours "
-                "proxies; build through Client::builder() with "
-                ".no_proxy() and .redirect(Policy::none())"))
+            continue
+        record(_rust_ctor_verdict(
+            rel, site, line, f"{m.group(1)}::{m.group(2)}",
+            (m.group(1), m.group(2)) in (("Client", "builder"),
+                                         ("ClientBuilder", "new")),
+            builder_chain(clean, m.end())))
     # Bare constructors through a reqwest use-declaration.
     for name in sorted(local_names):
         bare_re = re.compile(
@@ -497,23 +529,12 @@ def scan_rust_source(src: str, rel: str) -> tuple[list[dict], int]:
         for m in bare_re.finditer(clean):
             if m.start() in seen or not graded(m.start()):
                 continue
-            site = enclosing(spans, m.start())
-            line = line_of(clean, m.start())
-            if m.group(1) == "builder" or (
-                    name.endswith("Builder") and m.group(1) == "new"):
-                got = grade_rust_builder(rel, site, line,
-                                         builder_chain(clean, m.end()))
-                if got:
-                    findings.append(got)
-                else:
-                    compliant += 1
-            else:
-                findings.append(finding(
-                    rel, "rust-plain-client", site,
-                    f"{name}::{m.group(1)}", line,
-                    "a plain reqwest client follows redirects and honours "
-                    "proxies; build through Client::builder() with "
-                    ".no_proxy() and .redirect(Policy::none())"))
+            record(_rust_ctor_verdict(
+                rel, enclosing(spans, m.start()), line_of(clean, m.start()),
+                f"{name}::{m.group(1)}",
+                m.group(1) == "builder"
+                or (name.endswith("Builder") and m.group(1) == "new"),
+                builder_chain(clean, m.end())))
     findings.sort(key=lambda f: f["line"])
     return findings, compliant
 

@@ -349,157 +349,170 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
-def _shell_ladder_body() -> int:
-    """Grade main()'s shell on fixture trees outside this repository."""
-    import contextlib as _ctx
-    import io as _io
-
-    shell = 0
-    STUB = ("#!/bin/sh" + chr(10)
-            + "echo \"c.tsx 1:7 warning Hook has a missing dependency react-hooks/exhaustive-deps\"" + chr(10)
-            + "echo \"1 problem (0 errors, 1 warnings)\"" + chr(10)
-            + "exit 0" + chr(10))
-    STUB2 = ("#!/bin/sh" + chr(10)
-             + "echo \"eslint: config error\"" + chr(10)
-             + "exit 2" + chr(10))
-    STUB_CMD = ("@echo off\r\n"
+def _ladder_stubs() -> tuple[str, str]:
+    """(normal, usage-error) fake eslint stub for this platform."""
+    if os.name == "nt":
+        return ("@echo off\r\n"
                 + "echo c.tsx 1:7 warning Hook has a missing dependency react-hooks/exhaustive-deps\r\n"
                 + "echo 1 problem (0 errors, 1 warnings)\r\n"
-                + "exit /b 0\r\n")
-    STUB2_CMD = ("@echo off\r\n"
-                 + "echo eslint: config error\r\n"
-                 + "exit /b 2\r\n")
+                + "exit /b 0\r\n",
+                "@echo off\r\n"
+                + "echo eslint: config error\r\n"
+                + "exit /b 2\r\n")
+    return ("#!/bin/sh" + chr(10)
+            + "echo \"c.tsx 1:7 warning Hook has a missing dependency react-hooks/exhaustive-deps\"" + chr(10)
+            + "echo \"1 problem (0 errors, 1 warnings)\"" + chr(10)
+            + "exit 0" + chr(10),
+            "#!/bin/sh" + chr(10)
+            + "echo \"eslint: config error\"" + chr(10)
+            + "exit 2" + chr(10))
 
-    def _shell(files, argv=()):
-        with tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
-            base = Path(td).resolve()
-            for rel, content in files.items():
-                dst = base / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                dst.write_text(content, encoding="utf-8")
-            (base / "scripts").mkdir(parents=True, exist_ok=True)
-            bin_eslint = base / "ui" / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
-            bin_eslint.parent.mkdir(parents=True, exist_ok=True)
-            if os.name == "nt":
-                bin_eslint.write_text(STUB2_CMD if "usage" in argv else STUB_CMD, encoding="utf-8")
-            else:
-                bin_eslint.write_text(STUB2 if "usage" in argv else STUB, encoding="utf-8")
-            try:
-                os.chmod(bin_eslint, 0o700)
-            except OSError:
-                pass
-            cap = 0 if "cap0" in argv else 2
-            baseline_text = ('{"max_exhaustive_deps": "999"}' if "badcap" in argv
-                             else '{"max_exhaustive_deps": ' + str(cap) + '}')
-            (base / "scripts" / "exhaustive-deps-baseline.json").write_text(
-                baseline_text, encoding="utf-8")
-            out, err = _io.StringIO(), _io.StringIO()
-            try:
-                with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
-                    rc = main(argv=list(argv and [a for a in argv if not a.startswith(("cap0", "usage", "badcap"))]), root=base)
-            except SystemExit as se:
-                return se.code, out.getvalue() + err.getvalue()
-            return rc, out.getvalue() + err.getvalue()
 
-    # rung 1 -- the KILLING rung: an over-cap count fails with rc=1 naming the cap
-    shell += 1
-    rc, text = _shell({"ui/src/c.tsx": "// linted\n"}, argv=("cap0",))
-    if rc != 1 or "exceed the cap of 0" not in text:
-        print("  x rung 1: an over-cap count must fail naming the cap (rc=%r text=%r)" % (rc, text[-90:]),
-              file=sys.stderr)
-        return 1
+def _ladder_write_stub(base: Path, usage: bool) -> None:
+    stub, stub2 = _ladder_stubs()
+    bin_eslint = base / "ui" / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
+    bin_eslint.parent.mkdir(parents=True, exist_ok=True)
+    bin_eslint.write_text(stub2 if usage else stub, encoding="utf-8")
+    try:
+        os.chmod(bin_eslint, 0o700)
+    except OSError:
+        pass
 
-    # rung 2 -- below-cap count reads ok with lowering suggestion
-    shell += 1
-    rc, text = _shell({"ui/src/c.tsx": "// linted\n"})
-    if rc != 0 or "below cap -- consider lowering it to 1" not in text:
-        print("  x rung 2: a below-cap count must read ok with the suggestion (rc=%r text=%r)"
-              % (rc, text[-90:]), file=sys.stderr)
-        return 1
 
-    # rung 3 -- --set-baseline records the measured count
-    shell += 1
-    rc, text = _shell({"ui/src/c.tsx": "// linted\n"}, argv=("--set-baseline",))
-    if rc != 0 or "baseline set to 1" not in text:
-        print("  x rung 3: --set-baseline must record the current count (rc=%r text=%r)"
-              % (rc, text[-90:]), file=sys.stderr)
-        return 1
+def _ladder_run(base: Path, argv) -> tuple:
+    import contextlib as _ctx
+    import io as _io
+    out, err = _io.StringIO(), _io.StringIO()
+    try:
+        with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
+            rc = main(argv=list(argv), root=base)
+    except SystemExit as se:
+        return se.code, out.getvalue() + err.getvalue()
+    return rc, out.getvalue() + err.getvalue()
 
-    # rung 4 -- the baseline file on disk actually carries the new count
-    shell += 1
+
+def _ladder_shell(files, argv=()):
+    """Run main() on a fixture tree; argv markers cap0/usage/badcap steer
+    the fixture and are stripped before main() sees them."""
+    with tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
+        base = Path(td).resolve()
+        for rel, content in files.items():
+            dst = base / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(content, encoding="utf-8")
+        (base / "scripts").mkdir(parents=True, exist_ok=True)
+        _ladder_write_stub(base, "usage" in argv)
+        cap = 0 if "cap0" in argv else 2
+        baseline_text = ('{"max_exhaustive_deps": "999"}' if "badcap" in argv
+                         else '{"max_exhaustive_deps": ' + str(cap) + '}')
+        (base / "scripts" / "exhaustive-deps-baseline.json").write_text(
+            baseline_text, encoding="utf-8")
+        return _ladder_run(base, [a for a in argv
+                                  if not a.startswith(("cap0", "usage", "badcap"))])
+
+
+def _ladder_rung_file_written() -> bool:
+    """Rung 4: the baseline file on disk actually carries the new count."""
     with tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
         base = Path(td).resolve()
         dst = base / "ui" / "src" / "c.tsx"
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text("// linted\n", encoding="utf-8")
-        bin_eslint = base / "ui" / "node_modules" / ".bin" / ("eslint.cmd" if os.name == "nt" else "eslint")
-        bin_eslint.parent.mkdir(parents=True, exist_ok=True)
-        bin_eslint.write_text(STUB_CMD if os.name == "nt" else STUB, encoding="utf-8")
-        try:
-            os.chmod(bin_eslint, 0o700)
-        except OSError:
-            pass
+        _ladder_write_stub(base, usage=False)
         (base / "scripts").mkdir(parents=True, exist_ok=True)
         (base / "scripts" / "exhaustive-deps-baseline.json").write_text(
             '{"max_exhaustive_deps": 5}', encoding="utf-8")
-        out, err = _io.StringIO(), _io.StringIO()
-        with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
-            rc = main(argv=["--set-baseline"], root=base)
+        rc, _text = _ladder_run(base, ["--set-baseline"])
         written = json.loads((base / "scripts" / "exhaustive-deps-baseline.json").read_text(encoding="utf-8"))
         if rc != 0 or written.get("max_exhaustive_deps") != 1:
             print("  x rung 4: the baseline file must carry the measured count, got %r" % (written,),
                   file=sys.stderr)
-            return 1
+            return False
+    return True
 
-    # rung 5 -- usage / config error (eslint exit 2) fails closed
-    shell += 1
-    rc, text = _shell({}, argv=("usage",))
-    if not (isinstance(rc, str) and rc.startswith("eslint exited 2")):
-        print("  x rung 5: a usage-error lint must fail closed on the run itself (rc=%r)" % (rc,),
-              file=sys.stderr)
-        return 1
 
-    # rung 6 -- missing eslint binary refuses with SystemExit naming the path
-    shell += 1
+def _ladder_rung_missing_bin() -> bool:
+    """Rung 6: a missing eslint binary refuses, naming the path."""
     with tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
         base = Path(td).resolve()
         (base / "scripts").mkdir(parents=True, exist_ok=True)
         (base / "scripts" / "exhaustive-deps-baseline.json").write_text(
             '{"max_exhaustive_deps": 2}', encoding="utf-8")
-        try:
-            out, err = _io.StringIO(), _io.StringIO()
-            with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
-                main(argv=[], root=base)
-            print("  x rung 6: a missing linter must refuse, not pass", file=sys.stderr)
-            return 1
-        except SystemExit as se:
-            if "eslint not found" not in str(se.code):
-                print("  x rung 6: the missing-linter refusal must name the path (rc=%r)" % (se.code,),
-                      file=sys.stderr)
-                return 1
+        rc, _text = _ladder_run(base, [])
+        if "eslint not found" not in str(rc):
+            print("  x rung 6: a missing linter must refuse naming the path (rc=%r)" % (rc,),
+                  file=sys.stderr)
+            return False
+    return True
 
-    # rung 7 -- nested --self-test passes through argv under re-entry guard
-    shell += 1
+
+def _ladder_rung_nested() -> bool:
+    """Rung 7: nested --self-test passes under the re-entry guard."""
     with tempfile.TemporaryDirectory(dir=fixture_root(), ignore_cleanup_errors=True) as td:
-        base = Path(td).resolve()
-        out, err = _io.StringIO(), _io.StringIO()
-        with _ctx.redirect_stdout(out), _ctx.redirect_stderr(err):
-            rc = main(argv=["--self-test"], root=base)
-        text = out.getvalue() + err.getvalue()
+        rc, text = _ladder_run(Path(td).resolve(), ["--self-test"])
         if rc != 0 or "SELF-TEST OK" not in text or "LADDER OK" in text:
             print("  x rung 7: nested --self-test must exit 0 without running duplicate ladder (rc=%r text=%r)"
                   % (rc, text[-90:]), file=sys.stderr)
+            return False
+    return True
+
+
+def _shell_ladder_body() -> int:
+    """Grade main()'s shell on fixture trees outside this repository."""
+    linted = {"ui/src/c.tsx": "// linted\n"}
+    # (rung, files, argv, ok predicate, failure message)
+    shell_rungs = [
+        # rung 1 -- the KILLING rung: an over-cap count fails naming the cap
+        (1, linted, ("cap0",),
+         lambda rc, text: rc == 1 and "exceed the cap of 0" in text,
+         "an over-cap count must fail naming the cap"),
+        # rung 2 -- below-cap count reads ok with lowering suggestion
+        (2, linted, (),
+         lambda rc, text: rc == 0 and "below cap -- consider lowering it to 1" in text,
+         "a below-cap count must read ok with the suggestion"),
+        # rung 3 -- --set-baseline records the measured count
+        (3, linted, ("--set-baseline",),
+         lambda rc, text: rc == 0 and "baseline set to 1" in text,
+         "--set-baseline must record the current count"),
+        # rung 5 -- usage / config error (eslint exit 2) fails closed
+        (5, {}, ("usage",),
+         lambda rc, text: isinstance(rc, str) and rc.startswith("eslint exited 2"),
+         "a usage-error lint must fail closed on the run itself"),
+        # rung 8 -- a malformed cap must refuse through main(), not widen
+        # the ratchet: the stub reports 1 warning, which cap "999" used to PASS.
+        (8, linted, ("badcap",),
+         lambda rc, text: isinstance(rc, str) and "must be a non-negative integer" in rc,
+         "a string cap must refuse naming the field"),
+    ]
+    shell = 0
+    for rung, files, argv, ok, message in shell_rungs[:3]:
+        shell += 1
+        rc, text = _ladder_shell(files, argv=argv)
+        if not ok(rc, text):
+            print("  x rung %d: %s (rc=%r text=%r)" % (rung, message, rc, text[-90:]),
+                  file=sys.stderr)
             return 1
-
-    # rung 8 -- a malformed cap must refuse through main(), not widen the
-    # ratchet: the stub reports 1 warning, which cap "999" used to PASS.
     shell += 1
-    rc, text = _shell({"ui/src/c.tsx": "// linted\n"}, argv=("badcap",))
-    if not (isinstance(rc, str) and "must be a non-negative integer" in rc):
-        print("  x rung 8: a string cap must refuse naming the field (rc=%r text=%r)"
-              % (rc, text[-90:]), file=sys.stderr)
+    if not _ladder_rung_file_written():
         return 1
-
+    for rung, files, argv, ok, message in shell_rungs[3:4]:
+        shell += 1
+        rc, text = _ladder_shell(files, argv=argv)
+        if not ok(rc, text):
+            print("  x rung %d: %s (rc=%r)" % (rung, message, rc), file=sys.stderr)
+            return 1
+    shell += 1
+    if not _ladder_rung_missing_bin():
+        return 1
+    shell += 1
+    if not _ladder_rung_nested():
+        return 1
+    for rung, files, argv, ok, message in shell_rungs[4:]:
+        shell += 1
+        rc, text = _ladder_shell(files, argv=argv)
+        if not ok(rc, text):
+            print("  x rung %d: %s (rc=%r)" % (rung, message, rc), file=sys.stderr)
+            return 1
     print("LADDER OK (%d rungs: over-cap, below-cap, set-baseline, file-written, config-error, missing-bin, nested-selftest, malformed-cap)" % shell)
     return 0
 
