@@ -521,7 +521,12 @@ impl CloudExporter {
         // so a 202 is an unknown outcome, never an exported batch.
         // `exported` counts batches the warehouse confirmed, so a
         // mid-export failure reports the inserted prefix instead of
-        // inviting a whole-bundle retry that duplicates it.
+        // inviting a whole-bundle retry that duplicates it. A
+        // transport error after dispatch is the same unknown outcome
+        // as a 202 -- the batch may have landed before the connection
+        // dropped -- so it too is a failed result carrying the
+        // confirmed prefix, never a bare error that discards it.
+        // (Auth transport errors stay errors: nothing was inserted.)
         let mut exported: u64 = 0;
         for chunk in ndjson.chunks(50) {
             let sql = snowflake_insert_statement(
@@ -531,16 +536,25 @@ impl CloudExporter {
                 chunk.len(),
             )?;
             let bindings = snowflake_bindings(chunk);
-            let (stmt_status, stmt_body) = http
+            let (stmt_status, stmt_body) = match http
                 .post_json(
                     &stmt_url,
                     Some(token),
                     &snowflake_statement_body(&sql, bindings, config),
                 )
                 .await
-                .map_err(|e| {
-                    ExportError::Internal(format!("Snowflake INSERT request failed: {e}"))
-                })?;
+            {
+                Ok(response) => response,
+                Err(e) => {
+                    return Ok(CloudExportResult {
+                        success: false,
+                        rows_exported: exported,
+                        message: format!(
+                            "Snowflake INSERT request failed: {e}; outcome unknown after {exported} confirmed rows \u{2014} check the warehouse before retrying"
+                        ),
+                    });
+                }
+            };
             if stmt_status != 200 {
                 return Ok(snowflake_insert_failure(
                     &status_label(stmt_status),

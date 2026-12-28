@@ -1242,6 +1242,50 @@ fn snowflake_export_partial_batch_failure_reports_rows_already_inserted() {
 }
 
 #[test]
+fn snowflake_export_transport_error_reports_rows_already_inserted() {
+    // A transport error on a later batch is not a clean failure: the
+    // earlier batches are confirmed in the warehouse and the failed
+    // batch may have landed before the connection dropped. Returning
+    // a bare error discards the confirmed count and invites a
+    // whole-bundle retry that duplicates the inserted prefix.
+    let http = ScriptedHttp::new(vec![
+        login_ok(),
+        Ok((200, serde_json::json!({}))),
+        Err("connection reset".to_string()),
+        Ok((200, serde_json::json!({}))),
+    ]);
+    let config = snowflake_inner(&sf_config("hunter2"));
+    let result = block_on(CloudExporter::export_to_snowflake_with(
+        &http,
+        &ndjson_rows(101),
+        &config,
+    ))
+    .unwrap();
+    assert!(!result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 50);
+    assert!(
+        result.message.contains("Snowflake INSERT request failed"),
+        "got: {}",
+        result.message
+    );
+    assert!(
+        result.message.contains("connection reset"),
+        "got: {}",
+        result.message
+    );
+    assert!(
+        result.message.contains("unknown"),
+        "the failed batch outcome must be named unknown, got: {}",
+        result.message
+    );
+    assert_eq!(
+        http.requests().len(),
+        3,
+        "later batches must not be sent past a transport error"
+    );
+}
+
+#[test]
 fn snowflake_transport_errors_name_the_phase_that_failed() {
     let config = snowflake_inner(&sf_config("hunter2"));
 
@@ -1257,16 +1301,27 @@ fn snowflake_transport_errors_name_the_phase_that_failed() {
         "got: {err}"
     );
 
+    // An INSERT transport error is a failed result, not an error:
+    // the batch was dispatched, so its outcome is unknown even when
+    // no earlier batch confirmed any rows.
     let http = ScriptedHttp::new(vec![login_ok(), Err("connection reset".to_string())]);
-    let err = block_on(CloudExporter::export_to_snowflake_with(
+    let result = block_on(CloudExporter::export_to_snowflake_with(
         &http,
         &ndjson_rows(1),
         &config,
     ))
-    .unwrap_err();
+    .unwrap();
+    assert!(!result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 0);
     assert!(
-        err.to_string().contains("Snowflake INSERT request failed"),
-        "got: {err}"
+        result.message.contains("Snowflake INSERT request failed"),
+        "got: {}",
+        result.message
+    );
+    assert!(
+        result.message.contains("unknown"),
+        "got: {}",
+        result.message
     );
 }
 
