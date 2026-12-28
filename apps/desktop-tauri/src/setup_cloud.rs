@@ -71,7 +71,9 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // which is the exact migration ADR #55 exists for.
         let conn = derive_db.lock().await;
         let attested_url = attested.as_ref().map(|resolved| resolved.url.as_str());
-        if let Err(e) = derive_sync_url_from_attested_origin(&conn, attested_url) {
+        if let Err(e) =
+            derive_sync_url_from_attested_origin(&conn, attested_url, cfg!(debug_assertions))
+        {
             tracing::warn!(
                 error = %e,
                 "could not derive the sync server URL from the attested origin;                          sync settings left untouched"
@@ -123,13 +125,24 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 /// later boot that does attest (possibly the fallback name) can
 /// still derive, and a transient env override is never frozen into
 /// settings. Returns whether a URL was written.
+///
+/// A debug build never derives: its sync URL belongs to the loopback
+/// auto-provision above, which only runs while no URL is configured.
+/// Persisting the attested production origin would race it — if
+/// attestation lands first, auto-provision sees a configured URL and
+/// skips on this and every later boot, leaving the dev install
+/// pointed at production instead of the local stack. Attestation
+/// still caches the origin for the license path; only this write is
+/// release-only. The flag is a parameter so both behaviours are
+/// testable in one build.
 fn derive_sync_url_from_attested_origin(
     conn: &rusqlite::Connection,
     attested_origin: Option<&str>,
+    debug_build: bool,
 ) -> Result<bool, kasirmu_core::CoreError> {
-    match attested_origin {
-        Some(origin) => kasirmu_core::derive_sync_url_if_unset(conn, origin),
-        None => Ok(false),
+    match (debug_build, attested_origin) {
+        (false, Some(origin)) => kasirmu_core::derive_sync_url_if_unset(conn, origin),
+        _ => Ok(false),
     }
 }
 
