@@ -579,8 +579,8 @@ The terminal memo board. Authoring and publishing are desktop-side; acknowledgem
 - **`list_all_offline_scoped`** [D+T] — List all offline queue items (scoped).
 - **`list_pending_offline_scoped`** [D+T] — List all pending (unsynced) offline queue items (scoped).
 - **`list_remote_failures_scoped`** [D+T] — List retained remote-application failures (scoped).
-- **`offline_queue_status_summary_scoped`** [D+T] — Get a summary of the offline queue status (scoped).
-- **`pending_offline_count_scoped`** [D+T] — Get the count of pending offline items (scoped).
+- **`offline_queue_status_summary_scoped`** [D+T] — Get a summary of the offline queue status (scoped). Requires any one of `sales:process`, `settings:read`, or `sync:manage` on both shells (StatusBar badge, settings screens and queue operators respectively; every preset holds at least one); the count/summary reads carry no payloads, so they are not `sync:manage`-only like the payload-bearing list doors.
+- **`pending_offline_count_scoped`** [D+T] — Get the count of pending offline items (scoped). Same any-of gate as the summary read.
 - **`requeue_remote_failure_scoped`** [D+T] — Requeue a dead-lettered remote item (scoped).
 - **`retry_offline_sync_scoped`** [D+T] — Attempt to sync all pending offline items (scoped).
 
@@ -709,7 +709,7 @@ The Android parser only auto-confirms a settled incoming payment from an exactly
 
 Three layers of one receipt format: the terminal override, the workspace layout record, and the primary legal entity's statutory content.
 
-- **`get_receipt_format_scoped`** [D+T] — Read the effective receipt format for the session's terminal (or the store default when none is bound).
+- **`get_receipt_format_scoped`** [D+T] — Read the effective receipt format for the session's terminal (or the store default when none is bound). Requires `settings:read`, plus the ADR #47 location-resource gate on each location the caller names — a non-blank workspace layer and/or the bound location of a named terminal — so a sibling location's format does not read on `settings:read` alone.
 - **`set_receipt_content_scoped`** [D+T] — Replace the primary legal entity's statutory content record and return the freshly effective format.
 - **`set_receipt_layout_scoped`** [D+T] — Replace the workspace-layer layout record for the session's store db.
 
