@@ -979,3 +979,232 @@ fn stored_negative_customer_value_never_projects() {
         .unwrap();
     assert_eq!(projected, 0);
 }
+
+// ── Mutation sweep pins (Coding Agent #3, 2026-12-29) ────────────────
+// Manual mutants of db/customers.rs that survived the suite above; each
+// test kills the named survivor(s) with a behaviour assertion.
+
+/// Tenant isolation: a store sees the global base plus its own tagged
+/// rows, never another store's. Kills dropping/weakening the
+/// `store_id IS NULL OR store_id = ?1` scope in either direction.
+#[test]
+fn list_customers_for_store_never_leaks_another_stores_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('store-a', 'A'), ('store-b', 'B');
+         INSERT INTO customers (id, name, store_id, created_at, updated_at) VALUES
+            ('c-global', 'Global', NULL, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('c-own', 'Own', 'store-a', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('c-other', 'Other', 'store-b', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let visible: Vec<String> = store(&conn)
+        .list_customers_for_store("store-a")
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(visible, ["c-global", "c-own"]);
+}
+
+/// A receivable alone (no sale, no loyalty account) still forces the
+/// erasure door; an unreferenced row does not, and a missing row is a
+/// typed NotFound. Kills dropping the receivables EXISTS arm.
+#[test]
+fn customer_erasure_required_counts_a_receivable_only_reference() {
+    let conn = fresh();
+    seed_customers(&conn);
+    assert!(!store(&conn).customer_erasure_required("cust-2").unwrap());
+    conn.execute(
+        "INSERT INTO receivables (id, tenant_id, customer_id, amount_minor, paid_minor,
+                                  currency, status, note, created_at, updated_at)
+         VALUES ('r-9', 'default', 'cust-2', 100, 0, 'USD', 'open', '',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn).customer_erasure_required("cust-2").unwrap(),
+        "a receivable reference alone requires erasure, not hard delete"
+    );
+    let err = store(&conn).customer_erasure_required("nope").unwrap_err();
+    assert!(matches!(err, CoreError::NotFound { .. }));
+}
+
+/// Erasure scrub is scoped to the erased customer: another customer's
+/// receivable note, payment note, and loyalty balance survive intact.
+/// Kills dropping the `customer_id = ?1` scope from any of the three
+/// scrub statements.
+#[test]
+fn erase_customer_leaves_other_customers_ledger_copies_intact() {
+    let conn = fresh();
+    seed_customers(&conn);
+    conn.execute_batch(
+        "INSERT INTO receivables (id, tenant_id, customer_id, amount_minor, paid_minor,
+                                  currency, status, note, created_at, updated_at)
+         VALUES ('r-a', 'default', 'cust-1', 100, 0, 'USD', 'open', 'Alice note',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('r-b', 'default', 'cust-2', 200, 0, 'USD', 'open', 'Bob note',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO receivable_payments (id, tenant_id, receivable_id, amount_minor,
+                                          currency, paid_at, note)
+         VALUES ('rp-b', 'default', 'r-b', 50, 'USD',
+                 '2025-01-02T00:00:00.000Z', 'cash from Bob');
+         INSERT INTO loyalty_accounts (id, customer_id, tier_id, points, lifetime_points, created_at, updated_at)
+         VALUES ('acct-b', 'cust-2', 'tier-bronze', 33, 33,
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    store(&conn).erase_customer("cust-1").unwrap();
+
+    let bob_note: String = conn
+        .query_row("SELECT note FROM receivables WHERE id = 'r-b'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        bob_note, "Bob note",
+        "other customer's receivable untouched"
+    );
+    let bob_payment: String = conn
+        .query_row(
+            "SELECT note FROM receivable_payments WHERE id = 'rp-b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bob_payment, "cash from Bob");
+    let bob_points: i64 = conn
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE id = 'acct-b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bob_points, 33, "other customer's points are not forfeited");
+}
+
+/// The first erasure stamp is the tombstone's stamp forever (peers
+/// agree on it), and the sync tombstone is enqueued by the FIRST
+/// erasure, not a repeat. Kills `erased_at = ?1` overwriting the
+/// COALESCE, and inverting the enqueue condition (which still totals
+/// one payload after two calls, just enqueued by the wrong one).
+#[test]
+fn repeat_erasure_keeps_the_original_stamp_and_enqueues_only_once_first() {
+    let conn = fresh();
+    seed_customers(&conn);
+    let outcome = Store::erase_customer_in_tx(&conn, "cust-1", "2026-01-01T00:00:00.000Z").unwrap();
+    assert_eq!(outcome, CustomerErasure::Erased);
+    let outcome = Store::erase_customer_in_tx(&conn, "cust-1", "2026-06-01T00:00:00.000Z").unwrap();
+    assert_eq!(outcome, CustomerErasure::AlreadyErased);
+    let stamp: Option<String> = conn
+        .query_row(
+            "SELECT erased_at FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stamp.as_deref(), Some("2026-01-01T00:00:00.000Z"));
+
+    let conn = fresh();
+    seed_customers(&conn);
+    store(&conn).erase_customer("cust-1").unwrap();
+    let queued = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM offline_queue WHERE action = 'customer.erased'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(queued(&conn), 1, "first erasure enqueues the tombstone");
+    store(&conn).erase_customer("cust-1").unwrap();
+    assert_eq!(queued(&conn), 1, "repeat erasure enqueues nothing new");
+}
+
+/// Search page bounds are exact: limit 0 still returns one row (clamp
+/// floor 1), and an oversized limit returns at most 100 rows while the
+/// total reports every match. Kills widening either clamp bound.
+#[test]
+fn search_customers_clamp_bounds_are_exact() {
+    let conn = fresh();
+    for i in 0..105 {
+        conn.execute(
+            "INSERT INTO customers (id, name, created_at, updated_at)
+             VALUES (?1, ?2, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            params![format!("c-{i:03}"), format!("Person {i:03}")],
+        )
+        .unwrap();
+    }
+    let (page, total) = store(&conn).search_customers("Person", 0, 0).unwrap();
+    assert_eq!(total, 105);
+    assert_eq!(page.len(), 1, "limit 0 clamps up to 1, never an empty page");
+    let (page, total) = store(&conn).search_customers("Person", 10_000, 0).unwrap();
+    assert_eq!(total, 105);
+    assert_eq!(page.len(), 100, "limit clamps down to exactly 100");
+}
+
+/// The 255-character name bound is exact on both write doors: 255 is
+/// accepted, 256 refused. Kills `> 255` drifting to `> 256`.
+#[test]
+fn customer_name_length_bound_is_exactly_255_on_create_and_update() {
+    let conn = fresh();
+    let ok_name = "a".repeat(255);
+    let created = store(&conn)
+        .create_customer(&ok_name, None, None, None)
+        .unwrap();
+    let too_long = "a".repeat(256);
+    let err = store(&conn)
+        .create_customer(&too_long, None, None, None)
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+        "256-char create refused: {err:?}"
+    );
+    store(&conn)
+        .update_customer(&created.id, &ok_name, None, None, None)
+        .unwrap();
+    let err = store(&conn)
+        .update_customer(&created.id, &too_long, None, None, None)
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+        "256-char update refused: {err:?}"
+    );
+}
+
+/// A partial reversal subtracts exactly the refunded amount (the clamp
+/// test alone cannot see an off-by-one), and stamps the caller's time.
+#[test]
+fn reverse_lifetime_spend_subtracts_exactly_the_refunded_amount() {
+    let conn = fresh();
+    seed_customers(&conn);
+    Store::accrue_lifetime_spend_in_tx(&conn, "cust-1", 1000).unwrap();
+    let rows =
+        Store::reverse_lifetime_spend_in_tx(&conn, "cust-1", 375, "2025-02-01T00:00:00.000Z")
+            .unwrap();
+    assert_eq!(rows, 1);
+    let (spent, updated): (i64, String) = conn
+        .query_row(
+            "SELECT total_spent_minor, updated_at FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(spent, 625);
+    assert_eq!(updated, "2025-02-01T00:00:00.000Z");
+}
+
+/// A garbage stored default currency falls back to USD rather than
+/// labelling the customer's lifetime spend with an unparseable code.
+/// Kills changing the parse-failure fallback.
+#[test]
+fn create_customer_falls_back_to_usd_when_stored_default_currency_is_garbage() {
+    let conn = fresh();
+    crate::Settings::set_default_currency(&conn, "not-a-currency").unwrap();
+    let c = store(&conn)
+        .create_customer("Dewi", None, None, None)
+        .unwrap();
+    assert_eq!(c.currency, "USD");
+}
