@@ -43,7 +43,9 @@ next: none | perf: N/A
 //! 1. Gateway sends event → server verifies HMAC signature
 //! 2. Routes by event type (subscription → plan update, else payment)
 //! 3. Subscription: resolves the tenant (metadata or `stripe_customers`
-//!    mapping) and calls `Store::set_tenant_plan`
+//!    mapping), refuses plan-changing events older than the tenant's
+//!    applied-event watermark (delivery order is not guaranteed), and
+//!    calls `Store::set_tenant_plan`
 //! 4. Payment: looks up matching payment record via `gateway_reference`
 //!    and creates an `offline_queue` `finalize_sale` action so the next
 //!    sync cycle finalizes the pending sale
@@ -109,6 +111,13 @@ struct StripeEvent {
     id: String,
     /// Event type (e.g. `payment_intent.succeeded`, `charge.captured`).
     r#type: String,
+    /// Event creation time, epoch seconds. Stripe stamps every real
+    /// event; it is the ordering key for subscription lifecycle state,
+    /// because delivery order is not guaranteed and failed deliveries
+    /// are retried for days. Absent only in synthetic payloads, which
+    /// keep the pre-ordering behaviour (apply, record no watermark).
+    #[serde(default)]
+    created: Option<i64>,
     /// Event data payload.
     data: StripeEventData,
 }
@@ -517,6 +526,31 @@ async fn handle_subscription_event(
 
     let plan = plan_for_subscription_event(state, event);
 
+    // Ordering guard: a distinct older event redelivered after a newer
+    // one is not a duplicate id, so the dedup gate cannot stop it from
+    // resurrecting a cancelled tenant or downgrading a resubscribed
+    // one. Only plan-changing events participate: an unchanged event
+    // (checkout completion, incomplete, wrong price) must not advance
+    // the watermark past a grant created in the same purchase flow.
+    if let (Some(plan), Some(created)) = (plan, event.created) {
+        if subscription_event_is_stale(state, &tenant_id, created, plan).await? {
+            tracing::warn!(
+                event_type = %event.r#type,
+                tenant_id,
+                created,
+                "stale stripe subscription event — plan left unchanged"
+            );
+            record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
+            return Ok(axum::Json(serde_json::json!({
+                "status": "accepted",
+                "tenant_id": tenant_id,
+                "plan": "unchanged",
+                "reason": "stale_event",
+                "event_type": event.r#type,
+            })));
+        }
+    }
+
     let Some(plan) = plan else {
         tracing::debug!(event_type = %event.r#type, tenant_id, "subscription status leaves plan unchanged");
         record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
@@ -550,6 +584,9 @@ async fn handle_subscription_event(
         // The conn guard drops at the end of this block, before the log line below.
     }
 
+    if let Some(created) = event.created {
+        record_subscription_watermark(state, &tenant_id, created, plan).await?;
+    }
     tracing::info!(tenant_id, plan = plan.as_db_str(), event_type = %event.r#type, "stripe subscription updated tenant plan");
     record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
 
@@ -1070,6 +1107,140 @@ async fn event_already_processed(
             )
         })?;
     Ok(count > 0)
+}
+
+/// Synthetic `processed_webhooks` key holding one tenant's Stripe
+/// subscription ordering watermark. The prefix cannot collide with a
+/// real Stripe event id (`evt_…`). The row's `event_type` carries
+/// `"<created>:<plan>"` for the newest plan-changing event applied.
+fn subscription_watermark_key(tenant_id: &str) -> String {
+    format!("stripe-subscription-watermark:{tenant_id}")
+}
+
+/// Whether a plan-changing subscription event is stale for the tenant:
+/// created before the newest applied event, or in the same second as
+/// it when it would grant Pro. `created` is second-granular and
+/// same-second delivery order is arbitrary, so a downgrade wins the
+/// tie and a grant needs a strictly newer event. A corrupt watermark
+/// fails closed with a 500 (Stripe retries) rather than guessing an
+/// order that could resurrect a cancelled tenant.
+///
+/// Fully concurrent deliveries can both pass this check before either
+/// writes its watermark — the same named exposure as the dedup gate
+/// (CC2); sequential redelivery, the retry shape Stripe actually
+/// produces, is ordered by this guard.
+async fn subscription_event_is_stale(
+    state: &CloudServerState,
+    tenant_id: &str,
+    created: i64,
+    plan: kasirmu_core::TenantPlan,
+) -> Result<bool, (StatusCode, String)> {
+    let key = subscription_watermark_key(tenant_id);
+    let stored: Option<Option<String>> = if let Some(pool) = &state.pg {
+        let client = pool.get().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read the subscription ordering watermark: {e}"),
+            )
+        })?;
+        client
+            .query_opt(
+                "SELECT event_type FROM processed_webhooks WHERE event_id = $1",
+                &[&key],
+            )
+            .await
+            .map(|row| row.map(|r| r.get::<_, Option<String>>(0)))
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to read the subscription ordering watermark: {e}"),
+                )
+            })?
+    } else {
+        let conn = state.db.lock().await;
+        conn.query_row(
+            "SELECT event_type FROM processed_webhooks WHERE event_id = ?1",
+            rusqlite::params![key],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to read the subscription ordering watermark: {other}"),
+            )),
+        })?
+    };
+    let Some(stored) = stored else {
+        return Ok(false);
+    };
+    let parsed = stored
+        .as_deref()
+        .and_then(|value| value.split_once(':'))
+        .and_then(|(created, plan)| {
+            created
+                .parse::<i64>()
+                .ok()
+                .map(|created| (created, plan.to_owned()))
+        });
+    let Some((watermark_created, _watermark_plan)) = parsed else {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "subscription ordering watermark is unreadable".into(),
+        ));
+    };
+    Ok(created < watermark_created
+        || (created == watermark_created && plan == kasirmu_core::TenantPlan::Pro))
+}
+
+/// Advance the tenant's subscription ordering watermark after a
+/// plan-changing event has applied. Never moves backwards: a
+/// same-second downgrade overwrites a grant (it won the tie), an older
+/// event cannot reach this write because the stale check refused it.
+async fn record_subscription_watermark(
+    state: &CloudServerState,
+    tenant_id: &str,
+    created: i64,
+    plan: kasirmu_core::TenantPlan,
+) -> Result<(), (StatusCode, String)> {
+    let key = subscription_watermark_key(tenant_id);
+    let value = format!("{created}:{}", plan.as_db_str());
+    if let Some(pool) = &state.pg {
+        let client = pool.get().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to record the subscription ordering watermark: {e}"),
+            )
+        })?;
+        client
+            .execute(
+                "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES ($1, 'stripe', $2)
+                 ON CONFLICT (event_id) DO UPDATE SET event_type = EXCLUDED.event_type",
+                &[&key, &value],
+            )
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to record the subscription ordering watermark: {e}"),
+                )
+            })?;
+        return Ok(());
+    }
+    let conn = state.db.lock().await;
+    conn.execute(
+        "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES (?1, 'stripe', ?2)
+         ON CONFLICT(event_id) DO UPDATE SET event_type = excluded.event_type",
+        rusqlite::params![key, value],
+    )
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("failed to record the subscription ordering watermark: {e}"),
+        )
+    })?;
+    Ok(())
 }
 
 /// Like [`event_already_processed`] but for Square events.

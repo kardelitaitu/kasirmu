@@ -665,11 +665,179 @@ async fn post_stripe_subscription(
     (status, json)
 }
 
+/// Send a signed Stripe subscription event with an explicit event
+/// `created` epoch second, as Stripe stamps every real event. Ordering
+/// tests use this to deliver events out of creation order.
+async fn post_stripe_subscription_at(
+    state: &CloudServerState,
+    event_type: &str,
+    created: i64,
+    object: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let app = webhooks_router(state.clone());
+    let secret = state.stripe_webhook_secret.clone().unwrap();
+    let payload = serde_json::json!({
+        "id": format!("evt_test_{}", uuid::Uuid::now_v7()),
+        "type": event_type,
+        "created": created,
+        "data": { "object": object },
+    });
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let signature = stripe_signature(&bytes, &secret);
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/webhooks/stripe")
+        .header("Content-Type", "application/json")
+        .header("Stripe-Signature", &signature)
+        .body(Body::from(bytes))
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    let status = resp.status();
+    let body_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value =
+        serde_json::from_slice(&body_bytes).unwrap_or_else(|_| serde_json::json!({}));
+    (status, json)
+}
+
 fn tenant_plan(state: &CloudServerState, tenant_id: &str) -> Option<kasirmu_core::TenantPlan> {
     let conn = state.db.try_lock().unwrap();
     kasirmu_core::Store::new(&conn)
         .get_tenant_plan(tenant_id)
         .unwrap()
+}
+
+#[tokio::test]
+async fn stale_subscription_events_never_move_the_plan_backwards() {
+    // Stripe does not guarantee delivery order and retries failed
+    // deliveries for days: a distinct older event (not a duplicate id,
+    // so dedup cannot help) can arrive after a newer one. The older
+    // event must not resurrect a cancelled tenant to Pro, nor downgrade
+    // a tenant who has since resubscribed.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        store
+            .set_tenant_plan("tenant-a", kasirmu_core::TenantPlan::Pro)
+            .unwrap();
+        store.set_stripe_customer("cus_123", "tenant-a").unwrap();
+    }
+    // Cancellation created at t=2000 lands first.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        2000,
+        serde_json::json!({ "id": "sub_abc", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "free");
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(kasirmu_core::TenantPlan::Free)
+    );
+
+    // The earlier active update (t=1000) is redelivered late under a
+    // fresh event id: it must not resurrect Pro.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.updated",
+        1000,
+        serde_json::json!({
+            "id": "sub_abc",
+            "customer": "cus_123",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "stale events are acknowledged");
+    assert_eq!(json["plan"], "unchanged");
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(kasirmu_core::TenantPlan::Free),
+        "a stale active event must not resurrect a cancelled tenant"
+    );
+
+    // A genuine resubscribe (t=3000) still grants.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.created",
+        3000,
+        serde_json::json!({
+            "id": "sub_xyz",
+            "customer": "cus_123",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "pro");
+
+    // The old cancellation redelivered after the resubscribe (t=2500,
+    // fresh event id) must not downgrade the paying tenant.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        2500,
+        serde_json::json!({ "id": "sub_abc", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "unchanged");
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(kasirmu_core::TenantPlan::Pro),
+        "a stale cancellation must not downgrade a resubscribed tenant"
+    );
+}
+
+#[tokio::test]
+async fn same_second_grant_does_not_override_a_cancellation() {
+    // `created` is second-granular: an active update and a deletion can
+    // share a timestamp, and delivery order between them is arbitrary.
+    // The downgrade must win the tie; a grant needs a strictly newer
+    // event.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        store
+            .set_tenant_plan("tenant-a", kasirmu_core::TenantPlan::Pro)
+            .unwrap();
+        store.set_stripe_customer("cus_123", "tenant-a").unwrap();
+    }
+    let (status, _) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        2000,
+        serde_json::json!({ "id": "sub_abc", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.updated",
+        2000,
+        serde_json::json!({
+            "id": "sub_abc",
+            "customer": "cus_123",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "unchanged");
+    assert_eq!(
+        tenant_plan(&state, "tenant-a"),
+        Some(kasirmu_core::TenantPlan::Free),
+        "a same-second active event must not override the cancellation"
+    );
 }
 
 #[tokio::test]
@@ -1233,6 +1401,7 @@ async fn pg_integration_webhooks_read_write_postgres() {
     let event = StripeEvent {
         id: format!("evt_upgrade_{}", uuid::Uuid::now_v7()),
         r#type: "customer.subscription.created".into(),
+        created: None,
         data: StripeEventData {
             object: serde_json::json!({
                 "id": "sub_pg",
@@ -2680,6 +2849,7 @@ async fn subscription_plan_update_failure_sqlite_is_500() {
     let event = StripeEvent {
         id: "evt_sqlite_plan_fail".into(),
         r#type: "customer.subscription.created".into(),
+        created: None,
         data: StripeEventData {
             object: serde_json::json!({
                 "id": "sub_sqlite_plan_fail",
@@ -2833,6 +3003,7 @@ async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
     let event = StripeEvent {
         id: format!("evt_pg_fail_plan_{}", uuid::Uuid::now_v7()),
         r#type: "customer.subscription.created".into(),
+        created: None,
         data: StripeEventData {
             object: serde_json::json!({
                 "id": "sub_pg_fail",
