@@ -57,9 +57,12 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		// Find tenant by API key
+		// Find tenant by API key. A suspended/revoked tenant gets the
+		// same refusal as resume/renew/status — pausing must not let a
+		// frozen tenant freeze the paid period and bank expiry credit
+		// a later resume would pay out.
 		tenant, err := findTenantByAPIKey(app, apiKey)
-		if err != nil {
+		if err != nil || tenant.GetString("status") != "active" {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid API key"})
 		}
 
@@ -126,7 +129,8 @@ var webPauseLimiter = &windowLimiter{
 // active -> paused, paused:true. already paused -> idempotent no-op
 // 200 paused:false, paused_at/paused_until never moved. none/revoked/
 // expired/other -> 409 no_subscription/subscription_revoked/
-// subscription_expired/subscription_not_active. Invalid months ->
+// subscription_expired/subscription_not_active. Non-active tenant ->
+// 403, mirroring web resume. Invalid months ->
 // 400 invalid_pause_months. Pause longer than remaining paid period
 // is allowed (see pauseSubscription: elapsed-credit freezes it).
 func handleWebPauseSubscription(app core.App) func(e *core.RequestEvent) error {
@@ -135,6 +139,14 @@ func handleWebPauseSubscription(app core.App) func(e *core.RequestEvent) error {
 		tenant, ok := resolveWebSession(app, e)
 		if !ok {
 			return nil
+		}
+		// Mirror web resume: a suspended/revoked tenant is refused
+		// before the limiter, so it cannot freeze the paid period and
+		// bank expiry credit a later resume would pay out.
+		if tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{
+				"error": "tenant account is suspended or revoked",
+			})
 		}
 		if !webPauseLimiter.allow(tenant.Id) {
 			return e.JSON(http.StatusTooManyRequests, map[string]any{

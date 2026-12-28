@@ -109,3 +109,35 @@ func TestWebPause_RateLimitAndUnauthenticated(t *testing.T) {
 		t.Errorf("6th call: expected 429, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// Web arm of the same bug: web resume refuses a non-active tenant with
+// 403 before the limiter; web pause checked only the subscription, so a
+// suspended tenant with a live session could freeze the paid period.
+func TestWebPause_RefusesNonActiveTenant(t *testing.T) {
+	for _, tc := range []struct{ tenantID, tenantStatus string }{
+		{"webpausesusp001", "suspended"},
+		{"webpauserev0001", "revoked"},
+	} {
+		app, mux := dashboardMux(t)
+		seedTenant(t, app, tc.tenantID, "webpause-nonactive-"+tc.tenantID, tc.tenantStatus)
+		seedSubscriptionForPause(t, app, tc.tenantID, "plus", "active")
+		token := "webpause-nonactive-token-" + tc.tenantID
+		webOtpStore.createSession(hashWebToken(token), tc.tenantID)
+
+		rec := doJSON(mux, http.MethodPost, webPausePath, "Bearer "+token, `{"pause_months":1}`)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s tenant web pause: got %d, want 403: %s", tc.tenantStatus, rec.Code, rec.Body.String())
+		}
+		if resp := decodeWebResumeBody(t, rec.Body.Bytes()); resp["error"] != "tenant account is suspended or revoked" {
+			t.Errorf("%s tenant: error = %v, want web-resume refusal shape", tc.tenantStatus, resp["error"])
+		}
+		sub := webResumeSub(t, app, tc.tenantID)
+		if sub.GetString("status") != "active" {
+			t.Errorf("%s tenant: subscription status = %q, want still active", tc.tenantStatus, sub.GetString("status"))
+		}
+		if !sub.GetDateTime("paused_at").IsZero() || !sub.GetDateTime("paused_until").IsZero() {
+			t.Errorf("%s tenant: pause fields set by refused pause", tc.tenantStatus)
+		}
+		app.Cleanup()
+	}
+}
