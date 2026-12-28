@@ -15605,3 +15605,57 @@ not compile.
   coverage work happened.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 270 — the hardware doors, and the sibling suite that was never written (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/hardware.rs` measured **0/155 lines** in pair 256 and its
+module doc closed with a claim no file satisfied: *“the DTOs moved with the bodies and are
+re-exported so `use super::*` in `hardware_tests.rs` still resolves them”* — there is no
+`hardware_tests.rs`, and no test in the tree had ever called one of the thirteen doors.
+
+The bodies live in `kasirmu_bridge::hardware` and its suite covers them; what had never run is
+the shim: session resolution, the per-door grant (`sales:process`, `payments:cash`,
+`payments:settle`, `receivables:view`, `settings:read`), `BridgeCtx` construction and the
+`BridgeError -> AppError` mapping.
+
+### What the six cases drive
+
+| Case | Doors | What it proves |
+|---|---|---|
+| drawer + text receipt | `open_cash_drawer_scoped`, `print_receipt_scoped` | drawer opens through the registry; an unknown id is `Invalid`; a 2-line body prints 2 lines and an empty body 0; a disconnected printer is an error, not a silent success |
+| scanner lifecycle | `list_scanners_scoped`, `start_scanner_scoped`, `stop_scanner_scoped`, `prefer_first` | the registered scanner is listed; start refuses with `Internal("AppHandle unavailable")` because the poll task needs a real handle; stop is harmless; an unknown id is refused; the retained adapter fronts a saved preference |
+| pole display | `list_displays_scoped`, `display_show_scoped`, `display_clear_scoped` | content reaches the mock, clear empties it, unknown ids are `Invalid` |
+| every grant | all of the above plus `discover_hardware_scoped` | a `settings:read` session is refused by every money/hardware door and accepted by discovery; an unknown token is `InvalidSession` |
+| three documents | `print_sales_receipt_scoped`, `run_print_receipt_inner`, `print_edc_settlement_slip_scoped`, `print_kasbon_settlement_slip_scoped` | each slip builds and reaches the printer (structured receipts travel as **raw bytes**, so they land in `printed_raw`) |
+| document refusals | the three print doors | `settings:read` is denied by all three, each on its own grant |
+
+Drivers are the HAL mocks (`MockCashDrawer`, `MockReceiptPrinter`, `MockBarcodeScanner`,
+`MockCustomerDisplay`) registered into `state.registry` before the mock app is built — the repo
+rule for every driver, and the only way a shell door can reach hardware without a device.
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/hardware.rs` lines | 0/155 (0.0%) | **143/155 (92.3%)** |
+| true dark lines | 155 | **12** — every one a `#[tauri::command]` attribute line |
+
+Tests 6/6 green; report `/Volumes/External/kasirmu-tmp/hw270.json`. Two arms are dark by
+construction and recorded rather than forced: `start_scanner_scoped` cannot succeed under a
+`MockRuntime` (the bridge requires `AppHandle<Wry>` to spawn the poll task, the same type wall as
+`setup_lan.rs`), and `discover_hardware_scoped` folds a probe failure into an empty list, so its
+`Internal` mapping has no door-side route.
+
+### Lessons
+
+- A module doc that names a sibling `*_tests.rs` is a testable claim. This is the fifth module in
+  eight rounds whose doc cited a suite that did not exist (`reports`, `products`, `workspaces`,
+  `pos`, `hardware`); the `#[allow(unused_imports)]`/`#[allow(dead_code)]` marker beside the
+  claim is the cheapest tell.
+- Structured receipts do not call `print_receipt`: they serialise to bytes and call `print_raw`,
+  so a capture assertion on `printed` reads zero while the door reports success. Assert the
+  channel the code actually uses.
+- A session whose user row is absent from the fixture fails as `PermissionDenied("user not found")`,
+  not as a missing role: seed the user, not only the role.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
