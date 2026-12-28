@@ -1398,3 +1398,82 @@ fn inexact_provision_identities_are_refused_by_name_and_write_nothing() {
         );
     }
 }
+
+#[test]
+fn inexact_provision_preset_tax_and_feature_slugs_are_refused_and_write_nothing() {
+    // preset is stored verbatim as STORE_PRESET and matched verbatim
+    // (restaurant/cafe sample seed), tax_preset is matched verbatim for
+    // rate seeding, and each feature key is matched verbatim against the
+    // registry. A padded known slug therefore silently degrades: a
+    // phantom preset is stored, no tax rates seed, or the feature is
+    // dropped as if unknown. Blank/interior-whitespace/control
+    // spellings are the same fault, so all three refuse by field name
+    // before any write.
+    let conn = fresh();
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let users_before = count("users");
+    let provisioning_before = count("provisioning");
+    type Spoiler = fn(&mut ProvisionDeviceArgs);
+    let cases: [(&str, Spoiler); 14] = [
+        ("preset", |a| a.preset = " cafe".into()),
+        ("preset", |a| a.preset = "cafe ".into()),
+        ("preset", |a| a.preset = String::new()),
+        ("preset", |a| a.preset = "   ".into()),
+        ("preset", |a| a.preset = "caf e".into()),
+        ("preset", |a| a.preset = "cafe\u{1}".into()),
+        ("tax_preset", |a| a.tax_preset = Some(" ppn11".into())),
+        ("tax_preset", |a| a.tax_preset = Some(String::new())),
+        ("tax_preset", |a| a.tax_preset = Some("ppn 11".into())),
+        ("tax_preset", |a| a.tax_preset = Some("ppn11\u{1}".into())),
+        ("features", |a| a.features = vec![" cash-payment".into()]),
+        ("features", |a| a.features = vec![String::new()]),
+        ("features", |a| a.features = vec!["cash payment".into()]),
+        ("features", |a| {
+            a.features = vec!["cash-payment".into(), "barcode\u{1}scanning".into()];
+        }),
+    ];
+    for (field, spoil) in cases {
+        let mut args = args_for("dev-inexact-preset");
+        spoil(&mut args);
+        let err =
+            provision_device(&conn, &args).expect_err("an inexact provision slug must be refused");
+        assert!(
+            matches!(err, CoreError::Validation { field: got, .. } if got == field),
+            "expected validation naming {field}, got {err:?}"
+        );
+        assert!(
+            !store(&conn).is_provisioned("dev-inexact-preset").unwrap(),
+            "a refused provision ({field}) must leave no marker"
+        );
+        assert_eq!(
+            count("provisioning"),
+            provisioning_before,
+            "a refused provision ({field}) must write no provisioning row"
+        );
+        assert_eq!(
+            count("users"),
+            users_before,
+            "a refused provision ({field}) must write no owner user"
+        );
+    }
+}
+
+#[test]
+fn unknown_exact_provision_slugs_still_provision() {
+    // Only the spelling is judged, never membership: an unknown exact
+    // preset is stored as named, an unknown exact tax preset seeds no
+    // rates (pinned by the retail sample-seed test), and an unknown
+    // exact feature key is skipped, so a wizard newer than this build
+    // still provisions instead of stranding the merchant.
+    let conn = fresh();
+    let mut args = args_for("dev-unknown-slugs");
+    args.preset = "future-preset".into();
+    args.tax_preset = Some("future-tax".into());
+    args.features = vec!["future-feature".into(), "cash-payment".into()];
+    let out = provision_device(&conn, &args).unwrap();
+    assert!(out.created);
+    assert!(store(&conn).is_provisioned("dev-unknown-slugs").unwrap());
+}

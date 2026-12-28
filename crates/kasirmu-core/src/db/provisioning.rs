@@ -915,6 +915,23 @@ fn validate_provision_args(args: &ProvisionDeviceArgs) -> Result<(), CoreError> 
             message: "a linked install must name its device credential".into(),
         });
     }
+    // preset is stored verbatim as STORE_PRESET and matched verbatim
+    // (restaurant/cafe sample seed), tax_preset is matched verbatim for
+    // rate seeding, and each feature key is matched verbatim against
+    // the registry: a padded known slug silently degrades (phantom
+    // preset stored, no rates seeded, feature dropped as if unknown).
+    // Membership is deliberately not judged — an unknown exact slug
+    // keeps its existing behaviour (stored, seeds no rates, skipped)
+    // so a wizard newer than this build still provisions — but a
+    // blank, padded, interior-whitespace or control spelling of any
+    // of them refuses here, before any write.
+    validate_identity("preset", &args.preset)?;
+    if let Some(tax_preset) = args.tax_preset.as_deref() {
+        validate_identity("tax_preset", tax_preset)?;
+    }
+    for key in &args.features {
+        validate_identity("features", key)?;
+    }
     Ok(())
 }
 
