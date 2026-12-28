@@ -1001,3 +1001,46 @@ fn retry_bounded_stops_at_first_success_and_at_the_bound() {
     let got: Option<()> = retry_bounded(0, Duration::from_millis(0), || Some(()));
     assert_eq!(got, None, "zero retries attempts nothing");
 }
+
+#[test]
+fn store_db_dir_absolute_db_path_uses_its_directory() {
+    // The normal shape: resolve_db_path joins kasir.db onto the
+    // absolute app data dir, and store-<id>.sqlite files live beside it.
+    let dir = std::env::temp_dir().join("kasirmu-store-db-dir");
+    assert!(dir.is_absolute());
+    assert_eq!(store_db_dir(&dir.join("kasir.db")).unwrap(), dir);
+}
+
+#[test]
+fn store_db_dir_relative_db_path_is_refused() {
+    // A relative parent would make StoreDatabaseManager create and
+    // read store-<id>.sqlite relative to the launch directory, where
+    // a planted file would be opened as that store's data and a
+    // different launch directory would split the store across files.
+    // Bare "kasir.db" has parent "", "./kasir.db" has parent "." --
+    // both are the same hazard as an explicit "." fallback.
+    for db_path in [
+        "kasir.db",
+        "./kasir.db",
+        "data/kasir.db",
+        "../kasir.db",
+        ":memory:",
+    ] {
+        assert!(
+            store_db_dir(Path::new(db_path)).is_err(),
+            "relative db path {db_path:?} must not yield a store db dir"
+        );
+    }
+}
+
+#[test]
+fn store_db_dir_parentless_db_path_is_refused() {
+    // No parent at all used to fall back to ".", placing store
+    // databases in the launch directory. Refuse instead.
+    for db_path in ["", "/"] {
+        assert!(
+            store_db_dir(Path::new(db_path)).is_err(),
+            "parentless db path {db_path:?} must not yield a store db dir"
+        );
+    }
+}

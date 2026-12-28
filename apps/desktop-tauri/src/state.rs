@@ -125,6 +125,32 @@ fn parse_session_ttl_seconds(raw: Option<&str>) -> i64 {
         .min(MAX_SESSION_TTL_SECONDS)
 }
 
+/// Directory the store-scoped databases live in: the global
+/// database's own directory, and only when that is absolute.
+///
+/// `StoreDatabaseManager` creates `store-<id>.sqlite` files under
+/// this directory lazily, with no absoluteness check of its own. A
+/// relative parent — a bare `kasir.db` whose parent is `""`,
+/// `./kasir.db`, or the old `"."` fallback for a parentless path —
+/// would create and read those store databases relative to whatever
+/// directory the process was launched from: a planted
+/// `store-<id>.sqlite` there would be opened as that store's data,
+/// and a different launch directory would silently split the store
+/// across two files. The database path is built from the app data
+/// dir, so a non-absolute parent means resolution already went
+/// wrong; refusing to boot beats guessing a directory. Checked
+/// before anything is created or opened, so the global database
+/// itself is never opened relative to the launch directory either.
+fn store_db_dir(db_path: &std::path::Path) -> Result<PathBuf, AppError> {
+    match db_path.parent() {
+        Some(parent) if parent.is_absolute() => Ok(parent.to_path_buf()),
+        _ => Err(AppError::Internal(format!(
+            "database path {db_path:?} has no absolute directory; \
+             refusing to place store databases relative to the launch directory"
+        ))),
+    }
+}
+
 /// Shared application state.
 pub struct AppState {
     /// SQLite connection for the local store. Wrapped in `Arc<Mutex<..>>` so
@@ -296,6 +322,7 @@ impl AppState {
     /// create the empty driver registry.
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {
         let db_path = resolve_db_path(app)?;
+        let db_dir = store_db_dir(&db_path)?;
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| AppError::Internal(format!("creating db dir {parent:?}: {e}")))?;
@@ -452,10 +479,6 @@ impl AppState {
         let db = Arc::new(Mutex::new(conn));
 
         // ── Store-scoped database manager (ADR #4 Phase 2) ────────
-        let db_dir = db_path
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."));
         let db_manager = StoreDatabaseManager::new(db_dir, kasirmu_core::migrations::ALL);
 
         let registry = Arc::new(DriverRegistry::default());
