@@ -334,3 +334,135 @@ fn an_oversize_restore_request_is_refused_before_parsing() {
         "got: {err}"
     );
 }
+
+/// An unpinned request must never promote even a perfectly valid candidate:
+/// without the prepare-time hash there is no proof this file is the database
+/// the operator confirmed, so an older-build request refuses and the live
+/// database (and the request, for the operator to read) stay untouched.
+#[test]
+fn refuses_a_valid_candidate_when_the_request_carries_no_hash_pin() {
+    let dir = scratch("unpinned");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    // Everything the writer emits except the pin itself: the store name even
+    // matches, so only the missing hash can refuse this restore.
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "Backup Store",
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("no candidate hash pin"),
+            "the refusal must name the missing pin, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some("Live Store"),
+        "an unpinned candidate must not replace the live database"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays for the operator to read"
+    );
+}
+
+/// The hash pin proves the candidate is byte-identical to the file prepared,
+/// but the confirmed store name is the operator-facing identity check: a
+/// request whose confirmed name names a different store than the candidate
+/// carries must refuse, even when the hash matches exactly, so another
+/// store's backup is never promoted over the live database.
+#[test]
+fn refuses_a_candidate_whose_store_name_differs_from_the_confirmed_name() {
+    let dir = scratch("name_mismatch");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    // Hash pin is correct for this exact candidate; only the confirmed
+    // store name disagrees with the name the candidate carries.
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "Other Store",
+        "candidate_sha256": kasirmu_core::db::candidate_sha256(&candidate)
+            .expect("hash candidate"),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("no longer carries the confirmed store name"),
+            "the refusal must name the store-name mismatch, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some("Live Store"),
+        "a name-mismatched candidate must not replace the live database"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays for the operator to read"
+    );
+}
+
+/// A candidate path containing `..` is refused even when it resolves to a
+/// perfectly valid backup whose hash pin and confirmed store name both
+/// match: the request file is untrusted input, and a traversing path must
+/// never be followed out of the database directory to promote whatever
+/// file it lands on. The traversal here resolves back to the real
+/// candidate, so only the `..` guard can refuse this restore.
+#[test]
+fn refuses_a_candidate_path_containing_parent_dir() {
+    let dir = scratch("parent_dir");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    // The intermediate directory must exist so the traversing path would
+    // genuinely resolve to the candidate if the guard were removed.
+    std::fs::create_dir(dir.path().join("sub")).expect("create intermediate dir");
+    let traversing = dir.path().join("sub").join("..").join("kasir.backup.db");
+    let request = serde_json::json!({
+        "candidate_path": traversing.display().to_string(),
+        "confirmed_store_name": "Backup Store",
+        "candidate_sha256": kasirmu_core::db::candidate_sha256(&candidate)
+            .expect("hash candidate"),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains(".."),
+            "the refusal must name the traversal, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some("Live Store"),
+        "a traversing candidate path must not replace the live database"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays for the operator to read"
+    );
+}
