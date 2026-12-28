@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 14627,
+   "lines": 14715,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16727,9 +16727,10 @@
     "Round 250 — the swipe that goes back (2026-12-28)",
     "Round 251 — three dead arms in the retail screen, and a ranking that finally runs at HEAD (2026-12-28)",
     "Round 252 — the second confirming rust pair, and a ratchet that is running out of runway (2026-12-28, backend)",
-    "Round 253 — a whole auth surface nobody had called (2026-12-28, backend)"
+    "Round 253 — a whole auth surface nobody had called (2026-12-28, backend)",
+    "Round 254 — two empty measurements and the artifact behind them (2026-12-28, Rust + UI)"
    ],
-   "keywords": "amplop bindings cabang case disabled diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
+   "keywords": "already amplop bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

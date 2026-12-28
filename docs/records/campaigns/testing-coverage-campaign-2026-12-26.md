@@ -14625,3 +14625,90 @@ On the Rust side the biggest dark file can be a WHOLE SURFACE, not a set of arms
 "59% covered" when the truth was "one of its two features is tested". When a file's module doc lists
 the calls by name, check each name against the test file before hunting lines — the pairing half's
 tests made the web half look defended.
+
+## Round 254 — two empty measurements and the artifact behind them (2026-12-28, Rust + UI)
+
+Round 254 produced no new covered line. Two candidates were written, measured and
+reverted; what the round actually buys is the reason they were empty, which will
+stop the same hour being spent again.
+
+### Attempt 1 — a "92-region function at 0 covered" that was already 92.8% covered
+
+The llvm-cov JSON's function list (`data[].functions[]`) showed
+`Store::sweep_audit_retention` with 92 regions and `sweep_audit_retention_all` with
+52, both at zero covered regions. That reads as an entire untested retention policy,
+so five tests were written against `crates/kasirmu-core/src/db/audit.rs`: free-tier
+purge including the `offline_queue` ship copies and the chain anchor; a paid window
+keeping recent rows and dropping a stale anchor; the negative-window fast path with
+the DELETE trigger still refusing a direct delete (`immutable`); an unparseable `now`
+refused before any delete; and a window sweep re-anchoring to the deleted tail hash.
+
+All five passed (93 tests in `db::audit`). The targeted measurement
+`cargo llvm-cov nextest -p kasirmu-core --all-features -E 'test(db::audit)'` then
+read **796/863** lines for `audit.rs` against the pair's 801/863, and a dark-line
+diff showed `flipped by new tests: []`. The whole block was reverted.
+
+Why the function list lied: the crate is compiled more than once with different
+feature sets, and the JSON carries one entry per monomorphised instance. The two
+`sweep_audit_retention` entries carry different crate hashes
+(`Cs4r8nyNnGBVR` vs `CsfDHm4D23XWl`); the instance that runs in the measured
+test binary is at 92.8%, and the zero-region twin is the one that does not. The
+suite already existed — `crates/kasirmu-core/src/db/audit_tests.rs` carries
+`audit_retention_row_inside_window_survives`,
+`audit_retention_row_outside_window_is_swept` and their helpers from an earlier
+round.
+
+> **Rule, now in force for Rust rounds:** rank by a file's own line coverage from
+> the report's `files[]` entry. Never rank by function-level covered-region counts —
+> a duplicate instantiation reports zero while the real one is nearly complete.
+
+Two product facts fell out of the reverted work and are worth keeping:
+
+- `chrono::DateTime::parse_from_rfc3339` **accepts** the space-separated form
+  `2026-12-28 00:00:00.000Z`; the sweep returned `Ok(4)`. The "RFC3339 with a `T` separator" note at `crates/kasirmu-core/src/db/audit.rs:700-710` is a
+  convention this code follows, not something the parser enforces. Only a string
+  like `not-a-timestamp` reaches the `Internal` arm.
+- `verify_audit_chain` recomputes every row hash from its fields, so a fixture with
+  hand-written hashes (`h-old`/`h-new`) can only ever answer `hash-mismatch` with
+  `total_checked: 0`. A retention bridge cannot be proven that way, because
+  `log_audit` stamps the current time and rows cannot be backdated past a window.
+
+### Attempt 2 — a guard already reached from the other entry point
+
+`ui/src/features/retail/RetailPosScreen.tsx:475` (the `inCart` reduction in
+`handleConfirmQty`) was driven by a long-press on the tile
+(`TILE_LONG_PRESS_MS` 400 ms, `RetailProductGrid.tsx:408`), a quantity of 200 against
+a stock of 100, and the resulting `Insufficient stock for …` toast. The case passed,
+but the targeted file report read `:473=4, :474=4, :475=0, :476=3, :477=2, :478=2`:
+the refusal was already reached through `handleAdd` (`:899`) by another suite, and
+`:475` itself is the v8 attribution artifact this campaign has recorded twice before.
+The case was reverted and the suite is back to 73/73.
+
+### What is left on the Rust floor, and why it is not cheap
+
+A file-level pass over pair `rustpair248` (4,946 dark lines over 576 files) shows the
+shape of the remainder: `db/recovery.rs` 88 dark lines that are almost all
+`map_err` propagation arms, `db/memos.rs` 113 dark lines in a file whose 40-test suite
+already calls every public function, `settings/raw.rs` 90 dark lines — refusal and
+rollback arms plus the `const _: () = { … }` compile-time belt at `:1229-1267`, which
+**can never be covered at runtime by construction** — and `kasirmu-api/src/pg/*.rs`
+(82 and 77) plus `platform/sync/src/pg_transport.rs` (75) behind the PG-gated lane.
+That last one stays blocked on the CI-parity decision from round 244, not on test
+writing.
+
+The reachable clusters are `settings/raw.rs:410-428` (a savepoint rollback that needs
+a delta write to fail inside the savepoint), `:456-467` (the transient-collision retry
+loop) and `sync_auth.rs` (64). Each needs a fault injected into a layer the current
+helpers do not expose.
+
+### Lessons
+
+1. A function-level zero in llvm-cov is not evidence of a gap. Check the same file's
+   line coverage before writing a single test.
+2. Measure a Rust candidate with `cargo llvm-cov nextest -p <crate> --all-features
+   -E 'test(module)'` and diff the dark lines against the pair; `flipped: []` means
+   revert, not commit.
+3. A `const _: () = { … }` block is evaluated at compile time and will sit dark in
+   every report forever. Seeing one in a dark-line list is a signal to look at the
+   next line, not at the block.
+Open objectives: keep improving test coverage.
