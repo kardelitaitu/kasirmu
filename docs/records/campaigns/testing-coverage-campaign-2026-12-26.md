@@ -16436,3 +16436,29 @@ legacy `inventory` row, which is the path it means to pin: 3 + 5 = 8, suite 42/4
 
 Lesson: a shared fixture constant is shared STATE — when a product refactor changes which table
 a door reads, every test built on that seed changes meaning at once.
+
+## Round 289 — the tablet staff doors, from the desktop suite (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/staff.rs` measured 53/192 lines (27.6%) in pair 271. It had
+**seventeen** `#[tokio::test]` cases already — but all of them were refusals (invalid session,
+permission denial, role-holder edge cases), so sixteen doors existed only as their gates.
+
+The desktop staff suite from round 259 (four cases: roster reads, role authoring incl. trash and
+restore, a complete ADR #35 profile with `ssn` plus the last-4 mask, and `bootstrap_owner` on a
+fresh db) ported over verbatim — the sixteen door signatures are identical between the shells —
+into a fourth module `staff_shim_tests.rs`.
+
+| Before | After |
+|---|---|
+| 53/192 lines (27.6%) | **175/192 (91.1%)** |
+| suite 17 cases | 43 cases |
+
+The sixteen dark lines left are the sixteen `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- "It already has seventeen tests" is not a coverage claim. A suite that only walks the gates
+  pins the gate, not the door; the tell is a file whose dark count equals its door count.
+- This is the fifth shell pair where the SAME door exists on both sides — desktop staff, mobile
+  staff: identical signatures, so the port is a copy plus a fixture. Check the signature list
+  first; the purchasing/edc pairs disagreed on argument order and paid for it.
