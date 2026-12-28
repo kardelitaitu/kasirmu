@@ -169,3 +169,7 @@ async fn require_loyalty_permission(
 #[cfg(test)]
 #[path = "loyalty_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "loyalty_shim_tests.rs"]
+mod shim_tests;

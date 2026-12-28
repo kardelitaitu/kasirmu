@@ -16372,3 +16372,28 @@ Lessons:
   completed sale per redemption — the error names the sale, not the points.
 - A generated file keeps dead adapters alive for a sibling suite that may not exist; calling the
   adapter from the suite you DO write is what turns it from dead code into a covered gate.
+
+## Round 287 — the tablet loyalty twin (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/loyalty.rs` measured 21/125 lines (16.8%): the tablet had a
+sixty-line `loyalty_tests.rs` covering the invalid-session refusal, the missing-user refusal, the
+permission denial path and one read — four doors of eight, and none of the store work.
+
+The four desktop cases from round 286 ported verbatim into a second module
+(`loyalty_shim_tests.rs`) — the argument order is identical, so the only change the port needed
+was importing `kasirmu_core::permissions` for the retained adapter assertion.
+
+| Before | After |
+|---|---|
+| 21/125 lines (16.8%) | **117/125 (93.6%)** |
+| suite 8 cases | 12 cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A shell suite that covers the REFUSALS is a good sign and a bad measurement: the four cases
+  here all stopped at the gate, so 84% of the file was still dark while the file "had tests".
+- When two shells agree on argument order the port is a copy plus one import — check that first,
+  because the purchasing twin (round 284) differed on five doors and the counts twin (round 285)
+  differed on the status machine.
