@@ -52,22 +52,32 @@ async fn default_print_raw_refuses_instead_of_lossy_delegating() {
 }
 
 #[tokio::test]
-async fn default_cut_is_no_op() {
+async fn default_cut_refuses_instead_of_claiming_a_cut() {
+    // A driver that does not override cut has not cut anything:
+    // reporting success would let the caller believe the receipt was
+    // separated when it is still attached. The default must fail
+    // closed, like print_raw. Every real driver overrides cut.
     let p = TestPrinter::new();
-    let result = p.cut().await;
-    assert!(result.is_ok());
+    let err = p.cut().await.unwrap_err();
+    assert!(
+        matches!(err, HalError::Unsupported(_)),
+        "default cut must refuse as Unsupported, got {err:?}"
+    );
 }
 
 #[tokio::test]
-async fn default_get_status_returns_ok() {
-    // TestPrinter doesn't override get_status, so it uses the trait
-    // default: paper Ok, cover closed, drawer closed.
+async fn default_get_status_does_not_fabricate_ready() {
+    // TestPrinter doesn't override get_status: it has no status
+    // channel, so it must not claim paper Ok / ready. No real driver
+    // overrides get_status today, so a fabricated Ok silently
+    // disables the bridge fault check before every print.
     let p = TestPrinter::new();
     let status = p.get_status().await.unwrap();
-    assert_eq!(status.paper, PaperStatus::Ok);
-    assert!(!status.cover_open);
-    assert!(!status.drawer_open);
-    assert!(status.is_ready());
+    assert_eq!(status.paper, PaperStatus::Unknown);
+    assert!(!status.is_ready());
+    // Unknown is unmeasured, not a proven fault: callers warn and
+    // may still attempt the print rather than refusing every job
+    // from a driver with no status channel.
     assert!(!status.has_fault());
 }
 

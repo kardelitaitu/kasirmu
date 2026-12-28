@@ -21,6 +21,12 @@ pub enum PaperStatus {
     Low,
     /// Paper is empty / out.
     Empty,
+    /// The driver has no status channel, so the paper supply was
+    /// not measured. Never read this as ready: `is_ready()` is
+    /// false, but it is also not a proven fault, so a caller may
+    /// warn and still attempt the print (every real driver reports
+    /// this today; refusing would disable receipt printing).
+    Unknown,
 }
 
 /// Printer status snapshot returned by [`ReceiptPrinter::get_status`].
@@ -73,21 +79,30 @@ pub trait ReceiptPrinter: Send + Sync {
     }
 
     /// Feed `n` blank lines after the receipt, then cut. Most drivers
-    /// implement this as the standard ESC/POS sequence; a no-op default
-    /// is provided for printers that don't expose a cutter.
+    /// implement this as the standard ESC/POS sequence. The default
+    /// refuses with [`HalError::Unsupported`]: a driver that does not
+    /// override this has not cut anything, and reporting success
+    /// would let the caller believe the receipt was separated when
+    /// it is still attached. Every real driver overrides this.
     async fn cut(&self) -> Result<(), HalError> {
-        Ok(())
+        Err(HalError::Unsupported(
+            "cut: driver does not implement cutting".into(),
+        ))
     }
 
     /// Query the printer's current status (paper supply, cover, drawer).
     ///
-    /// Returns a default `PrinterStatus { paper: Ok, cover.open: false,
-    /// drawer_open: false }` for printers that don't expose a status
-    /// channel — the caller should check before every print job and
-    /// warn the operator when the printer isn't ready.
+    /// The default reports [`PaperStatus::Unknown`]: a driver without
+    /// a status channel has measured nothing and must not fabricate
+    /// paper-ok / ready, which would silently disable the caller's
+    /// pre-print fault check (no real driver overrides this today).
+    /// Unknown is not a proven fault either, so callers may warn and
+    /// still attempt the print instead of refusing every job. The
+    /// `cover_open` / `drawer_open` booleans likewise mean "no fault
+    /// reported", not "proven closed", until a driver overrides this.
     async fn get_status(&self) -> Result<PrinterStatus, HalError> {
         Ok(PrinterStatus {
-            paper: PaperStatus::Ok,
+            paper: PaperStatus::Unknown,
             cover_open: false,
             drawer_open: false,
         })
