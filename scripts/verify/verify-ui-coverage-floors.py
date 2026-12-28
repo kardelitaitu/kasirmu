@@ -300,6 +300,37 @@ def suggestions(summary: dict, floors: dict[str, float],
     return out
 
 
+def suggestions_pair(summary_a: dict, summary_b: dict, floors: dict[str, float],
+                     area_floors: dict[str, dict] | None = None) -> list[tuple]:
+    """The same proposals, taken from the LOWER of two confirming runs.
+
+    Area branch counts jitter by fractions of a point between two runs of the same
+    tree (one flipped arm in a shared helper moves an area's number), so a floor
+    raised on a single run's figure ratchets on noise. The proposal is computed
+    from the per-metric minimum, like the Rust grader's --suggest --also.
+    """
+    out: list[tuple] = []
+    ga_a = measured(summary_a)
+    ga_b = measured(summary_b)
+    for m in METRICS:
+        proposed = floor_for(min(ga_a[m], ga_b[m]))
+        if proposed > floors[m] + 1e-9:
+            out.append(("aggregate", "ui", m, floors[m], proposed, ga_a[m], ga_b[m]))
+    if area_floors:
+        areas_a = area_measured(summary_a, area_floors)
+        areas_b = area_measured(summary_b, area_floors)
+        for name in area_floors:
+            if name not in areas_a or name not in areas_b:
+                continue
+            af = area_floors[name]["floors"]
+            for m in METRICS:
+                proposed = floor_for(min(areas_a[name][m], areas_b[name][m]))
+                if proposed > af[m] + 1e-9:
+                    out.append(("area", name, m, af[m], proposed,
+                                areas_a[name][m], areas_b[name][m]))
+    return out
+
+
 def _summary(pct: dict[str, float]) -> dict:
     """A minimal coverage-summary.json for the self-test."""
     return {"total": {m: {"pct": pct[m]} for m in METRICS}}
@@ -396,6 +427,29 @@ def self_test() -> int:
         failures += 1
     except ValueError:
         pass
+    # ── --also: the pair rule (lower run decides) ─────────────────────────
+    # Two runs of the same tree jitter by fractions of a point; a raise taken
+    # from the higher one ratchets on noise. Agreement proposes, disagreement
+    # does not.
+    full = {m: 100.0 for m in METRICS}
+    # 87.6 x 100: the lower run computes 85.6, BELOW the 85.7 floor, so the pair
+    # proposes nothing -- while the higher run alone would have proposed 98.0.
+    lagging = {m: 87.6 for m in METRICS}
+    # A uniform floor, because the real manifest's floors differ per metric and a
+    # fixture that reuses them would test the branch floor instead of this rule.
+    uniform = {m: 85.7 for m in METRICS}
+    if suggestions_pair(_summary(full), _summary(lagging), uniform) != []:
+        print("FAIL self-test: --also ignored the lower run (100 vs 87.6 proposed a raise)",
+              file=sys.stderr)
+        failures += 1
+    if not suggestions(_summary(full), uniform):
+        print("FAIL self-test: the single-run baseline this pair case leans on is silent",
+              file=sys.stderr)
+        failures += 1
+    if len(suggestions_pair(_summary(full), _summary(full), uniform)) != len(METRICS):
+        print("FAIL self-test: --also on two agreeing 100% runs did not propose every metric",
+              file=sys.stderr)
+        failures += 1
     # ── --suggest: the ratchet arithmetic ─────────────────────────────────
     # The historical pair (87.71/85.10/82.70/78.02 measured against floors at
     # exactly measured-2) earns NOTHING: this is the "pair was a no-op" case, and
@@ -783,6 +837,8 @@ def main(argv=None, root=None) -> int:
     ap.add_argument("--summary", type=Path, default=None)
     ap.add_argument("--floors", type=Path, default=None)
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--also", type=Path, default=None,
+                    help="second confirming summary; --suggest then takes the LOWER run")
     ap.add_argument("--suggest", action="store_true",
                     help="list the floor RAISES the summary has earned and exit 0;"
                          " grades nothing, never proposes a lowering")
@@ -806,6 +862,23 @@ def main(argv=None, root=None) -> int:
         return 2
     try:
         got_areas = area_measured(summary, area_floors)
+        if ns.suggest and ns.also is not None:
+            try:
+                second = json.loads(Path(ns.also).read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as e:
+                print(f"FAIL  cannot read the second summary {ns.also}: {e}", file=sys.stderr)
+                return 2
+            pair_rows = suggestions_pair(summary, second, floors, area_floors)
+            if not pair_rows:
+                print("ui-coverage-floors --suggest: nothing to raise (the LOWER of the"
+                      f" two runs is within 2.0 of every floor; {len(area_floors)} area(s) graded)")
+                return 0
+            print(f"  ratchet candidates from the PAIR ({len(pair_rows)}; lower run - 2.0,"
+                  " floored to 0.1; RAISES only):")
+            for kind, name, m, cur, proposed, ma, mb in pair_rows:
+                print(f"  raise  {kind:9s} {name:28s} {m:11s} {cur:.1f} -> {proposed:.1f}"
+                      f"   ({ma:.2f}% / {mb:.2f}%)")
+            return 0
         if ns.suggest:
             raised = suggestions(summary, floors, area_floors)
             if not raised:

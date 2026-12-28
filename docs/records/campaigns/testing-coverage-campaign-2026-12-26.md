@@ -14103,3 +14103,49 @@ After the write, the grader gates BOTH reports at the new floors and `--suggest 
    floor had been drifting ABOVE the true value's slack, not below it.
 3. **The pair rule earned its keep immediately**: it is what kept `kasirmu-core` from being raised to
    90.5 on run A's 92.7% when run B read 92.5%.
+
+## Round 241 — a fresh UI pair, and the pair rule reaches the UI grader (2026-12-28, UI)
+
+Round 240 left both floor families exactly at `measured - 2.0`, so the UI side needed a fresh
+measurement before anything could move: the last pair (`uicov230`) predated four rounds of test
+additions. This round took that pair and found **nothing stale** -- which is a result worth recording,
+because the previous three rounds had assumed otherwise.
+
+### The pair
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,799 passed, 3 skipped, 1 todo | 36,728/37,078 = 99.05% | 41,528/42,348 = 98.06% | 11,087/11,267 = 98.40% | 27,004/29,424 = 91.77% |
+| B | 16,799 passed, 3 skipped, 1 todo | 36,728/37,078 = 99.05% | 41,528/42,348 = 98.06% | 11,087/11,267 = 98.40% | 27,004/29,424 = 91.77% |
+
+Identical to the last digit on every metric -- including branches, which had jittered by one or two
+arms in earlier pairs. `--suggest` on each run, and then on the pair, answers `nothing to raise`:
+every aggregate and every one of the 34 areas already sits within 2.0 points of its floor.
+
+### The instrument: `--also` on the UI grader
+
+The UI grader could rank a single summary but had no pair mode, so area raises were judged by
+eyeballing two runs' `--suggest` output -- exactly the operator habit the Rust side replaced in round
+239. `verify-ui-coverage-floors.py --suggest --summary A --also B` now computes each proposal from
+the per-metric MINIMUM and prints both measurements:
+
+```
+$ python3.12 scripts/verify/verify-ui-coverage-floors.py --suggest \
+    --summary uicov241/a/coverage-summary.json --also uicov241/b/coverage-summary.json
+ui-coverage-floors --suggest: nothing to raise (the LOWER of the two runs is within
+  2.0 of every floor; 34 area(s) graded)
+```
+
+Two self-test cases pin the rule, and the first one needed the fixture fixed before it was honest:
+a synthetic pair of 100% and 87.6% against the REAL per-metric floors proposes three raises
+(statements, functions, branches all floor lower than 87.6 - 2.0), so the case now uses a uniform
+85.7 floor to test the pair rule instead of the branch floor.
+
+### Lessons
+
+1. **"The floors are stale" is a hypothesis, not a finding.** Three rounds assumed the UI floors
+   lagged the measurements; a fresh pair says they do not, and the cost of checking was six minutes.
+2. **A jitter-tolerant instrument beats a careful operator.** Both graders now take the lower of two
+   runs mechanically, so the rule cannot be forgotten under time pressure.
+3. **A self-test fixture that borrows the real manifest tests the manifest.** Use uniform floors when
+   the rule under test is about the pair, not about which metric has headroom.
