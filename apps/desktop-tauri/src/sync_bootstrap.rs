@@ -96,6 +96,26 @@ fn persist_provisioned_sync(
     Ok(())
 }
 
+/// Whether sync is still unconfigured, re-read under the DB lock.
+///
+/// The boot check runs before any network I/O, but the probe, pairing
+/// and mint take seconds, and an operator saving Settings -> Sync in
+/// that window configures the install the bootstrap was about to
+/// provision. Every write the bootstrap makes after the network must
+/// re-ask this question first, or the loopback URL, the locally minted
+/// key and enabled=true land over the operator's production
+/// configuration. A read error answers "configured": never provision
+/// over an install that cannot be inspected.
+fn sync_still_unconfigured(conn: &Connection) -> bool {
+    match Settings::get_sync_server_url(conn) {
+        Ok(url) => should_auto_provision(url.as_deref(), false, false),
+        Err(e) => {
+            tracing::warn!("re-reading sync settings failed - leaving sync untouched: {e}");
+            false
+        }
+    }
+}
+
 /// Auto-connect the app to the local dev sync server (debug builds only).
 ///
 /// 1. If a server URL is already configured, return immediately — an
@@ -151,6 +171,15 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
     for attempt in 1..=PROBE_ATTEMPTS {
         let ping = sync_client::ping_server(server_url).await;
         if ping.ok {
+            // The operator may have configured sync while the probe was
+            // in flight; pairing would persist terminal credentials
+            // over theirs, so re-ask before any write.
+            if !sync_still_unconfigured(&*db.lock().await) {
+                tracing::debug!(
+                    "sync was configured during the bootstrap probe - leaving it untouched"
+                );
+                return;
+            }
             // ADR sync-auth-hardening P3: pair this terminal once (register
             // with the server and store the device secret), then mint tokens
             // with client credentials. Pairing is skipped when credentials
@@ -180,6 +209,15 @@ async fn auto_provision_local_sync_with_url(db: Arc<Mutex<Connection>>, server_u
             };
             if let (true, Some(key)) = (token.ok, token.token) {
                 let mut conn = db.lock().await;
+                // Final re-check under the same lock the persist takes:
+                // a configuration saved during pairing/minting wins
+                // over the provisioned loopback one.
+                if !sync_still_unconfigured(&conn) {
+                    tracing::debug!(
+                        "sync was configured during the bootstrap mint - leaving it untouched"
+                    );
+                    return;
+                }
                 match persist_provisioned_sync(&mut conn, server_url, &key) {
                     Ok(()) => tracing::info!(
                         expires_at = token.expires_at.as_deref().unwrap_or("unknown"),

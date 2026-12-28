@@ -412,3 +412,92 @@ async fn a_stored_pairing_whose_row_no_longer_resolves_is_dropped_and_re_paired(
         "the replacement pairing must name a real terminals.id row"
     );
 }
+
+/// Serve the bootstrap's health/pairing/token calls, writing an
+/// operator sync configuration into `db` when the `mutate_at` request
+/// arrives — the operator saving Settings → Sync while the boot probe
+/// is still in flight.
+async fn serve_bootstrap_while_operator_configures(
+    db: Arc<Mutex<Connection>>,
+    mutate_at: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 16 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_string();
+            if path == mutate_at {
+                let conn = db.lock().await;
+                Settings::set_sync_server_url(&conn, "https://prod.example.com").unwrap();
+                Settings::set_sync_api_key(&conn, "operator-key").unwrap();
+                Settings::set_sync_enabled(&conn, false).unwrap();
+            }
+            let (status, body) = match path.as_str() {
+                "/health" => ("200 OK", r#"{"status":"ok"}"#.to_string()),
+                // Pairing refused: the bootstrap falls back to a plain
+                // token mint, which is the last write it can make.
+                "/api/v1/terminals" => ("500 Internal Server Error", "{}".to_string()),
+                _ => (
+                    "200 OK",
+                    r#"{"token":{"token":"jwt-local","expires_at":null,"token_id":"t1"}}"#
+                        .to_string(),
+                ),
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            if path == "/api/v1/tokens" {
+                break;
+            }
+        }
+    });
+    (url, task)
+}
+
+#[tokio::test]
+async fn operator_configuration_during_probe_is_never_clobbered() {
+    // The unconfigured check runs before any network I/O, but the probe,
+    // pairing and mint take seconds: an operator who configures the
+    // production URL (sync deliberately off) in that window must keep
+    // exactly that configuration. Persisting the loopback URL, the
+    // locally minted key and enabled=true over it would silently point
+    // a production install at the dev stack.
+    for mutate_at in ["/health", "/api/v1/tokens"] {
+        let db = Arc::new(Mutex::new(migrations::fresh_db()));
+        let (url, task) = serve_bootstrap_while_operator_configures(db.clone(), mutate_at).await;
+        auto_provision_local_sync_with_url(db.clone(), &url).await;
+        task.abort();
+
+        let conn = db.try_lock().unwrap();
+        assert_eq!(
+            Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+            Some("https://prod.example.com"),
+            "operator URL saved during {mutate_at} must survive the bootstrap"
+        );
+        assert_eq!(
+            Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+            Some("operator-key"),
+            "operator key saved during {mutate_at} must survive the bootstrap"
+        );
+        assert!(
+            !Settings::is_sync_enabled(&conn).unwrap(),
+            "operator disable during {mutate_at} must survive the bootstrap"
+        );
+    }
+}
