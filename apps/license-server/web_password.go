@@ -104,7 +104,7 @@ var (
 // password. Wave 5: unknown-email, non-active and no-password-hash login
 // arms must pay the same bcrypt cost as a wrong password, or response
 // timing enumerates which emails have password accounts.
-const dummyPasswordHash = "a.gb3VsIuWJuYEw9N0orU/3g9THs4kNQ."
+const dummyPasswordHash = "$2a$10$Q31tNmjwYk.F53LQp.ZS3urc7Yvsa0E/64R6XD6Tv5fqqZQcX1K22"
 
 func burnPasswordCompare(password string) {
 	_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(password))
