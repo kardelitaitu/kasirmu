@@ -3220,11 +3220,14 @@ fn s20b_sync_settings_empty_key_clears_and_none_preserves() {
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
         Some("key-one")
     );
-    // Some("") is an explicit clear: the stored key becomes empty.
+    // Some("") is an explicit clear: it overwrites the stored key
+    // rather than preserving it, and the cleared (blank) secret then
+    // reads as absent -- a blank credential is no credential (the
+    // platform getter contract), so the read is None, not Some("").
     save(Some(String::new()));
     assert_eq!(
         Settings::get_sync_api_key(&conn).unwrap().as_deref(),
-        Some(""),
+        None,
         "an explicit empty key clears, it does not preserve"
     );
 }
