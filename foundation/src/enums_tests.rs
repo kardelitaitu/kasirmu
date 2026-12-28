@@ -258,3 +258,106 @@ fn payment_method_serde_kebab_case() {
         "\"card\""
     );
 }
+
+// ── SaleStatus state-machine invariants (exhaustive) ──────────
+//
+// The spot checks above name 3 valid and 7 invalid pairs. The matrix
+// below pins all 16 from×to pairs, including the self-transitions and
+// Voided→Completed, so no guard flip can widen the DAG silently:
+// a completed sale must never become voidable (that bypasses the
+// refund flow and its stock/money reversal), and a voided sale must
+// never resurrect into a live or completed state.
+
+const ALL_STATUSES: [SaleStatus; 4] = [
+    SaleStatus::Pending,
+    SaleStatus::Active,
+    SaleStatus::Completed,
+    SaleStatus::Voided,
+];
+
+#[test]
+fn sale_status_transition_matrix_is_exhaustive() {
+    let valid = [
+        (SaleStatus::Pending, SaleStatus::Active),
+        (SaleStatus::Active, SaleStatus::Completed),
+        (SaleStatus::Active, SaleStatus::Voided),
+    ];
+    for from in ALL_STATUSES {
+        for to in ALL_STATUSES {
+            assert_eq!(
+                SaleStatus::can_transition_to(from, to),
+                valid.contains(&(from, to)),
+                "can_transition_to({from:?}, {to:?})"
+            );
+        }
+    }
+}
+
+#[test]
+fn sale_status_terminal_iff_no_outgoing_transition() {
+    for from in ALL_STATUSES {
+        let has_outgoing = ALL_STATUSES
+            .iter()
+            .any(|&to| SaleStatus::can_transition_to(from, to));
+        assert_eq!(
+            from.is_terminal(),
+            !has_outgoing,
+            "{from:?}: terminal must mean no outgoing transition"
+        );
+    }
+}
+
+#[test]
+fn sale_status_stored_str_roundtrips_and_rejects_noncanonical() {
+    for status in ALL_STATUSES {
+        assert_eq!(
+            SaleStatus::from_stored_str(status.as_stored_str()),
+            Some(status)
+        );
+    }
+    // Anything that is not exactly a canonical stored string is
+    // refused, never coerced into a live state. "refunded" matters:
+    // refund is a separate entity, not a sale status, so a stored
+    // "refunded" row is corrupt/foreign data and must fail closed.
+    for bad in [
+        "refunded", "Pending", "PENDING", " pending", "pending ", "void", "complete",
+    ] {
+        assert_eq!(SaleStatus::from_stored_str(bad), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn sale_status_serde_wire_shape_and_unknown_variant_refused() {
+    assert_eq!(
+        serde_json::to_string(&SaleStatus::Pending).unwrap(),
+        "\"pending\""
+    );
+    assert_eq!(
+        serde_json::to_string(&SaleStatus::Voided).unwrap(),
+        "\"voided\""
+    );
+    // The wire form and the stored form are the same strings, so a
+    // status can never mean one thing on IPC and another in the DB.
+    for status in ALL_STATUSES {
+        assert_eq!(
+            serde_json::to_string(&status).unwrap(),
+            format!("\"{}\"", status.as_stored_str())
+        );
+    }
+    assert!(serde_json::from_str::<SaleStatus>("\"refunded\"").is_err());
+    assert!(serde_json::from_str::<SaleStatus>("\"Pending\"").is_err());
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+    /// Parser never-accept invariant: the only strings that parse are
+    /// the four canonical stored strings, and each parses back to the
+    /// status that produced it.
+    #[test]
+    fn sale_status_from_stored_str_accepts_only_canonical(s in ".*") {
+        if let Some(status) = SaleStatus::from_stored_str(&s) {
+            proptest::prop_assert_eq!(status.as_stored_str(), s.as_str());
+        }
+    }
+}
