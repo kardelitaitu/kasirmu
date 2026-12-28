@@ -44,6 +44,8 @@ test.describe('Revoked account — data export', () => {
   test('exports successfully and tells the merchant so', async ({ page }) => {
     // The whole point of the screen. Before the dialog mock this click was a
     // silent no-op, so the assertion is that SOMETHING is reported back.
+    await page.getByLabel(/^export password$/i).fill('merchant-pass-1');
+    await page.getByLabel(/confirm export password/i).fill('merchant-pass-1');
     await page.getByRole('button', { name: /Export all local store data/i }).click();
     await expect(page.locator('[class*="toast"]').first()).toContainText(/exported successfully/i, {
       timeout: 10_000,
@@ -60,6 +62,8 @@ test.describe('Revoked account — data export', () => {
       };
     });
 
+    await page.getByLabel(/^export password$/i).fill('merchant-pass-1');
+    await page.getByLabel(/confirm export password/i).fill('merchant-pass-1');
     await page.getByRole('button', { name: /Export all local store data/i }).click();
 
     const toast = page.locator('[class*="toast"]').first();

@@ -606,6 +606,11 @@ auth-revoked-exporting = Exporting…
 auth-revoked-export-aria = Export all local store data to an encrypted package
 auth-revoked-export-success = Data exported successfully!
 auth-revoked-export-error = Export failed: { $message }
+auth-revoked-export-password-label = Export password
+auth-revoked-export-password-confirm-label = Confirm export password
+auth-revoked-export-password-hint = At least 8 characters. You will need this password to import the package.
+auth-revoked-export-password-length = Password must be at least 8 characters
+auth-revoked-export-password-match = Passwords do not match
 
 ## Create Owner PIN (first-run setup)
 auth-create-pin-title = Create Owner PIN
