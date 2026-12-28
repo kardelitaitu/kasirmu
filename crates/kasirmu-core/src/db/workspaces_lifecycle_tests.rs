@@ -1104,3 +1104,95 @@ fn create_workspace_instance_refuses_padded_or_control_identities() {
         .unwrap();
     assert_eq!(row.name, "Front Counter POS");
 }
+
+// ── Identity discipline on the update doors ────────────────────────────
+
+/// The mint door refuses padded/control identities; the update doors
+/// must too. A padded id can never exact-match the row it almost
+/// names, so accepting it would either silently miss (NotFound for a
+/// row that exists) or, for the name, persist garbled display text.
+/// Every refusal leaves the stored row untouched, an exact unknown id
+/// still reads as NotFound, and a padded display name trims.
+#[test]
+fn workspace_update_doors_refuse_inexact_identities_and_leave_row_unchanged() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::migrations::run(&mut conn).unwrap();
+    let store = fresh(&conn);
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, is_primary) VALUES ('store-1', 'Store 1', 1)",
+    )
+    .unwrap();
+    store
+        .create_workspace_instance(
+            "instance-1",
+            "store-pos",
+            "store-1",
+            "Cashier 1",
+            "Main cashier",
+            None,
+        )
+        .unwrap();
+
+    let row = |conn: &rusqlite::Connection| -> (String, String, String) {
+        conn.query_row(
+            "SELECT name, description, status FROM workspace_instances WHERE id = 'instance-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+    };
+    let before = row(&conn);
+    assert_eq!(before.0, "Cashier 1");
+    assert_eq!(before.2, "active");
+
+    // Padded / control / blank instance ids on both doors.
+    for bad_id in [" instance-1 ", "instance-1\u{7}", "instance 1", "", "   "] {
+        match store.update_workspace_instance(bad_id, "Renamed", None, None) {
+            Err(CoreError::Validation { field, .. }) => assert_eq!(field, "instance_id"),
+            other => panic!("update with id {bad_id:?} must refuse as Validation, got {other:?}"),
+        }
+        match store.archive_instance(bad_id) {
+            Err(CoreError::Validation { field, .. }) => assert_eq!(field, "instance_id"),
+            other => panic!("archive with id {bad_id:?} must refuse as Validation, got {other:?}"),
+        }
+        assert_eq!(
+            row(&conn),
+            before,
+            "refused update/archive must not touch the row"
+        );
+    }
+
+    // Blank / control display names on the exact id.
+    for bad_name in ["", "   ", "Bad\u{7}Name", "\u{7}"] {
+        match store.update_workspace_instance("instance-1", bad_name, None, None) {
+            Err(CoreError::Validation { field, .. }) => assert_eq!(field, "name"),
+            other => panic!("name {bad_name:?} must refuse as Validation, got {other:?}"),
+        }
+        assert_eq!(row(&conn), before, "refused rename must not touch the row");
+    }
+
+    // Exact unknown ids keep their NotFound reading on both doors.
+    assert!(matches!(
+        store.update_workspace_instance("no-such-instance", "Renamed", None, None),
+        Err(CoreError::NotFound {
+            entity: "workspace instance",
+            ..
+        })
+    ));
+    assert!(matches!(
+        store.archive_instance("no-such-instance"),
+        Err(CoreError::NotFound {
+            entity: "workspace instance",
+            ..
+        })
+    ));
+    assert_eq!(row(&conn), before);
+
+    // A padded display name is operator paste noise: it trims, and
+    // interior spaces survive.
+    store
+        .update_workspace_instance("instance-1", "  Front Counter  ", None, None)
+        .unwrap();
+    assert_eq!(row(&conn).0, "Front Counter");
+    assert_eq!(row(&conn).2, "active");
+}

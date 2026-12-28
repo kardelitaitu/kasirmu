@@ -406,6 +406,14 @@ impl Store<'_> {
     /// count toward the active instance quota. Returns
     /// `CoreError::NotFound` if the instance does not exist.
     pub fn archive_instance(&self, instance_id: &str) -> Result<(), CoreError> {
+        // Exact-match identity, as at mint: a padded/control spelling
+        // can never name the row it almost names, so it is a
+        // Validation fault, not a NotFound for a row that exists.
+        classify_identity(instance_id).map_err(|_| CoreError::Validation {
+            field: "instance_id",
+            message: "instance_id must not be empty or contain whitespace/control characters"
+                .into(),
+        })?;
         let affected = self.conn.execute(
             "UPDATE workspace_instances
              SET status = 'archived',
@@ -444,10 +452,21 @@ impl Store<'_> {
         description: Option<&str>,
         colour: Option<&str>,
     ) -> Result<(), CoreError> {
-        if name.trim().is_empty() {
+        // Exact-match identity, as at mint (see `archive_instance`).
+        classify_identity(instance_id).map_err(|_| CoreError::Validation {
+            field: "instance_id",
+            message: "instance_id must not be empty or contain whitespace/control characters"
+                .into(),
+        })?;
+        // Display name, as at mint: operator padding trims (interior
+        // spaces are part of the name), but a blank or
+        // control-carrying name is garbled material, not a label.
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
             return Err(CoreError::Validation {
                 field: "name",
-                message: "workspace instance name must not be empty".into(),
+                message: "workspace instance name must not be blank or contain control characters"
+                    .into(),
             });
         }
 

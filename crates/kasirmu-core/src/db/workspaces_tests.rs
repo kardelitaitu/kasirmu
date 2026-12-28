@@ -2190,3 +2190,90 @@ fn list_workspaces_legacy_propagates_db_error_on_corrupt_user_workspace_row() {
         "expected CoreError::Db, got {err:?}"
     );
 }
+
+/// Replacing a user's assignments validates every identity — the user,
+/// each instance, and the default — BEFORE the delete, so a padded or
+/// control spelling anywhere in the request refuses as Validation and
+/// the prior assignments (default flag included) survive untouched.
+#[test]
+fn set_user_workspace_instances_refuses_inexact_identities_and_keeps_assignments() {
+    let store_db = migrations::fresh_db();
+    let (store, user_id) = fresh(&store_db);
+    store
+        .set_user_workspace_instances(
+            &user_id,
+            ["default-admin", "default-kds"],
+            Some("default-admin"),
+        )
+        .unwrap();
+
+    let assignments = |conn: &rusqlite::Connection| -> Vec<(String, i64)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT instance_id, is_default FROM user_workspace_instances \
+                 WHERE user_id = 'user-1' ORDER BY instance_id",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let before = assignments(&store_db);
+    assert_eq!(
+        before,
+        vec![
+            ("default-admin".to_string(), 1),
+            ("default-kds".to_string(), 0)
+        ]
+    );
+
+    // (expected field, user_id, instance_ids, default_instance_id). The
+    // bad instance sits second in its list: validating only up to the
+    // delete, or only the first entry, would already have replaced the
+    // assignments by the time it was seen.
+    let cases: Vec<(&str, &str, Vec<&str>, Option<&str>)> = vec![
+        ("user_id", " user-1 ", vec!["default-store-pos"], None),
+        ("user_id", "user-1\u{7}", vec!["default-store-pos"], None),
+        ("user_id", "", vec!["default-store-pos"], None),
+        (
+            "instance_id",
+            "user-1",
+            vec!["default-store-pos", " default-admin "],
+            None,
+        ),
+        ("instance_id", "user-1", vec!["default-admin\u{7}"], None),
+        ("instance_id", "user-1", vec![""], None),
+        (
+            "default_instance_id",
+            "user-1",
+            vec!["default-store-pos"],
+            Some(" default-store-pos "),
+        ),
+        (
+            "default_instance_id",
+            "user-1",
+            vec!["default-store-pos"],
+            Some("default-store-pos\u{7}"),
+        ),
+        (
+            "default_instance_id",
+            "user-1",
+            vec!["default-store-pos"],
+            Some(""),
+        ),
+    ];
+    for (field, user, ids, default) in cases {
+        match store.set_user_workspace_instances(user, ids, default) {
+            Err(CoreError::Validation { field: got, .. }) => {
+                assert_eq!(got, field, "refusal must name the {field} field");
+            }
+            other => panic!("inexact {field} must refuse as Validation, got {other:?}"),
+        }
+        assert_eq!(
+            assignments(&store_db),
+            before,
+            "refused replacement ({field}) must keep prior assignments"
+        );
+    }
+}

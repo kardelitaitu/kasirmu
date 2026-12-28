@@ -11,6 +11,7 @@ use crate::{
     InventoryLocation, InventoryShift, InventoryTransaction, InventoryTransactionLine,
     StockThreshold, Store, WorkspaceInventoryLocation,
 };
+use foundation::identity::classify_identity;
 use rusqlite::params;
 
 /// Input structure for adding lines to a transaction.
@@ -373,6 +374,28 @@ impl Store<'_> {
         instance_id: &str,
         locations: &[WorkspaceInventoryLocation],
     ) -> Result<(), CoreError> {
+        // Every identity is exact-match, as at mint, and ALL of them
+        // are classified before the delete: a padded/control spelling
+        // anywhere in the request must refuse with the prior bindings
+        // intact, not replace them and then fail (or worse, persist a
+        // phantom binding no exact-match reader can see). An empty
+        // binding `id` is the one exception — it mints below.
+        let identity = |field, value: &str| {
+            classify_identity(value).map_err(|_| CoreError::Validation {
+                field,
+                message: format!(
+                    "{field} must not be empty or contain whitespace/control characters"
+                ),
+            })
+        };
+        identity("instance_id", instance_id)?;
+        for loc in locations {
+            identity("location_id", &loc.location_id)?;
+            if !loc.id.is_empty() {
+                identity("id", &loc.id)?;
+            }
+        }
+
         let tx = self.conn.unchecked_transaction()?;
 
         // Delete existing bindings
