@@ -354,3 +354,44 @@ fn an_oversize_restore_request_is_refused_before_parsing() {
         "got: {err}"
     );
 }
+
+/// An unpinned request must never promote even a perfectly valid candidate:
+/// without the prepare-time hash there is no proof this file is the database
+/// the operator confirmed, so an older-build request refuses and the live
+/// database (and the request, for the operator to read) stay untouched.
+#[test]
+fn refuses_a_valid_candidate_when_the_request_carries_no_hash_pin() {
+    let dir = scratch("unpinned");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    // Everything the writer emits except the pin itself: the store name even
+    // matches, so only the missing hash can refuse this restore.
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "Backup Store",
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("no candidate hash pin"),
+            "the refusal must name the missing pin, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some("Live Store"),
+        "an unpinned candidate must not replace the live database"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays for the operator to read"
+    );
+}
