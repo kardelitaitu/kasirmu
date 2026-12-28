@@ -560,6 +560,7 @@ pub(crate) async fn handle_peer_with_auth(
                     Ok(Ok(ct)) => {
                         let mut pt = vec![0u8; ct.len()];
                         let mut answered = false;
+                        let mut discover_seen = false;
                         // A first frame that does not decrypt (garbage,
                         // empty, replayed from another session, or not
                         // UTF-8 once decrypted) is tampering or desync,
@@ -586,6 +587,7 @@ pub(crate) async fn handle_peer_with_auth(
                             if let Ok(d) = serde_json::from_str::<DiscoverMsg>(text)
                                 && d.op == "discover"
                             {
+                                discover_seen = true;
                                 // kds-sync: the discover line can carry
                                 // the subscription on noise binds (there
                                 // is no hello frame to attach it to), and
@@ -624,6 +626,24 @@ pub(crate) async fn handle_peer_with_auth(
                                     }
                                 }
                             }
+                        }
+                        if discover_seen && !answered {
+                            // The peer asked for discovery and the answer
+                            // could not be sent — encryption/framing
+                            // refused it (a snapshot past the Noise frame
+                            // cap) or the write failed/timed out. That is
+                            // not "no discovery request": falling through
+                            // would stream replay and broadcasts to a
+                            // client still waiting for its discovery
+                            // response, with the subscription bound from
+                            // the discover line already registered. Drop
+                            // the peer, as the plain branch does on a
+                            // failed discovery write.
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                "discovery response could not be sent — dropping the peer"
+                            );
+                            return;
                         }
                         if !answered {
                             // A first frame that is not a discovery request may still
