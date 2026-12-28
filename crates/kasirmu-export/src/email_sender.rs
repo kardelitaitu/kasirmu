@@ -83,11 +83,14 @@ pub fn build_smtp_transport(
     // silently downgrade to unauthenticated sending (over plaintext,
     // the COR-34 shape with the guard bypassed). Both fields empty or
     // absent is the explicit unauthenticated relay and stays allowed.
-    // The username is judged trimmed (a padded username is still a
-    // credential, a whitespace-only one is none); the password is
-    // judged verbatim, since spaces can be part of a secret.
+    // Both halves are judged trimmed for blankness only (a padded
+    // value is still a credential and is presented verbatim, spaces
+    // included; a whitespace-only one is none) — the same reading
+    // `smtp_password_configured` and the keep-on-blank merge give a
+    // blank password, so the doors cannot disagree about whether a
+    // credential exists.
     let username = config.username.as_deref().filter(|u| !u.trim().is_empty());
-    let password = config.password.as_deref().filter(|p| !p.is_empty());
+    let password = config.password.as_deref().filter(|p| !p.trim().is_empty());
     let creds = match (username, password) {
         (Some(u), Some(p)) => Some(Credentials::new(u.to_string(), p.to_string())),
         (None, None) => None,

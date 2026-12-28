@@ -199,8 +199,12 @@ pub fn merge_smtp_password_json(
                     .cloned()
                     .unwrap_or(serde_json::Value::Null);
             }
-            // Sent as the empty string: the documented clear.
-            Some(serde_json::Value::String(s)) if s.is_empty() => {
+            // Sent blank (empty or whitespace-only): the documented
+            // clear. A blank credential is no credential — the same
+            // reading `smtp_password_configured` and the transport
+            // builder already give it — so it clears rather than
+            // replacing the stored value with spaces.
+            Some(serde_json::Value::String(s)) if s.trim().is_empty() => {
                 *slot = serde_json::Value::Null;
             }
             // Sent with a value: `slot` already holds it, canonically.
@@ -214,7 +218,7 @@ pub fn merge_smtp_password_json(
     // carry loop, so a value that was only carried over is never re-encrypted
     // (F-029 fail-closed: an encrypt failure is an error, never plaintext).
     if let Some(serde_json::Value::String(pwd)) = requested.get("password")
-        && !pwd.is_empty()
+        && !pwd.trim().is_empty()
     {
         let encrypted = kasirmu_crypto::encrypt_smtp_at_rest(pwd)
             .map_err(|e| ExportError::Internal(format!("failed to encrypt SMTP password: {e}")))?;
@@ -251,8 +255,11 @@ fn optional_smtp_fields() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// A stored value worth carrying forward: a non-empty string. `null` and
-/// the empty string preserve nothing, and any other JSON type cannot be
+/// A stored value worth carrying forward: a non-blank string. `null`,
+/// the empty string, and a whitespace-only string preserve nothing — a
+/// blank credential is no credential, and carrying one forward poisons
+/// every later null save with a pair the sender reads as half-set while
+/// the configured-boolean reads as unset. Any other JSON type cannot be
 /// read back into the `Option<String>` field it would land in — the
 /// generic settings setter stores blobs verbatim, so a stored
 /// `"username": 12345` is reachable, and carrying it forward would
@@ -263,7 +270,7 @@ fn optional_smtp_fields() -> Vec<String> {
 /// `optional_smtp_fields`.)
 fn carriable_value(value: &serde_json::Value) -> Option<&serde_json::Value> {
     match value {
-        serde_json::Value::String(s) if !s.is_empty() => Some(value),
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(value),
         _ => None,
     }
 }
@@ -374,12 +381,23 @@ pub fn get_smtp_config<S: SettingsStore>(store: &S) -> Result<Option<SmtpConfig>
     };
     let mut config: SmtpConfig = serde_json::from_str(&raw)
         .map_err(|e| ExportError::Internal(format!("failed to deserialize SMTP config: {e}")))?;
-    if let Some(ref pwd) = config.password
-        && !pwd.is_empty()
-    {
+    // Blank credentials read absent at this door too, matching
+    // `smtp_password_configured`: a whitespace-only username/password
+    // (legacy plaintext, or ciphertext of blanks written before the
+    // merge learned to clear them) is no credential. Padded real
+    // values pass through verbatim — the foundation identity seam
+    // judges blankness only, its trimmed value is never substituted.
+    if foundation::identity::trimmed_identity_ref(config.username.as_deref()).is_none() {
+        config.username = None;
+    }
+    if foundation::identity::trimmed_identity_ref(config.password.as_deref()).is_some() {
+        let pwd = config.password.as_deref().unwrap_or_default();
         config.password = Some(kasirmu_crypto::decrypt_smtp_at_rest(pwd).map_err(|e| {
             ExportError::Internal(format!("stored SMTP password failed authentication: {e}"))
-        })?);
+        })?)
+        .filter(|p| foundation::identity::trimmed_identity_ref(Some(p)).is_some());
+    } else {
+        config.password = None;
     }
     Ok(Some(config))
 }
