@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -168,8 +169,10 @@ func handleAdminListTenants(app core.App) func(e *core.RequestEvent) error {
 		}
 
 		search := strings.TrimSpace(e.Request.URL.Query().Get("search"))
-		if len(search) > 254 {
-			search = search[:254]
+		if runes := []rune(search); len(runes) > 254 {
+			// Rune-wise: a byte slice could split a multi-byte rune and
+			// echo invalid UTF-8 back in the response.
+			search = string(runes[:254])
 		}
 		filter := "status != ''"
 		var params map[string]any
@@ -574,12 +577,11 @@ func maskedLicenseSummary(app core.App, tenantID string) any {
 }
 
 // atoiDefault parses s as an int, returning def when empty/invalid.
+// The whole value must be numeric: "2x" is garbage input, not page 2,
+// and an overflowing value falls back instead of wrapping.
 func atoiDefault(s string, def int) int {
-	if s == "" {
-		return def
-	}
-	var n int
-	if _, err := fmt.Sscanf(s, "%d", &n); err != nil {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil {
 		return def
 	}
 	return n

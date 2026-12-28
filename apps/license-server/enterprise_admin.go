@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -110,7 +111,7 @@ func handleGenerateEnterpriseCode(app core.App) func(e *core.RequestEvent) error
 			})
 		}
 		prospect := strings.TrimSpace(req.ProspectName)
-		if strings.ContainsAny(prospect, "\r\n\t") {
+		if strings.ContainsFunc(prospect, unicode.IsControl) {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "prospect_name must not contain control characters",
 			})
@@ -192,15 +193,24 @@ func handleListEnterpriseCodes(app core.App) func(e *core.RequestEvent) error {
 
 		// ── List codes (optionally filtered by status) ─────────
 		statusFilter := e.Request.URL.Query().Get("status")
-		var records []*core.Record
-		var err error
+		filter := ""
+		var params map[string]any
 		if statusFilter != "" {
+			filter = "status = {:status}"
+			params = map[string]any{"status": statusFilter}
+		}
+		records, err := app.FindRecordsByFilter("enterprise_approvals",
+			filter, "-created", 100, 0, params)
+		if err != nil {
+			// Deployments whose collection was created by the boot ensure
+			// step (rather than imported from pb_schema.json) have no
+			// created autodate field, so the sort itself is invalid and
+			// this endpoint answered 500 for every list. Retry unsorted:
+			// the codes are still listable, only newest-first ordering is
+			// unavailable. A failure of the retry is a real read failure.
+			log.Printf("enterprise-admin: sorted list failed (%v), retrying unsorted", err)
 			records, err = app.FindRecordsByFilter("enterprise_approvals",
-				"status = {:status}", "-created", 100, 0,
-				map[string]any{"status": statusFilter})
-		} else {
-			records, err = app.FindRecordsByFilter("enterprise_approvals",
-				"", "-created", 100, 0, nil)
+				filter, "", 100, 0, params)
 		}
 		if err != nil {
 			return e.JSON(http.StatusInternalServerError, map[string]any{

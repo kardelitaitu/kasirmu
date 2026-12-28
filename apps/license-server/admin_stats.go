@@ -289,17 +289,37 @@ func handleAdminStats(app core.App) func(e *core.RequestEvent) error {
 		// `= null` is the correct spelling.
 		activeDevices := countRecordsByFilter(app, "tenant_machines", "revoked_at = null")
 
-		// Trial → paid rate (approximate: trial tenant → active subscription).
-		// Query subscriptions that were once trials (is_trial = true) and
-		// are now active with a paid tier.
-		paidFromTrial, _ := app.FindRecordsByFilter("subscriptions",
-			"is_trial = true && status = 'active' && tier_key != 'free'",
-			"", 0, 0)
-		allTrials, _ := app.FindRecordsByFilter("subscriptions",
-			"is_trial = true", "", 0, 0)
+		// Trial → paid rate, per tenant: of the tenants who ever held a
+		// trial subscription, how many now hold an active non-free
+		// subscription that is not itself a trial.
+		//
+		// Production subscriptions have NO is_trial column (it lives on
+		// license_keys); the trial marker is the signed payload minted at
+		// activation — the same fact slice H fixed in the trial-email
+		// scanner. Filtering on the column silently matched nothing, so
+		// this rate reported zero forever. isTrialSubscription reads the
+		// payload marker (and the legacy flag where a schema has one).
+		// Counting per tenant also stops a second trial row inflating
+		// the denominator, and excluding trial rows from the paid side
+		// stops an in-progress trial counting as its own conversion.
+		trialTenants := map[string]bool{}
+		if trialSubs, err := app.FindRecordsByFilter("subscriptions", "id != ''", "", 0, 0); err == nil {
+			for _, sub := range trialSubs {
+				if isTrialSubscription(sub) {
+					trialTenants[sub.GetString("tenant_id")] = true
+				}
+			}
+		}
+		converted := 0
+		for _, sub := range activeSubs {
+			if trialTenants[sub.GetString("tenant_id")] && !isTrialSubscription(sub) {
+				converted++
+				delete(trialTenants, sub.GetString("tenant_id"))
+			}
+		}
 		trialToPaidRate := 0.0
-		if len(allTrials) > 0 {
-			trialToPaidRate = math.Round(float64(len(paidFromTrial))/float64(len(allTrials))*1000) / 10
+		if total := converted + len(trialTenants); total > 0 {
+			trialToPaidRate = math.Round(float64(converted)/float64(total)*1000) / 10
 		}
 
 		fxRate, fxUpdatedAt, fxLive := getFxRate()
@@ -921,13 +941,21 @@ func countRecordsByFilter(app core.App, collection, filter string) int {
 	return len(recs)
 }
 
-func init() {
-	// Ensure TierPriceUSD can be overridden via env for enterprise.
+func init() { applyEnterpriseMrrOverride() }
+
+// applyEnterpriseMrrOverride lets OZ_ENTERPRISE_MRR_USD override the
+// enterprise tier's estimated monthly price. The whole value must be a
+// finite positive number: a partially numeric ("12abc"), NaN or infinite
+// value is operator error and leaves the compiled estimate in place
+// rather than pricing enterprise MRR at garbage.
+func applyEnterpriseMrrOverride() {
 	v := strings.TrimSpace(os.Getenv("OZ_ENTERPRISE_MRR_USD"))
-	if v != "" {
-		var f float64
-		if _, err := fmt.Sscanf(v, "%f", &f); err == nil && f > 0 {
-			TierPriceUSD["enterprise"] = f
-		}
+	if v == "" {
+		return
 	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f <= 0 || math.IsNaN(f) || math.IsInf(f, 0) {
+		return
+	}
+	TierPriceUSD["enterprise"] = f
 }
