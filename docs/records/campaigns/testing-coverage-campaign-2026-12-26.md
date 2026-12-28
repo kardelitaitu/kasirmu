@@ -16785,7 +16785,7 @@ locations.rs 0/107 (0.0%) -> 98/107 (91.6%) in each shell, suite 4/4 on desktop 
 
 Commit: test(coverage): drive the nine location doors on both shells.
 
-## Round 300 - the nine shift doors, and the drawer that only closes once
+## Round 300 - the eight shift doors, and the drawer that only closes once
 
 Goal round 38. The shifts domain is generated into both shells and measured 0/94 in each: no shell had ever resolved a session against kasirmu_bridge::shifts, and the bridge suite beside it covers the Store calls only. The generated signatures agree, so one file serves desktop and tablet.
 
@@ -16809,7 +16809,7 @@ shifts.rs 0/94 (0.0%) -> 86/94 (91.5%) in EACH shell; 4/4 on desktop, 4/4 on tab
 - rustfmt turned the prefix case into a reserved keyword: a local named final is E0728; rename it.
 - A literal backslash-escaped JSON string inside a Rust string literal needs the escapes in the FILE, not in the generator: replacing text through a JS template dropped them and produced an unknown prefix error.
 
-Commit: test(coverage): drive the nine shift doors on both shells.
+Commit: test(coverage): drive the nine shift doors on both shells. (Subject as landed; each shell's `shifts.rs` has eight doors, corrected 2026-12-29.)
 
 ## Round 301 - the desktop promotion doors, ported from the tablet suite
 
@@ -16829,7 +16829,7 @@ Wiring: test_modules {desktop: promotions_tests} inserted under the promotions d
 
 desktop promotions.rs 0/89 (0.0%) -> 61/89 (68.5%), 8/8 green; the tablet twin reads the same 61/89. Report /Volumes/External/kasirmu-tmp/promo39.json.
 
-The remaining 28 lines are the two sale-side doors (apply_promotion_scoped :243-290 and get_sale_promotions_scoped :292-320), which need a store db carrying a sale row and a promotion row - a deeper fixture than this port.
+The remaining 28 lines are the two sale-side doors (desktop `apply_promotion_scoped` at promotions.rs:86 and `get_sale_promotions_scoped` at promotions.rs:106; line attribution corrected 2026-12-29), which need a store db carrying a sale row and a promotion row - a deeper fixture than this port.
 
 ### Lessons
 
