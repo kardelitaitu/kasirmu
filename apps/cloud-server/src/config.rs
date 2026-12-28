@@ -529,7 +529,7 @@ impl CloudServerConfig {
         // scripts/verify/verify-root-policy.py keeps its no-patterns allowlist honest.
         // The parent directory is created in Db::connect_sqlite, not here, so
         // that reading this config never touches the filesystem.
-        let db_path = lookup("OZ_DB_PATH").unwrap_or_else(|| "var/kasir.db".into());
+        let db_path = parse_db_path(lookup("OZ_DB_PATH"));
         let require_tls =
             resolve_require_tls(env_bool_via(&lookup, "OZ_DB_REQUIRE_TLS"), production);
         let db_pool_size = env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8);
@@ -920,6 +920,20 @@ fn warn_plan_gating_disabled(production: bool, enforce_plans: bool) {
         );
     }
 }
+/// Resolve `OZ_DB_PATH`: unset or blank is the documented default
+/// file, and surrounding whitespace is stripped, matching the other
+/// string settings in this file. Blank is the Docker/compose shape
+/// for an absent host variable, and it must never reach SQLite
+/// verbatim: an empty filename opens a private temporary database
+/// that is deleted on close, so the server would boot healthy and
+/// lose every write on restart. A padded path (CRLF env file) would
+/// likewise open a different file than the operator named.
+fn parse_db_path(raw: Option<String>) -> String {
+    raw.map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "var/kasir.db".into())
+}
+
 /// Parse a positive integer from an injectable lookup.
 ///
 /// Returns `default` when the variable is unset, empty, or not a positive

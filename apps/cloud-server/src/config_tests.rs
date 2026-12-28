@@ -1239,3 +1239,40 @@ fn blank_or_padded_url_settings_are_absent_or_trimmed() {
     );
     assert_eq!(padded.redis_url.as_deref(), Some("redis://cache:6379"));
 }
+
+/// A blank `OZ_DB_PATH` is the compose pass-through shape for an absent
+/// host variable, not a path. Passed through verbatim it reaches
+/// `Connection::open("")`, and SQLite treats an empty filename as a
+/// private temporary database deleted on close: the server boots
+/// healthy, serves writes all day, and loses every row on restart
+/// instead of opening the documented default file. A padded path is
+/// the CRLF env-file shape and opens a different file than the one
+/// the operator named, splitting data across two databases.
+#[test]
+fn blank_or_padded_db_path_is_default_or_trimmed() {
+    for blank in ["", "   ", " \r\n"] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_DB_PATH", blank),
+        ]))
+        .expect("blank OZ_DB_PATH boots on the default path");
+        assert_eq!(
+            config.db_path, "var/kasir.db",
+            "blank OZ_DB_PATH {blank:?} must mean the default file, never an empty filename"
+        );
+    }
+
+    let padded = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_DB_PATH", " /data/kasir.db\r"),
+    ]))
+    .expect("padded OZ_DB_PATH boots trimmed");
+    assert_eq!(padded.db_path, "/data/kasir.db");
+
+    let memory = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_DB_PATH", ":memory:"),
+    ]))
+    .expect(":memory: stays a deliberate choice");
+    assert_eq!(memory.db_path, ":memory:");
+}
