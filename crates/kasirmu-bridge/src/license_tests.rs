@@ -3373,16 +3373,22 @@ async fn s24d_child_sequence() {
         Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s24d-old").expect("restore tenant");
     }
 
-    // 3: a padded renewed-payload tenant is stored trimmed too.
+    // 3: a padded renewed-payload tenant is never trimmed into the
+    // tenant row: the renewal lands, the known tenant stays.
     let renewed = renew_license(&ctx, "KEY-S24D-RENEW".into()).await;
     if cfg!(debug_assertions) {
         assert!(renewed.expect("renew padded tenant"));
         let conn = ctx.lock_global().await;
         assert_eq!(
-            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
-            Some("tenant-s24d-renewed".to_string())
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            Some(slice17_payload("premium", " tenant-s24d-renewed ")),
+            "the renewed payload still lands"
         );
-        Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-s24d-old").expect("restore tenant");
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-s24d-old".to_string()),
+            "an inexact renewed tenant never overwrites the known tenant"
+        );
     } else {
         slice17_internal(renewed);
     }
@@ -3915,4 +3921,176 @@ async fn activate_license_refuses_inexact_machine_identities_before_the_server()
             other => panic!("inexact {field} must refuse as Invalid, got {other:?}"),
         }
     }
+}
+
+const KASIRMU_BRIDGE_LICENSE_IDR_CHILD_ENV: &str = "KASIRMU_BRIDGE_LICENSE_IDR_CHILD";
+
+/// Child half: inexact stored identities refuse before the server,
+/// an empty machine id still renews (old-client compat), and an
+/// inexact renewed tenant never overwrites the known row.
+async fn idr_child_sequence() {
+    let conn = crate::testing::temp_conn();
+    Settings::set(&conn, keys::MACHINE_ID, "machine-idr").expect("seed machine");
+    Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-idr-old").expect("seed tenant");
+    let sealed = encrypt_license_api_key("ak-idr-live").expect("seal");
+    Settings::set(&conn, keys::LICENSE_API_KEY, &sealed).expect("seed key");
+    Settings::set(
+        &conn,
+        keys::LICENSE_PAYLOAD,
+        &slice17_payload("pro", "tenant-idr-old"),
+    )
+    .expect("seed payload");
+    let app = crate::testing::TestBridge::new().with_conn(conn);
+    let ctx = app.ctx();
+
+    // Stored tenant: padded/control spellings refuse naming the field;
+    // a blank row keeps the activate-first refusal.
+    for (stored, needle) in [
+        (" tenant-idr-old ", "tenant_id"),
+        ("tenant\u{7}idr", "tenant_id"),
+        ("   ", "No license activated"),
+    ] {
+        {
+            let conn = ctx.lock_global().await;
+            Settings::set(&conn, keys::LICENSE_TENANT_ID, stored).expect("seed tenant");
+        }
+        let message = slice17_invalid(renew_license(&ctx, "KEY-IDR".into()).await);
+        assert!(message.contains(needle), "{stored:?}: {message}");
+    }
+    {
+        let conn = ctx.lock_global().await;
+        Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-idr-old").expect("restore tenant");
+    }
+
+    // Stored machine: a non-empty padded/control spelling is a phantom
+    // device and refuses naming the field.
+    for stored in [" machine-idr ", "machine\u{7}idr"] {
+        {
+            let conn = ctx.lock_global().await;
+            Settings::set(&conn, keys::MACHINE_ID, stored).expect("seed machine");
+        }
+        let message = slice17_invalid(renew_license(&ctx, "KEY-IDR".into()).await);
+        assert!(message.contains("machine_id"), "{stored:?}: {message}");
+    }
+
+    // Empty machine id is the deliberate old-client compat: it renews,
+    // sending the empty spelling the server reads as undecidable.
+    {
+        let conn = ctx.lock_global().await;
+        Settings::set(&conn, keys::MACHINE_ID, "").expect("seed empty machine");
+    }
+    let renewed = renew_license(&ctx, "KEY-IDR-EMPTY-MACHINE".into()).await;
+    if cfg!(debug_assertions) {
+        assert!(renewed.expect("renew with empty machine"));
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+            Some("tenant-idr-renewed".to_string()),
+            "an exact renewed tenant still lands"
+        );
+    } else {
+        slice17_internal(renewed);
+    }
+
+    // A padded renewed tenant does not fail the server-completed
+    // renewal and is never trimmed into Settings: payload lands,
+    // known tenant stays.
+    {
+        let conn = ctx.lock_global().await;
+        Settings::set(&conn, keys::MACHINE_ID, "machine-idr").expect("restore machine");
+        Settings::set(&conn, keys::LICENSE_TENANT_ID, "tenant-idr-known")
+            .expect("seed known tenant");
+    }
+    let renewed = renew_license(&ctx, "KEY-IDR-PADDED-RENEWED".into()).await;
+    if cfg!(debug_assertions) {
+        assert!(renewed.expect("renew padded renewed tenant"));
+        let conn = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get(&conn, keys::LICENSE_PAYLOAD).expect("read"),
+            Some(slice17_payload("premium", " tenant-idr-padded ")),
+            "the renewed payload still lands"
+        );
+    } else {
+        slice17_internal(renewed);
+    }
+    let conn = ctx.lock_global().await;
+    assert_eq!(
+        Settings::get(&conn, keys::LICENSE_TENANT_ID).expect("read"),
+        Some("tenant-idr-known".to_string()),
+        "an inexact renewed tenant never overwrites the known tenant"
+    );
+}
+
+#[tokio::test]
+async fn renew_license_refuses_inexact_stored_identities_before_the_server() {
+    if std::env::var_os(KASIRMU_BRIDGE_LICENSE_IDR_CHILD_ENV).is_some() {
+        idr_child_sequence().await;
+        return;
+    }
+    // Only the two legitimate renewals are queued: every refusal above
+    // must happen locally, or the routes/bodies below shift.
+    let renew_exact = serde_json::json!({
+        "signed_payload": slice17_payload("premium", "tenant-idr-renewed"),
+        "signature": "BOOTSTRAP_FREE",
+    })
+    .to_string();
+    let renew_padded = serde_json::json!({
+        "signed_payload": slice17_payload("premium", " tenant-idr-padded "),
+        "signature": "BOOTSTRAP_FREE",
+    })
+    .to_string();
+    let mut stub = slice17_stub(vec![(200, renew_exact), (200, renew_padded)]).await;
+    let exe = std::env::current_exe().unwrap();
+    let base = stub.base.clone();
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "license::license_tests::renew_license_refuses_inexact_stored_identities_before_the_server",
+                "--nocapture",
+            ])
+            .env(KASIRMU_BRIDGE_LICENSE_IDR_CHILD_ENV, "1")
+            .env(OZ_LICENSE_SERVER_URL_ENV, &base)
+            .env_remove("KASIRMU_MASTER_KEY")
+            .env_remove("OZ_MASTER_KEY")
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    stub.task.abort();
+    assert!(
+        output.status.success(),
+        "child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut requests = Vec::new();
+    while let Ok(request) = stub.requests.try_recv() {
+        requests.push(request);
+    }
+    let routes: Vec<&str> = requests
+        .iter()
+        .map(|r| r.lines().next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "POST /api/v1/license/renew HTTP/1.1",
+            "POST /api/v1/license/renew HTTP/1.1",
+        ],
+        "inexact stored identities never reach the server"
+    );
+    assert!(
+        requests[0].contains(r#""tenant_id":"tenant-idr-old""#)
+            && requests[0].contains(r#""machine_id":"""#),
+        "the empty-machine renewal sends the compat spelling: {}",
+        requests[0]
+    );
+    assert!(
+        requests[1].contains(r#""tenant_id":"tenant-idr-known""#)
+            && requests[1].contains(r#""machine_id":"machine-idr""#),
+        "the exact identities ride the renewal verbatim: {}",
+        requests[1]
+    );
 }
