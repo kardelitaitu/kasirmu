@@ -121,4 +121,4 @@ as an unknown action. The conflict resolver likewise refuses a tenant
 mismatch on its own, so no strategy can let a foreign item win or merge
 its delta into a winner stamped with the local tenant.
 
-> last audited 2026-12-28 by docs-auditor
+> last audited 28-12-26 by docs-auditor
