@@ -419,11 +419,11 @@ pub async fn set_category_rates_scoped(
 ///
 /// Wire: a map keyed by the requested rate ids — `"half_up"` /
 /// `"truncate"` verbatim from the core RoundingMode serde spellings,
-/// `null` when the row's column is `''` or the id does not match a live
-/// row (both mean the store preference applies; unknown and absent read
-/// identically so the lookup is never a second failure mode). The core
-/// fn chunks ids below SQLite's bind limit and refuses out-of-alphabet
-/// values loudly (the CHECK makes them hand-edited data).
+/// `null` when the row's column is `''` or a well-formed unknown id
+/// matches no live row (both mean the store preference applies); a
+/// blank, padded, or control-bearing id refuses the whole batch as
+/// Core/Validation naming `rate_ids`, so a garbled spelling cannot
+/// silently drop a statutory directive.
 ///
 /// # Errors
 ///

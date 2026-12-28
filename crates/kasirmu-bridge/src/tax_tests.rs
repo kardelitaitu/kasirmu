@@ -462,19 +462,30 @@ async fn slice13_tax_crud_round_trip_and_category_assignment() {
     let rows = list_category_rates_scoped(&ctx, &read).await.unwrap();
     assert_eq!(rows[0].tax_rate_ids, vec![b.id.clone()]);
 
-    let modes = rounding_modes_scoped(
-        &ctx,
-        &read,
-        &[a.id.clone(), "ghost".to_string(), String::default()],
-    )
-    .await
-    .unwrap();
+    let modes = rounding_modes_scoped(&ctx, &read, &[a.id.clone(), "ghost".to_string()])
+        .await
+        .unwrap();
     assert_eq!(
         modes.get(&a.id),
         Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate))
     );
     assert_eq!(modes.get("ghost"), Some(&None));
-    assert_eq!(modes.get(""), Some(&None));
+    // A blank id is not an unknown id: modules_tax refuses garbled
+    // spellings for the whole batch, so a misspelled rate carrying a
+    // statutory directive cannot silently read as "preference applies".
+    let err = rounding_modes_scoped(&ctx, &read, &[a.id.clone(), String::default()])
+        .await
+        .expect_err("blank rate id must refuse the whole batch");
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                message,
+            } if message.contains("rate_ids")
+        ),
+        "blank rate id must be Core/Validation naming rate_ids: {err:?}"
+    );
 
     // Delete archives: gone from list, junction cleaned, second delete and
     // update of the archived row refuse like an unknown id.
