@@ -3647,3 +3647,149 @@ async fn midtrans_flipped_pending_or_expire_cannot_mint_terminal_money_back() {
         );
     }
 }
+
+#[tokio::test]
+async fn stripe_charge_captured_with_refund_never_finalizes_the_full_sale() {
+    // Twin of the Midtrans flipped-refund fix, signed-body edition:
+    // Stripe signs the whole body, so refund fields cannot be flipped
+    // onto a genuine event — but a genuine signed charge object can
+    // ARRIVE carrying them. A charge captured then refunded (fully or
+    // partly) before this delivery is processed still reads
+    // status=succeeded, captured=true, amount_captured=full; the
+    // money actually kept is amount_captured - amount_refunded.
+    // Finalizing on the gross figure records a full sale for money
+    // already returned. A `refunded=true` flag with no amount, a
+    // negative amount, or a non-integer amount is unreadable money
+    // state and must fail closed the same way.
+    let state = test_state_with_stripe("whsec_charge_refunded");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_charge_refunded", "sale-charge-refunded");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, object) in [
+        (
+            "evt_charge_full_refund",
+            serde_json::json!({
+                "id": "ch_full_refund", "payment_intent": "pi_charge_refunded",
+                "amount": 1000, "amount_captured": 1000, "captured": true,
+                "amount_refunded": 1000, "refunded": true,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_charge_partial_refund",
+            serde_json::json!({
+                "id": "ch_partial_refund", "payment_intent": "pi_charge_refunded",
+                "amount": 1000, "amount_captured": 1000, "captured": true,
+                "amount_refunded": 400, "refunded": false,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_charge_refunded_no_amount",
+            serde_json::json!({
+                "id": "ch_refunded_no_amount", "payment_intent": "pi_charge_refunded",
+                "amount": 1000, "amount_captured": 1000, "captured": true,
+                "refunded": true,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+        (
+            "evt_charge_refund_malformed",
+            serde_json::json!({
+                "id": "ch_refund_malformed", "payment_intent": "pi_charge_refunded",
+                "amount": 1000, "amount_captured": 1000, "captured": true,
+                "amount_refunded": "1000", "refunded": true,
+                "currency": "usd", "status": "succeeded",
+            }),
+        ),
+    ] {
+        let (status, json) =
+            post_stripe_payment_object(&state, event_id, "charge.captured", object).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+        assert_eq!(json["reason"], "amount_currency_mismatch", "{event_id}");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // An explicit zero refund is the ordinary captured charge and
+    // still finalizes.
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_charge_zero_refund",
+        "charge.captured",
+        serde_json::json!({
+            "id": "ch_zero_refund", "payment_intent": "pi_charge_refunded",
+            "amount": 1000, "amount_captured": 1000, "captured": true,
+            "amount_refunded": 0, "refunded": false,
+            "currency": "usd", "status": "succeeded",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+#[tokio::test]
+async fn square_completed_payment_with_refund_never_finalizes_the_full_sale() {
+    // Square twin: payment.updated is re-sent when a payment changes,
+    // including a refund, and the payment object stays COMPLETED with
+    // amount_money at the gross figure while refunded_money carries
+    // what went back. If the pre-refund delivery was missed or this
+    // post-refund update is the first one processed, finalizing on
+    // amount_money alone records a full sale for returned money (and
+    // a post-refund update after a finalize would enqueue a second
+    // finalize_sale). Net kept must equal the issued amount; a
+    // malformed or foreign-currency refunded_money fails closed.
+    let secret = "sq0csp-refunded-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_square_refunded", "sale-square-refunded");
+    }
+    // Seeded payment row is 1000 USD.
+    for (event_id, refunded_money) in [
+        (
+            "evt_sq_full_refund",
+            r#","refunded_money":{"amount":1000,"currency":"USD"}"#,
+        ),
+        (
+            "evt_sq_partial_refund",
+            r#","refunded_money":{"amount":400,"currency":"USD"}"#,
+        ),
+        (
+            "evt_sq_refund_malformed",
+            r#","refunded_money":{"amount":"1000","currency":"USD"}"#,
+        ),
+        (
+            "evt_sq_refund_foreign",
+            r#","refunded_money":{"amount":400,"currency":"EUR"}"#,
+        ),
+    ] {
+        let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        let payload = format!(
+            r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"{event_id}","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_refunded","object":{{"payment":{{"id":"pmt_square_refunded","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}}{refunded_money}}}}}}}}}"#
+        );
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let (status, json) = post_square_event(&state, &payload, &signature).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+        assert_eq!(json["reason"], "amount_currency_mismatch", "{event_id}");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // An explicit zero refund is the ordinary completed payment and
+    // still finalizes.
+    let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let payload = format!(
+        r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_sq_zero_refund","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_refunded","object":{{"payment":{{"id":"pmt_square_refunded","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}},"refunded_money":{{"amount":0,"currency":"USD"}}}}}}}}}}"#
+    );
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}

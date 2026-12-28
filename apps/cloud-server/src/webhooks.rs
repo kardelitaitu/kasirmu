@@ -51,6 +51,7 @@ next: none | perf: N/A
 //!    sync cycle finalizes the pending sale
 
 mod midtrans;
+mod refund_gate;
 mod signatures;
 
 use axum::{
@@ -755,7 +756,7 @@ async fn stripe_webhook_handler(
     // the full sale. A missing collected-amount field reads as no
     // amount and falls into the mismatch arm below, never as the
     // authorised amount.
-    let event_amount = if event.r#type == "charge.captured" {
+    let gross_amount = if event.r#type == "charge.captured" {
         match object.get("captured").and_then(|v| v.as_bool()) {
             Some(true) => object.get("amount_captured").and_then(|v| v.as_i64()),
             _ => None,
@@ -763,6 +764,11 @@ async fn stripe_webhook_handler(
     } else {
         object.get("amount_received").and_then(|v| v.as_i64())
     };
+    // Net of refunds (see `refund_gate`): a signed charge can arrive
+    // already refunded, and gross must not finalize the full sale.
+    let event_amount = gross_amount
+        .zip(refund_gate::stripe_refunded_amount(object))
+        .and_then(|(gross, refunded)| gross.checked_sub(refunded));
     let event_currency = object.get("currency").and_then(|v| v.as_str());
     if event_amount != Some(expected_minor)
         || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
@@ -912,9 +918,17 @@ async fn square_webhook_handler(
     let (sale_id, tenant_id, expected_minor, expected_currency) =
         lookup_sale_by_gateway_reference(&state, &payment_id).await?;
     let amount_money = payment.and_then(|p| p.get("amount_money"));
-    let event_amount = amount_money
+    let gross_amount = amount_money
         .and_then(|a| a.get("amount"))
         .and_then(|v| v.as_i64());
+    // Net of refunds (see `refund_gate`): a post-refund
+    // payment.updated stays COMPLETED at gross and must not finalize.
+    let event_amount = gross_amount
+        .zip(refund_gate::square_refunded_amount(
+            payment,
+            &expected_currency,
+        ))
+        .and_then(|(gross, refunded)| gross.checked_sub(refunded));
     let event_currency = amount_money
         .and_then(|a| a.get("currency"))
         .and_then(|v| v.as_str());
