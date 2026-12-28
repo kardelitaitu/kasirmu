@@ -291,6 +291,17 @@ func handlePairingClaim(app core.App) func(e *core.RequestEvent) error {
 			tenant = webTenant
 		}
 
+		// Claim registers a sync terminal and hands its device secret to
+		// the tablet, so it is a credential-issuing door: a non-active
+		// account is refused on both auth branches (a web session issued
+		// before suspension still resolves; an admin key can name any
+		// tenant), exactly as desktop-link and exchange consume refuse.
+		// Checked before the code is reserved, so a reactivated account
+		// can still claim the same code inside its TTL.
+		if tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
+		}
+
 		code := strings.TrimSpace(req.Code)
 		if len(normalizePairingCode(code)) != 8 {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "valid 8-character pairing code required"})

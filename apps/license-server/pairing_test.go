@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -329,5 +330,99 @@ func TestPairingConcurrentClaimsRegisterTerminalOnce(t *testing.T) {
 	}
 	if pollResp.Status != "claimed" || pollResp.TenantID != registrations[0] {
 		t.Fatalf("poll = %+v, want claimed for registered tenant %q", pollResp, registrations[0])
+	}
+}
+
+// TestPairingClaimRefusesNonActiveTenant pins that a suspended tenant
+// cannot claim a pairing code on either auth branch (web session issued
+// before suspension, or admin key naming the tenant): claim registers a
+// sync terminal and hands its device secret to the tablet, so it is a
+// credential-issuing door like desktop-link consume and exchange
+// consume, which both refuse non-active accounts. The refusal must land
+// before the code is reserved, so a reactivated tenant can still claim
+// the same code inside its TTL and no terminal is registered meanwhile.
+func TestPairingClaimRefusesNonActiveTenant(t *testing.T) {
+	var mu sync.Mutex
+	registrations := 0
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		registrations++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"terminal_id":"tablet-susp","device_secret":"ds-susp"}`))
+	}))
+	defer stub.Close()
+	t.Setenv("OZ_SYNC_API_URL", stub.URL)
+
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	// After dashboardMux: setupDirectApp installs its own admin key env.
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	tenantID, webToken := seedDashboardTenant(t, app, "suspended-pair@kasir.mu")
+
+	// Suspend after the web session was issued: the session still
+	// resolves, so only an explicit status check can refuse the claim.
+	tenant, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		t.Fatalf("load tenant: %v", err)
+	}
+	tenant.Set("status", "suspended")
+	if err := app.Save(tenant); err != nil {
+		t.Fatalf("suspend tenant: %v", err)
+	}
+
+	startRec := doJSON(mux, http.MethodPost, "/api/v1/pairing/start", "", `{"machine_id":"tablet-susp"}`)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start pairing failed: %d %s", startRec.Code, startRec.Body.String())
+	}
+	var startResp struct {
+		Code      string `json:"code"`
+		PollToken string `json:"poll_token"`
+	}
+	if err := json.Unmarshal(startRec.Body.Bytes(), &startResp); err != nil {
+		t.Fatalf("decode start response: %v", err)
+	}
+
+	webClaim := doJSON(mux, http.MethodPost, "/api/v1/pairing/claim", "Bearer "+webToken,
+		`{"code":"`+startResp.Code+`"}`)
+	if webClaim.Code != http.StatusForbidden {
+		t.Fatalf("suspended tenant web claim: expected 403, got %d: %s", webClaim.Code, webClaim.Body.String())
+	}
+
+	adminClaim := doJSON(mux, http.MethodPost, "/api/v1/pairing/claim", "Bearer "+os.Getenv("OZ_ADMIN_KEY"),
+		`{"code":"`+startResp.Code+`","tenant_id":"`+tenantID+`"}`)
+	if adminClaim.Code != http.StatusForbidden {
+		t.Fatalf("suspended tenant admin claim: expected 403, got %d: %s", adminClaim.Code, adminClaim.Body.String())
+	}
+
+	mu.Lock()
+	gotRegistrations := registrations
+	mu.Unlock()
+	if gotRegistrations != 0 {
+		t.Fatalf("sync terminal registered %d times for a suspended tenant, want 0", gotRegistrations)
+	}
+
+	// The code must not be burned by the refusals: poll still pending.
+	pollRec := doJSON(mux, http.MethodPost, "/api/v1/pairing/poll", "",
+		`{"poll_token":"`+startResp.PollToken+`"}`)
+	var pollResp struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(pollRec.Body.Bytes(), &pollResp); err != nil {
+		t.Fatalf("decode poll response: %v", err)
+	}
+	if pollRec.Code != http.StatusOK || pollResp.Status != "pending" {
+		t.Fatalf("poll after refused claims = %d %+v, want 200 pending", pollRec.Code, pollResp)
+	}
+
+	// Reactivation restores claimability of the same code.
+	tenant.Set("status", "active")
+	if err := app.Save(tenant); err != nil {
+		t.Fatalf("reactivate tenant: %v", err)
+	}
+	claimRec := doJSON(mux, http.MethodPost, "/api/v1/pairing/claim", "Bearer "+webToken,
+		`{"code":"`+startResp.Code+`"}`)
+	if claimRec.Code != http.StatusOK {
+		t.Fatalf("claim after reactivation: expected 200, got %d: %s", claimRec.Code, claimRec.Body.String())
 	}
 }
