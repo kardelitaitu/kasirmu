@@ -49,8 +49,10 @@ end
 
 - Native memory limit enforced at **10 MiB** via `lua.set_memory_limit`.
 - Instruction limit enforced at **100,000 instructions** via `lua.set_hook`.
-- Thirteen globals are set to **nil** by the sandbox: `io`, `loadfile`, `dofile`, `require`,
-  `package`, `debug`, `rawget`, `rawset`, `rawequal`, `rawlen`, `collectgarbage`, `module`, `load`.
+- Fifteen globals are set to **nil** by the sandbox: `io`, `loadfile`, `dofile`, `require`,
+  `package`, `debug`, `rawget`, `rawset`, `rawequal`, `rawlen`, `collectgarbage`, `module`, `load`,
+  `print`, `warn` (ungated stdout/stderr channels; plugin output goes through the
+  permission-gated `oz.log`).
   So is `coroutine`, removed because hooks run per-thread and a coroutine would escape the
   instruction limit.
 - Restricted `os` table retains read-only time access (`os.date`, `os.time`, `os.clock`) while stripping execution capabilities.

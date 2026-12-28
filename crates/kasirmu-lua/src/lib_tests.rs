@@ -578,6 +578,8 @@ fn dangerous_globals_are_nil_or_restricted() {
         "collectgarbage",
         "module",
         "load",
+        "print",
+        "warn",
     ];
     for name in &nil_globals {
         let val: mlua::Value = globals.get(*name).unwrap();
@@ -2611,5 +2613,37 @@ fn load_file_refuses_fifo_without_blocking() {
     assert!(
         err.to_string().contains("not a regular file"),
         "refusal must name the regular-file rule, got: {err}"
+    );
+}
+
+/// `print`/`warn` are ungated output channels: `oz.log` requires the
+/// `log:write` permission, so a plugin without it must not reach
+/// stdout/stderr through the base globals either — neither directly
+/// nor through a plugin env chaining to those globals. Output is
+/// also unbounded spam the instruction budget barely throttles
+/// (one call can emit a multi-MiB string).
+#[test]
+fn sandbox_blocks_print_and_warn_output_channels() {
+    let lua = runtime();
+    let globals = lua.lua.globals();
+    for name in ["print", "warn"] {
+        let val: mlua::Value = globals.get(name).unwrap();
+        assert!(
+            matches!(val, mlua::Value::Nil),
+            "output global {name} should be nil in the sandbox"
+        );
+        let call = lua.load_str(&format!("{name}(\"spam\")"));
+        assert!(call.is_err(), "calling {name} should refuse");
+    }
+    // A plugin env resolves libraries through the globals chain, so
+    // the removal must hold there too, not just at the top level.
+    let env = plugin_env(&lua);
+    let via_env = lua.load_str_in_env(
+        "assert(print == nil and warn == nil, \"output channel reachable via env\")",
+        &env,
+    );
+    assert!(
+        via_env.is_ok(),
+        "print/warn must stay nil inside a plugin env: {via_env:?}"
     );
 }

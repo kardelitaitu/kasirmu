@@ -15,7 +15,10 @@ next: none — crate stable | perf: N/A
 //! Every script executes in a restricted environment:
 //!
 //! - **Removed globals**: `io`, `loadfile`, `dofile`, `require`,
-//!   `package`, `debug`, `rawget`, `rawset`, `coroutine` (removed because
+//!   `package`, `debug`, `rawget`, `rawset`, `rawequal`, `rawlen`,
+//!   `collectgarbage`, `module`, `load`, `print`, `warn` (ungated
+//!   stdout/stderr channels — plugin output goes through the
+//!   permission-gated `oz.log`), and `coroutine` (removed because
 //!   hooks are per-thread and a coroutine would escape the instruction limit)
 //! - **Restricted globals**: `os` — `date`, `time`, and `clock` are available
 //!   (read-only); `os.execute`, `os.remove`, `os.rename`, `os.exit` are nil
@@ -302,6 +305,15 @@ impl LuaRuntime {
                 "collectgarbage",
                 "module",
                 "load",
+                // Ungated output channels: `oz.log` requires the
+                // `log:write` permission, so `print` (stdout) and
+                // `warn` (stderr) must not let a plugin without that
+                // permission write output — or spam it, one call
+                // emitting a multi-MiB string the instruction budget
+                // barely throttles. No script in this repository
+                // uses either.
+                "print",
+                "warn",
                 // LUA-C: Lua hooks are per-thread state, so `coroutine.wrap` runs
                 // its body on a NEW Lua thread that the instruction-limit hook
                 // below never observes — a coroutine could loop past
