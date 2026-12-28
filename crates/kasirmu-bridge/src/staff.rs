@@ -874,6 +874,11 @@ pub async fn update_staff_scoped(
     args: &UpdateStaffScopedArgs,
 ) -> Result<StaffMemberDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
+    // Classify the username as create/bootstrap/login do: this door
+    // classified nothing, so a rename to blank/control stranded the
+    // account. The core writer re-checks the stored spelling.
+    validate_identity_exact("username", &args.username.trim().to_lowercase())
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     let db = ctx.lock_global().await;
     // Parsed once: the reach gate below judges the requested scope and the
     // transaction reuses this value instead of parsing it a second time.

@@ -21,6 +21,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
+use foundation::validate_identity;
 use kasirmu_core::Settings;
 use kasirmu_core::crypto::{
     decrypt_license_api_key, encrypt_license_api_key, has_ciphertext_shape,
@@ -102,6 +103,23 @@ pub async fn activate_license(
     bundle_id: Option<String>,
     hardware_fingerprint: Option<String>,
 ) -> Result<bool, BridgeError> {
+    // Minted identities, matched verbatim server-side: machine_id keys
+    // the device registration (and the legacy seal candidate below),
+    // hardware_fingerprint the trial lock, trial_vertical/bundle_id the
+    // trial grant. A blank/padded spelling is a shared or phantom
+    // device, so refuse locally before any seal read or server call.
+    // Key/email/phone stay operator-typed and server-judged.
+    validate_identity("machine_id", &machine_id)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    for (field, value) in [
+        ("trial_vertical", trial_vertical.as_deref()),
+        ("bundle_id", bundle_id.as_deref()),
+        ("hardware_fingerprint", hardware_fingerprint.as_deref()),
+    ] {
+        if let Some(value) = value {
+            validate_identity(field, value).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+        }
+    }
     // H1 audit fix: read the previously-stored (now encrypted) api_key
     // so the server can authenticate the caller as the legitimate tenant
     // admin on re-activations. On first activation this returns None and a

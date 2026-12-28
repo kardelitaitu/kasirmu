@@ -18,6 +18,8 @@
 //! Removed in `20261014_kds_drop_pairing_tokens.sql`; do not reintroduce a
 //! credential here without a consumer that actually checks it.
 
+use foundation::{validate_identity, validate_identity_exact};
+
 use crate::db::Store;
 use crate::error::CoreError;
 use rusqlite::params;
@@ -35,6 +37,16 @@ impl Store<'_> {
         &self,
         input: RegisterKdsDeviceInput,
     ) -> Result<KdsDevice, CoreError> {
+        // Identities are stored and matched verbatim: the POS id by the
+        // list door, station ids by routing, the name by the unique guard
+        // below. A blank/padded/control spelling registers a device no
+        // exact-match consumer can name (or a second " Grill" beside
+        // "Grill"); the name keeps interior space, the ids keep none.
+        validate_identity_exact("name", &input.name)?;
+        validate_identity("restaurant_pos_id", &input.restaurant_pos_id)?;
+        for station_id in &input.station_ids {
+            validate_identity("station_ids", station_id)?;
+        }
         // Enforce unique name per restaurant POS.
         let existing: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM kds_devices WHERE name = ?1 AND restaurant_pos_id = ?2",

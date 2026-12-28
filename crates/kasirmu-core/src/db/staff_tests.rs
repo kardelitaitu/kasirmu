@@ -2097,3 +2097,37 @@ fn purge_expired_trash_attempts_both_halves_when_the_staff_half_fails() {
         "the role half was still attempted"
     );
 }
+
+#[test]
+fn create_and_update_refuse_a_control_or_blank_username() {
+    // The login and check-username doors refuse control spellings, so a
+    // control-carrying username minted here is an account nobody can sign
+    // into; a blank update username is the same account with no name at
+    // all. Create already refused blank; update refused neither.
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    for bad in ["bad\u{1}name", "bad\tname"] {
+        let err = s
+            .create_user(bad, "hash", "Bad", "role-lite")
+            .expect_err("a control username must be refused at create");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "username"),
+            "got {err:?}"
+        );
+    }
+    for bad in ["", "  ", "ali\u{1}ce", &"x".repeat(101)] {
+        let err = s
+            .update_user("user-1", bad, "Alice", "role-lite", true)
+            .expect_err("a blank, control or overlong username must be refused at update");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "username"),
+            "got {err:?}"
+        );
+    }
+    assert_eq!(
+        s.get_user("user-1").unwrap().unwrap().username,
+        "alice",
+        "refused updates must leave the stored username alone"
+    );
+}

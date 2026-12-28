@@ -219,3 +219,52 @@ fn a_corrupt_station_list_is_refused_by_the_listing() {
         "the listing must surface the corrupt row rather than return it as an Expo device, got: {listed:?}"
     );
 }
+
+#[test]
+fn register_refuses_inexact_identities_and_writes_nothing() {
+    // restaurant_pos_id and station_ids are matched verbatim (list by POS,
+    // routing by station): a padded or garbled spelling registers a device
+    // no exact-match consumer can ever name, and a padded name walks past
+    // the unique-name guard beside the real one. Interior space in the
+    // display name stays legitimate.
+    let conn = fresh();
+    seed_pos(&conn);
+    let s = store(&conn);
+    type Spoiler = fn(&mut RegisterKdsDeviceInput);
+    let cases: [(&str, Spoiler); 9] = [
+        ("name", |i| i.name = " Grill".into()),
+        ("name", |i| i.name = "  ".into()),
+        ("name", |i| i.name = "Grill\u{1}".into()),
+        ("restaurant_pos_id", |i| {
+            i.restaurant_pos_id = " pos-1".into();
+        }),
+        ("restaurant_pos_id", |i| {
+            i.restaurant_pos_id = "pos 1".into();
+        }),
+        ("restaurant_pos_id", |i| i.restaurant_pos_id = String::new()),
+        ("station_ids", |i| {
+            i.station_ids = vec![" station-grill".into()];
+        }),
+        ("station_ids", |i| {
+            i.station_ids = vec!["station grill".into()];
+        }),
+        ("station_ids", |i| i.station_ids = vec![String::new()]),
+    ];
+    for (field, spoil) in cases {
+        let mut bad = input("Grill", vec!["station-grill"]);
+        spoil(&mut bad);
+        let err = s
+            .register_kds_device(bad)
+            .expect_err("an inexact KDS identity must be refused");
+        assert!(
+            matches!(err, CoreError::Validation { field: got, .. } if got == field),
+            "expected validation naming {field}, got {err:?}"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM kds_devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "refused registrations must write nothing");
+    s.register_kds_device(input("Grill Station", vec!["station-grill"]))
+        .expect("an interior space in the display name is legitimate");
+}

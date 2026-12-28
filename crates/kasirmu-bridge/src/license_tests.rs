@@ -3864,3 +3864,55 @@ async fn s33b_crl_opportunistic_apply_swallows_faults_and_skips_unverified() {
         "machine-s33b"
     );
 }
+
+#[tokio::test]
+async fn activate_license_refuses_inexact_machine_identities_before_the_server() {
+    // machine_id keys the server-side device registration and the legacy
+    // api_key seal candidate; hardware_fingerprint keys the trial lock;
+    // trial_vertical/bundle_id are minted keys. A blank or padded spelling
+    // is a shared or phantom device, so the door refuses locally instead
+    // of registering it.
+    let app = crate::testing::TestBridge::new();
+    let ctx = app.ctx();
+    type Case = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<&'static str>,
+    );
+    let cases: [Case; 6] = [
+        ("machine_id", "", None, None, None),
+        ("machine_id", " machine-1", None, None, None),
+        ("machine_id", "machine 1", None, None, None),
+        ("hardware_fingerprint", "machine-1", None, None, Some("")),
+        ("trial_vertical", "machine-1", Some(" cafe"), None, None),
+        (
+            "bundle_id",
+            "machine-1",
+            None,
+            Some("restaurant starter"),
+            None,
+        ),
+    ];
+    for (field, machine_id, trial_vertical, bundle_id, fingerprint) in cases {
+        let refused = activate_license(
+            &ctx,
+            "KEY-ID".into(),
+            "owner@example.com".into(),
+            machine_id.into(),
+            String::default(),
+            trial_vertical.map(String::from),
+            bundle_id.map(String::from),
+            fingerprint.map(String::from),
+        )
+        .await;
+        match refused {
+            Err(BridgeError::Invalid(message)) => assert!(
+                message.contains(field),
+                "the refusal must name {field}, got: {message}"
+            ),
+            other => panic!("inexact {field} must refuse as Invalid, got {other:?}"),
+        }
+    }
+}

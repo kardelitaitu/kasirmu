@@ -1357,3 +1357,44 @@ fn linking_refuses_a_blank_or_padded_tenant() {
     );
     assert_eq!(still.mode, ProvisioningMode::Local);
 }
+
+#[test]
+fn inexact_provision_identities_are_refused_by_name_and_write_nothing() {
+    // terminal_id is the idempotency key and the boot lookup key: a padded
+    // spelling provisions a terminal the unpadded boot read can never find.
+    // tenant/device-credential ids are minted elsewhere and matched
+    // verbatim; a control-carrying owner username creates an owner the
+    // login door (which refuses control) can never sign in.
+    let conn = fresh();
+    type Spoiler = fn(&mut ProvisionDeviceArgs);
+    let cases: [(&str, Spoiler); 8] = [
+        ("terminal_id", |a| a.terminal_id = " dev-inexact".into()),
+        ("terminal_id", |a| a.terminal_id = "dev\u{1}inexact".into()),
+        ("tenant_id", |a| a.tenant_id = Some("ten ant".into())),
+        ("tenant_id", |a| a.tenant_id = Some("ten\u{1}ant".into())),
+        ("device_credential_id", |a| {
+            a.device_credential_id = Some(" cred-1".into());
+        }),
+        ("device_credential_id", |a| {
+            a.device_credential_id = Some("cred 1".into());
+        }),
+        ("device_credential_id", |a| {
+            a.device_credential_id = Some(String::new());
+        }),
+        ("owner_username", |a| a.owner_username = "own\u{1}er".into()),
+    ];
+    for (field, spoil) in cases {
+        let mut args = args_for("dev-inexact");
+        spoil(&mut args);
+        let err = provision_device(&conn, &args)
+            .expect_err("an inexact provision identity must be refused");
+        assert!(
+            matches!(err, CoreError::Validation { field: got, .. } if got == field),
+            "expected validation naming {field}, got {err:?}"
+        );
+        assert!(
+            !store(&conn).is_provisioned("dev-inexact").unwrap(),
+            "a refused provision ({field}) must leave no marker"
+        );
+    }
+}

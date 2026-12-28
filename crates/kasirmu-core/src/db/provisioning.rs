@@ -16,6 +16,7 @@
 //! - The row is written LAST inside one transaction (§2.2), so its presence
 //!   proves the licence, location and owner were all written.
 
+use foundation::{validate_identity, validate_identity_exact};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
@@ -838,12 +839,10 @@ fn validate_provision_args(args: &ProvisionDeviceArgs) -> Result<(), CoreError> 
             message: "location name is required".into(),
         });
     }
-    if args.owner_username.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field: "owner_username",
-            message: "owner username is required".into(),
-        });
-    }
+    // The stored spelling is trimmed/lowercased by create_user_in_tx, so
+    // classify that form: a control character surviving it mints an owner
+    // the login door refuses to sign in.
+    validate_identity_exact("owner_username", &args.owner_username.trim().to_lowercase())?;
     if args.owner_display_name.trim().is_empty() {
         return Err(CoreError::Validation {
             field: "owner_display_name",
@@ -890,31 +889,27 @@ fn validate_provision_args(args: &ProvisionDeviceArgs) -> Result<(), CoreError> 
             ),
         });
     }
-    if args.terminal_id.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field: "terminal_id",
-            message: "terminal id is required".into(),
-        });
-    }
-    // A supplied tenant is written in both modes, so blank/padded is
-    // refused in both; `linked` must supply one.
-    if args
-        .tenant_id
-        .as_deref()
-        .is_some_and(|t| t.is_empty() || t.trim() != t)
-        || (args.mode == ProvisioningMode::Linked && args.tenant_id.is_none())
-    {
+    // terminal_id is the idempotency and boot lookup key (a hostname-style
+    // device id, so interior space is part of the spelling); a padded or
+    // garbled form provisions a terminal the boot read can never find.
+    // This runs after the replay guard, so a legacy row still replays.
+    validate_identity_exact("terminal_id", &args.terminal_id)?;
+    // A supplied tenant is written in both modes, so an inexact spelling
+    // is refused in both; `linked` must supply one. Minted server-side
+    // and matched verbatim, so no whitespace survives classification.
+    if let Some(tenant_id) = args.tenant_id.as_deref() {
+        validate_identity("tenant_id", tenant_id)?;
+    } else if args.mode == ProvisioningMode::Linked {
         return Err(CoreError::Validation {
             field: "tenant_id",
-            message: "tenant id must not be empty or padded; a linked install must name its licence-server tenant".into(),
+            message: "a linked install must name its licence-server tenant".into(),
         });
     }
-    if args.mode == ProvisioningMode::Linked
-        && args
-            .device_credential_id
-            .as_deref()
-            .is_none_or(|c| c.trim().is_empty())
-    {
+    // Same rule for the device credential: supplied in either mode it is
+    // written as the provisioning device id; `linked` must supply one.
+    if let Some(credential_id) = args.device_credential_id.as_deref() {
+        validate_identity("device_credential_id", credential_id)?;
+    } else if args.mode == ProvisioningMode::Linked {
         return Err(CoreError::Validation {
             field: "device_credential_id",
             message: "a linked install must name its device credential".into(),
