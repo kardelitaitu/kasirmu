@@ -365,18 +365,19 @@ fn sale_transition_matrix_is_exhaustive_and_matches_enum_guard() {
                 SaleStatus::can_transition_to(from, to),
                 "transition_to({from:?} -> {to:?}) disagrees with enum guard"
             );
-            if result.is_ok() {
-                assert_eq!(sale.status, to, "{from:?} -> {to:?}");
-            } else {
-                assert_eq!(
-                    sale.status, from,
-                    "refused {from:?} -> {to:?} must not move the sale"
-                );
-                assert_eq!(
-                    result.unwrap_err(),
-                    InvalidTransition { from, to },
-                    "error must name the attempted {from:?} -> {to:?}"
-                );
+            match result {
+                Ok(()) => assert_eq!(sale.status, to, "{from:?} -> {to:?}"),
+                Err(err) => {
+                    assert_eq!(
+                        sale.status, from,
+                        "refused {from:?} -> {to:?} must not move the sale"
+                    );
+                    assert_eq!(
+                        err,
+                        InvalidTransition { from, to },
+                        "error must name the attempted {from:?} -> {to:?}"
+                    );
+                }
             }
             assert_eq!(sale.is_terminal(), sale.status.is_terminal());
         }
