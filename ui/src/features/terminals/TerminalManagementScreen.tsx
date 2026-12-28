@@ -383,6 +383,13 @@ export default function TerminalManagementScreen() {
     setOverridesError(null);
     setBinding(null);
     setBindingError(null);
+    setInstancesError(null);
+    // Reset the editing target, not just its loaded lists: the override and
+    // binding loads key on `editingId`, so leaving it set meant reopening
+    // the SAME terminal never re-ran them and the dialog showed the cleared
+    // lists -- every toggle off, no binding -- over state the backend still
+    // held. Clearing it also runs the binding effect's reset arm.
+    setEditingId(null);
   }, []);
 
   // ── Device binding handlers (ADR #4 Phase 3) ────────────────────
