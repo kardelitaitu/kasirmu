@@ -263,3 +263,374 @@ async fn lease_doors_refuse_inexact_identities() {
         .unwrap_err();
     assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
 }
+// ── The floor-plan doors (round 15) ─────────────────────────────────
+//
+// The four cases above drive the two lease doors and their gates. The seven
+// CRUD / status / assign / release doors - the ones that also publish a
+// TableSyncEvent on the kernel bus - had never run here, so a broken delegation
+// or a dropped gate in that half of the file would still have left this suite
+// green.
+mod floor {
+    use super::super::*;
+
+    use crate::error::AppError;
+    use crate::state::AppState;
+    use kasirmu_core::migrations;
+    use kasirmu_core::session::SessionContext;
+    use kasirmu_core::{Store, Table};
+    use kasirmu_test_support::tempdir;
+    use platform_core::StoreDatabaseManager;
+    use tauri::Manager as _;
+
+    const FLOOR_TOKEN: &str = "tok-floor-owner";
+    const FLOOR_VIEWER_TOKEN: &str = "tok-floor-viewer";
+    const STORE: &str = "store-1";
+
+    fn floor_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+        let dir = tempdir();
+        let conn = migrations::fresh_db();
+        {
+            let store = Store::new(&conn);
+            store.seed_default_roles().unwrap();
+            conn.execute_batch(
+                "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                    ('user-floor-owner', 'floor', 'hash', 'Floor Owner', 'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+            conn.execute_batch(
+                "INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
+                    ('role-floor-viewer', 'Floor Viewer', '[\"sales:view\",\"sales:process\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+                 INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                    ('user-floor-viewer', 'floor-viewer', 'hash', 'Viewer', 'role-floor-viewer', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+        }
+        let mut state = AppState::for_test_with_conn(conn);
+        state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
+        state.db_manager.open_store(STORE).unwrap();
+        {
+            // assign_table_order writes tables.active_sale_id, which carries a FK
+            // to sales(id) - the row has to exist before a table can be seated.
+            let conn = state.db_manager.open_store(STORE).unwrap();
+            let db = conn.lock().unwrap();
+            db.execute_batch(
+                "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at) VALUES
+                    ('sale-floor-1', 'active', 1000, 'IDR', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                    ('sale-floor-2', 'active', 1000, 'IDR', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+        }
+        {
+            let mut sessions = state.session_store.write().unwrap();
+            for (token, user, role) in [
+                (FLOOR_TOKEN, "user-floor-owner", "role-owner"),
+                (FLOOR_VIEWER_TOKEN, "user-floor-viewer", "role-floor-viewer"),
+            ] {
+                sessions.insert(
+                    token.to_string(),
+                    SessionContext::new(
+                        user.to_string(),
+                        role.to_string(),
+                        "term-floor".to_string(),
+                        STORE.to_string(),
+                        "inst-floor".to_string(),
+                        "store-pos".to_string(),
+                        None,
+                        0,
+                    ),
+                );
+            }
+        }
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        (app, dir)
+    }
+
+    fn floor_ok<T: std::fmt::Debug>(door: &str, result: Result<T, AppError>) -> T {
+        match result {
+            Ok(value) => value,
+            Err(error) => panic!("{door} failed: {error:?}"),
+        }
+    }
+
+    fn table(name: &str, section: &str, capacity: i64) -> Table {
+        Table {
+            id: String::new(),
+            name: name.into(),
+            capacity,
+            pos_x: 10.0,
+            pos_y: 20.0,
+            shape: "circle".into(),
+            width: 12.0,
+            height: 12.0,
+            status: "available".into(),
+            active_sale_id: None,
+            section: section.into(),
+            active: true,
+            sort_order: 0,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_catalogue_doors_create_read_and_list_by_section() {
+        let (app, _dir) = floor_state();
+        let state = app.state::<AppState>();
+        let token = FLOOR_TOKEN.to_string();
+
+        let created = floor_ok(
+            "create_table_scoped",
+            create_table_scoped(token.clone(), table("Table 1", "Indoor", 4), state.clone()).await,
+        );
+        assert!(!created.id.is_empty());
+        assert_eq!(created.name, "Table 1");
+        assert_eq!(created.status, "available");
+        assert!(created.active);
+
+        floor_ok(
+            "create second section",
+            create_table_scoped(token.clone(), table("Patio A", "Patio", 6), state.clone()).await,
+        );
+
+        let all = floor_ok(
+            "list_tables_scoped",
+            list_tables_scoped(token.clone(), None, state.clone()).await,
+        );
+        assert_eq!(all.len(), 2);
+
+        let indoor = floor_ok(
+            "list_tables_scoped section",
+            list_tables_scoped(token.clone(), Some("Indoor".into()), state.clone()).await,
+        );
+        assert_eq!(indoor.len(), 1);
+        assert_eq!(indoor[0].name, "Table 1");
+
+        let one = floor_ok(
+            "get_table_scoped",
+            get_table_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        assert_eq!(one.expect("the table just created").name, "Table 1");
+        let ghost = floor_ok(
+            "get_table_scoped ghost",
+            get_table_scoped(token.clone(), "ghost-table".into(), state.clone()).await,
+        );
+        assert!(ghost.is_none());
+
+        let mut sections = floor_ok(
+            "list_sections_scoped",
+            list_sections_scoped(token.clone(), state.clone()).await,
+        );
+        sections.sort();
+        assert_eq!(sections, vec!["Indoor".to_string(), "Patio".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn the_write_doors_move_a_table_through_its_lifecycle() {
+        let (app, _dir) = floor_state();
+        let state = app.state::<AppState>();
+        let token = FLOOR_TOKEN.to_string();
+
+        let created = floor_ok(
+            "create",
+            create_table_scoped(token.clone(), table("Table 2", "Indoor", 4), state.clone()).await,
+        );
+
+        let mut edit = created.clone();
+        edit.name = "Table 2 (window)".into();
+        edit.capacity = 8;
+        edit.sort_order = 5;
+        let updated = floor_ok(
+            "update_table_scoped",
+            update_table_scoped(token.clone(), edit, state.clone()).await,
+        );
+        assert_eq!(updated.name, "Table 2 (window)");
+        assert_eq!(updated.capacity, 8);
+        assert_eq!(updated.sort_order, 5);
+
+        let seated = floor_ok(
+            "assign_table_order_scoped",
+            assign_table_order_scoped(
+                token.clone(),
+                created.id.clone(),
+                "sale-floor-1".into(),
+                state.clone(),
+            )
+            .await,
+        );
+        assert_eq!(seated.status, "occupied");
+        assert_eq!(seated.active_sale_id.as_deref(), Some("sale-floor-1"));
+
+        // A second sale cannot steal an occupied table.
+        let stolen = assign_table_order_scoped(
+            token.clone(),
+            created.id.clone(),
+            "sale-floor-2".into(),
+            state.clone(),
+        )
+        .await;
+        assert!(
+            stolen.is_err(),
+            "an occupied table must refuse another sale"
+        );
+
+        let released = floor_ok(
+            "release_table_scoped",
+            release_table_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        assert_eq!(released.status, "cleaning");
+        assert!(released.active_sale_id.is_none());
+
+        let reserved = floor_ok(
+            "update_table_status_scoped",
+            update_table_status_scoped(
+                token.clone(),
+                created.id.clone(),
+                "reserved".into(),
+                state.clone(),
+            )
+            .await,
+        );
+        assert_eq!(reserved.status, "reserved");
+
+        // A reserved table is not deletable (the core refuses occupied/reserved
+        // rows), so free it first - which is also the documented UI path.
+        floor_ok(
+            "free before delete",
+            update_table_status_scoped(
+                token.clone(),
+                created.id.clone(),
+                "available".into(),
+                state.clone(),
+            )
+            .await,
+        );
+        floor_ok(
+            "delete_table_scoped",
+            delete_table_scoped(token.clone(), created.id.clone(), state.clone()).await,
+        );
+        let after = floor_ok(
+            "list after delete",
+            list_tables_scoped(token.clone(), None, state.clone()).await,
+        );
+        assert!(after.iter().all(|t| t.id != created.id));
+    }
+
+    #[tokio::test]
+    async fn the_write_doors_name_what_they_cannot_find() {
+        let (app, _dir) = floor_state();
+        let state = app.state::<AppState>();
+        let token = FLOOR_TOKEN.to_string();
+
+        let ghost_assign = assign_table_order_scoped(
+            token.clone(),
+            "ghost".into(),
+            "sale-1".into(),
+            state.clone(),
+        )
+        .await;
+        assert!(ghost_assign.is_err(), "assigning a ghost table must refuse");
+        let ghost_release =
+            release_table_scoped(token.clone(), "ghost".into(), state.clone()).await;
+        assert!(
+            ghost_release.is_err(),
+            "releasing a ghost table must refuse"
+        );
+        let ghost_status = update_table_status_scoped(
+            token.clone(),
+            "ghost".into(),
+            "available".into(),
+            state.clone(),
+        )
+        .await;
+        assert!(ghost_status.is_err(), "a ghost status write must refuse");
+        let ghost_delete = delete_table_scoped(token.clone(), "ghost".into(), state.clone()).await;
+        assert!(ghost_delete.is_err(), "deleting a ghost table must refuse");
+
+        let bad_status = update_table_status_scoped(
+            token.clone(),
+            "ghost".into(),
+            "underwater".into(),
+            state.clone(),
+        )
+        .await;
+        assert!(bad_status.is_err(), "an unknown status must refuse");
+    }
+
+    #[tokio::test]
+    async fn the_reads_are_open_to_a_viewer_and_the_writes_are_not() {
+        let (app, _dir) = floor_state();
+        let state = app.state::<AppState>();
+        let owner = FLOOR_TOKEN.to_string();
+        let viewer = FLOOR_VIEWER_TOKEN.to_string();
+
+        let created = floor_ok(
+            "create",
+            create_table_scoped(owner.clone(), table("Table 3", "Bar", 2), state.clone()).await,
+        );
+
+        // The three read doors are gate-free by design.
+        floor_ok(
+            "viewer list",
+            list_tables_scoped(viewer.clone(), None, state.clone()).await,
+        );
+        floor_ok(
+            "viewer get",
+            get_table_scoped(viewer.clone(), created.id.clone(), state.clone()).await,
+        );
+        floor_ok(
+            "viewer sections",
+            list_sections_scoped(viewer.clone(), state.clone()).await,
+        );
+
+        let mut refused = Vec::new();
+        refused.push(
+            create_table_scoped(viewer.clone(), table("Table 4", "Bar", 2), state.clone())
+                .await
+                .map(|_| ()),
+        );
+        refused.push(
+            update_table_scoped(viewer.clone(), created.clone(), state.clone())
+                .await
+                .map(|_| ()),
+        );
+        refused.push(
+            update_table_status_scoped(
+                viewer.clone(),
+                created.id.clone(),
+                "reserved".into(),
+                state.clone(),
+            )
+            .await
+            .map(|_| ()),
+        );
+        refused.push(
+            assign_table_order_scoped(
+                viewer.clone(),
+                created.id.clone(),
+                "sale-bar-1".into(),
+                state.clone(),
+            )
+            .await
+            .map(|_| ()),
+        );
+        refused.push(
+            release_table_scoped(viewer.clone(), created.id.clone(), state.clone())
+                .await
+                .map(|_| ()),
+        );
+        refused.push(
+            delete_table_scoped(viewer, created.id.clone(), state.clone())
+                .await
+                .map(|_| ()),
+        );
+        for (index, result) in refused.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(AppError::PermissionDenied(_))),
+                "write door {index} must refuse a viewer without a tables grant"
+            );
+        }
+    }
+}

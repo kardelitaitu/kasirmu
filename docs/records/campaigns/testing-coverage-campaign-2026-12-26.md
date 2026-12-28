@@ -15897,3 +15897,65 @@ case, so a later gate lands as a deliberate edit rather than a surprise.
   before the push, and the guard is now pinned.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 277 — the floor-plan doors, and the sale row a table cannot sit without (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/tables.rs` measured 146/258 lines with 112 true-dark, and the
+shape of the gap was unusual: its 265-line `tables_tests.rs` was not empty, it covered the
+**leases only**. Four cases pinned claim/publish, the conflict with another terminal, the
+grant refusal, and the inexact-identity refusals — the seven CRUD / status / assign / release
+doors, plus the `publish_table_sync` call every one of them makes, had never run.
+
+Four cases appended inside a nested `mod floor` (same file, the parent `use super::*` does not
+re-export private imports, so the module imports `migrations`, `SessionContext`, `Store`,
+`Table`, `AppState`, `AppError` and `tauri::Manager` itself):
+
+1. **the catalogue doors create read and list by section** — create two tables in two
+   sections, list all, list one section, get by id, get a ghost (None), and `list_sections`
+   answering exactly `["Indoor", "Patio"]`.
+2. **the write doors move a table through its lifecycle** — update name/capacity/sort_order,
+   assign a sale (status occupied + `active_sale_id`), a SECOND sale refused (the holder
+   predicate lives inside the UPDATE), release (cleaning, no sale), status to reserved, free
+   it, delete, and the list no longer carries it.
+3. **the write doors name what they cannot find** — ghost assign / release / status / delete
+   each refuse, plus an unknown status string.
+4. **the reads are open to a viewer and the writes are not** — a `reports:view` viewer is
+   refused on all six write doors with `PermissionDenied`, and the read doors answer
+   (correction found on the way: the reads are NOT gate-free. `list_tables_scoped` gates on
+   `sales:process` AND `sales:view` in the bridge — `crates/kasirmu-bridge/src/tables.rs:26,30`
+   — so the viewer role carries both before the read half can be asserted).
+
+| Before | After |
+|---|---|
+| 146/258 lines (56.6%) | **239/258 (92.6%)** |
+| 4 lease cases | 8 cases (4 lease + 4 floor) |
+
+What remains dark (19 lines) is not owed coverage: eleven `#[tauri::command]` attribute lines,
+the two best-effort publish failure arms (`publish_table_sync` :76-77,
+`publish_table_lease_event` :214-215 — reaching them needs an event bus that fails to publish),
+the poisoned-tracker arm at :269 (a `RwLock` write failure), and the `unwrap_or_else` fallbacks
+at :256/:320 (the tests always pass a `table_number`, so the `tab_id` fallback never runs). The
+remaining zero-count segments on otherwise-hot lines are the `?` early-return regions, per the
+max-count rule — not dark lines.
+
+Fixture facts worth keeping:
+
+- `assign_table_order` writes `tables.active_sale_id`, which carries a **foreign key to
+  `sales(id)`** — the sale rows must exist in the store db first or the door dies with
+  `FOREIGN KEY constraint failed`. `sales.status` is CHECK-constrained to
+  `active | pending | completed | voided | refunded` (an `open` fixture fails).
+- `delete_table` REFUSES a table that is occupied, reserved, or linked to an active sale — the
+  lifecycle case has to free the table before deleting it, which is also the UI path.
+- The fixture opens the store through the real `StoreDatabaseManager` (tempdir +
+  `migrations::ALL`) rather than a bare connection, because every door resolves the store from
+  the session token.
+
+Lessons:
+
+- A suite that covers one FEATURE of a command file (here: leases) reads as coverage in every
+  superficial check — its file is 265 lines, its cases are named after real behaviour, and the
+  rest of the file is 0%. Read the suite by door list, not by length.
+- The comment at the top of a module is a testable claim too: this one says the three READ
+  doors stay gate-free, and the bridge contradicts it two lines into the implementation.
+- When a write door fails with a database constraint, the fixture is missing a row the core
+  layer assumes — read the INSERT that the door performs before suspecting the door.
