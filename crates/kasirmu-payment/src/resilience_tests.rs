@@ -338,11 +338,12 @@ async fn half_open_admits_exactly_one_probe() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(breaker.state().await, CircuitState::HalfOpen);
 
-    // The first caller takes the probe.
-    assert!(
-        breaker.allow_request().await.is_ok(),
-        "the probe caller must be admitted"
-    );
+    // The first caller takes the probe and HOLDS its admission: dropping
+    // it would release the slot for a replacement probe.
+    let _probe = breaker
+        .allow_request()
+        .await
+        .expect("the probe caller must be admitted");
 
     // Every subsequent caller, while that probe is unresolved, must fail fast.
     let mut admitted = 0;
@@ -380,10 +381,10 @@ async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
     assert_eq!(breaker.state().await, CircuitState::HalfOpen);
 
     // The probe is admitted and then comes back as a card decline.
-    assert!(
-        breaker.allow_request().await.is_ok(),
-        "the probe caller must be admitted"
-    );
+    let _probe = breaker
+        .allow_request()
+        .await
+        .expect("the probe caller must be admitted");
     breaker.record_failure(false).await;
 
     // The decline must not move the breaker — it stays HalfOpen, not Closed —
@@ -393,18 +394,17 @@ async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
         CircuitState::HalfOpen,
         "a card decline is not gateway ill-health, so it must not close the breaker"
     );
-    assert!(
-        breaker.allow_request().await.is_ok(),
-        "the probe was settled by the decline, so the next caller must be admitted rather than told a probe is still in flight"
+    let _second_probe = breaker.allow_request().await.expect(
+        "the probe was settled by the decline, so the next caller must be admitted rather than told a probe is still in flight",
     );
 
     // And it keeps working: a second decline settles a second probe.
     breaker.record_failure(false).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(
-        breaker.allow_request().await.is_ok(),
-        "the breaker must not accumulate wedged probes across cycles"
-    );
+    let _third_probe = breaker
+        .allow_request()
+        .await
+        .expect("the breaker must not accumulate wedged probes across cycles");
 }
 
 /// CB-01 end to end: a declined trial payment must not stop the next sale.
@@ -456,6 +456,162 @@ async fn a_declined_trial_payment_does_not_stop_the_next_sale() {
     assert_eq!(inner.calls(), 2, "the second sale reached the driver");
 }
 
+/// A probe whose future is CANCELLED must not wedge the breaker half-open.
+///
+/// Twin of the HAL EDC breaker fix: admission claims the single HalfOpen
+/// probe slot, and only `record_success` / `record_failure` released it.
+/// If the probe caller is cancelled mid-operation (task abort, an outer
+/// timeout, a UI cancel) neither record runs, so `probe_in_flight` stayed
+/// set and every later payment failed fast for the life of the process,
+/// even though the cancelled probe produced no evidence about the gateway.
+/// The next caller must become the replacement probe instead.
+struct HangingProbeProcessor {
+    calls: AtomicU32,
+    entered: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl PaymentProcessor for HangingProbeProcessor {
+    async fn authorize(&self, _request: &PaymentRequest) -> Result<PaymentResult, PaymentError> {
+        let count = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if count == 1 {
+            // The probe hangs inside the gateway call until cancelled.
+            self.entered.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Ok(PaymentResult {
+            success: true,
+            phase: PaymentPhase::Confirmed,
+            transaction_id: Some("tx_after_cancel".into()),
+            auth_code: Some("auth_ok".into()),
+            amount_charged: Money::from_major(10, FlakyMockProcessor::usd()).unwrap(),
+            message: Some("approved".into()),
+        })
+    }
+
+    async fn capture(&self, _transaction_id: &str) -> Result<PaymentResult, PaymentError> {
+        Err(PaymentError::Unsupported("capture not implemented".into()))
+    }
+
+    async fn refund(
+        &self,
+        _transaction_id: &str,
+        _amount: Option<Money>,
+        _idempotency_key: Option<&str>,
+    ) -> Result<PaymentResult, PaymentError> {
+        Err(PaymentError::Unsupported("refund not implemented".into()))
+    }
+
+    async fn void(&self, _transaction_id: &str) -> Result<PaymentResult, PaymentError> {
+        Err(PaymentError::Unsupported("void not implemented".into()))
+    }
+
+    async fn receipt(&self, _transaction_id: &str) -> Result<PaymentReceipt, PaymentError> {
+        Err(PaymentError::Unsupported("receipt not implemented".into()))
+    }
+
+    fn device_info(&self) -> DeviceInfo {
+        DeviceInfo::new("Mock", "HangingProbe", "0000")
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
+    let breaker = Arc::new(CircuitBreaker::new(1, Duration::from_millis(20)));
+    let inner = Arc::new(HangingProbeProcessor {
+        calls: AtomicU32::new(0),
+        entered: tokio::sync::Notify::new(),
+    });
+    let config = ResilientProcessorConfig {
+        max_retries: 0,
+        initial_backoff_ms: 1,
+        max_backoff_ms: 1,
+        failure_threshold: 1,
+        cooldown_duration: Duration::from_millis(20),
+    };
+    let processor = Arc::new(ResilientProcessor::with_shared_breaker(
+        inner.clone(),
+        config,
+        Arc::clone(&breaker),
+    ));
+
+    // Trip the breaker, let the cooldown elapse: HalfOpen, probe unclaimed.
+    breaker.record_failure(true).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+
+    // The probe is admitted and hangs inside the gateway call.
+    let probe_processor = Arc::clone(&processor);
+    let probe = tokio::spawn(async move { probe_processor.authorize(&keyed_request()).await });
+    inner.entered.notified().await;
+
+    // While it hangs, exactly-one-probe still holds: the next caller fails
+    // fast and never reaches the driver.
+    let refused = processor.authorize(&keyed_request()).await;
+    assert!(
+        matches!(refused, Err(PaymentError::Network(_))),
+        "a second caller must fail fast while the probe is in flight: {refused:?}"
+    );
+    assert_eq!(inner.calls.load(Ordering::SeqCst), 1);
+
+    // Cancel the probe mid-flight: no outcome is ever recorded for it.
+    probe.abort();
+    let cancelled = probe
+        .await
+        .expect_err("the aborted probe must not complete");
+    assert!(cancelled.is_cancelled());
+
+    // The cancelled probe recorded no evidence, so the next caller becomes
+    // the replacement probe, reaches the gateway, and closes the breaker.
+    let paid = processor.authorize(&keyed_request()).await;
+    assert!(
+        paid.is_ok(),
+        "the next sale must become the replacement probe, not fail fast on a cancelled one: {paid:?}"
+    );
+    assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(breaker.state().await, CircuitState::Closed);
+}
+
+/// Dropping a STALE admission must not release the replacement probe.
+///
+/// Companion to the cancelled-probe test: the admission is epoch-identified,
+/// so a probe that was settled (here by a decline) and replaced keeps no
+/// power over the slot when its admission is finally dropped. Without the
+/// epoch check that late drop would clear `probe_in_flight` under the live
+/// replacement and admit a second concurrent probe.
+#[tokio::test]
+async fn dropping_a_stale_admission_does_not_release_the_replacement_probe() {
+    let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
+    breaker.record_failure(true).await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+
+    // First probe settles as a decline, releasing the slot for a replacement.
+    let stale = breaker
+        .allow_request()
+        .await
+        .expect("the first probe is admitted");
+    breaker.record_failure(false).await;
+    let replacement = breaker
+        .allow_request()
+        .await
+        .expect("the replacement probe is admitted");
+
+    // The stale admission drops late: the replacement still holds the slot.
+    drop(stale);
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "a stale admission drop must not admit a second concurrent probe"
+    );
+
+    // Dropping the live replacement (its caller cancelled) releases it.
+    drop(replacement);
+    let _next = breaker
+        .allow_request()
+        .await
+        .expect("a cancelled replacement probe releases the slot");
+}
+
 /// The probe's OUTCOME settles the breaker, and it settles it once.
 ///
 /// Companion to the test above: admitting exactly one probe is only half the rule.
@@ -469,10 +625,10 @@ async fn probe_success_closes_and_probe_failure_reopens() {
     let success = CircuitBreaker::new(1, Duration::from_millis(20));
     success.record_failure(true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(
-        success.allow_request().await.is_ok(),
-        "the probe is admitted"
-    );
+    let _probe = success
+        .allow_request()
+        .await
+        .expect("the probe is admitted");
     success.record_success().await;
     assert_eq!(success.state().await, CircuitState::Closed);
     assert!(
@@ -485,10 +641,7 @@ async fn probe_success_closes_and_probe_failure_reopens() {
     let failed = CircuitBreaker::new(1, Duration::from_millis(20));
     failed.record_failure(true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(
-        failed.allow_request().await.is_ok(),
-        "the probe is admitted"
-    );
+    let _probe = failed.allow_request().await.expect("the probe is admitted");
     failed.record_failure(true).await;
     assert_eq!(failed.state().await, CircuitState::Open);
     assert!(
