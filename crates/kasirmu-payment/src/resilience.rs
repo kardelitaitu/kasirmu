@@ -21,6 +21,13 @@ next: none | perf: Async in-memory atomics / Mutex
 //! caller is cancelled before any outcome is recorded, dropping the
 //! admission releases the slot so the next caller becomes the probe
 //! instead of every later payment failing fast for the life of the process.
+//!
+//! Completions are generation-guarded, as in the HAL EDC twin: a call
+//! admitted before the breaker opened that finishes afterwards is stale
+//! evidence about a previous era, so it can neither close an `Open`
+//! breaker early nor settle it under its live `HalfOpen` probe. Settling
+//! therefore presents the [`BreakerAdmission`] the call was admitted
+//! under.
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -160,6 +167,13 @@ struct BreakerInternal {
     /// dropping a STALE admission (one whose probe was already settled and
     /// replaced) cannot release the replacement probe's slot.
     probe_epoch: u64,
+    /// Era counter, bumped every time the breaker opens and every time a
+    /// probe closes it. A completion carrying an older generation was
+    /// admitted in a previous era and must not move the breaker: without
+    /// this, a slow call admitted while `Closed` could settle after a
+    /// `HalfOpen` probe was admitted and close the breaker behind it,
+    /// release its slot, or re-open the breaker under it.
+    generation: u64,
 }
 
 /// Lock the breaker state. The lock is only ever held for short synchronous
@@ -179,12 +193,16 @@ fn lock_breaker(inner: &Mutex<BreakerInternal>) -> MutexGuard<'_, BreakerInterna
 /// breaker must admit a replacement probe rather than wedge `HalfOpen`
 /// forever. The epoch check keeps a settled-then-dropped admission, whose
 /// probe was already replaced, from clearing the replacement's slot; a
-/// `Closed` admission holds no slot and dropping it is a no-op.
+/// `Closed` admission holds no slot and dropping it is a no-op. The
+/// admission also carries the breaker generation it was admitted under,
+/// which settling checks so a stale completion cannot move a later
+/// era's breaker.
 #[derive(Debug)]
 #[must_use = "hold the admission for the duration of the call; dropping it releases the HalfOpen probe slot"]
 pub struct BreakerAdmission {
     inner: Arc<Mutex<BreakerInternal>>,
     probe_epoch: Option<u64>,
+    generation: u64,
 }
 
 impl Drop for BreakerAdmission {
@@ -223,6 +241,7 @@ impl CircuitBreaker {
                 opened_at: None,
                 probe_in_flight: false,
                 probe_epoch: 0,
+                generation: 0,
             })),
         }
     }
@@ -278,6 +297,7 @@ impl CircuitBreaker {
             CircuitState::Closed => Ok(BreakerAdmission {
                 inner: Arc::clone(&self.inner),
                 probe_epoch: None,
+                generation: guard.generation,
             }),
             CircuitState::HalfOpen => {
                 if guard.probe_in_flight {
@@ -290,6 +310,7 @@ impl CircuitBreaker {
                 Ok(BreakerAdmission {
                     inner: Arc::clone(&self.inner),
                     probe_epoch: Some(guard.probe_epoch),
+                    generation: guard.generation,
                 })
             }
             CircuitState::Open => Err(PaymentError::Network(
@@ -298,19 +319,31 @@ impl CircuitBreaker {
         }
     }
 
-    /// Record a successful call.
+    /// Record a successful call, presenting its admission.
     ///
-    /// A success settles a `HalfOpen` probe by CLOSING the breaker, and clears the
-    /// in-flight flag so the next cooldown can admit a fresh probe (§5).
-    pub async fn record_success(&self) {
+    /// A success settles a `HalfOpen` probe by CLOSING the breaker, and clears
+    /// the in-flight flag so the next cooldown can admit a fresh probe (§5).
+    /// Closing bumps the generation, ending the era every still-running
+    /// admission from before the outage belongs to.
+    ///
+    /// A success whose admission predates the breaker opening is stale: it
+    /// says nothing about the gateway now, so it neither cancels a cooldown
+    /// nor closes the breaker under its live probe.
+    pub async fn record_success(&self, admission: BreakerAdmission) {
         let mut guard = lock_breaker(&self.inner);
+        if admission.generation != guard.generation {
+            return;
+        }
         guard.consecutive_failures = 0;
-        guard.state = CircuitState::Closed;
         guard.opened_at = None;
         guard.probe_in_flight = false;
+        if admission.probe_epoch.is_some() {
+            guard.state = CircuitState::Closed;
+            guard.generation = guard.generation.wrapping_add(1);
+        }
     }
 
-    /// Record a failure.
+    /// Record a failed call, presenting its admission.
     ///
     /// A transient failure that reaches the threshold re-OPENS the breaker, which
     /// also ends any `HalfOpen` probe in flight — the probe failed, so the next
@@ -325,7 +358,7 @@ impl CircuitBreaker {
     /// that wedged the breaker permanently. The sequence: the breaker is `Open`,
     /// the cooldown elapses, one caller takes the probe (`probe_in_flight = true`),
     /// and its payment comes back DECLINED — the single most common non-transient
-    /// outcome there is. `record_failure(false)` returned early, so the flag stayed
+    /// outcome there is. The non-transient settle returned early, so the flag stayed
     /// set and the state stayed `HalfOpen`; every later caller then took the "a
     /// probe is already in flight" arm and failed fast. Nothing could clear it:
     /// only [`Self::record_success`] did, and no request could run to produce one.
@@ -338,21 +371,30 @@ impl CircuitBreaker {
     /// is not the evidence `record_success` requires. Releasing the probe lets the
     /// NEXT caller be the trial — one at a time, which is what §5 asks for — so the
     /// breaker heals on its own instead of needing a restart.
-    pub async fn record_failure(&self, is_transient: bool) {
+    ///
+    /// A failure whose admission predates the breaker opening is stale and
+    /// settles nothing: counting it could re-open the breaker under its
+    /// live probe, and a stale decline releasing the probe slot would
+    /// admit a second concurrent probe.
+    pub async fn record_failure(&self, admission: BreakerAdmission, is_transient: bool) {
+        let mut guard = lock_breaker(&self.inner);
+        if admission.generation != guard.generation {
+            return;
+        }
         if !is_transient {
-            // Still no count, no re-open: only the probe flag can move here.
-            let mut guard = lock_breaker(&self.inner);
-            if guard.state == CircuitState::HalfOpen {
+            // Still no count, no re-open: only the probe flag can move
+            // here, and only for the probe's own outcome.
+            if admission.probe_epoch.is_some() && guard.state == CircuitState::HalfOpen {
                 guard.probe_in_flight = false;
             }
             return;
         }
-        let mut guard = lock_breaker(&self.inner);
         guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
-        if guard.consecutive_failures >= self.failure_threshold {
+        if admission.probe_epoch.is_some() || guard.consecutive_failures >= self.failure_threshold {
             guard.state = CircuitState::Open;
             guard.opened_at = Some(Instant::now());
             guard.probe_in_flight = false;
+            guard.generation = guard.generation.wrapping_add(1);
         }
     }
 }
@@ -527,7 +569,7 @@ impl ResilientProcessor {
         // Held across every attempt and backoff sleep: if this future is
         // cancelled mid-probe, dropping the admission releases the probe
         // slot instead of wedging the breaker HalfOpen.
-        let _admission = self.breaker.allow_request().await?;
+        let admission = self.breaker.allow_request().await?;
         // A single-shot operation gets exactly one attempt: no retry budget is
         // consulted, so the error the driver returned is the error the caller sees.
         // `retry_budget()` re-clamps to MAX_RETRIES at the point of use: the field is
@@ -543,7 +585,7 @@ impl ResilientProcessor {
         loop {
             match operation().await {
                 Ok(val) => {
-                    self.breaker.record_success().await;
+                    self.breaker.record_success(admission).await;
                     return Ok(val);
                 }
                 Err(err) => {
@@ -557,7 +599,7 @@ impl ResilientProcessor {
                         continue;
                     }
 
-                    self.breaker.record_failure(is_transient).await;
+                    self.breaker.record_failure(admission, is_transient).await;
                     return Err(err);
                 }
             }

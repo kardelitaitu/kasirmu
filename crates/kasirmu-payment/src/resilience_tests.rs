@@ -297,6 +297,27 @@ async fn circuit_breaker_trips_and_fails_fast() {
     assert_eq!(resilient.breaker().state().await, CircuitState::HalfOpen);
 }
 
+/// Admit one call and settle it as a failure: the shortest honest way
+/// to drive the breaker, now that settling presents the admission the
+/// call was admitted under. Only for a breaker that will admit (a
+/// `HalfOpen` probe settle presents the probe admission itself).
+async fn settle_failure(breaker: &CircuitBreaker, is_transient: bool) {
+    let admission = breaker
+        .allow_request()
+        .await
+        .expect("the call being settled must first be admitted");
+    breaker.record_failure(admission, is_transient).await;
+}
+
+/// Admit one call and settle it as a success. See [`settle_failure`].
+async fn settle_success(breaker: &CircuitBreaker) {
+    let admission = breaker
+        .allow_request()
+        .await
+        .expect("the call being settled must first be admitted");
+    breaker.record_success(admission).await;
+}
+
 // ── §5: half-open must admit exactly ONE probe ────────────────────────
 
 /// During `HalfOpen`, exactly one caller is admitted; the rest fail fast.
@@ -327,7 +348,7 @@ async fn half_open_admits_exactly_one_probe() {
     let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
 
     // Trip it: one transient failure at threshold 1 opens the breaker.
-    breaker.record_failure(true).await;
+    settle_failure(&breaker, true).await;
     assert_eq!(breaker.state().await, CircuitState::Open);
     assert!(
         breaker.allow_request().await.is_err(),
@@ -360,7 +381,7 @@ async fn half_open_admits_exactly_one_probe() {
 
 /// A NON-transient probe outcome must not wedge the breaker (CB-01).
 ///
-/// `record_failure(false)` returns early on purpose — a declined card is not
+/// A non-transient settle returns early on purpose — a declined card is not
 /// gateway ill-health and must not move the breaker — but the early return also
 /// skipped settling the `HalfOpen` probe. So the probe stayed in flight with
 /// `probe_in_flight = true` and the state stayed `HalfOpen` forever: every later
@@ -376,16 +397,16 @@ async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
     let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
 
     // Trip it, then let the cooldown elapse so the breaker is HalfOpen.
-    breaker.record_failure(true).await;
+    settle_failure(&breaker, true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(breaker.state().await, CircuitState::HalfOpen);
 
     // The probe is admitted and then comes back as a card decline.
-    let _probe = breaker
+    let probe = breaker
         .allow_request()
         .await
         .expect("the probe caller must be admitted");
-    breaker.record_failure(false).await;
+    breaker.record_failure(probe, false).await;
 
     // The decline must not move the breaker — it stays HalfOpen, not Closed —
     // but the probe it settled must be released so the next caller can take it.
@@ -394,12 +415,12 @@ async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
         CircuitState::HalfOpen,
         "a card decline is not gateway ill-health, so it must not close the breaker"
     );
-    let _second_probe = breaker.allow_request().await.expect(
+    let second_probe = breaker.allow_request().await.expect(
         "the probe was settled by the decline, so the next caller must be admitted rather than told a probe is still in flight",
     );
 
     // And it keeps working: a second decline settles a second probe.
-    breaker.record_failure(false).await;
+    breaker.record_failure(second_probe, false).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     let _third_probe = breaker
         .allow_request()
@@ -434,7 +455,7 @@ async fn a_declined_trial_payment_does_not_stop_the_next_sale() {
         ResilientProcessor::with_shared_breaker(inner.clone(), config, Arc::clone(&breaker));
 
     // The gateway blips: one transient failure at threshold 1 opens the breaker.
-    breaker.record_failure(true).await;
+    settle_failure(&breaker, true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(breaker.state().await, CircuitState::HalfOpen);
 
@@ -536,7 +557,7 @@ async fn a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
     ));
 
     // Trip the breaker, let the cooldown elapse: HalfOpen, probe unclaimed.
-    breaker.record_failure(true).await;
+    settle_failure(&breaker, true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(breaker.state().await, CircuitState::HalfOpen);
 
@@ -572,36 +593,36 @@ async fn a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
     assert_eq!(breaker.state().await, CircuitState::Closed);
 }
 
-/// Dropping a STALE admission must not release the replacement probe.
+/// A settled probe must not release its replacement.
 ///
-/// Companion to the cancelled-probe test: the admission is epoch-identified,
-/// so a probe that was settled (here by a decline) and replaced keeps no
-/// power over the slot when its admission is finally dropped. Without the
-/// epoch check that late drop would clear `probe_in_flight` under the live
-/// replacement and admit a second concurrent probe.
+/// Companion to the cancelled-probe test: settling consumes the
+/// admission, so a probe settled by a decline keeps no power over the
+/// slot once a replacement has claimed it — and the epoch check covers
+/// the settled admission's own drop racing the replacement's claim.
+/// Without either, that late drop would clear `probe_in_flight` under
+/// the live replacement and admit a second concurrent probe.
 #[tokio::test]
-async fn dropping_a_stale_admission_does_not_release_the_replacement_probe() {
+async fn a_settled_probe_does_not_release_the_replacement_probe() {
     let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
-    breaker.record_failure(true).await;
+    settle_failure(&breaker, true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(breaker.state().await, CircuitState::HalfOpen);
 
     // First probe settles as a decline, releasing the slot for a replacement.
-    let stale = breaker
+    let first = breaker
         .allow_request()
         .await
         .expect("the first probe is admitted");
-    breaker.record_failure(false).await;
+    breaker.record_failure(first, false).await;
     let replacement = breaker
         .allow_request()
         .await
         .expect("the replacement probe is admitted");
 
-    // The stale admission drops late: the replacement still holds the slot.
-    drop(stale);
+    // The replacement holds the slot alone.
     assert!(
         breaker.allow_request().await.is_err(),
-        "a stale admission drop must not admit a second concurrent probe"
+        "a settled probe must not admit a second concurrent probe"
     );
 
     // Dropping the live replacement (its caller cancelled) releases it.
@@ -623,13 +644,13 @@ async fn dropping_a_stale_admission_does_not_release_the_replacement_probe() {
 async fn probe_success_closes_and_probe_failure_reopens() {
     // Success path.
     let success = CircuitBreaker::new(1, Duration::from_millis(20));
-    success.record_failure(true).await;
+    settle_failure(&success, true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
-    let _probe = success
+    let probe = success
         .allow_request()
         .await
         .expect("the probe is admitted");
-    success.record_success().await;
+    success.record_success(probe).await;
     assert_eq!(success.state().await, CircuitState::Closed);
     assert!(
         success.allow_request().await.is_ok(),
@@ -639,16 +660,170 @@ async fn probe_success_closes_and_probe_failure_reopens() {
     // Failure path: the probe fails, so the breaker re-opens and does NOT
     // immediately hand out another probe.
     let failed = CircuitBreaker::new(1, Duration::from_millis(20));
-    failed.record_failure(true).await;
+    settle_failure(&failed, true).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
-    let _probe = failed.allow_request().await.expect("the probe is admitted");
-    failed.record_failure(true).await;
+    let probe = failed.allow_request().await.expect("the probe is admitted");
+    failed.record_failure(probe, true).await;
     assert_eq!(failed.state().await, CircuitState::Open);
     assert!(
         failed.allow_request().await.is_err(),
         "a failed probe must re-open the breaker rather than admit more callers"
     );
 }
+/// A STALE completion must not settle the breaker under a live probe.
+///
+/// Residual from the cancelled-probe fix: admission was epoch-identified
+/// for the DROP path, but `record_success` / `record_failure` carried no
+/// admission identity at all. A slow call admitted while `Closed` can
+/// finish after other failures opened the breaker, the cooldown elapsed,
+/// and a `HalfOpen` probe was admitted — and its anonymous settle then
+/// closed the breaker (herd admitted behind the still-running probe),
+/// released the probe slot on a decline (a second concurrent probe), or
+/// re-opened the breaker under the probe on a transient failure. The
+/// HAL EDC twin already generation-guards completions; the payment
+/// breaker must too: only the probe's own outcome settles `HalfOpen`,
+/// and a completion from before the breaker opened is stale evidence
+/// about a previous era.
+///
+/// Zero cooldown makes `Open` -> `HalfOpen` immediate on the next
+/// admission, so the sequence is deterministic with no sleeps.
+#[tokio::test]
+async fn a_stale_success_does_not_close_the_breaker_under_a_live_probe() {
+    let breaker = CircuitBreaker::new(1, Duration::ZERO);
+
+    // Admitted while Closed; this call is slow and finishes last.
+    let stale = breaker
+        .allow_request()
+        .await
+        .expect("closed breaker admits the slow call");
+    // Another call fails transiently and opens the breaker; the zero
+    // cooldown elapses at once and the next caller takes the probe.
+    settle_failure(&breaker, true).await;
+    let probe = breaker
+        .allow_request()
+        .await
+        .expect("the probe is admitted after the cooldown");
+    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+
+    // The stale Closed-era call finally succeeds. That success predates
+    // the outage: it must neither close the breaker nor release the
+    // probe slot while the probe is still running.
+    breaker.record_success(stale).await;
+    assert_eq!(
+        breaker.state().await,
+        CircuitState::HalfOpen,
+        "a stale success must not close the breaker under its live probe"
+    );
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "the probe still owns the slot: no herd behind a stale success"
+    );
+
+    // The probe's own success is the one that closes the breaker.
+    breaker.record_success(probe).await;
+    assert_eq!(breaker.state().await, CircuitState::Closed);
+}
+
+#[tokio::test]
+async fn a_stale_decline_does_not_release_the_live_probe() {
+    let breaker = CircuitBreaker::new(1, Duration::ZERO);
+
+    let stale = breaker
+        .allow_request()
+        .await
+        .expect("closed breaker admits the slow call");
+    settle_failure(&breaker, true).await;
+    let probe = breaker
+        .allow_request()
+        .await
+        .expect("the probe is admitted after the cooldown");
+
+    // The stale call comes back declined. A decline settles only the
+    // probe it was the outcome of; this one was not the probe, so the
+    // live probe must keep its slot.
+    breaker.record_failure(stale, false).await;
+    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "a stale decline must not admit a second concurrent probe"
+    );
+
+    // The probe's own decline is the one that releases the slot.
+    breaker.record_failure(probe, false).await;
+    let _next_probe = breaker
+        .allow_request()
+        .await
+        .expect("the probe decline releases the slot for the next caller");
+}
+
+#[tokio::test]
+async fn a_stale_transient_failure_does_not_reopen_the_breaker_under_a_live_probe() {
+    let breaker = CircuitBreaker::new(1, Duration::ZERO);
+
+    let stale = breaker
+        .allow_request()
+        .await
+        .expect("closed breaker admits the slow call");
+    settle_failure(&breaker, true).await;
+    let probe = breaker
+        .allow_request()
+        .await
+        .expect("the probe is admitted after the cooldown");
+
+    // The stale call fails transiently. It belongs to the era before
+    // the breaker opened, so it must not re-open the breaker under
+    // the probe that is testing recovery right now.
+    breaker.record_failure(stale, true).await;
+    assert_eq!(
+        breaker.state().await,
+        CircuitState::HalfOpen,
+        "a stale transient failure must not re-open the breaker under its live probe"
+    );
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "the probe still owns the slot after a stale failure"
+    );
+
+    // The probe's own outcome still settles the breaker.
+    breaker.record_success(probe).await;
+    assert_eq!(breaker.state().await, CircuitState::Closed);
+}
+
+#[tokio::test]
+async fn a_stale_success_does_not_close_an_open_breaker_early() {
+    // The breaker must stay Open until its cooldown elapses, no matter
+    // what a call admitted before the outage reports — and the stale
+    // settle must not clear `opened_at` either, or the cooldown could
+    // never elapse and Open would wedge instead.
+    let breaker = CircuitBreaker::new(1, Duration::from_millis(50));
+
+    let stale = breaker
+        .allow_request()
+        .await
+        .expect("closed breaker admits the slow call");
+    settle_failure(&breaker, true).await;
+    assert_eq!(breaker.state().await, CircuitState::Open);
+
+    breaker.record_success(stale).await;
+    assert_eq!(
+        breaker.state().await,
+        CircuitState::Open,
+        "a stale success must not cancel the cooldown"
+    );
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "an open breaker keeps failing fast until its cooldown elapses"
+    );
+
+    // The cooldown still elapses on schedule and admits the probe.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    let _probe = breaker
+        .allow_request()
+        .await
+        .expect("the probe is admitted once the cooldown elapses");
+}
+
 // ── §2: retry is only safe behind a gateway key ────────────────────────
 
 /// A KEYLESS money-moving call is forwarded ONCE and the error surfaced.
@@ -1424,17 +1599,17 @@ async fn decorator_forwards_refund_void_receipt_and_identity() {
 #[tokio::test]
 async fn a_success_resets_the_consecutive_failure_count() {
     let breaker = CircuitBreaker::new(3, Duration::from_secs(30));
-    breaker.record_failure(true).await;
-    breaker.record_failure(true).await;
-    breaker.record_success().await;
+    settle_failure(&breaker, true).await;
+    settle_failure(&breaker, true).await;
+    settle_success(&breaker).await;
     // Two failures after the success are below the threshold of
     // three consecutive failures; cumulatively they would be four.
-    breaker.record_failure(true).await;
-    breaker.record_failure(true).await;
+    settle_failure(&breaker, true).await;
+    settle_failure(&breaker, true).await;
     assert_eq!(breaker.state().await, CircuitState::Closed);
     assert!(breaker.allow_request().await.is_ok());
     // The third consecutive failure still opens it.
-    breaker.record_failure(true).await;
+    settle_failure(&breaker, true).await;
     assert_eq!(breaker.state().await, CircuitState::Open);
     assert!(breaker.allow_request().await.is_err());
 }
