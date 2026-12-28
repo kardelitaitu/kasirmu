@@ -160,6 +160,13 @@ async fn restart_or_roll_back(
 }
 
 /// Build the status snapshot from current settings + running handle.
+/// `enabled`/`port` are the persisted intent/configuration; `store_id`
+/// is the SERVING store while running (the handle's, which may have
+/// diverged from the persisted selection — reporting the persisted
+/// value would misstate what API clients hit and hide the
+/// re-select-to-restart recovery path in the UI selector), falling
+/// back to the persisted selection when stopped (what the next
+/// enable/boot will serve).
 async fn build_status(state: &AppState) -> Result<LocalApiStatus, AppError> {
     let (enabled, port, store_id) = {
         let db = state.db.lock().await;
@@ -170,12 +177,13 @@ async fn build_status(state: &AppState) -> Result<LocalApiStatus, AppError> {
         )
     };
     let slot = state.local_api.lock().await;
+    let serving = slot.as_ref().and_then(|h| h.store_id.clone());
     Ok(LocalApiStatus {
         enabled,
         running: slot.is_some(),
         port,
         base_url: slot.as_ref().map(|h| h.base_url.clone()),
-        store_id,
+        store_id: serving.unwrap_or(store_id),
     })
 }
 

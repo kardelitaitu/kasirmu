@@ -598,6 +598,51 @@ async fn set_store_to_persisted_but_not_serving_store_restarts_onto_it() {
 }
 
 #[tokio::test]
+async fn build_status_reports_serving_store_while_persisted_diverges() {
+    // Status store_id is documented as the store currently served, and
+    // the UI binds it as the store selector value. Reporting the
+    // persisted selection while the server still serves another store
+    // both misreports what API clients hit and hides the recovery
+    // path: the selector already shows the persisted store, so
+    // re-selecting it (the restart-onto-it door) never fires.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+    // Diverge the persisted selection from the serving store (e.g. a
+    // primary reassignment or an out-of-band settings write).
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running);
+    assert_eq!(
+        s.store_id, "default",
+        "running status must report the serving store, not the persisted selection"
+    );
+
+    // Stopped, there is no serving store: status reports the persisted
+    // selection the next enable/boot will serve.
+    let s = run_set_enabled(&state, image_dir.clone(), false)
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.store_id, "store-b");
+}
+
+#[tokio::test]
 async fn set_store_while_stopped_still_persists_explicit_store() {
     // Stopped, there is no serving store to no-op against: an explicit
     // set must still persist for the next enable/boot.
