@@ -5,7 +5,7 @@
   correction is re-verified here and kept.
   FINDING 1 — pairing code length. Step 1 said "6-digit Crockford device pairing code". The pairing
   code is 8 characters: `normalizePairingCode`
-  (`apps/license-server/pairing.go:269-270`) rejects any other length, and the alphabet is
+  (`apps/license-server/pairing.go:295-296`) rejects any other length, and the alphabet is
   `crockfordAlphabet` (`apps/license-server/pairing.go:36`). The 6-digit code is a different one,
   the emailed sign-in code: `request_email_login_code`
   (`apps/desktop-tauri/src/commands/desktop_link.rs:93`).
@@ -52,7 +52,7 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 
 ### Step 1: Device Authentication & Provisioning
 - **Desktop (Windows / macOS / Linux):** One-click Google Authentication via browser handshake (`ProvisioningFlow.tsx`).
-- **Tablet (Android 10+ recommended; the APK's own floor is `minSdk = 26`, Android 8.0, at `apps/mobile-tauri/gen/android/app/build.gradle.kts:35`):** an **8-character Crockford device pairing code** — `normalizePairingCode` (`apps/license-server/pairing.go:269-270`) rejects any other length, and the alphabet is `crockfordAlphabet` (`:36`) — or a **6-digit sign-in code emailed to the account**, `request_email_login_code` (`apps/desktop-tauri/src/commands/desktop_link.rs:93`). Two different codes, two different lengths.
+- **Tablet (Android 10+ recommended; the APK's own floor is `minSdk = 26`, Android 8.0, at `apps/mobile-tauri/gen/android/app/build.gradle.kts:35`):** an **8-character Crockford device pairing code** — `normalizePairingCode` (`apps/license-server/pairing.go:295-296`) rejects any other length, and the alphabet is `crockfordAlphabet` (`:36`) — or a **6-digit sign-in code emailed to the account**, `request_email_login_code` (`apps/desktop-tauri/src/commands/desktop_link.rs:93`). Two different codes, two different lengths.
 - **Offline Fallback:** There is no separate "Local Standalone Mode" switch — the flow is offline-capable by construction. With no connection, account linking is blocked and says so, while device provisioning still runs: `ui/src/features/setup/ProvisioningFlow.tsx:41-48` records that the offline gate covers account linking only, that `provision_device` cannot fail for want of a connection, and that the submit button is deliberately not gated. The SQLite ledger is created on the device either way, and cloud sync starts once it reaches the network.
 
 ### Step 2: Store Profile & Currency
