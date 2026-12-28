@@ -324,13 +324,23 @@ func (lt *loginLockoutTracker) persist(key string, f loginFailures) (err error) 
 	if !f.lockoutUntil.IsZero() {
 		lockArg = f.lockoutUntil.Format(time.RFC3339)
 	}
+	// MAX guards, mirroring persistFailure in ratelimit.go: recordFailure
+	// releases lt.mu BEFORE this write, so under a parallel guessing burst
+	// snapshots can land out of order and the last UPSERT would otherwise
+	// win regardless of freshness — a stale count=2 snapshot (no lockout)
+	// arriving after the count=5 one would erase the persisted lockout,
+	// and a restart would hydrate the weaker state. MAX keeps count,
+	// last_attempt, and lockout_until monotonic; an empty lockout_until
+	// sorts before any RFC3339 timestamp, so MAX never clears a lockout;
+	// COALESCE guards a legacy NULL, which would poison MAX to NULL.
+	// clearKey still resets by deleting the row outright.
 	_, err = lt.db.DB().NewQuery(
 		`INSERT INTO rate_limit_login_lockouts (key, count, last_attempt, lockout_until)
 		 VALUES ({:key}, {:count}, {:last}, {:lock})
 		 ON CONFLICT(key) DO UPDATE SET
-		   count = excluded.count,
-		   last_attempt = excluded.last_attempt,
-		   lockout_until = excluded.lockout_until`,
+		   count = MAX(count, excluded.count),
+		   last_attempt = MAX(last_attempt, excluded.last_attempt),
+		   lockout_until = MAX(COALESCE(lockout_until, ''), excluded.lockout_until)`,
 	).Bind(map[string]any{
 		"key": key, "count": f.count, "last": f.lastAttempt.Format(time.RFC3339), "lock": lockArg,
 	}).Execute()
