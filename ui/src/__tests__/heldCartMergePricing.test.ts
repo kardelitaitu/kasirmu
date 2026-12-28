@@ -131,6 +131,48 @@ describe('mergePriceConflict', () => {
     ).toBe('discount');
   });
 
+  it('allows a merge when stored rates clamp and round to the same charged rate', () => {
+    // The resume path re-arms every rate through the cart setters
+    // (`usePosState.setDiscount` / `setTipPercent` / `setServiceCharge`), and
+    // each setter applies Math.max(0, Math.min(100, Math.round(percent))).
+    // A legacy or other-writer record above 100 therefore charges exactly
+    // like 100, and fractional rates that round to the same integer charge
+    // identically -- refusing either merge blocks a floor-plan action that
+    // changes no bill, the upper-bound twin of the negative-rate case above.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ discountPercent: 100 }) },
+        { currency: 'IDR', cartData: cart({ discountPercent: 150 }) },
+      ),
+    ).toBeNull();
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: true, serviceChargePercent: 100 }) },
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: true, serviceChargePercent: 250 }) },
+      ),
+    ).toBeNull();
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ tipPercent: 10.4 }) },
+        { currency: 'IDR', cartData: cart({ tipPercent: 10.49 }) },
+      ),
+    ).toBeNull();
+    // Clamping is not a blanket ignore: a rate that charges differently
+    // after the setters still refuses, on both sides of the boundary.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ discountPercent: 99 }) },
+        { currency: 'IDR', cartData: cart({ discountPercent: 150 }) },
+      ),
+    ).toBe('discount');
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ tipPercent: 10.4 }) },
+        { currency: 'IDR', cartData: cart({ tipPercent: 10.5 }) },
+      ),
+    ).toBe('tip');
+  });
+
   it('refuses on a tip difference', () => {
     expect(
       mergePriceConflict(

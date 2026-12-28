@@ -81,15 +81,18 @@ export function mergePriceConflict(
   if (dest.currency !== src.currency) return 'currency';
   const d = readHeldCartPriceSettings(dest.cartData);
   const s = readHeldCartPriceSettings(src.cartData);
-  // Compare the rate actually CHARGED, not the stored value. The cart
-  // arithmetic floors every rate at zero -- a discount at or below 0 leaves
-  // the subtotal untouched, and service and tip charge only above 0 -- so a
-  // legacy or other-writer record carrying a negative rate prices exactly
-  // like a tab with no rate, and the stored difference must not refuse the
-  // merge. Service has the second stored-but-uncharged shape: a POS-held tab
-  // stores the percent (cart default 10) even with service off, while a
-  // reservation or legacy tab stores neither key and reads as 0.
-  const charged = (percent: number): number => Math.max(0, percent);
+  // Compare the rate actually CHARGED, not the stored value. Resuming a tab
+  // re-arms every rate through the cart setters (`usePosState.setDiscount` /
+  // `setTipPercent` / `setServiceCharge`), and each setter applies
+  // Math.max(0, Math.min(100, Math.round(percent))) -- so a legacy or
+  // other-writer record carrying a negative, fractional, or above-100 rate
+  // prices exactly like the clamped integer it resumes as, and the stored
+  // difference must not refuse the merge. Service has the second
+  // stored-but-uncharged shape: a POS-held tab stores the percent (cart
+  // default 10) even with service off, while a reservation or legacy tab
+  // stores neither key and reads as 0.
+  const charged = (percent: number): number =>
+    Math.max(0, Math.min(100, Math.round(percent)));
   if (charged(d.discountPercent) !== charged(s.discountPercent)) return 'discount';
   const chargedService = (t: HeldCartPriceSettings): number =>
     t.serviceChargeEnabled ? charged(t.serviceChargePercent) : 0;
