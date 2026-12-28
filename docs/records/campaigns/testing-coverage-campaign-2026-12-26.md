@@ -15042,3 +15042,69 @@ lines — so the module now measures 100% of the code that can execute.
    finalize, named void refusal), assert that pin at the shell too — the shim is the
    only place a caller sees it.
 Open objectives: keep improving test coverage.
+
+## Round 259 — the staff shims, and the caller the scope policy refuses (2026-12-28, backend)
+
+Second slice of the `kasirmu-app` objective. `apps/desktop-tauri/src/commands/staff.rs`
+was the next whole-module hole: **0 / 192 lines**, sixteen `#[tauri::command]` doors,
+no test file, while `kasirmu_bridge::staff` and `modules/staff` are covered by their
+own suites (including the ADR #35 identity/payroll gating and the H3 reach policy).
+
+New `apps/desktop-tauri/src/commands/staff_tests.rs` (four cases) drives all sixteen
+doors through a mock app:
+
+1. **roster reads** — `list_staff_scoped`, `list_roles_scoped` (preset ids),
+   `list_permission_keys_scoped` (a registered sensitive key present),
+   `list_role_holders_scoped`;
+2. **role authoring** — create a custom role granting `sales:view` → update it to
+   `sales:view` + `sales:discount` → it is listed live → delete (soft) → it appears in
+   `list_role_trash_scoped` → restore → live again;
+3. **staff lifecycle and trash** — create with a complete ADR #35 profile → the profile
+   read returns the full document under `staff:read_identity` and a last-4 mask →
+   rename → deactivate → delete → gone from the roster, present in the trash with a
+   `deleted_at` stamp → restore → live again;
+4. **bootstrap owner** — a fresh global db (schema, no accounts) is bootstrapped once,
+   the second call refuses; the same door refuses on a provisioned installation.
+
+Wiring is generator-owned: `"test_modules": {"desktop": "staff_tests"}` on the `staff`
+domain, then `python3.12 scripts/dev/gen-shell-shims.py`; the regeneration diff was the
+four-line `#[cfg(test)]` block.
+
+### What the first red runs taught
+
+- **The caller has to be an org-global owner, not a narrow admin.** The first fixture
+  gave its admin role every `staff:*` key and no assignment row; every staff write then
+  refused with the H3 single message *"staff changes are limited to your own branch,
+  store and permission scope"*. `caller_staff_reach`
+  (`modules/staff/src/policy.rs:532`) returns `Ok(None)` only for an org-global caller
+  (`is_org_global_caller`), and a restricted caller with **no assignment row is refused
+  on purpose** (deny-by-default since 2026-12-26). The fixture now gives the caller
+  `role-owner`.
+- **A member must be deactivated before the trash.** `delete_staff_scoped` refuses an
+  active member with its own validation text ("deactivate this member before deleting
+  them"), so the lifecycle case deactivates through `update_staff_scoped` first and
+  asserts `is_active == false`.
+- **`BootstrapOwnerResult` carries `{ session, picker_ticket }`**, not a username: the
+  assertion is on `session.role_id == "role-owner"` plus a non-empty picker ticket.
+
+### Measured
+
+| | before (pair run A) | after |
+|---|---|---|
+| `staff.rs` lines covered | 0 / 192 (0.0%) | **175 / 192 (91.1%)** |
+| truly dark lines | 133 | **32** |
+
+175 lines flipped. The 32 remaining are exactly the sixteen doors × two attribute lines
+(`#[tauri::command]` and `#[specta::specta]`), so the module is at 100% of the code that
+can execute.
+
+### Lessons
+
+1. A staff/identity fixture must ask WHICH caller the policy expects before asking which
+   permission it needs: reach is a separate axis from grants, and deny-by-default turns
+   a plausible narrow admin into a refusing one.
+2. Two doors can look unrelated and share a sequence (`update` deactivate → `delete`);
+   the refusal text names the missing step, so read it as the spec it is.
+3. Generated domains now make two whole-module holes per manifest line — inventory in
+   round 258, staff here — and both land at ~90%+ with four cases.
+Open objectives: keep improving test coverage.
