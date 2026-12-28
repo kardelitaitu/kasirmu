@@ -1678,11 +1678,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "workspace picker every authenticated role must reach; assignment-filtered",
     ),
     (
-        "workspaces::list_workspaces_for_store_scoped",
-        "session-justified",
-        "picker read, named store scope-filtered through assignment",
-    ),
-    (
         "workspaces::get_workspace_instance_scoped",
         "session-justified",
         "picker instance read, session-store and assignment scope-checked in bridge",
