@@ -124,9 +124,10 @@ fn get_terminal_refuses_inexact_identity() {
     );
 }
 
-/// A blank stored secret is no secret: the register/update doors do not
-/// refuse a blank `terminal_secret`, so such a row is mintable today,
-/// and answering `Some("")` presents the terminal as credentialed with
+/// A blank stored secret is no secret: the core register/update doors
+/// land a blank `terminal_secret` as NULL, so such a row is
+/// legacy/mirrored material, and answering `Some("")` presents the
+/// terminal as credentialed with
 /// an empty credential any blank presentation matches. Blank means
 /// absent (the stored-secret seam shape); a padded real secret is an
 /// exact credential and must round-trip verbatim, never trimmed.
@@ -162,5 +163,55 @@ fn get_terminal_blank_stored_secret_reads_as_absent() {
             .as_deref(),
         Some(" s3cret "),
         "a padded real secret is exact credential material, kept verbatim"
+    );
+}
+
+/// A stored inexact `device_id` must refuse, never resolve: the core
+/// mint doors refuse blank/padded/control device identities, so a row
+/// carrying one is legacy/mirrored material — answering it by id hands
+/// the caller a terminal whose device identity is the shared blank
+/// spelling every unprovisioned device presents, secret and active
+/// flag included, so a binding check against a blank device id passes
+/// for anyone. Interior plain space stays exact-matchable for a
+/// legacy hostname-style device id that carries one.
+#[test]
+fn get_terminal_refuses_stored_inexact_device_id() {
+    let conn = fresh();
+    for (id, device) in [
+        ("t-blank-device", ""),
+        ("t-spaces-device", "   "),
+        ("t-padded-device", " dev-1"),
+        ("t-trailing-device", "dev-2 "),
+        ("t-control-device", "dev\u{1}3"),
+        ("t-legacy-device", "POS host 1"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', 1)",
+            rusqlite::params![id, device],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in [
+        "t-blank-device",
+        "t-spaces-device",
+        "t-padded-device",
+        "t-trailing-device",
+        "t-control-device",
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "device_id"),
+            "{id}: expected Validation on device_id, got {err:?}"
+        );
+    }
+    // Interior-space legacy device id still resolves.
+    assert_eq!(
+        repo.get_terminal("t-legacy-device")
+            .unwrap()
+            .unwrap()
+            .device_id,
+        "POS host 1"
     );
 }
