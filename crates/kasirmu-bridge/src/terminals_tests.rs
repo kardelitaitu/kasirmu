@@ -2775,14 +2775,45 @@ fn s34b_binding_keyring_from_maps_unavailable_and_passes_built_through() {
 }
 
 #[test]
-fn s34b_binding_hmac_accepts_any_secret_length() {
-    // HMAC keys have no length limits: an empty secret and a secret
-    // far past the block size both sign and verify, and a signature
-    // minted under one never verifies under the other. This pins the
-    // invariant the signer/verifier now state instead of mapping an
-    // impossible init error.
+fn s34b_binding_hmac_accepts_any_nonblank_secret_length_and_refuses_blank() {
+    // HMAC keys have no length limits among configured secrets: a
+    // one-byte secret and a secret far past the block size both sign
+    // and verify, and a signature minted under one never verifies
+    // under the other. This pins the invariant the signer/verifier
+    // now state instead of mapping an impossible init error.
+    //
+    // Blank is the one exception, by contract: the keyring refuses
+    // empty/whitespace-only values because blank is unconfigured --
+    // signing under it would run on empty, publicly-known key
+    // material. The refusal must store nothing, so no blank entry
+    // can later be read back as a configured binding secret.
+    for blank in ["", "   ", "\t\n"] {
+        let keyring = kasirmu_security::InMemoryKeyring::new();
+        let err = keyring
+            .set_secret(DEVICE_BINDING_KEYRING_NAME, blank)
+            .expect_err("a blank binding secret must refuse");
+        match err {
+            kasirmu_security::SecurityError::KeyUnavailable(message) => {
+                assert!(
+                    message.contains("refusing to store a blank secret"),
+                    "the refusal must name the blank-secret contract: {message}"
+                );
+                assert!(
+                    message.contains(DEVICE_BINDING_KEYRING_NAME),
+                    "the refusal must name the binding entry: {message}"
+                );
+            }
+            other => panic!("expected the blank-secret KeyUnavailable, got {other:?}"),
+        }
+        assert_eq!(
+            keyring.get_secret(DEVICE_BINDING_KEYRING_NAME).unwrap(),
+            None,
+            "a refused blank write must store nothing"
+        );
+    }
+
     let mut signatures = Vec::new();
-    for secret in ["".to_string(), "k".repeat(8192)] {
+    for secret in ["k".to_string(), "k".repeat(8192)] {
         let keyring = kasirmu_security::InMemoryKeyring::new();
         keyring
             .set_secret(DEVICE_BINDING_KEYRING_NAME, &secret)
@@ -2795,11 +2826,11 @@ fn s34b_binding_hmac_accepts_any_secret_length() {
         );
         signatures.push((keyring, signature));
     }
-    let (empty_keyring, empty_signature) = &signatures[0];
+    let (short_keyring, short_signature) = &signatures[0];
     let (long_keyring, long_signature) = &signatures[1];
-    assert_ne!(empty_signature, long_signature);
-    assert!(!verify_binding(long_keyring, "term-1", "store-a", "ws-1", empty_signature).unwrap());
-    assert!(!verify_binding(empty_keyring, "term-1", "store-a", "ws-1", long_signature).unwrap());
+    assert_ne!(short_signature, long_signature);
+    assert!(!verify_binding(long_keyring, "term-1", "store-a", "ws-1", short_signature).unwrap());
+    assert!(!verify_binding(short_keyring, "term-1", "store-a", "ws-1", long_signature).unwrap());
 }
 
 #[tokio::test]
