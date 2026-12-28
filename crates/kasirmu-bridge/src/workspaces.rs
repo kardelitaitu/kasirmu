@@ -245,18 +245,18 @@ fn require_write_scope(a: &Option<Assignment>, store: &str, ty: &str) -> Result<
     }
 }
 
-/// Row-scope for update/archive: the named row must belong to the
-/// session store (a foreign-store row can live in the session file --
-/// the get door refuses it for the same reason) and sit inside the
-/// caller's assignment. A missing row passes through so the core
-/// write keeps answering NotFound, and archived rows keep their
-/// existing update/re-archive behaviour when in scope.
+/// Row-scope for update/archive/membership: the named row must belong
+/// to the session store (a foreign-store row can live in the session
+/// file -- the get door refuses it for the same reason) and sit inside
+/// the caller's assignment. Returns whether the row exists: a missing
+/// row passes through so update/archive keep answering NotFound and
+/// the membership door keeps its named unknown-instance refusal.
 fn require_instance_row_scope(
     db: &rusqlite::Connection,
     a: &Option<Assignment>,
     session_store: &str,
     id: &str,
-) -> Result<(), BridgeError> {
+) -> Result<bool, BridgeError> {
     let row = db.query_row(
         "SELECT location_id, type_key FROM workspace_instances WHERE id = ?1",
         rusqlite::params![id],
@@ -264,7 +264,7 @@ fn require_instance_row_scope(
     );
     let (store, ty) = match row {
         Ok(row) => row,
-        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(()),
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
         Err(e) => return Err(e.into()),
     };
     if store != session_store {
@@ -272,7 +272,7 @@ fn require_instance_row_scope(
             "instance outside session scope".into(),
         ));
     }
-    require_write_scope(a, &store, &ty)
+    require_write_scope(a, &store, &ty).map(|()| true)
 }
 
 /// The caller's assignment from the global identity DB (write doors).
@@ -914,7 +914,7 @@ pub async fn set_user_workspace_instances_scoped(
     // A default outside the assigned set would silently leave the user
     // with no default at all; refuse it by name before touching any row.
     if let Some(default_id) = &default_instance_id
-        && !instance_ids.iter().any(|id| id == default_id)
+        && !instance_ids.contains(default_id)
     {
         return Err(BridgeError::Invalid(format!(
             "default workspace instance {default_id} is not in the assigned set"
@@ -933,6 +933,7 @@ pub async fn set_user_workspace_instances_scoped(
     // know is refused by name instead. Global lock before store lock, no
     // await while either is held.
     let global = ctx.lock_global().await;
+    let assignment = Store::new(&global).assignment_for_user(&session.user_id)?;
     let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
@@ -945,11 +946,9 @@ pub async fn set_user_workspace_instances_scoped(
     }
     drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let store = Store::new(&db);
-    // Validate every instance up front: the core write deletes the prior
-    // assignment first, so a ghost id must refuse BEFORE that delete,
-    // with a named error rather than a storage fault.
+    // Validate up front: ghost / out-of-scope refuse before the delete.
     for id in &instance_ids {
-        if store.get_workspace_instance(id, None).is_err() {
+        if !require_instance_row_scope(&db, &assignment, &session.store_id, id)? {
             return Err(BridgeError::Invalid(format!(
                 "unknown workspace instance: {id}"
             )));
@@ -978,9 +977,7 @@ pub async fn get_user_workspace_instances_scoped(
     let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-    let ids = store.get_user_workspace_instance_ids(&user_id)?;
-    Ok(ids)
+    Ok(Store::new(&db).get_user_workspace_instance_ids(&user_id)?)
 }
 
 // ── Original Commands (deprecated for multi-store — ADR #7) ─────────

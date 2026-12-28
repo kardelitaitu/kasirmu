@@ -5093,3 +5093,128 @@ async fn workspace_instance_write_doors_refuse_dead_accounts() {
         .unwrap();
     assert_eq!((name.as_str(), status.as_str()), ("POS", "active"));
 }
+
+#[tokio::test]
+async fn set_user_workspace_instances_refuses_rows_outside_the_assignment() {
+    // Membership-write analogue of the instance write doors: the
+    // STAFF_UPDATE gate scope-checks the SESSION context (store-a /
+    // store-pos, in scope here) and the target user sits inside the
+    // caller's staff reach, but the instance list itself was only
+    // existence-checked. A caller assigned to store-pos in store-a
+    // only could assign a restaurant-pos instance -- and a store-b
+    // row living in the store-a file -- rows the get door refuses
+    // to even disclose to them, granting the target user picker
+    // membership outside the caller's own scope.
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-a".into()],
+                    workspaces_all: false,
+                    workspaces: vec!["store-pos".into()],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("store-a".into()),
+                },
+            )
+            .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        store
+            .create_workspace_instance("ws-a-resto", "restaurant-pos", "store-a", "Resto", "", None)
+            .unwrap();
+        store
+            .create_location_profile(&make_profile("store-b", "store-b"))
+            .unwrap();
+        store
+            .create_workspace_instance("ws-foreign", "store-pos", "store-b", "Foreign", "", None)
+            .unwrap();
+    }
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+
+    // Control: an in-scope assignment (with default) lands.
+    set_user_workspace_instances_scoped(
+        &ctx,
+        "owner-token",
+        "user-owner".into(),
+        vec!["ws-a-1".into()],
+        Some("ws-a-1".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, "owner-token", "user-owner".into())
+            .await
+            .unwrap(),
+        vec!["ws-a-1".to_string()]
+    );
+
+    // Out-of-assignment type, foreign-store row, and a mixed list
+    // smuggling one past an in-scope id all refuse as
+    // PermissionDenied, leaving the membership untouched.
+    for ids in [
+        vec!["ws-a-resto".to_string()],
+        vec!["ws-foreign".to_string()],
+        vec!["ws-a-1".to_string(), "ws-a-resto".to_string()],
+    ] {
+        let denied = set_user_workspace_instances_scoped(
+            &ctx,
+            "owner-token",
+            "user-owner".into(),
+            ids.clone(),
+            ids.last().cloned(),
+        )
+        .await;
+        assert!(
+            matches!(&denied, Err(BridgeError::PermissionDenied(_))),
+            "assigning {ids:?} outside the assignment must refuse: {denied:?}"
+        );
+        assert_eq!(
+            get_user_workspace_instances_scoped(&ctx, "owner-token", "user-owner".into())
+                .await
+                .unwrap(),
+            vec!["ws-a-1".to_string()],
+            "a refused assignment must leave membership unchanged"
+        );
+    }
+
+    // A nonexistent id keeps the existing named refusal, not a
+    // scope verdict, and also leaves membership unchanged.
+    let denied = set_user_workspace_instances_scoped(
+        &ctx,
+        "owner-token",
+        "user-owner".into(),
+        vec!["ws-ghost".into()],
+        None,
+    )
+    .await;
+    assert!(
+        matches!(&denied, Err(BridgeError::Invalid(m))
+            if m.contains("unknown workspace instance: ws-ghost")),
+        "a ghost instance must refuse by name: {denied:?}"
+    );
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, "owner-token", "user-owner".into())
+            .await
+            .unwrap(),
+        vec!["ws-a-1".to_string()]
+    );
+
+    // In-scope reassignment still works after the refusals.
+    set_user_workspace_instances_scoped(
+        &ctx,
+        "owner-token",
+        "user-owner".into(),
+        vec!["ws-a-1".into()],
+        None,
+    )
+    .await
+    .unwrap();
+}
