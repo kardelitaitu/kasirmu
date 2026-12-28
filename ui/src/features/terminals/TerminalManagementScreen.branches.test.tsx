@@ -387,3 +387,38 @@ describe('TerminalManagementScreen register form arms', () => {
   });
 });
 
+describe('TerminalManagementScreen first-time override', () => {
+  it('writes a first override and shows it as overridden after the refetch', async () => {
+    api.overrides
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        { feature: 'cloud-sync', enabled: true, terminalId: 't-1' },
+      ]);
+    renderScreen();
+    await openEdit();
+    const toggle = await waitFor(() => {
+      const el = document.querySelector('#toggle-cloud-sync') as HTMLInputElement;
+      expect(el).not.toBeNull();
+      expect(el.disabled).toBe(false);
+      return el;
+    });
+    expect(toggle.checked).toBe(false);
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(api.setOverride).toHaveBeenCalledWith('tok-1', 't-1', 'cloud-sync', true),
+    );
+    // The refetched row is what marks the feature overridden (badge + group
+    // count + Reset affordance); the optimistic flip alone must not invent it.
+    await waitFor(() => expect(toggle.checked).toBe(true));
+    await waitFor(() => {
+      const count = document.querySelector('.terminal-mgmt-feature-group-count');
+      expect(count).not.toBeNull();
+      // The count is interpolated inside bidi isolation marks.
+      expect(count?.textContent).toMatch(/1.*override/);
+    });
+    expect(screen.getByText('overridden')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /reset all overrides/i }),
+    ).toBeInTheDocument();
+  });
+});
