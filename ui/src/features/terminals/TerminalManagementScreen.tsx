@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { SettingsPopup, useToast, requiredLocalized, EmptyState } from '@/components';
 import { NoTerminalsIcon } from '@/components/EmptyStateIllustrations';
@@ -165,8 +165,7 @@ export default function TerminalManagementScreen() {
   // caps how many registers the tier may register.
   const { caps } = useSubscription();
   const locale = useContext(LocaleContext)?.locale ?? 'en';
-  const atTerminalLimit =
-    caps !== null && caps.maxPosInstances !== null && caps.terminalCount >= caps.maxPosInstances;
+  const atTerminalLimit = isAtTerminalLimit(caps);
   const { sessionToken: rawToken } = useWorkspace();
   const sessionToken = rawToken ?? '';
   // Terminal heartbeats are store events: print them on the store calendar.
@@ -174,9 +173,8 @@ export default function TerminalManagementScreen() {
   const { addToast } = useToast();
   // Timestamps follow the active Fluent locale (not the browser default).
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
-  const [terminals, setTerminals] = useState<TerminalDto[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const { terminals, loading, error, setError, load } =
+    useTerminalList(sessionToken, l10n);
 
   // Add / Edit modal
   const [showModal, setShowModal] = useState(false);
@@ -192,6 +190,231 @@ export default function TerminalManagementScreen() {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
 
+  const overridesState = useTerminalOverrides(sessionToken, editingId, l10n);
+  const bindingState = useDeviceBinding(sessionToken, editingId, l10n);
+  const { resetOverrides } = overridesState;
+  const { resetBinding } = bindingState;
+
+  // ── Modal handlers ──────────────────────────────────────────────
+
+  const openCreate = useCallback(() => {
+    setForm(EMPTY_FORM);
+    setEditingId(null);
+    setError(null);
+    setShowModal(true);
+  }, [setError]);
+
+  const openEdit = useCallback((terminal: TerminalDto) => {
+    setForm({
+      name: terminal.name,
+      deviceId: terminal.deviceId,
+      terminalSecret: '',
+      metadata: terminal.metadata ?? '',
+      isActive: terminal.isActive,
+    });
+    setEditingId(terminal.id);
+    setError(null);
+    resetOverrides();
+    setShowModal(true);
+  }, [resetOverrides, setError]);
+
+  const closeModal = useCallback(() => {
+    setShowModal(false);
+    setError(null);
+    resetOverrides();
+    resetBinding();
+    // Reset the editing target, not just its loaded lists: the override and
+    // binding loads key on `editingId`, so leaving it set meant reopening
+    // the SAME terminal never re-ran them and the dialog showed the cleared
+    // lists -- every toggle off, no binding -- over state the backend still
+    // held. Clearing it also runs the binding effect's reset arm.
+    setEditingId(null);
+  }, [resetBinding, resetOverrides, setError]);
+
+  const openDelete = useCallback((terminal: TerminalDto) => {
+    setDeleteTarget(terminal);
+  }, []);
+
+  const closeDelete = useCallback(() => {
+    setDeleteTarget(null);
+  }, []);
+
+  // ── Save / Update ──────────────────────────────────────────────
+
+  // Validation runs BEFORE setSaving(true) to avoid calling setSaving(false)
+  // twice (once in try, once in finally) and a visible loading flicker.
+  // No useCallback needed — only used as onClick on a single button.
+  const handleSave = async () => {
+    const name = form.name.trim();
+    const deviceId = form.deviceId.trim();
+
+    if (!name) {
+      setError(l10n.getString('terminal-error-name-required'));
+      return;
+    }
+    if (!deviceId) {
+      setError(l10n.getString('terminal-error-device-id-required'));
+      return;
+    }
+
+    // Re-entry guard, after the two validations. REGISTER mints a new terminal row bound to
+    // `deviceId`, refused only by device_id UNIQUE -- and that refusal lands in the catch as
+    // terminal-error-save, an error over a terminal that was registered. `saving` is STATE.
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSaving(true);
+    setError(null);
+    try {
+      await saveTerminal(sessionToken, editingId, form, name, deviceId);
+      closeModal();
+      await load();
+    } catch (err) {
+      setError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  // ── Delete ─────────────────────────────────────────────────────
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    // Re-entry guard: the second delete reports the NotFound of a row the first removed.
+    if (deletingRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    try {
+      await deleteTerminalScoped(sessionToken, deleteTarget.id);
+      closeDelete();
+      await load();
+    } catch {
+      addToast({ message: l10n.getString('terminal-error-save'), type: 'error' });
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
+  };
+
+  // ── Render ─────────────────────────────────────────────────────
+
+  const isEditing = editingId !== null;
+
+  return (
+    <div className="terminal-mgmt">
+      <TerminalLimitBanner atTerminalLimit={atTerminalLimit} caps={caps} locale={locale} l10n={l10n} />
+      <div className="terminal-mgmt-header">
+        <Localized id="terminal-management-title">
+          <h1 className="terminal-mgmt-title">Terminal Management</h1>
+        </Localized>
+        <Localized id="terminal-register">
+          <Button onClick={openCreate}>Register Terminal</Button>
+        </Localized>
+      </div>
+
+      <TerminalListSection
+        loading={loading}
+        error={error}
+        terminals={terminals}
+        numLocale={numLocale}
+        storeTz={storeTz}
+        l10n={l10n}
+        load={load}
+        openCreate={openCreate}
+        openEdit={openEdit}
+        openDelete={openDelete}
+      />
+
+      <TerminalEditModal
+        open={showModal}
+        isEditing={isEditing}
+        form={form}
+        setForm={setForm}
+        error={error}
+        saving={saving}
+        l10n={l10n}
+        overridesState={overridesState}
+        bindingState={bindingState}
+        onClose={closeModal}
+        onSave={handleSave}
+      />
+
+      <TerminalDeleteModal
+        deleteTarget={deleteTarget}
+        deleting={deleting}
+        l10n={l10n}
+        closeDelete={closeDelete}
+        handleDelete={handleDelete}
+      />
+    </div>
+  );
+}
+
+
+// ── Screen helpers ──────────────────────────────────────────────────
+
+type L10n = ReturnType<typeof useLocalization>['l10n'];
+type Caps = ReturnType<typeof useSubscription>['caps'];
+
+/** True when the tier's register cap is reached (C2.2 limit warning). */
+function isAtTerminalLimit(caps: Caps): boolean {
+  return (
+    caps !== null && caps.maxPosInstances !== null && caps.terminalCount >= caps.maxPosInstances
+  );
+}
+
+/** Register a new terminal, or update the one being edited. */
+async function saveTerminal(
+  sessionToken: string,
+  editingId: string | null,
+  form: FormData,
+  name: string,
+  deviceId: string,
+): Promise<void> {
+  if (editingId) {
+    await updateTerminalScoped(sessionToken, {
+      id: editingId,
+      name,
+      deviceId,
+      isActive: form.isActive,
+      metadata: form.metadata || null,
+    });
+  } else {
+    await registerTerminalScoped(sessionToken, {
+      name,
+      deviceId,
+      terminalSecret: form.terminalSecret || null,
+      metadata: form.metadata || null,
+    });
+  }
+}
+
+/** The terminal list and its load state. */
+function useTerminalList(sessionToken: string, l10n: L10n) {
+  const [terminals, setTerminals] = useState<TerminalDto[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await listTerminalsScoped(sessionToken);
+      setTerminals(asArray<typeof data[number]>(data));
+    } catch {
+      setError(l10n.getString('terminal-error-load'));
+    } finally {
+      setLoading(false);
+    }
+  }, [l10n, sessionToken]);
+
+  useEffect(() => { load(); }, [load]);
+
+  return { terminals, loading, error, setError, load };
+}
+
+/** Feature overrides for the terminal being edited: load, toggle, reset. */
+function useTerminalOverrides(sessionToken: string, editingId: string | null, l10n: L10n) {
   // Feature overrides
   const [overrides, setOverrides] = useState<TerminalFeatureOverride[]>([]);
   const [overridesLoading, setOverridesLoading] = useState(false);
@@ -212,61 +435,10 @@ export default function TerminalManagementScreen() {
   const [overridesResetting, setOverridesResetting] = useState(false);
   const overridesResettingRef = useRef(false);
 
-  // Device binding (ADR #4 Phase 3)
-  const [binding, setBinding] = useState<DeviceBindingDto | null>(null);
-  const [bindingLoading, setBindingLoading] = useState(false);
-  const [bindingStores, setBindingStores] = useState<LocationProfile[]>([]);
-  const [bindingInstances, setBindingInstances] = useState<WorkspaceDto[]>([]);
-  const [selectedStoreId, setSelectedStoreId] = useState('');
-  const [selectedInstanceId, setSelectedInstanceId] = useState('');
-  const [bindingSaving, setBindingSaving] = useState(false);
-  /** Synchronous mirror of `bindingSaving`, SHARED by bind and clear — see their guards. */
-  const bindingSavingRef = useRef(false);
-  const [bindingError, setBindingError] = useState<string | null>(null);
-  // The INSTANCE list's own read. `bindingError` covers the binding read; without this
-  // the instance read's failure was invisible, so an unanswered list looked exactly like
-  // a store with no instances.
-  const [instancesError, setInstancesError] = useState<string | null>(null);
 
-  // ── Load data ──────────────────────────────────────────────────
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await listTerminalsScoped(sessionToken);
-      setTerminals(asArray<typeof data[number]>(data));
-    } catch {
-      setError(l10n.getString('terminal-error-load'));
-    } finally {
-      setLoading(false);
-    }
-  }, [l10n, sessionToken]);
-
-  useEffect(() => { load(); }, [load]);
-
-  // ── Modal handlers ──────────────────────────────────────────────
-
-  const openCreate = useCallback(() => {
-    setForm(EMPTY_FORM);
-    setEditingId(null);
-    setError(null);
-    setShowModal(true);
-  }, []);
-
-  const openEdit = useCallback((terminal: TerminalDto) => {
-    setForm({
-      name: terminal.name,
-      deviceId: terminal.deviceId,
-      terminalSecret: '',
-      metadata: terminal.metadata ?? '',
-      isActive: terminal.isActive,
-    });
-    setEditingId(terminal.id);
-    setError(null);
+  const resetOverrides = useCallback(() => {
     setOverrides([]);
     setOverridesError(null);
-    setShowModal(true);
   }, []);
 
   // Load overrides when the edit modal opens for a terminal.
@@ -287,6 +459,113 @@ export default function TerminalManagementScreen() {
     })();
     return () => { cancelled = true; };
   }, [editingId, l10n, sessionToken]);
+
+  const overrideEnabled = (featureKey: string): boolean | undefined => {
+    const ov = overrides.find((o) => o.feature === featureKey);
+    return ov?.enabled;
+  };
+
+  const handleToggleOverride = async (featureKey: string, currentEnabled: boolean) => {
+    if (!editingId) return;
+    // The state flags are checked above, but they are stale inside one tick; the ref is the
+    // one that actually refuses the replayed tap. Two flips would write `nextEnabled`
+    // twice, and the second's refetch can land BEFORE the first's, pinning the row to the
+    // value the operator had already toggled away from.
+    if (overrideSavingRef.current) return;
+    if (overrideSaving || overridesLoading) return;
+    overrideSavingRef.current = true;
+    // Two windows must be frozen, not one: the write round-trip AND the
+    // initial load. Clicking a toggle before the list arrives would snapshot
+    // an EMPTY `previous` and roll the switch back to nothing, and it would
+    // also refetch over the load's own response.
+    const nextEnabled = !currentEnabled;
+    // Optimistic so the controlled checkbox reflects the click immediately —
+    // otherwise it re-renders from the unchanged `overrides` and visibly snaps
+    // back for the whole round-trip.
+    const previous = overrides;
+    // Only the update-existing case can be predicted honestly — a first-time
+    // override needs `terminal_id`/`created_at`/`updated_at` that only the
+    // backend can supply, and inventing them here would put a row in this list
+    // that is not what the server stored. The refetch below writes the real
+    // list either way; this only stops the switch snapping back mid-flight.
+    setOverrides((prev) =>
+      prev.map((o) => (o.feature === featureKey ? { ...o, enabled: nextEnabled } : o)),
+    );
+    setOverridesError(null);
+    setOverrideSaving(true);
+    try {
+      await setTerminalOverrideScoped(sessionToken, editingId, featureKey, nextEnabled);
+      const data = await listTerminalOverridesScoped(sessionToken, editingId);
+      setOverrides(asArray<typeof data[number]>(data));
+    } catch {
+      // The write or the refetch failed: undo the optimistic flip, or the
+      // switch keeps advertising a state the backend never stored.
+      setOverrides(previous);
+      setOverridesError(l10n.getString('terminal-error-override-update'));
+    } finally {
+      overrideSavingRef.current = false;
+      setOverrideSaving(false);
+    }
+  };
+
+  const handleResetOverrides = async () => {
+    if (!editingId) return;
+    if (overridesResettingRef.current) return;
+    overridesResettingRef.current = true;
+    setOverridesResetting(true);
+    try {
+      const promises = overrides.map((o) =>
+        deleteTerminalOverrideScoped(sessionToken, editingId, o.feature),
+      );
+      await Promise.all(promises);
+      setOverrides([]);
+    } catch {
+      setOverridesError(l10n.getString('terminal-error-override-reset'));
+    } finally {
+      overridesResettingRef.current = false;
+      setOverridesResetting(false);
+    }
+  };
+
+  return {
+    overrides,
+    overridesLoading,
+    overridesError,
+    overrideSaving,
+    overridesResetting,
+    overrideEnabled,
+    handleToggleOverride,
+    handleResetOverrides,
+    resetOverrides,
+  };
+}
+
+type TerminalOverridesState = ReturnType<typeof useTerminalOverrides>;
+
+/** Device binding for the terminal being edited (ADR #4 Phase 3). */
+function useDeviceBinding(sessionToken: string, editingId: string | null, l10n: L10n) {
+  // Device binding (ADR #4 Phase 3)
+  const [binding, setBinding] = useState<DeviceBindingDto | null>(null);
+  const [bindingLoading, setBindingLoading] = useState(false);
+  const [bindingStores, setBindingStores] = useState<LocationProfile[]>([]);
+  const [bindingInstances, setBindingInstances] = useState<WorkspaceDto[]>([]);
+  const [selectedStoreId, setSelectedStoreId] = useState('');
+  const [selectedInstanceId, setSelectedInstanceId] = useState('');
+  const [bindingSaving, setBindingSaving] = useState(false);
+  /** Synchronous mirror of `bindingSaving`, SHARED by bind and clear — see their guards. */
+  const bindingSavingRef = useRef(false);
+  const [bindingError, setBindingError] = useState<string | null>(null);
+  // The INSTANCE list's own read. `bindingError` covers the binding read; without this
+  // the instance read's failure was invisible, so an unanswered list looked exactly like
+  // a store with no instances.
+  const [instancesError, setInstancesError] = useState<string | null>(null);
+
+
+  const resetBinding = useCallback(() => {
+    setBinding(null);
+    setBindingError(null);
+    setInstancesError(null);
+  }, []);
 
   // Load device binding + stores when the edit modal opens for a terminal.
   useEffect(() => {
@@ -386,24 +665,6 @@ export default function TerminalManagementScreen() {
     return () => { cancelled = true; };
   }, [selectedStoreId, editingId, sessionToken, l10n]);
 
-  const closeModal = useCallback(() => {
-    setShowModal(false);
-    setError(null);
-    setOverrides([]);
-    setOverridesError(null);
-    setBinding(null);
-    setBindingError(null);
-    setInstancesError(null);
-    // Reset the editing target, not just its loaded lists: the override and
-    // binding loads key on `editingId`, so leaving it set meant reopening
-    // the SAME terminal never re-ran them and the dialog showed the cleared
-    // lists -- every toggle off, no binding -- over state the backend still
-    // held. Clearing it also runs the binding effect's reset arm.
-    setEditingId(null);
-  }, []);
-
-  // ── Device binding handlers (ADR #4 Phase 3) ────────────────────
-
   const handleBind = async () => {
     if (!editingId || !selectedStoreId || !selectedInstanceId) return;
     // Re-entry guard: the write is an upsert of one (terminal, store, instance) triple, so a
@@ -447,181 +708,58 @@ export default function TerminalManagementScreen() {
     }
   };
 
-  const openDelete = useCallback((terminal: TerminalDto) => {
-    setDeleteTarget(terminal);
-  }, []);
-
-  const closeDelete = useCallback(() => {
-    setDeleteTarget(null);
-  }, []);
-
-  // ── Save / Update ──────────────────────────────────────────────
-
-  // ── Feature override handlers ─────────────────────────────────
-
-  const overrideEnabled = (featureKey: string): boolean | undefined => {
-    const ov = overrides.find((o) => o.feature === featureKey);
-    return ov?.enabled;
+  return {
+    binding,
+    bindingLoading,
+    bindingStores,
+    bindingInstances,
+    selectedStoreId,
+    setSelectedStoreId,
+    selectedInstanceId,
+    setSelectedInstanceId,
+    bindingSaving,
+    bindingError,
+    instancesError,
+    handleBind,
+    handleClearBinding,
+    resetBinding,
   };
+}
 
-  const handleToggleOverride = async (featureKey: string, currentEnabled: boolean) => {
-    if (!editingId) return;
-    // The state flags are checked above, but they are stale inside one tick; the ref is the
-    // one that actually refuses the replayed tap. Two flips would write `nextEnabled`
-    // twice, and the second's refetch can land BEFORE the first's, pinning the row to the
-    // value the operator had already toggled away from.
-    if (overrideSavingRef.current) return;
-    if (overrideSaving || overridesLoading) return;
-    overrideSavingRef.current = true;
-    // Two windows must be frozen, not one: the write round-trip AND the
-    // initial load. Clicking a toggle before the list arrives would snapshot
-    // an EMPTY `previous` and roll the switch back to nothing, and it would
-    // also refetch over the load's own response.
-    const nextEnabled = !currentEnabled;
-    // Optimistic so the controlled checkbox reflects the click immediately —
-    // otherwise it re-renders from the unchanged `overrides` and visibly snaps
-    // back for the whole round-trip.
-    const previous = overrides;
-    // Only the update-existing case can be predicted honestly — a first-time
-    // override needs `terminal_id`/`created_at`/`updated_at` that only the
-    // backend can supply, and inventing them here would put a row in this list
-    // that is not what the server stored. The refetch below writes the real
-    // list either way; this only stops the switch snapping back mid-flight.
-    setOverrides((prev) =>
-      prev.map((o) => (o.feature === featureKey ? { ...o, enabled: nextEnabled } : o)),
-    );
-    setOverridesError(null);
-    setOverrideSaving(true);
-    try {
-      await setTerminalOverrideScoped(sessionToken, editingId, featureKey, nextEnabled);
-      const data = await listTerminalOverridesScoped(sessionToken, editingId);
-      setOverrides(asArray<typeof data[number]>(data));
-    } catch {
-      // The write or the refetch failed: undo the optimistic flip, or the
-      // switch keeps advertising a state the backend never stored.
-      setOverrides(previous);
-      setOverridesError(l10n.getString('terminal-error-override-update'));
-    } finally {
-      overrideSavingRef.current = false;
-      setOverrideSaving(false);
-    }
-  };
+type DeviceBindingState = ReturnType<typeof useDeviceBinding>;
 
-  const handleResetOverrides = async () => {
-    if (!editingId) return;
-    if (overridesResettingRef.current) return;
-    overridesResettingRef.current = true;
-    setOverridesResetting(true);
-    try {
-      const promises = overrides.map((o) =>
-        deleteTerminalOverrideScoped(sessionToken, editingId, o.feature),
-      );
-      await Promise.all(promises);
-      setOverrides([]);
-    } catch {
-      setOverridesError(l10n.getString('terminal-error-override-reset'));
-    } finally {
-      overridesResettingRef.current = false;
-      setOverridesResetting(false);
-    }
-  };
-
-  // Validation runs BEFORE setSaving(true) to avoid calling setSaving(false)
-  // twice (once in try, once in finally) and a visible loading flicker.
-  // No useCallback needed — only used as onClick on a single button.
-  const handleSave = async () => {
-    const name = form.name.trim();
-    const deviceId = form.deviceId.trim();
-
-    if (!name) {
-      setError(l10n.getString('terminal-error-name-required'));
-      return;
-    }
-    if (!deviceId) {
-      setError(l10n.getString('terminal-error-device-id-required'));
-      return;
-    }
-
-    // Re-entry guard, after the two validations. REGISTER mints a new terminal row bound to
-    // `deviceId`, refused only by device_id UNIQUE -- and that refusal lands in the catch as
-    // terminal-error-save, an error over a terminal that was registered. `saving` is STATE.
-    if (savingRef.current) return;
-    savingRef.current = true;
-    setSaving(true);
-    setError(null);
-    try {
-      if (editingId) {
-        await updateTerminalScoped(sessionToken, {
-          id: editingId,
-          name,
-          deviceId,
-          isActive: form.isActive,
-          metadata: form.metadata || null,
-        });
-      } else {
-        await registerTerminalScoped(sessionToken, {
-          name,
-          deviceId,
-          terminalSecret: form.terminalSecret || null,
-          metadata: form.metadata || null,
-        });
-      }
-
-      closeModal();
-      await load();
-    } catch (err) {
-      setError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
-  };
-
-  // ── Delete ─────────────────────────────────────────────────────
-
-  const handleDelete = async () => {
-    if (!deleteTarget) return;
-    // Re-entry guard: the second delete reports the NotFound of a row the first removed.
-    if (deletingRef.current) return;
-    deletingRef.current = true;
-    setDeleting(true);
-    try {
-      await deleteTerminalScoped(sessionToken, deleteTarget.id);
-      closeDelete();
-      await load();
-    } catch {
-      addToast({ message: l10n.getString('terminal-error-save'), type: 'error' });
-    } finally {
-      deletingRef.current = false;
-      setDeleting(false);
-    }
-  };
-
-  // ── Render ─────────────────────────────────────────────────────
-
-  const isEditing = editingId !== null;
-
+/** C2.2: non-blocking banner when the tier's register limit is reached. */
+function TerminalLimitBanner({ atTerminalLimit, caps, locale, l10n }: {
+  atTerminalLimit: boolean;
+  caps: Caps;
+  locale: string;
+  l10n: L10n;
+}) {
+  if (!atTerminalLimit) return null;
   return (
-    <div className="terminal-mgmt">
-      {/* C2.2: non-blocking banner when the tier's register limit is reached. */}
-      {atTerminalLimit && (
-        <div className="terminal-limit-banner" role="note">
-          <span>{l10n.getString('terminal-limit-reached', { limit: caps?.maxPosInstances ?? 0 })}</span>
-          <Button variant="primary" size="sm" onClick={() => openUpgradePricing(locale, 'pro')}>
-            {l10n.getString('terminal-limit-upgrade-cta')}
-          </Button>
-        </div>
-      )}
-      <div className="terminal-mgmt-header">
-        <Localized id="terminal-management-title">
-          <h1 className="terminal-mgmt-title">Terminal Management</h1>
-        </Localized>
-        <Localized id="terminal-register">
-          <Button onClick={openCreate}>Register Terminal</Button>
-        </Localized>
-      </div>
+    <div className="terminal-limit-banner" role="note">
+      <span>{l10n.getString('terminal-limit-reached', { limit: caps?.maxPosInstances ?? 0 })}</span>
+      <Button variant="primary" size="sm" onClick={() => openUpgradePricing(locale, 'pro')}>
+        {l10n.getString('terminal-limit-upgrade-cta')}
+      </Button>
+    </div>
+  );
+}
 
-      {loading ? (
+/** The terminal table, or its loading / error / empty state. */
+function TerminalListSection({ loading, error, terminals, numLocale, storeTz, l10n, load, openCreate, openEdit, openDelete }: {
+  loading: boolean;
+  error: string | null;
+  terminals: TerminalDto[];
+  numLocale: string;
+  storeTz: string | null;
+  l10n: L10n;
+  load: () => void;
+  openCreate: () => void;
+  openEdit: (terminal: TerminalDto) => void;
+  openDelete: (terminal: TerminalDto) => void;
+}) {
+  return loading ? (
         <div className="terminal-mgmt-loading-skeleton" aria-hidden="true">
           <div className="terminal-mgmt-header">
             <Skeleton variant="block" width="14rem" height="1.75rem" />
@@ -651,7 +789,7 @@ export default function TerminalManagementScreen() {
                     </td>
                   </tr>
                 ))}
-</tbody>
+    </tbody>
             </table>
           </div>
         </div>
@@ -756,341 +894,396 @@ export default function TerminalManagementScreen() {
                   </td>
                 </tr>
               ))}
-</tbody>
+    </tbody>
           </table>
+        </div>
+      );
+}
+
+
+/** Feature Overrides — edit mode only. */
+function FeatureOverridesPanel({ l10n, overridesState }: {
+  l10n: L10n;
+  overridesState: TerminalOverridesState;
+}) {
+  const {
+    overrides, overridesLoading, overridesError, overrideSaving,
+    overridesResetting, overrideEnabled, handleToggleOverride,
+    handleResetOverrides,
+  } = overridesState;
+  return (
+      <div className="terminal-mgmt-feature-overrides">
+        <Localized id="terminal-feature-overrides">
+          <h3 className="terminal-mgmt-feature-overrides-title">
+            Feature Overrides
+          </h3>
+        </Localized>
+        {overridesLoading ? (
+          <div className="terminal-mgmt-overrides-skeleton" aria-hidden="true">
+            {[0, 1, 2].map((groupIdx) => (
+              <div key={groupIdx} className="terminal-mgmt-skeleton-group">
+                <div className="terminal-mgmt-feature-group-header">
+                  <Skeleton width="4rem" height="0.75rem" />
+                  <Skeleton width="3rem" height="0.75rem" />
+                </div>
+                <div className="terminal-mgmt-feature-group-items">
+                  {[0, 1].map((rowIdx) => (
+                    <div key={rowIdx} className="terminal-mgmt-skeleton-toggle-row">
+                      <Skeleton width="60%" height="0.875rem" />
+                      <Skeleton variant="block" width="2.25rem" height="1.375rem" style={{ borderRadius: '0.6875rem' }} />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="terminal-mgmt-feature-groups">
+            {FEATURE_GROUPS.map((group) => {
+              const groupOverrides = group.keys.filter((k) =>
+                overrideEnabled(k) !== undefined,
+              );
+              return (
+                <div key={group.label} className="terminal-mgmt-feature-group">
+                  <div className="terminal-mgmt-feature-group-header">
+                    <span className="terminal-mgmt-feature-group-label">
+                      {l10n.getString(group.i18nKey)}
+                    </span>
+                    {groupOverrides.length > 0 && (
+                      <span className="terminal-mgmt-feature-group-count">
+                        {requiredLocalized(l10n, 'terminal-overrides-count', { count: groupOverrides.length })}
+                      </span>
+                    )}
+                  </div>
+                  <div className="terminal-mgmt-feature-group-items">
+                    {group.keys.map((featureKey) => {
+                      const ov = overrideEnabled(featureKey);
+                      const isOverridden = ov !== undefined;
+                      const checked = ov ?? false;
+                      const toggleId = `toggle-${featureKey}`;
+                      return (
+                        <label
+                          key={featureKey}
+                          htmlFor={toggleId}
+                          className={
+                            'terminal-mgmt-toggle-row' +
+                            (isOverridden
+                              ? ' terminal-mgmt-toggle-row--overridden'
+                              : '')
+                          }
+                        >
+                          <span className="terminal-mgmt-toggle-label">
+                            <span className="terminal-mgmt-toggle-name">
+                              {featureLabel(featureKey)}
+                            </span>
+                            {isOverridden && (
+                              <span className="terminal-mgmt-toggle-badge">
+                                <Localized id="terminal-overridden">overridden</Localized>
+                              </span>
+                            )}
+                          </span>
+                          <span className="terminal-mgmt-toggle-switch">
+                            <input
+                              type="checkbox"
+                              id={toggleId}
+                              className="terminal-mgmt-toggle-input"
+                              checked={checked}
+                              disabled={overrideSaving || overridesLoading}
+                              onChange={() =>
+                                handleToggleOverride(
+                                  featureKey,
+                                  checked,
+                                )
+                              }
+                              aria-label={l10n.getString(
+                                'terminal-override-aria',
+                                {
+                                  feature:
+                                    featureLabel(featureKey),
+                                },
+                              )}
+                            />
+                            <span className="terminal-mgmt-toggle-track">
+                              <span className="terminal-mgmt-toggle-thumb" />
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {overridesError && (
+          <div className="terminal-mgmt-error" role="alert">
+            <span>{overridesError}</span>
+          </div>
+        )}
+        {overrides.length > 0 && (
+          <div className="terminal-mgmt-reset-overrides">
+            <Localized id="terminal-reset-overrides">
+              <Button variant="ghost" size="sm" disabled={overridesResetting} onClick={handleResetOverrides}>
+                Reset all overrides
+              </Button>
+            </Localized>
+          </div>
+        )}
+      </div>
+  );
+}
+
+/** Device Binding (ADR #4 Phase 3) — edit mode only. */
+function DeviceBindingPanel({ l10n, bindingState }: {
+  l10n: L10n;
+  bindingState: DeviceBindingState;
+}) {
+  const {
+    binding, bindingLoading, bindingStores, bindingInstances,
+    selectedStoreId, setSelectedStoreId, selectedInstanceId,
+    setSelectedInstanceId, bindingSaving, bindingError, instancesError,
+    handleBind, handleClearBinding,
+  } = bindingState;
+  return (
+      <div className="terminal-mgmt-feature-overrides">
+        <h3 className="terminal-mgmt-feature-overrides-title">
+          <Localized id="terminal-binding-title">Device Binding</Localized>
+        </h3>
+        {bindingLoading ? (
+          <div className="terminal-mgmt-binding-skeleton" aria-hidden="true">
+            <div className="terminal-mgmt-skeleton-binding-info">
+              <Skeleton width="70%" height="0.875rem" />
+              <Skeleton width="50%" height="0.75rem" style={{ marginTop: '0.25rem' }} />
+            </div>
+            <div className="terminal-mgmt-binding-fields">
+              <div className="terminal-mgmt-skeleton-field">
+                <Skeleton width="3rem" height="0.875rem" />
+                <Skeleton variant="block" width="100%" height="2.375rem" style={{ borderRadius: 'var(--radius-lg)' }} />
+              </div>
+              <div className="terminal-mgmt-skeleton-field">
+                <Skeleton width="5rem" height="0.875rem" />
+                <Skeleton variant="block" width="100%" height="2.375rem" style={{ borderRadius: 'var(--radius-lg)' }} />
+              </div>
+            </div>
+            <div className="terminal-mgmt-binding-actions">
+              <Skeleton variant="block" width="7rem" height="2rem" style={{ borderRadius: 'var(--radius-lg)' }} />
+            </div>
+          </div>
+        ) : (
+          <>
+            {binding?.bounded && (
+              <div className="terminal-mgmt-binding-info">
+                <p>
+                  <Localized id="terminal-binding-bound-store">Bound to store:</Localized> <strong>{binding.boundStoreId}</strong>
+                  {binding.boundInstanceId && (<> &middot; <Localized id="terminal-binding-instance-conjunction">instance:</Localized> <strong>{binding.boundInstanceId}</strong></>)}
+                </p>
+                <p className={binding.signatureValid ? 'terminal-mgmt-status-active' : 'terminal-mgmt-status-inactive'}>
+                  <Localized id="terminal-binding-signature">Signature:</Localized> {binding.signatureValid ? requiredLocalized(l10n, 'terminal-binding-valid') : requiredLocalized(l10n, 'terminal-binding-invalid')}
+                </p>
+              </div>
+            )}
+            <div className="terminal-mgmt-binding-fields">
+              <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="bind-store">
+                <span className="terminal-mgmt-label"><Localized id="terminal-binding-store-label">Store</Localized></span>
+                <select
+                  id="bind-store"
+                  className="terminal-mgmt-input"
+                  value={selectedStoreId}
+                  onChange={(e) => setSelectedStoreId(e.target.value)}
+                >
+                  <option value="">{requiredLocalized(l10n, 'terminal-binding-select-store')}</option>
+                  {bindingStores.map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}{s.is_primary ? ` ${requiredLocalized(l10n, 'terminal-binding-primary')}` : ''}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="bind-instance">
+                <span className="terminal-mgmt-label"><Localized id="terminal-binding-instance-label">Workspace Instance</Localized></span>
+                <select
+                  id="bind-instance"
+                  className="terminal-mgmt-input"
+                  value={selectedInstanceId}
+                  onChange={(e) => setSelectedInstanceId(e.target.value)}
+                  disabled={!selectedStoreId}
+                >
+                  <option value="">{requiredLocalized(l10n, 'terminal-binding-select-instance')}</option>
+                  {bindingInstances.map((i) => (
+                    <option key={i.instance_id} value={i.instance_id}>{i.name} ({i.type_key})</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="terminal-mgmt-binding-actions">
+              <Button
+                variant="primary"
+                size="sm"
+                loading={bindingSaving}
+                disabled={!selectedStoreId || !selectedInstanceId}
+                onClick={handleBind}
+              >
+                {binding?.bounded ? requiredLocalized(l10n, 'terminal-binding-update') : requiredLocalized(l10n, 'terminal-binding-bind')}
+              </Button>
+              {binding?.bounded && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={bindingSaving}
+                  onClick={handleClearBinding}
+                >
+                  <Localized id="terminal-binding-clear">Clear Binding</Localized>
+                </Button>
+              )}
+            </div>
+          </>
+        )}
+        {bindingError && (
+          <div className="terminal-mgmt-error" role="alert">
+            <span>{bindingError}</span>
+          </div>
+        )}
+        {instancesError && (
+          <div className="terminal-mgmt-error" role="alert">
+            <span>{instancesError}</span>
+          </div>
+        )}
+      </div>
+  );
+}
+
+/** Add/Edit modal: form fields, plus overrides and binding when editing. */
+function TerminalEditModal({ open, isEditing, form, setForm, error, saving, l10n, overridesState, bindingState, onClose, onSave }: {
+  open: boolean;
+  isEditing: boolean;
+  form: FormData;
+  setForm: Dispatch<SetStateAction<FormData>>;
+  error: string | null;
+  saving: boolean;
+  l10n: L10n;
+  overridesState: TerminalOverridesState;
+  bindingState: DeviceBindingState;
+  onClose: () => void;
+  onSave: () => void;
+}) {
+  return (
+    <SettingsPopup
+      open={open}
+      onClose={onClose}
+      title={l10n.getString(isEditing ? 'terminal-edit-title' : 'terminal-register-title')}
+      error={error}
+      saving={saving}
+      onSave={onSave}
+      saveLabel={l10n.getString(isEditing ? 'terminal-save' : 'terminal-register-action')}
+      saveDisabled={!form.name.trim() || !form.deviceId.trim()}
+      cancelLabel={l10n.getString('terminal-cancel')}
+      size="lg"
+    >
+      {/* Name */}
+      <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-name" aria-label={l10n.getString('terminal-field-name-aria')}>
+        <Localized id="terminal-name-label">
+          <span className="terminal-mgmt-label">Terminal name</span>
+        </Localized>
+        <Localized id="terminal-name-placeholder" attrs={{ placeholder: true }}>
+          <input
+            className="terminal-mgmt-input"
+            type="text"
+            id="terminal-field-name"
+            value={form.name}
+            onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
+            placeholder="e.g. Front Counter"
+            autoComplete="off"
+          />
+        </Localized>
+      </label>
+
+      {/* Device ID */}
+      <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-device-id" aria-label={l10n.getString('terminal-field-device-id-aria')}>
+        <Localized id="terminal-device-id-label">
+          <span className="terminal-mgmt-label">Device identifier</span>
+        </Localized>
+        <Localized id="terminal-device-id-placeholder" attrs={{ placeholder: true }}>
+          <input
+            className="terminal-mgmt-input"
+            type="text"
+            id="terminal-field-device-id"
+            value={form.deviceId}
+            onChange={(e) => setForm((prev) => ({ ...prev, deviceId: e.target.value }))}
+            placeholder="e.g. hostname or MAC address"
+            autoComplete="off"
+          />
+        </Localized>
+      </label>
+
+      {/* Secret — only for register */}
+      {!isEditing && (
+        <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-secret" aria-label={l10n.getString('terminal-field-secret-aria')}>
+          <Localized id="terminal-secret-label">
+            <span className="terminal-mgmt-label">Optional shared secret for sync authentication</span>
+          </Localized>
+          <input
+            className="terminal-mgmt-input"
+            type="password"
+            id="terminal-field-secret"
+            value={form.terminalSecret}
+            onChange={(e) => setForm((prev) => ({ ...prev, terminalSecret: e.target.value }))}
+            autoComplete="off"
+          />
+        </label>
+      )}
+
+      {/* Metadata */}
+      <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-metadata" aria-label={l10n.getString('terminal-field-metadata-aria')}>
+        <Localized id="terminal-metadata-label">
+          <span className="terminal-mgmt-label">Optional JSON metadata</span>
+        </Localized>
+        <textarea
+          className="terminal-mgmt-input terminal-mgmt-textarea"
+          id="terminal-field-metadata"
+          value={form.metadata}
+          onChange={(e) => setForm((prev) => ({ ...prev, metadata: e.target.value }))}
+          rows={3}
+        />
+      </label>
+
+      {/* Active toggle — only for edit */}
+      {isEditing && (
+        <div className="terminal-mgmt-checkbox-wrap">
+          <input
+            className="terminal-mgmt-checkbox"
+            type="checkbox"
+            id="terminal-field-active"
+            checked={form.isActive}
+            onChange={(e) => setForm((prev) => ({ ...prev, isActive: e.target.checked }))}
+          />
+          <Localized id="terminal-is-active">
+            <label className="terminal-mgmt-checkbox-label" htmlFor="terminal-field-active">
+              Active
+            </label>
+          </Localized>
         </div>
       )}
 
-      {/* ── Add/Edit Modal ──────────────────────────────────────── */}
-      <SettingsPopup
-        open={showModal}
-        onClose={closeModal}
-        title={l10n.getString(isEditing ? 'terminal-edit-title' : 'terminal-register-title')}
-        error={error}
-        saving={saving}
-        onSave={handleSave}
-        saveLabel={l10n.getString(isEditing ? 'terminal-save' : 'terminal-register-action')}
-        saveDisabled={!form.name.trim() || !form.deviceId.trim()}
-        cancelLabel={l10n.getString('terminal-cancel')}
-        size="lg"
-      >
-        {/* Name */}
-        <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-name" aria-label={l10n.getString('terminal-field-name-aria')}>
-          <Localized id="terminal-name-label">
-            <span className="terminal-mgmt-label">Terminal name</span>
-          </Localized>
-          <Localized id="terminal-name-placeholder" attrs={{ placeholder: true }}>
-            <input
-              className="terminal-mgmt-input"
-              type="text"
-              id="terminal-field-name"
-              value={form.name}
-              onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-              placeholder="e.g. Front Counter"
-              autoComplete="off"
-            />
-          </Localized>
-        </label>
+      {isEditing && (
+        <FeatureOverridesPanel l10n={l10n} overridesState={overridesState} />
+      )}
 
-        {/* Device ID */}
-        <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-device-id" aria-label={l10n.getString('terminal-field-device-id-aria')}>
-          <Localized id="terminal-device-id-label">
-            <span className="terminal-mgmt-label">Device identifier</span>
-          </Localized>
-          <Localized id="terminal-device-id-placeholder" attrs={{ placeholder: true }}>
-            <input
-              className="terminal-mgmt-input"
-              type="text"
-              id="terminal-field-device-id"
-              value={form.deviceId}
-              onChange={(e) => setForm((prev) => ({ ...prev, deviceId: e.target.value }))}
-              placeholder="e.g. hostname or MAC address"
-              autoComplete="off"
-            />
-          </Localized>
-        </label>
+      {isEditing && (
+        <DeviceBindingPanel l10n={l10n} bindingState={bindingState} />
+      )}
+    </SettingsPopup>
+  );
+}
 
-        {/* Secret — only for register */}
-        {!isEditing && (
-          <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-secret" aria-label={l10n.getString('terminal-field-secret-aria')}>
-            <Localized id="terminal-secret-label">
-              <span className="terminal-mgmt-label">Optional shared secret for sync authentication</span>
-            </Localized>
-            <input
-              className="terminal-mgmt-input"
-              type="password"
-              id="terminal-field-secret"
-              value={form.terminalSecret}
-              onChange={(e) => setForm((prev) => ({ ...prev, terminalSecret: e.target.value }))}
-              autoComplete="off"
-            />
-          </label>
-        )}
-
-        {/* Metadata */}
-        <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="terminal-field-metadata" aria-label={l10n.getString('terminal-field-metadata-aria')}>
-          <Localized id="terminal-metadata-label">
-            <span className="terminal-mgmt-label">Optional JSON metadata</span>
-          </Localized>
-          <textarea
-            className="terminal-mgmt-input terminal-mgmt-textarea"
-            id="terminal-field-metadata"
-            value={form.metadata}
-            onChange={(e) => setForm((prev) => ({ ...prev, metadata: e.target.value }))}
-            rows={3}
-          />
-        </label>
-
-        {/* Active toggle — only for edit */}
-        {isEditing && (
-          <div className="terminal-mgmt-checkbox-wrap">
-            <input
-              className="terminal-mgmt-checkbox"
-              type="checkbox"
-              id="terminal-field-active"
-              checked={form.isActive}
-              onChange={(e) => setForm((prev) => ({ ...prev, isActive: e.target.checked }))}
-            />
-            <Localized id="terminal-is-active">
-              <label className="terminal-mgmt-checkbox-label" htmlFor="terminal-field-active">
-                Active
-              </label>
-            </Localized>
-          </div>
-        )}
-
-        {/* Feature Overrides — edit mode only */}
-        {isEditing && (
-          <div className="terminal-mgmt-feature-overrides">
-            <Localized id="terminal-feature-overrides">
-              <h3 className="terminal-mgmt-feature-overrides-title">
-                Feature Overrides
-              </h3>
-            </Localized>
-            {overridesLoading ? (
-              <div className="terminal-mgmt-overrides-skeleton" aria-hidden="true">
-                {[0, 1, 2].map((groupIdx) => (
-                  <div key={groupIdx} className="terminal-mgmt-skeleton-group">
-                    <div className="terminal-mgmt-feature-group-header">
-                      <Skeleton width="4rem" height="0.75rem" />
-                      <Skeleton width="3rem" height="0.75rem" />
-                    </div>
-                    <div className="terminal-mgmt-feature-group-items">
-                      {[0, 1].map((rowIdx) => (
-                        <div key={rowIdx} className="terminal-mgmt-skeleton-toggle-row">
-                          <Skeleton width="60%" height="0.875rem" />
-                          <Skeleton variant="block" width="2.25rem" height="1.375rem" style={{ borderRadius: '0.6875rem' }} />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="terminal-mgmt-feature-groups">
-                {FEATURE_GROUPS.map((group) => {
-                  const groupOverrides = group.keys.filter((k) =>
-                    overrideEnabled(k) !== undefined,
-                  );
-                  return (
-                    <div key={group.label} className="terminal-mgmt-feature-group">
-                      <div className="terminal-mgmt-feature-group-header">
-                        <span className="terminal-mgmt-feature-group-label">
-                          {l10n.getString(group.i18nKey)}
-                        </span>
-                        {groupOverrides.length > 0 && (
-                          <span className="terminal-mgmt-feature-group-count">
-                            {requiredLocalized(l10n, 'terminal-overrides-count', { count: groupOverrides.length })}
-                          </span>
-                        )}
-                      </div>
-                      <div className="terminal-mgmt-feature-group-items">
-                        {group.keys.map((featureKey) => {
-                          const ov = overrideEnabled(featureKey);
-                          const isOverridden = ov !== undefined;
-                          const checked = ov ?? false;
-                          const toggleId = `toggle-${featureKey}`;
-                          return (
-                            <label
-                              key={featureKey}
-                              htmlFor={toggleId}
-                              className={
-                                'terminal-mgmt-toggle-row' +
-                                (isOverridden
-                                  ? ' terminal-mgmt-toggle-row--overridden'
-                                  : '')
-                              }
-                            >
-                              <span className="terminal-mgmt-toggle-label">
-                                <span className="terminal-mgmt-toggle-name">
-                                  {featureLabel(featureKey)}
-                                </span>
-                                {isOverridden && (
-                                  <span className="terminal-mgmt-toggle-badge">
-                                    <Localized id="terminal-overridden">overridden</Localized>
-                                  </span>
-                                )}
-                              </span>
-                              <span className="terminal-mgmt-toggle-switch">
-                                <input
-                                  type="checkbox"
-                                  id={toggleId}
-                                  className="terminal-mgmt-toggle-input"
-                                  checked={checked}
-                                  disabled={overrideSaving || overridesLoading}
-                                  onChange={() =>
-                                    handleToggleOverride(
-                                      featureKey,
-                                      checked,
-                                    )
-                                  }
-                                  aria-label={l10n.getString(
-                                    'terminal-override-aria',
-                                    {
-                                      feature:
-                                        featureLabel(featureKey),
-                                    },
-                                  )}
-                                />
-                                <span className="terminal-mgmt-toggle-track">
-                                  <span className="terminal-mgmt-toggle-thumb" />
-                                </span>
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {overridesError && (
-              <div className="terminal-mgmt-error" role="alert">
-                <span>{overridesError}</span>
-              </div>
-            )}
-            {overrides.length > 0 && (
-              <div className="terminal-mgmt-reset-overrides">
-                <Localized id="terminal-reset-overrides">
-                  <Button variant="ghost" size="sm" disabled={overridesResetting} onClick={handleResetOverrides}>
-                    Reset all overrides
-                  </Button>
-                </Localized>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Device Binding (ADR #4 Phase 3) — edit mode only */}
-        {isEditing && (
-          <div className="terminal-mgmt-feature-overrides">
-            <h3 className="terminal-mgmt-feature-overrides-title">
-              <Localized id="terminal-binding-title">Device Binding</Localized>
-            </h3>
-            {bindingLoading ? (
-              <div className="terminal-mgmt-binding-skeleton" aria-hidden="true">
-                <div className="terminal-mgmt-skeleton-binding-info">
-                  <Skeleton width="70%" height="0.875rem" />
-                  <Skeleton width="50%" height="0.75rem" style={{ marginTop: '0.25rem' }} />
-                </div>
-                <div className="terminal-mgmt-binding-fields">
-                  <div className="terminal-mgmt-skeleton-field">
-                    <Skeleton width="3rem" height="0.875rem" />
-                    <Skeleton variant="block" width="100%" height="2.375rem" style={{ borderRadius: 'var(--radius-lg)' }} />
-                  </div>
-                  <div className="terminal-mgmt-skeleton-field">
-                    <Skeleton width="5rem" height="0.875rem" />
-                    <Skeleton variant="block" width="100%" height="2.375rem" style={{ borderRadius: 'var(--radius-lg)' }} />
-                  </div>
-                </div>
-                <div className="terminal-mgmt-binding-actions">
-                  <Skeleton variant="block" width="7rem" height="2rem" style={{ borderRadius: 'var(--radius-lg)' }} />
-                </div>
-              </div>
-            ) : (
-              <>
-                {binding?.bounded && (
-                  <div className="terminal-mgmt-binding-info">
-                    <p>
-                      <Localized id="terminal-binding-bound-store">Bound to store:</Localized> <strong>{binding.boundStoreId}</strong>
-                      {binding.boundInstanceId && (<> &middot; <Localized id="terminal-binding-instance-conjunction">instance:</Localized> <strong>{binding.boundInstanceId}</strong></>)}
-                    </p>
-                    <p className={binding.signatureValid ? 'terminal-mgmt-status-active' : 'terminal-mgmt-status-inactive'}>
-                      <Localized id="terminal-binding-signature">Signature:</Localized> {binding.signatureValid ? requiredLocalized(l10n, 'terminal-binding-valid') : requiredLocalized(l10n, 'terminal-binding-invalid')}
-                    </p>
-                  </div>
-                )}
-                <div className="terminal-mgmt-binding-fields">
-                  <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="bind-store">
-                    <span className="terminal-mgmt-label"><Localized id="terminal-binding-store-label">Store</Localized></span>
-                    <select
-                      id="bind-store"
-                      className="terminal-mgmt-input"
-                      value={selectedStoreId}
-                      onChange={(e) => setSelectedStoreId(e.target.value)}
-                    >
-                      <option value="">{requiredLocalized(l10n, 'terminal-binding-select-store')}</option>
-                      {bindingStores.map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}{s.is_primary ? ` ${requiredLocalized(l10n, 'terminal-binding-primary')}` : ''}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="terminal-mgmt-field terminal-mgmt-field--horizontal" htmlFor="bind-instance">
-                    <span className="terminal-mgmt-label"><Localized id="terminal-binding-instance-label">Workspace Instance</Localized></span>
-                    <select
-                      id="bind-instance"
-                      className="terminal-mgmt-input"
-                      value={selectedInstanceId}
-                      onChange={(e) => setSelectedInstanceId(e.target.value)}
-                      disabled={!selectedStoreId}
-                    >
-                      <option value="">{requiredLocalized(l10n, 'terminal-binding-select-instance')}</option>
-                      {bindingInstances.map((i) => (
-                        <option key={i.instance_id} value={i.instance_id}>{i.name} ({i.type_key})</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-                <div className="terminal-mgmt-binding-actions">
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    loading={bindingSaving}
-                    disabled={!selectedStoreId || !selectedInstanceId}
-                    onClick={handleBind}
-                  >
-                    {binding?.bounded ? requiredLocalized(l10n, 'terminal-binding-update') : requiredLocalized(l10n, 'terminal-binding-bind')}
-                  </Button>
-                  {binding?.bounded && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={bindingSaving}
-                      onClick={handleClearBinding}
-                    >
-                      <Localized id="terminal-binding-clear">Clear Binding</Localized>
-                    </Button>
-                  )}
-                </div>
-              </>
-            )}
-            {bindingError && (
-              <div className="terminal-mgmt-error" role="alert">
-                <span>{bindingError}</span>
-              </div>
-            )}
-            {instancesError && (
-              <div className="terminal-mgmt-error" role="alert">
-                <span>{instancesError}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </SettingsPopup>
-
-      {/* ── Delete Confirmation Modal ────────────────────────────── */}
-      <SettingsPopup
+/** Delete confirmation modal. */
+function TerminalDeleteModal({ deleteTarget, deleting, l10n, closeDelete, handleDelete }: {
+  deleteTarget: TerminalDto | null;
+  deleting: boolean;
+  l10n: L10n;
+  closeDelete: () => void;
+  handleDelete: () => void;
+}) {
+  return (
+    <SettingsPopup
         open={deleteTarget !== null}
         onClose={closeDelete}
         title={l10n.getString('terminal-delete-title')}
@@ -1115,7 +1308,6 @@ export default function TerminalManagementScreen() {
         <Localized id="terminal-delete-confirm" vars={{ name: deleteTarget?.name ?? '' }}>
           <p>Are you sure you want to delete terminal &quot;{deleteTarget?.name ?? ''}&quot;? This action cannot be undone.</p>
         </Localized>
-      </SettingsPopup>
-    </div>
+    </SettingsPopup>
   );
 }
