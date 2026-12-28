@@ -730,20 +730,40 @@ fn unix_now_secs() -> i64 {
 /// `lan.peer.pin_mismatch` (failure) when a pin list is in force
 /// and this key was refused. A malformed
 /// pending value is left untouched (evidence, and the bridge doors
-/// refuse until an operator fixes it); a malformed pin list records
-/// anyway, because that state already leaves enrolment open.
+/// refuse until an operator fixes it); a malformed or unreadable pin
+/// list records nothing, because that state is closed enrolment gone
+/// wrong — the identity loader refuses LAN peers for it — not the
+/// documented open-enrolment mode an empty list means. Falling back
+/// to an empty list would persist an approvable pending entry and
+/// catalogue a refused key as a successful first sighting.
 fn record_pending_lan_peer(db: &rusqlite::Connection, key_hex: &str, peer_addr: &str, now: i64) {
     use kasirmu_lan::enrolment::{
         PENDING_PEERS_SETTING, PendingRecordOutcome, parse_pending_peers, record_pending_peer,
         serialize_pending_peers,
     };
-    let pinned_raw =
-        kasirmu_core::Settings::get(db, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING)
-            .ok()
-            .flatten();
-    let pinned: Vec<String> = kasirmu_lan::PskV2Config::parse_pinned_peers(pinned_raw.as_deref())
-        .map(|keys| keys.iter().map(hex::encode).collect())
-        .unwrap_or_default();
+    let pinned_raw = match kasirmu_core::Settings::get(
+        db,
+        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+    ) {
+        Ok(raw) => raw,
+        Err(e) => {
+            tracing::error!(error = %e, peer = %peer_addr, "could not read LAN peer pin list; first-seen key not recorded");
+            return;
+        }
+    };
+    let pinned: Vec<String> =
+        match kasirmu_lan::PskV2Config::parse_pinned_peers(pinned_raw.as_deref()) {
+            Ok(keys) => keys.iter().map(hex::encode).collect(),
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    peer = %peer_addr,
+                    peer_key = %key_hex,
+                    "LAN peer pin list is malformed; not recording this key as pending"
+                );
+                return;
+            }
+        };
     let pending_raw = match kasirmu_core::Settings::get(db, PENDING_PEERS_SETTING) {
         Ok(raw) => raw,
         Err(e) => {
@@ -902,6 +922,32 @@ mod tests {
         .unwrap();
         record_pending_lan_peer(&db, &key_hex(2), "192.168.1.41:51000", 1_800_000_000);
         assert!(pending_keys(&db).is_empty());
+    }
+
+    #[test]
+    fn malformed_pin_list_records_no_pending_peer() {
+        // A malformed pin list is closed enrolment gone wrong, not open
+        // enrolment: apply_pinned_peers refuses the LAN identity for it
+        // and the bridge doors refuse to manage peers against it. The
+        // recorder must not fall back to an empty pin list, which would
+        // persist an approvable pending entry and catalogue the refused
+        // key as a successful first_seen instead of a pin mismatch.
+        let db = kasirmu_core::migrations::fresh_db();
+        kasirmu_core::Settings::set(
+            &db,
+            kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+            "[\"zz\"]",
+        )
+        .unwrap();
+        record_pending_lan_peer(&db, &key_hex(4), "192.168.1.43:51000", 1_800_000_000);
+        assert!(
+            pending_keys(&db).is_empty(),
+            "no pending entry may be recorded against a malformed pin list"
+        );
+        assert!(
+            lan_audit_actions(&db).is_empty(),
+            "no first_seen success event may be catalogued for it"
+        );
     }
 
     #[test]
