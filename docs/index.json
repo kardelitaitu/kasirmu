@@ -1919,7 +1919,7 @@
    "path": "docs/decisions/2026-09-19-adr55-server-origin-model.md",
    "class": "claims",
    "title": "ADR #55: One Server Origin",
-   "lines": 303,
+   "lines": 305,
    "headings": [
     "ADR #55: One Server Origin",
     "1. Context",

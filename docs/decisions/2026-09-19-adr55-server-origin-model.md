@@ -158,6 +158,8 @@ Both origins are live, so every allowlist must admit both: both Tauri `connect-s
 and dev), the Worker CSP, and the Worker's `LICENSE_API_URL` fallback. The settings draft
 proposes `MAIN`, never the second name.
 
+**Superseding note (2026-12-28):** the Worker `LICENSE_API_URL` fallback is now allowlisted to the canonical origin `https://license.kasir.mu` (optional trailing slash). Any other value resolves to no licence base and licence-backed routes fail closed without fetching; the original fallback description above is retained as history.
+
 `scripts/checks/check-server-origins.mjs` parses the compiled list and fails when any of those places,
 or either Rust dev fallback, disagrees. It is registered as the `server-origins` gate in
 `scripts/gates.json` and runs from `scripts/check.sh`. This is the single assertion that would

@@ -204,7 +204,7 @@ a broken relay or rotated secret pages someone.
   with the sandbox API key and set as a GH secret** (id `ctkn_01m07k8eyefpfbp3e3bf35qzvv`;
   dashboard path if ever regenerated: Paddle (sandbox) → **Developer tools →
   Authentication → Client-side tokens** → New — sandbox tokens start `test_`),
-  `PUBLIC_PADDLE_ENVIRONMENT=sandbox`. The runtime override lives in `website/wrangler.toml` → `[vars] LICENSE_API_URL` — update it there (or the Worker dashboard) when the host changes; no rebuild needed.
+  `PUBLIC_PADDLE_ENVIRONMENT=sandbox`. The runtime override lives in `website/wrangler.toml` → `[vars] LICENSE_API_URL`, but only the canonical origin `https://license.kasir.mu` (optional trailing slash) is honoured. Any other host, scheme, port, path, query, fragment, or userinfo fails closed without fetching; moving the licence host therefore requires a Worker code change, not a variable edit.
 - **Paddle sandbox checkout** (enablement only) is unblocked by the **default
   payment link** — checklist step in §1b #1.
 - **Domain + SPF/DKIM/DMARC** is the real inbox-not-spam fix for `kasir.mu`
