@@ -44,7 +44,22 @@ impl<'a> TerminalRepository<'a> {
     }
 
     /// Retrieve a terminal by ID.
+    ///
+    /// A well-formed id naming no row returns `Ok(None)`. A blank,
+    /// whitespace-padded, or control-bearing id is refused instead:
+    /// mint doors refuse such identities, so a row carrying one is
+    /// legacy/mirrored material, and resolving it would hand every
+    /// blank-id caller the same shared terminal identity — secret
+    /// included. Interior plain space stays allowed so a stored
+    /// legacy id carrying one can still exact-match. Same refusal
+    /// shape as the inventory module lookup.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
+        if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+            return Err(TerminalError::validation(
+                "id",
+                "terminal id must not be empty, whitespace-padded, or contain control characters",
+            ));
+        }
         let rows = self.ns.own().query(
             "SELECT id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at
              FROM terminals WHERE id = ?1",
