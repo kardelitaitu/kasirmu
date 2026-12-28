@@ -475,6 +475,10 @@ async fn square_refund_response_mismatches_are_invalid_response() {
             r#"{"refund":{"id":"","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"},"payment_id":"sq_refund_x"}}"#,
         ),
         (
+            "whitespace id",
+            r#"{"refund":{"id":"   ","status":"COMPLETED","amount_money":{"amount":1000,"currency":"USD"},"payment_id":"sq_refund_x"}}"#,
+        ),
+        (
             "zero amount",
             r#"{"refund":{"id":"sq_re_x","status":"COMPLETED","amount_money":{"amount":0,"currency":"USD"},"payment_id":"sq_refund_x"}}"#,
         ),
@@ -584,4 +588,192 @@ async fn square_unbuildable_client_refuses_instead_of_plain_fallback() {
         matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
         "{err:?}"
     );
+}
+
+// ── Mutation survivors (Agent #3, 2026-12-28) ─────────────────
+// Manual mutation of square.rs left 14/22 mutants alive; the pins
+// below kill them. Declined-vs-Network matters beyond the message:
+// Declined classifies Terminal, so the fallback chain stops instead
+// of re-presenting a declined card to a second acquirer.
+
+#[test]
+fn square_declined_codes_classify_terminal_not_transient() {
+    for code in [
+        "CARD_DECLINED",
+        "VERIFY_CVV_FAILURE",
+        "VERIFY_AVS_FAILURE",
+        "INVALID_EXPIRATION",
+        "INVALID_CARD",
+        "CARD_EXPIRED",
+        "INVALID_PIN",
+        "INVALID_ACCOUNT",
+        "CARDHOLDER_VERIFICATION_REQUIRED",
+    ] {
+        let err = SquarePaymentProcessor::classify_square_error(Some(code), Some("detail"));
+        assert!(matches!(err, PaymentError::Declined(_)), "{code}: {err:?}");
+        assert_eq!(err.classify(), crate::error::ErrorClass::Terminal, "{code}");
+    }
+    // The timeout budget is the client's 30s total bound, not zero.
+    let err = SquarePaymentProcessor::classify_square_error(Some("TIMEOUT"), None);
+    assert!(matches!(err, PaymentError::Timeout(30000)), "{err:?}");
+    // With several errors the first (most specific) decides: a decline
+    // followed by a timeout hint is still a terminal decline.
+    let err = SquarePaymentProcessor::parse_error(
+        402,
+        r#"{"errors":[{"code":"CARD_DECLINED","detail":"no"},{"code":"TIMEOUT","detail":"slow"}]}"#,
+    );
+    assert!(matches!(err, PaymentError::Declined(_)), "{err:?}");
+}
+
+#[test]
+fn square_non_success_statuses_never_report_success() {
+    for status in ["CANCELED", "FAILED", "PENDING"] {
+        let data = PaymentData {
+            id: "sq_ns".into(),
+            status: status.into(),
+            amount_money: MoneyAmountResponse {
+                amount: 1000,
+                currency: "USD".into(),
+            },
+            created_at: None,
+        };
+        let (success, _) =
+            SquarePaymentProcessor::payment_result(&data, PaymentOp::Authorize).unwrap();
+        assert!(!success, "authorize {status} is not a hold");
+    }
+    for status in ["REJECTED", "FAILED"] {
+        let result = SquarePaymentProcessor::refund_result(&square_refund(status)).unwrap();
+        assert!(!result.success, "{status} refund returned no money");
+        assert_eq!(result.phase, PaymentPhase::Issued, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn square_authorize_sends_caller_key_and_request_currency() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    // 201 is a 2xx success, not an error to classify.
+    Mock::given(method("POST"))
+        .and(path("/payments"))
+        .respond_with(ResponseTemplate::new(201).set_body_string(
+            r#"{"payment":{"id":"sq_eur","status":"APPROVED","amount_money":{"amount":2500,"currency":"EUR"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    let mut request = charge_request(Some("order-42-v1"));
+    request.amount = Money {
+        minor_units: 2500,
+        currency: "EUR".parse().unwrap(),
+    };
+    let result = proc.authorize(&request).await.unwrap();
+    assert!(result.success);
+    let reqs = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&reqs[0].body).unwrap();
+    // The caller key reaches the wire verbatim — deriving it correctly
+    // in a helper nobody calls would still double-charge on retry.
+    assert_eq!(body["idempotency_key"], "order-42-v1", "body: {body}");
+    assert_eq!(body["amount_money"]["currency"], "EUR", "body: {body}");
+    assert_eq!(body["amount_money"]["amount"], 2500, "body: {body}");
+}
+
+#[tokio::test]
+async fn square_authorize_blank_payment_id_is_invalid_response() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    for id in ["", "   "] {
+        let server = MockServer::start().await;
+        let body = format!(
+            r#"{{"payment":{{"id":"{id}","status":"APPROVED","amount_money":{{"amount":2500,"currency":"USD"}}}}}}"#
+        );
+        Mock::given(method("POST"))
+            .and(path("/payments"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let proc = SquarePaymentProcessor::new_with_endpoint(
+            &test_api_key(),
+            &test_location_id(),
+            &server.uri(),
+        );
+        // A success naming no payment cannot be captured or reconciled;
+        // verify_refund already refuses this shape for refunds.
+        let err = proc.authorize(&charge_request(None)).await.unwrap_err();
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "id={id:?}: {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn square_refund_sends_caller_key_currency_and_allows_full_amount() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/payments/sq_eur_charge"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"payment":{"id":"sq_eur_charge","status":"COMPLETED","amount_money":{"amount":5000,"currency":"EUR"}}}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/refunds"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"refund":{"id":"sq_re_eur","status":"COMPLETED","amount_money":{"amount":5000,"currency":"EUR"},"payment_id":"sq_eur_charge"}}"#,
+        ))
+        .mount(&server)
+        .await;
+    let proc = SquarePaymentProcessor::new_with_endpoint(
+        &test_api_key(),
+        &test_location_id(),
+        &server.uri(),
+    );
+    // A stated refund equal to the whole charge is legitimate (only
+    // exceeding it refuses), in the charge currency, under the
+    // caller's key so a retry cannot refund twice.
+    let full = Money {
+        minor_units: 5000,
+        currency: "EUR".parse().unwrap(),
+    };
+    let result = proc
+        .refund("sq_eur_charge", Some(full), Some("refund-42-v1"))
+        .await
+        .unwrap();
+    assert!(result.success);
+    let reqs = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&reqs[1].body).unwrap();
+    assert_eq!(body["idempotency_key"], "refund-42-v1", "body: {body}");
+    assert_eq!(body["amount_money"]["currency"], "EUR", "body: {body}");
+    assert_eq!(body["amount_money"]["amount"], 5000, "body: {body}");
+
+    // Blank refund keys are absent, not a shared key every blank
+    // caller collides on: each mints a fresh one.
+    for blank in ["", "   "] {
+        let amount = Money {
+            minor_units: 5000,
+            currency: "EUR".parse().unwrap(),
+        };
+        proc.refund("sq_eur_charge", Some(amount), Some(blank))
+            .await
+            .unwrap();
+    }
+    let reqs = server.received_requests().await.unwrap();
+    let keys: Vec<String> = reqs[3..]
+        .iter()
+        .step_by(2)
+        .map(|r| {
+            let b: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            b["idempotency_key"].as_str().unwrap_or("").to_string()
+        })
+        .collect();
+    assert_eq!(keys.len(), 2, "reqs: {}", reqs.len());
+    assert!(keys.iter().all(|k| k.len() >= 36), "keys: {keys:?}");
+    assert_ne!(keys[0], keys[1], "blank keys must not share one key");
 }

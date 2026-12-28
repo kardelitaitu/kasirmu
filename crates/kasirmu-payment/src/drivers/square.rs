@@ -444,6 +444,14 @@ impl SquarePaymentProcessor {
         expected_id: Option<&str>,
         expected_amount: Option<&Money>,
     ) -> Result<(), PaymentError> {
+        // A response naming no payment cannot be captured, voided, or
+        // reconciled — the refund cross-check already refuses this
+        // shape; authorize (no expected id) reported it as success.
+        if payment.id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "payment response carries no payment id".into(),
+            ));
+        }
         if let Some(id) = expected_id
             && payment.id != id
         {
