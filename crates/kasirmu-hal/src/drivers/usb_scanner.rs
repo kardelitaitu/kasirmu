@@ -165,6 +165,11 @@ pub(crate) struct HidScanAccumulator {
     prev_keys: [u8; 6],
     completed: VecDeque<Barcode>,
     max_len: usize,
+    /// Inside an oversize frame: keys are dropped until its terminator.
+    /// Persists across polls, so a frame split by a poll deadline is
+    /// still refused whole — the same rule the serial/Bluetooth reader
+    /// (`transport::barcode_reader`) already enforces.
+    discarding: bool,
 }
 
 impl Default for HidScanAccumulator {
@@ -175,6 +180,7 @@ impl Default for HidScanAccumulator {
             prev_keys: [0; 6],
             completed: VecDeque::new(),
             max_len: MAX_BARCODE_LEN,
+            discarding: false,
         }
     }
 }
@@ -202,7 +208,23 @@ impl HidScanAccumulator {
     /// Hand over the partial code (deadline / inter-key timeout: a
     /// scanner without a terminator). Surrounding whitespace is trimmed
     /// like the serial path; a whitespace-only partial is not a barcode.
+    ///
+    /// An at-cap buffer is NOT handed over: without the next key it is
+    /// indistinguishable from an oversize prefix, so it is held for the
+    /// proof key (terminator serves it whole, anything else refuses the
+    /// frame whole). An oversize frame being discarded likewise has
+    /// nothing to flush, and the discarding state survives the deadline.
     pub(crate) fn finish_partial(&mut self) -> Option<Barcode> {
+        if self.discarding || self.code.len() >= self.max_len {
+            return None;
+        }
+        self.take_code()
+    }
+
+    /// Take the accumulated keys as a barcode, if they are one. The
+    /// terminator is the proof an at-cap buffer was an exact code, so
+    /// this path does not re-apply the cap hold `finish_partial` does.
+    fn take_code(&mut self) -> Option<Barcode> {
         let code = self.code.trim().to_owned();
         self.code.clear();
         if code.is_empty() {
@@ -213,7 +235,7 @@ impl HidScanAccumulator {
     }
 
     fn complete_current(&mut self) {
-        if let Some(code) = self.finish_partial() {
+        if let Some(code) = self.take_code() {
             self.completed.push_back(code);
         }
     }
@@ -248,16 +270,32 @@ impl HidScanAccumulator {
             let Some(ch) = decode_key(key_code, shift, self.caps_lock) else {
                 continue;
             };
+            if self.discarding {
+                // Oversize frame: drop every key up to and including
+                // its terminator, then resume normal scanning.
+                if ch == '\n' {
+                    self.discarding = false;
+                }
+                continue;
+            }
             if ch == '\n' {
                 // Enter terminator. A spurious Enter (or a whitespace-only
                 // code) completes nothing and scanning continues.
                 self.complete_current();
                 continue;
             }
-            self.code.push(ch);
             if self.code.len() >= self.max_len {
-                self.complete_current();
+                // One key past the cap proves the frame oversize.
+                // Refuse it whole — prefix and tail alike — instead of
+                // completing the prefix as a valid-looking code and
+                // starting a second code from the tail, which is what
+                // this accumulator used to do while the serial reader
+                // refused the same frame whole.
+                self.code.clear();
+                self.discarding = true;
+                continue;
             }
+            self.code.push(ch);
         }
         self.take_queued()
     }

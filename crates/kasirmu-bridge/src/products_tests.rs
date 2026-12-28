@@ -1344,9 +1344,15 @@ async fn slice11_serial_single_and_batch_scoped_doors() {
 #[tokio::test]
 async fn slice11_record_product_search_door() {
     let bridge = TestBridge::new();
-    // No permission gate on this door by design: any valid session
-    // records, so an update-only token is the control.
+    // Gate-debt slice (2026-12-28): this door WRITES the popularity
+    // ledger, so a session alone no longer suffices — it gates on
+    // PRODUCTS_READ like the list/lookup doors whose search results
+    // it records. Staff/Manager/Admin/Owner all hold that key, and
+    // the only caller is the retail POS after an add-to-cart, so no
+    // legitimate flow loses the signal. An update-only token (a
+    // write grant without the read grant) is the refusal control.
     let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
     slice11_seed_store_products(&bridge);
     let ctx = bridge.ctx();
 
@@ -1354,12 +1360,14 @@ async fn slice11_record_product_search_door() {
         record_product_search(&ctx, "bogus-token", "BURGER").await,
         Err(BridgeError::InvalidSession)
     ));
-    record_product_search(&ctx, &update, "BURGER")
-        .await
-        .unwrap();
+    assert!(matches!(
+        record_product_search(&ctx, &update, "BURGER").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    record_product_search(&ctx, &read, "BURGER").await.unwrap();
     // Fire-and-forget: an unknown SKU still answers Ok (the ledger
     // row lands; there is simply no product score to move).
-    record_product_search(&ctx, &update, "GHOST-SKU")
+    record_product_search(&ctx, &read, "GHOST-SKU")
         .await
         .unwrap();
 
@@ -1674,7 +1682,7 @@ async fn slice22c_update_with_unresolvable_tax_rate_leaves_product_unchanged() {
 #[tokio::test]
 async fn slice22c_record_product_search_swallows_tracking_failure() {
     let bridge = TestBridge::new();
-    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_READ).await;
     slice11_seed_store_products(&bridge);
     let ctx = bridge.ctx();
 
@@ -1871,7 +1879,7 @@ async fn s25a_poisoned_store_lock_refuses_every_product_door() {
         "update",
     );
     s25a_assert_internal(
-        record_product_search(&ctx, &update, "BURGER").await,
+        record_product_search(&ctx, &read, "BURGER").await,
         "store db lock",
         "record search",
     );

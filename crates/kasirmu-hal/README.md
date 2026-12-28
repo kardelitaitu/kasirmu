@@ -68,6 +68,7 @@ Business code never imports a specific driver — only traits via `DriverRegistr
 | `KdsChit` | `drivers/kds_chit.rs` | Chit formatter, not a device driver |
 | `WiredEdcTerminal` | `drivers/edc/wired.rs` | Stub — every op fails closed with `HalError::Unsupported`; the Ingenico/PAX/Verifone codecs in `drivers/edc/protocol/` are stubs too |
 | `WirelessEdcTerminal` | `drivers/edc/wireless.rs` | Stub — same `Unsupported` behaviour, shares the `drivers/edc/protocol/` codecs |
+| `ResilientEdcTerminal` | `drivers/edc/resilient.rs` | Decorator the registry wraps around every EDC terminal: timeout + circuit breaker (Closed/Open/HalfOpen, single probe). A probe whose caller is cancelled before an outcome is recorded releases the probe slot, so the next caller becomes the probe instead of every later call failing fast; fail-fast while Open (or while a probe is in flight) is `HalError::Timeout(0)` |
 | `MockBarcodeScanner` | `drivers/mock.rs` | Programmable mock |
 | `MockReceiptPrinter` | `drivers/mock.rs` | Programmable mock |
 | `MockCashDrawer` | `drivers/mock.rs` | Programmable mock |

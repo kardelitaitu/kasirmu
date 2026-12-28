@@ -197,6 +197,18 @@ func discordInlineField(s string) string {
 	}, s)
 }
 
+// contactMarshalPayload and contactNewRequest are the fault-injection
+// seams for postToDiscord's serialize/request arms: a payload of plain
+// strings cannot fail to marshal and a validated webhook URL cannot
+// fail request construction, so without seams those error arms are
+// unprovable. Production never reassigns them; tests stub them to
+// prove the failure propagates (handler 502) instead of sending an
+// empty or malformed message.
+var (
+	contactMarshalPayload = json.Marshal
+	contactNewRequest     = http.NewRequest
+)
+
 // postToDiscord POSTs the support message to the channel webhook. The message
 // body is wrapped in a code block so Discord can't reinterpret user text as
 // markdown, and truncated to stay under Discord's content limit.
@@ -241,7 +253,7 @@ func postToDiscord(webhook, name, email, message string) error {
 	// the code fence — without allowed_mentions a `@everyone` in the name
 	// field pings the whole support channel (webhook mentions are on by
 	// default).
-	payload, err := json.Marshal(map[string]any{
+	payload, err := contactMarshalPayload(map[string]any{
 		"content":          content,
 		"username":         "kasir.mu Support",
 		"allowed_mentions": map[string]any{"parse": []string{}},
@@ -258,7 +270,7 @@ func postToDiscord(webhook, name, email, message string) error {
 	// Discord never received. The configured webhook is a fixed Discord
 	// address; a redirect surfaces below as its 3xx status error.
 	client := outboundClient(contactWebhookTimeout)
-	req, err := http.NewRequest(http.MethodPost, webhook, bytes.NewReader(payload))
+	req, err := contactNewRequest(http.MethodPost, webhook, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

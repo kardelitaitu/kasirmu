@@ -253,3 +253,7 @@ mod security_events_tests;
 #[cfg(test)]
 #[path = "staff_role_holders_tests.rs"]
 mod role_holders_tests;
+
+#[cfg(test)]
+#[path = "staff_shim_tests.rs"]
+mod shim_tests;

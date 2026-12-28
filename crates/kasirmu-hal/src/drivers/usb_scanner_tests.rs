@@ -202,11 +202,13 @@ fn accumulator_keys_after_terminator_start_next_code() {
 
 #[test]
 fn accumulator_two_codes_in_one_report_queue_in_order() {
-    // Cap completes "ab"; the Enter behind it completes "c" in the same
-    // report. The second code queues for the next poll, in order.
+    // The first Enter completes "ab"; the keys behind it, closed by
+    // keypad Enter (a distinct usage, so the snapshot dedupe does not
+    // eat the second terminator), complete "c" in the same report.
+    // The second code queues for the next poll, in order.
     let mut acc = HidScanAccumulator::with_cap(2);
     let first = acc
-        .feed_report(&report(0, &[0x04, 0x05, 0x06, 0x28]))
+        .feed_report(&report(0, &[0x04, 0x05, 0x28, 0x06, 0x58]))
         .expect("first");
     assert_eq!(first.code, "ab");
     let second = acc.take_queued().expect("second queued for next poll");
@@ -298,14 +300,74 @@ fn accumulator_finish_partial_trims_and_rejects_whitespace_only() {
 }
 
 #[test]
-fn accumulator_cap_completes_code_and_retains_following_keys() {
+fn accumulator_exact_cap_code_with_terminator_in_same_report_is_served() {
+    // Reaching the cap alone completes nothing (see the oversize tests
+    // below); the terminator behind an exact-cap code is the proof
+    // that serves it whole, even in the same report.
     let mut acc = HidScanAccumulator::with_cap(3);
     let code = acc
-        .feed_report(&report(0, &[0x04, 0x05, 0x06, 0x07]))
-        .expect("cap completes");
+        .feed_report(&report(0, &[0x04, 0x05, 0x06, 0x28]))
+        .expect("terminator serves the exact-cap code");
     assert_eq!(code.code, "abc");
+}
+
+#[test]
+fn accumulator_oversize_frame_is_refused_whole_never_split() {
+    // Twin of transport::barcode_reader: a frame longer than the cap is
+    // refused entire. Splitting it at the cap would mint two
+    // valid-looking codes (the prefix and the tail) out of one frame
+    // that was never a barcode, and the prefix could resolve to a
+    // product or receipt the operator never scanned.
+    let mut acc = HidScanAccumulator::with_cap(3);
+    assert!(
+        acc.feed_report(&report(0, &[0x04, 0x05, 0x06, 0x07]))
+            .is_none(),
+        "neither the cap-length prefix nor the tail may surface"
+    );
     acc.feed_report(&report(0, &[]));
-    assert_eq!(tap(&mut acc, 0, 0x28).expect("next").code, "d");
+    assert!(acc.take_queued().is_none());
+    assert!(
+        tap(&mut acc, 0, 0x28).is_none(),
+        "the oversize terminator completes nothing"
+    );
+    tap(&mut acc, 0, 0x08); // e
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("next code").code, "e");
+}
+
+#[test]
+fn accumulator_exact_cap_code_is_held_until_its_terminator() {
+    // A buffer exactly at the cap is unproven: it may be an exact code
+    // or the prefix of an oversize frame, so a deadline must not hand
+    // it over; the terminator is the proof that serves it whole.
+    let mut acc = HidScanAccumulator::with_cap(3);
+    assert!(acc.feed_report(&report(0, &[0x04, 0x05, 0x06])).is_none());
+    acc.feed_report(&report(0, &[]));
+    assert!(
+        acc.finish_partial().is_none(),
+        "at-cap buffer is held, not flushed"
+    );
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("exact code").code, "abc");
+}
+
+#[test]
+fn accumulator_oversize_proof_byte_after_a_deadline_still_refuses_whole() {
+    // The cap is reached in one poll and the proof byte arrives in the
+    // next: the held prefix must not surface, and neither may the tail.
+    let mut acc = HidScanAccumulator::with_cap(3);
+    assert!(acc.feed_report(&report(0, &[0x04, 0x05, 0x06])).is_none());
+    acc.feed_report(&report(0, &[]));
+    assert!(acc.finish_partial().is_none());
+    assert!(
+        tap(&mut acc, 0, 0x07).is_none(),
+        "d proves the frame oversize"
+    );
+    assert!(
+        acc.finish_partial().is_none(),
+        "discarding state survives a deadline"
+    );
+    assert!(tap(&mut acc, 0, 0x28).is_none());
+    tap(&mut acc, 0, 0x08); // e
+    assert_eq!(tap(&mut acc, 0, 0x28).expect("next code").code, "e");
 }
 
 #[test]

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
 
@@ -459,5 +460,106 @@ func TestAdminEmailHealthSnapshot_CountsCaseInsensitive(t *testing.T) {
 	snap = adminEmailHealthSnapshot(app)
 	if snap["matching_rows"] != 0 || snap["verified"] != false {
 		t.Errorf("snapshot = %v, want matching_rows=0 verified=false", snap)
+	}
+}
+
+// ── Wave-3 remainder: DB-down, Paddle typo/disabled, SMTP port ──────
+
+// TestHealth_DBDownDegraded: with the database closed the public health
+// endpoint must answer 503 degraded with a generic db_error (the raw
+// driver error can carry filesystem paths), and the admin snapshot must
+// report matching_rows=-1 ("could not count"), never the 0 that means
+// "configured, but no such row".
+func TestHealth_DBDownDegraded(t *testing.T) {
+	resetSMTPHealthCache()
+	t.Setenv("OZ_SMTP_HOST", "")
+	t.Setenv("OZ_ADMIN_EMAIL", "admin@example.com")
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	bindHealthOverride(app, se)
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux: %v", err)
+	}
+	// app.DB() is a dual builder routing SELECTs to the concurrent
+	// handle; close both underlying handles so every query fails.
+	for _, builder := range []dbx.Builder{app.ConcurrentDB(), app.NonconcurrentDB()} {
+		db, ok := builder.(*dbx.DB)
+		if !ok {
+			t.Fatalf("DB builder is %T, want *dbx.DB", builder)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("close DB: %v", err)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("DB down: status = %d, want 503; body: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Status      string `json:"status"`
+		DBConnected bool   `json:"db_connected"`
+		DBError     string `json:"db_error"`
+		Admin       struct {
+			Source       string `json:"source"`
+			MatchingRows int    `json:"matching_rows"`
+			Verified     bool   `json:"verified"`
+		} `json:"admin"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v; body: %s", err, rec.Body.String())
+	}
+	if body.Status != "degraded" || body.DBConnected || body.DBError != "database ping failed" {
+		t.Errorf("DB down payload = %+v, want degraded/false/generic ping error", body)
+	}
+	if strings.Contains(rec.Body.String(), "database is closed") {
+		t.Errorf("raw driver error leaked to the public health payload: %s", rec.Body.String())
+	}
+	if body.Admin.Source != "env" || body.Admin.MatchingRows != -1 || body.Admin.Verified {
+		t.Errorf("admin snapshot = %+v, want source=env matching_rows=-1 verified=false", body.Admin)
+	}
+}
+
+// TestPaddleHealthStatus_EnabledTypoAndDisabled: an unparseable
+// PADDLE_ENABLED surfaces as the status error with enabled=false (the
+// boot gate refuses the same typo), while a declared-disabled Paddle is
+// a healthy state with no error even when no tiers are configured.
+func TestPaddleHealthStatus_EnabledTypoAndDisabled(t *testing.T) {
+	t.Setenv("PADDLE_ENABLED", "banana")
+	t.Setenv("PADDLE_PRICE_TIERS", "")
+	status := paddleHealthStatus()
+	if status["enabled"] != false {
+		t.Errorf("typo: enabled = %v, want false", status["enabled"])
+	}
+	if errText, _ := status["error"].(string); !strings.Contains(errText, "PADDLE_ENABLED") {
+		t.Errorf("typo: error = %q, want it to name PADDLE_ENABLED", errText)
+	}
+
+	t.Setenv("PADDLE_ENABLED", "false")
+	status = paddleHealthStatus()
+	if status["enabled"] != false || status["error"] != "" ||
+		status["price_tiers_configured"] != false || status["price_tiers_mappings"] != 0 {
+		t.Errorf("disabled: status = %v, want enabled=false with no error and no tiers", status)
+	}
+}
+
+// TestRunSMTPHealthProbe_DefaultPort: an unset OZ_SMTP_PORT defaults to
+// 587 — against a closed loopback the probe error must name :587,
+// proving the default was applied rather than dialing an empty port.
+func TestRunSMTPHealthProbe_DefaultPort(t *testing.T) {
+	t.Setenv("OZ_SMTP_HOST", "127.0.0.1")
+	t.Setenv("OZ_SMTP_PORT", "")
+	t.Setenv("OZ_SMTP_USER", "")
+	t.Setenv("OZ_SMTP_PASSWORD", "")
+	t.Setenv("OZ_SMTP_FROM", "verified@example.com")
+
+	snap := runSMTPHealthProbe()
+	if snap["configured"] != true || snap["verified"] != false {
+		t.Fatalf("snapshot = %v, want configured=true verified=false", snap)
+	}
+	if errText, _ := snap["error"].(string); !strings.Contains(errText, "127.0.0.1:587") {
+		t.Errorf("error = %q, want a dial failure naming the default :587", errText)
 	}
 }

@@ -464,6 +464,42 @@ impl Store<'_> {
                 },
                 other => CoreError::Db(other),
             })?;
+        // Same multi-location dispatch as `adjust_stock_with_reason`: the
+        // legacy stamp below would write the cross-location aggregate over
+        // the canonical-default summary row and double-count stock held at
+        // other locations. The canonical writer at the canonical default
+        // location keeps summary, aggregate and ledger in conservation;
+        // the return stays the cross-location total.
+        if Self::product_has_location_rows(tx, &product_id)? {
+            self.adjust_stock_at_location_with_reason(
+                tx,
+                sku,
+                delta,
+                &crate::inventory::LocationId::from(
+                    crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                ),
+                Some("remote-sync"),
+                None,
+                None,
+                None,
+            )?;
+            let total_qty: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(qty), 0) FROM stock_summary WHERE item_id = ?1",
+                params![product_id],
+                |row| row.get(0),
+            )?;
+            if let Some(cache) = &self.cache {
+                cache.invalidate_inventory(&product_id);
+                cache.publish_inventory_change(
+                    &product_id,
+                    sku,
+                    total_qty,
+                    self.terminal_id.as_deref(),
+                );
+            }
+            return Ok(total_qty);
+        }
+
         let previous_qty: i64 = match tx.query_row(
             "SELECT qty FROM inventory WHERE product_id = ?1",
             params![product_id],

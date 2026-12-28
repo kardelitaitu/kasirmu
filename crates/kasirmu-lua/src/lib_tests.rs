@@ -581,6 +581,8 @@ fn dangerous_globals_are_nil_or_restricted() {
         "collectgarbage",
         "module",
         "load",
+        "print",
+        "warn",
     ];
     for name in &nil_globals {
         let val: mlua::Value = globals.get(*name).unwrap();
@@ -2624,5 +2626,524 @@ fn load_file_refuses_fifo_without_blocking() {
     assert!(
         err.to_string().contains("not a regular file"),
         "refusal must name the regular-file rule, got: {err}"
+    );
+}
+
+/// `print`/`warn` are ungated output channels: `oz.log` requires the
+/// `log:write` permission, so a plugin without it must not reach
+/// stdout/stderr through the base globals either — neither directly
+/// nor through a plugin env chaining to those globals. Output is
+/// also unbounded spam the instruction budget barely throttles
+/// (one call can emit a multi-MiB string).
+#[test]
+fn sandbox_blocks_print_and_warn_output_channels() {
+    let lua = runtime();
+    let globals = lua.lua.globals();
+    for name in ["print", "warn"] {
+        let val: mlua::Value = globals.get(name).unwrap();
+        assert!(
+            matches!(val, mlua::Value::Nil),
+            "output global {name} should be nil in the sandbox"
+        );
+        let call = lua.load_str(&format!("{name}(\"spam\")"));
+        assert!(call.is_err(), "calling {name} should refuse");
+    }
+    // A plugin env resolves libraries through the globals chain, so
+    // the removal must hold there too, not just at the top level.
+    let env = plugin_env(&lua);
+    let via_env = lua.load_str_in_env(
+        "assert(print == nil and warn == nil, \"output channel reachable via env\")",
+        &env,
+    );
+    assert!(
+        via_env.is_ok(),
+        "print/warn must stay nil inside a plugin env: {via_env:?}"
+    );
+}
+
+/// LUA-PATTERN-BACKTRACKING-DOS-01: pattern matching is one C call
+/// the instruction hook and the wall-clock deadline cannot
+/// interrupt mid-call, so nested quantifiers over a failing subject
+/// backtrack exponentially and freeze checkout despite the
+/// 250 ms / 100K-instruction budgets (measured pre-fix: n=20 about
+/// a second, n=28 about 23 s, n around 40 hours). The sandbox must
+/// refuse a pattern/subject pair whose estimated matcher work is
+/// over budget, for every pattern door — `string.find`/`match`/
+/// `gmatch`/`gsub` and method syntax, which resolves through the
+/// same table. The subject here is deliberately small enough that
+/// the pre-fix call finishes in about a second (bounded Red), yet
+/// far over any defensible work budget.
+#[test]
+fn sandbox_refuses_exponential_pattern_backtracking() {
+    let lua = runtime();
+    let evil = "local s = string.rep('a', 20) \
+                local p = '^' .. string.rep('.*', 8) .. 'x' ";
+    for call in [
+        "return string.find(s, p)",
+        "return string.match(s, p)",
+        "return s:match(p)",
+        "for _ in string.gmatch(s, p) do end",
+        "return string.gsub(s, p, 'y')",
+    ] {
+        let started = std::time::Instant::now();
+        let result = lua.load_str(&format!("{evil} {call}"));
+        assert!(
+            result.is_err(),
+            "exponential pattern via `{call}` must refuse, got {result:?}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "refusal via `{call}` must be prompt, took {:?}",
+            started.elapsed()
+        );
+    }
+    // The refusal is an ordinary catchable Lua error, so a plugin
+    // can fall back instead of losing the whole hook.
+    let fallback = lua.load_str(
+        "local s = string.rep('a', 20) \
+         local p = '^' .. string.rep('.*', 8) .. 'x' \
+         local ok = pcall(string.match, s, p) \
+         assert(ok == false, 'pcall must observe the refusal')",
+    );
+    assert!(
+        fallback.is_ok(),
+        "refusal must be pcall-catchable: {fallback:?}"
+    );
+}
+
+/// The guard must not take away the documented plugin pattern API:
+/// anchored prefix matches (the shipped examples), captures,
+/// plain find, `gsub` with a function replacement, and `gmatch`
+/// iteration all keep working, including a plain find whose
+/// pattern text would be exponential if it were a pattern.
+#[test]
+fn sandbox_keeps_legitimate_pattern_use_working() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(('CIG-001'):match('^CIG') == 'CIG') \
+         assert(('FOOD-001'):match('^FOOD%-') == 'FOOD-') \
+         local a, b = ('2026-12'):match('^(%d+)%-(%d+)$') \
+         assert(a == '2026' and b == '12') \
+         assert(('  hello  '):match('^%s*(.-)%s*$') == 'hello') \
+         local i, j = string.find('hello world', 'o w', 1, true) \
+         assert(i == 5 and j == 7) \
+         local s = string.rep('a', 40) \
+         local p = '^' .. string.rep('.*', 8) .. 'x' \
+         assert(string.find(s, p, 1, true) == nil) \
+         assert(string.gsub('a  b   c', '%s+', ' ') == 'a b c') \
+         assert(string.gsub('a1 b2', '%d', function(d) \
+           return tostring(tonumber(d) + 1) end) == 'a2 b3') \
+         local words = {} \
+         for w in string.gmatch('one two three', '%w+') do \
+           words[#words + 1] = w \
+         end \
+         assert(#words == 3 and words[2] == 'two')",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate pattern use must work: {result:?}"
+    );
+}
+
+/// Repeated individually-admitted pattern calls must not outrun
+/// the hook deadline: the counting hook only fires every 1 000
+/// instructions, so a loop of C calls could otherwise run far
+/// past the budget before any check. The pattern door itself
+/// checks the deadline before delegating. A zero hook budget
+/// makes the first pattern call already past deadline, while the
+/// few instructions before it never trip the counting hook.
+#[test]
+fn pattern_calls_check_the_hook_deadline_before_running() {
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           local m = string.match('CIG-001', '^CIG') \
+           if m then return {} end \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "a pattern call past the hook deadline must abort, got {result:?}"
+    );
+}
+
+/// Estimator pins: quantifier characters that are literals (inside
+/// a `[...]` set, or `%`-escaped) must not inflate the estimate —
+/// otherwise ordinary patterns like `^[%*%+%-]+$` would refuse —
+/// while back-references and balanced matches, which each scan or
+/// compare a subject span, must count. Plain find pays only the
+/// literal scan term whatever the pattern text contains.
+#[test]
+fn pattern_work_estimate_counts_only_real_quantifiers() {
+    // Anchored, one real quantifier over a set of literal `*+-`:
+    // work is (20 + 1)^1 plus the pattern-length scan term.
+    assert_eq!(pattern_work_estimate(20, br"^[%*%+%-]+$", false), 21 + 11);
+    // Escaped quantifier characters are literals: no quantifier,
+    // anchored, so only the scan term.
+    assert_eq!(pattern_work_estimate(20, br"^%*%+", false), 1 + 5);
+    // `%b()` adds one subject factor; a quantified capture plus
+    // its back-reference adds two: (20 + 1)^2 plus scan.
+    assert_eq!(pattern_work_estimate(20, br"^%b()", false), 21 + 5);
+    assert_eq!(pattern_work_estimate(20, br"^(a*)%1$", false), 21 * 21 + 8);
+    // Plain find: literal scan only, even for exponential text.
+    assert_eq!(
+        pattern_work_estimate(40, br"^.*.*.*.*.*.*.*.*x", true),
+        41 + 40 * 18
+    );
+    // The exponential shape estimates far over budget.
+    assert!(pattern_work_estimate(20, br"^.*.*.*.*.*.*.*.*x", false) > MAX_PATTERN_WORK);
+}
+
+/// Estimator pins for the set-skipping arms: a frontier pattern
+/// counts one subject factor and its set is skipped whole, a `]`
+/// right after `[` or `[^` is a literal member rather than the
+/// closer, and a `%` escape inside a set never closes it — each
+/// shape must estimate as the single anchored scan it is, not as
+/// the quantifiers its literal members resemble.
+#[test]
+fn pattern_work_estimate_skips_frontier_and_set_literals() {
+    // Frontier: one quantified item, anchored.
+    assert_eq!(pattern_work_estimate(20, br"^%f[%w]abc", false), 21 + 10);
+    // `]` as first set member, then a real quantifier after the set.
+    assert_eq!(pattern_work_estimate(20, br"^[]*]+$", false), 21 + 7);
+    // Negated set with literal `]` first and an escaped member.
+    assert_eq!(pattern_work_estimate(20, br"^[^]%]a]+$", false), 21 + 10);
+    // A set with no closing bracket estimates without panicking;
+    // the real matcher refuses it as malformed.
+    assert_eq!(pattern_work_estimate(20, br"^[abc", false), 1 + 5);
+}
+
+/// The pattern doors coerce numeric subjects and patterns exactly
+/// as the string library does: the guard must measure the coerced
+/// spelling, not refuse or misjudge the call.
+#[test]
+fn pattern_doors_coerce_numeric_subjects_and_patterns() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.match(12345, 234) == '234') \
+         assert(string.match(12.5, '2%.5') == '2.5') \
+         local i, j = string.find(98765, 876) \
+         assert(i == 2 and j == 4) \
+         assert(string.gsub(111, 1, 'x') == 'xxx')",
+    );
+    assert!(
+        result.is_ok(),
+        "numeric pattern coercion must work: {result:?}"
+    );
+}
+
+/// Sort elements carrying metatables: a Lua `__lt` is a legitimate
+/// comparison and sorts; a metatable without `__lt` leaves the
+/// default comparison to refuse the table elements itself, which
+/// the guard must not pre-empt or mask.
+#[test]
+fn sort_guard_admits_lua_lt_and_delegates_missing_lt() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local t = {setmetatable({v = 3}, mt), setmetatable({v = 1}, mt), \
+                    setmetatable({v = 2}, mt)} \
+         table.sort(t) \
+         assert(t[1].v == 1 and t[2].v == 2 and t[3].v == 3) \
+         local bare = {setmetatable({v = 1}, {}), setmetatable({v = 2}, {})} \
+         local ok = pcall(table.sort, bare) \
+         assert(not ok)",
+    );
+    assert!(
+        result.is_ok(),
+        "element metatable sort shapes must behave: {result:?}"
+    );
+}
+
+/// A number sort carries no string bytes, so its budget is the
+/// comparison count alone: a table doubled past the comparison
+/// ceiling by `table.move` must refuse before the C loop runs,
+/// catchably, even though every element is a plain number.
+#[test]
+fn sort_guard_refuses_number_sort_past_comparison_budget() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {1} \
+         for _ = 1, 17 do table.move(t, 1, #t, #t + 1) end \
+         local ok, err = pcall(table.sort, t) \
+         assert(not ok) \
+         assert(tostring(err):find('sorting refused', 1, true))",
+    );
+    assert!(
+        result.is_ok(),
+        "oversized number sort must refuse catchably: {result:?}"
+    );
+}
+
+/// `table.move` indices the library accepts as integers include
+/// integral floats; a fractional index delegates so the real
+/// function raises its own type error.
+#[test]
+fn move_guard_accepts_integral_float_indices() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {'a', 'b', 'c'} \
+         table.move(t, 1.0, 2.0, 3.0) \
+         assert(t[3] == 'a' and t[4] == 'b') \
+         local ok = pcall(table.move, t, 1.5, 2, 3) \
+         assert(not ok)",
+    );
+    assert!(
+        result.is_ok(),
+        "integral float move indices must work: {result:?}"
+    );
+}
+
+/// Twin of LUA-PATTERN-BACKTRACKING-DOS-01: `table.sort` with the
+/// default comparison is one C call executing no Lua instructions,
+/// so neither the instruction hook nor the deadline can interrupt
+/// it. Its cost is comparisons times per-comparison cost, and a
+/// string comparison memcmps up to the common prefix — two strings
+/// sharing a 1 MB prefix, alternated through a 4096-entry table
+/// built by `table.move` doubling (few instructions, inside the
+/// memory cap), measured about 2.3 s in one call pre-fix, and
+/// scales with both table size and prefix length. The sandbox
+/// must refuse a sort whose estimated comparison work is over
+/// budget, as a catchable Lua error.
+#[test]
+fn sandbox_refuses_sort_with_expensive_string_comparisons() {
+    let lua = runtime();
+    let started = std::time::Instant::now();
+    let result = lua.load_str(
+        "local a = string.rep(\"a\", 1000000) .. \"a\" \
+         local b = string.rep(\"a\", 1000000) .. \"b\" \
+         local t = {b, a} \
+         for _ = 1, 11 do table.move(t, 1, #t, #t + 1) end \
+         table.sort(t)",
+    );
+    let err = result.expect_err("expensive sort must refuse");
+    assert!(
+        err.to_string().contains("sorting refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "refusal must be prompt, took {:?}",
+        started.elapsed()
+    );
+    // Catchable, so a plugin can fall back instead of losing the hook.
+    let fallback = lua.load_str(
+        "local a = string.rep(\"a\", 1000000) .. \"a\" \
+         local b = string.rep(\"a\", 1000000) .. \"b\" \
+         local t = {b, a} \
+         for _ = 1, 11 do table.move(t, 1, #t, #t + 1) end \
+         local ok = pcall(table.sort, t) \
+         assert(ok == false, \"pcall must observe the refusal\")",
+    );
+    assert!(
+        fallback.is_ok(),
+        "refusal must be pcall-catchable: {fallback:?}"
+    );
+}
+
+/// The estimate is only honest for a plain array compared by Lua
+/// code or by cheap C comparisons. A metatable can lie about
+/// length and elements between the guard scan and the sort
+/// (stateful `__len`/`__index`), and a C comparator or C `__lt`
+/// runs per comparison with no Lua instructions for the hook to
+/// count — each is a bypass of the work estimate, so each refuses
+/// as a catchable error instead of sorting.
+#[test]
+fn sandbox_refuses_sort_estimate_bypasses() {
+    let lua = runtime();
+    for (name, script) in [
+        (
+            "metatable array",
+            "local t = setmetatable({3, 1, 2}, {}) table.sort(t)",
+        ),
+        (
+            "C comparator",
+            "local t = {3, 1, 2} table.sort(t, string.format)",
+        ),
+        (
+            "callable-table comparator",
+            "local t = {3, 1, 2} \
+             table.sort(t, setmetatable({}, {__call = function(_, a, b) return a < b end}))",
+        ),
+        (
+            "C __lt element",
+            "local mt = {__lt = string.format} \
+             local t = {setmetatable({}, mt), setmetatable({}, mt)} \
+             table.sort(t)",
+        ),
+    ] {
+        let result = lua.load_str(script);
+        let err = result.expect_err(&format!("{name} sort must refuse"));
+        assert!(
+            err.to_string().contains("sorting refused"),
+            "{name} refusal must name itself, got: {err}"
+        );
+    }
+}
+
+/// Ordinary sorting keeps working: numbers, short strings, a Lua
+/// comparator, Lua `__lt` elements, empty and single-element
+/// arrays, and a few long strings (small table, so the estimated
+/// comparison work is inside budget).
+#[test]
+fn sandbox_keeps_legitimate_sort_working() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local n = {5, 3, 9, 1} table.sort(n) \
+         assert(n[1] == 1 and n[4] == 9) \
+         local s = {\"pear\", \"apple\", \"fig\"} table.sort(s) \
+         assert(s[1] == \"apple\" and s[3] == \"pear\") \
+         table.sort(s, function(a, b) return a > b end) \
+         assert(s[1] == \"pear\") \
+         local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local o = {setmetatable({v = 2}, mt), setmetatable({v = 1}, mt)} \
+         table.sort(o) assert(o[1].v == 1) \
+         table.sort({}) table.sort({42}) \
+         local a = string.rep(\"a\", 100000) .. \"b\" \
+         local b = string.rep(\"a\", 100000) .. \"a\" \
+         local t = {a, b} table.sort(t) assert(t[1] == b)",
+    );
+    assert!(result.is_ok(), "legitimate sort use must work: {result:?}");
+}
+
+/// Like the pattern door, the sort door checks the invocation
+/// deadline before delegating: a sort is one C call, so a hook
+/// already past its deadline must abort instead of starting it.
+/// A zero hook budget makes the first sort already past deadline,
+/// while the few instructions before it never trip the hook.
+#[test]
+fn sort_calls_check_the_hook_deadline_before_running() {
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           local t = {3, 1, 2} table.sort(t) return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "a sort past the hook deadline must abort, got {result:?}"
+    );
+}
+
+/// Estimator pins: work is comparisons (`n * ceil(log2 n)`) times
+/// per-comparison cost (a fixed overhead plus the longest string
+/// element, whose common prefix a comparison may memcmp). The
+/// measured 4096-entry / 1 MB-prefix shape estimates far over
+/// budget; a 10k-entry SKU sort estimates far under it.
+#[test]
+fn sort_work_estimate_scales_with_comparisons_and_string_length() {
+    assert_eq!(sort_work_estimate(0, 100), 0);
+    assert_eq!(sort_work_estimate(1, 100), 0);
+    // 8 * 3 comparisons, overhead 256 + 10 string bytes.
+    assert_eq!(sort_work_estimate(8, 10), 24 * 266);
+    assert!(sort_work_estimate(4096, 1_000_001) > MAX_SORT_WORK);
+    assert!(sort_work_estimate(10_000, 20) < MAX_SORT_WORK);
+}
+
+/// The remaining expensive stdlib C calls are linear in an
+/// output the 10 MiB memory cap bounds (`string.format` width and
+/// precision are capped by Lua itself, `string.rep` and
+/// `table.concat` by the memory limit), so no single call can
+/// freeze checkout the way pattern matching or sort could. But
+/// repeated calls can outrun the deadline between counting-hook
+/// firings: measured, a zero-budget hook looping
+/// `string.rep("x", 1000000)` ran about 300 ms and
+/// `string.format` over a 1 MB format string about 165 ms before
+/// the hook noticed. Like the pattern and sort doors, these
+/// doors check the invocation deadline before delegating, so the
+/// overshoot is one call. A zero hook budget makes the first
+/// call already past deadline, while the few instructions before
+/// it never trip the counting hook.
+#[test]
+fn expensive_stdlib_calls_check_the_hook_deadline_before_running() {
+    for (name, call) in [
+        ("string.format", "local s = string.format(\"%d\", 42)"),
+        ("string.rep", "local s = string.rep(\"x\", 10)"),
+        ("method rep", "local s = (\"x\"):rep(10)"),
+        ("table.concat", "local s = table.concat({\"a\", \"b\"})"),
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(lines, total_minor, currency) \
+               {call} return {{}} \
+             end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a {name} call past the hook deadline must abort, got {result:?}"
+        );
+    }
+    // Ordinary use is unaffected inside budget.
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.format(\"%s-%03d\", \"SKU\", 7) == \"SKU-007\") \
+         assert(string.rep(\"ab\", 3) == \"ababab\") \
+         assert((\"x\"):rep(3) == \"xxx\") \
+         assert(table.concat({\"a\", \"b\"}, \"-\") == \"a-b\")",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate format/rep/concat use must work: {result:?}"
+    );
+}
+
+/// `table.move` is the other unbounded stdlib C loop: it copies
+/// element by element in C, nils included, executing no Lua
+/// instructions, and its range is an explicit argument no memory
+/// cap bounds — measured about 310 ms moving 10M nils, so a
+/// range around 1e9 freezes checkout for tens of seconds in one
+/// call despite both budgets. The sandbox must refuse a move
+/// whose range exceeds the budget as a catchable Lua error, and
+/// check the invocation deadline before delegating like the
+/// other expensive doors. The range here is large enough to be
+/// far over any defensible budget yet finishes in well under a
+/// second pre-fix (bounded Red).
+#[test]
+fn sandbox_refuses_table_move_with_huge_range() {
+    let lua = runtime();
+    let started = std::time::Instant::now();
+    let result = lua.load_str("local t = {} table.move(t, 1, 10000000, 2)");
+    let err = result.expect_err("huge-range move must refuse");
+    assert!(
+        err.to_string().contains("move refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "refusal must be prompt, took {:?}",
+        started.elapsed()
+    );
+    // Ordinary moves keep working, including empty ranges and
+    // moves between tables.
+    let legit = lua.load_str(
+        "local t = {1, 2, 3} table.move(t, 1, 3, 2) \
+         assert(t[2] == 1 and t[4] == 3) \
+         local u = {} table.move(t, 2, 4, 1, u) \
+         assert(u[1] == 1 and u[3] == 3) \
+         table.move(t, 5, 4, 1) \
+         local big = {1} \
+         for _ = 1, 10 do table.move(big, 1, #big, #big + 1) end \
+         assert(#big == 1024)",
+    );
+    assert!(legit.is_ok(), "legitimate move use must work: {legit:?}");
+    // Deadline door, like the other expensive stdlib calls.
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           local t = {1, 2} table.move(t, 1, 2, 3) return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "a move past the hook deadline must abort, got {result:?}"
     );
 }

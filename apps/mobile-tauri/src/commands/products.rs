@@ -692,6 +692,11 @@ pub async fn get_product_track_serial_batch_scoped(
 }
 
 /// Record an acted-upon product search for the popularity index resolved from a session token. ADR #7.
+///
+/// Gated on `PRODUCTS_READ` (held by Staff, Manager and Auditor): the
+/// signal writes the popularity ranking, so a session that cannot read
+/// the catalog must not be able to inflate it. The UI call is
+/// fire-and-forget, so a denied signal is simply not recorded.
 #[command]
 #[specta::specta]
 pub async fn record_product_search_scoped(
@@ -699,6 +704,8 @@ pub async fn record_product_search_scoped(
     sku: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::PRODUCTS_READ).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     {
         let db_guard = conn_arc

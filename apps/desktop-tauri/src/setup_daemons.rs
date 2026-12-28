@@ -319,24 +319,12 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 // Resolve the tier ONCE per tick from the global DB,
                 // the same read model the caps command projects from.
-                // NOT fail-closed here, deliberately inverted: a
-                // missing/tampered/unreadable row (`loaded == false`)
-                // SKIPS the whole tick, because the fail-closed
-                // projection is Free and a purge triggered by
-                // corrupted data would be irreversible — a skipped
-                // sweep only delays deletion to a later tick. A
-                // validly-signed Free row purges, as the schedule
-                // demands. debug_upgrade is false: the dev Free→Premium
-                // promotion must never widen a purge.
+                // `audit_retention_tier` owns the inverted
+                // fail-closed rule: no valid row, no sweep.
                 let tier = {
                     let conn = db.lock().await;
                     let store = kasirmu_core::db::Store::new(&conn);
-                    let ent = kasirmu_core::entitlements::build_entitlements(
-                        &store,
-                        kasirmu_core::availability::UsageCounts::default(),
-                        false,
-                    );
-                    if !ent.loaded { None } else { Some(ent.tier) }
+                    audit_retention_tier(&store)
                 };
                 let Some(tier) = tier else {
                     tracing::warn!(
@@ -514,6 +502,27 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+/// Resolve the tier the audit retention sweep may purge under, or
+/// `None` to skip the tick entirely.
+///
+/// NOT fail-closed, deliberately inverted from the caps projection:
+/// a missing/tampered/unreadable subscription row (`loaded ==
+/// false`) projects to Free, and Free's retention window is
+/// purge-everything — so handing that projection to the sweep
+/// would irreversibly delete the whole audit log because a row
+/// was corrupted. Skipping only delays deletion to a later tick.
+/// A validly-signed Free row returns `Some(Free)` and purges, as
+/// the schedule demands. `debug_upgrade` is false: the dev
+/// Free-to-Premium promotion must never change a purge decision.
+fn audit_retention_tier(store: &kasirmu_core::db::Store) -> Option<kasirmu_core::SubscriptionTier> {
+    let ent = kasirmu_core::entitlements::build_entitlements(
+        store,
+        kasirmu_core::availability::UsageCounts::default(),
+        false,
+    );
+    if !ent.loaded { None } else { Some(ent.tier) }
 }
 
 #[cfg(test)]

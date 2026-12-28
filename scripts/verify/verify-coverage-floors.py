@@ -225,7 +225,7 @@ def load_floors(path: Path) -> dict[str, float]:
 def load_exemptions(path: Path) -> dict[str, str]:
     """Read the explicit no-floor exemptions; each needs a package and a reason."""
     doc = json.loads(path.read_text(encoding="utf-8"))
-    ex = doc.get("_exemptions")
+    ex = doc.get("_exemptions") if isinstance(doc, dict) else None
     if not isinstance(ex, dict):
         raise ValueError(f"{path} declares no _exemptions table")
     out: dict[str, str] = {}
@@ -339,11 +339,16 @@ def shell_shim_excludes(root: Path, prefix: str) -> tuple[str, ...]:
         return ()
     manifest_path = root / "scripts" / "shell-shims" / "manifest.json"
     doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+    domains = doc.get("domains") if isinstance(doc, dict) else None
+    if not isinstance(domains, list) or not domains:
+        raise ValueError(f"{manifest_path} declares no domains list")
     excludes = []
-    for domain in doc.get("domains", []):
+    for domain in domains:
         module = domain.get("module") if isinstance(domain, dict) else None
-        if isinstance(module, str) and module:
-            excludes.append(f"{p}/src/commands/{module}.rs")
+        if not isinstance(module, str) or not re.fullmatch(r"[A-Za-z0-9_]+", module):
+            raise ValueError(
+                f"{manifest_path} domain {domain!r} has no plain module name")
+        excludes.append(f"{p}/src/commands/{module}.rs")
     return tuple(excludes)
 
 
@@ -352,6 +357,54 @@ def _is_generated_excluded(path: str, exclude: tuple[str, ...]) -> bool:
     if path.endswith(".generated.rs"):
         return True
     return any(path == e or path.endswith("/" + e) for e in exclude)
+
+
+def _report_files(report: dict) -> list[tuple[str, int, int]]:
+    """Validated (filename, covered, count) rows from an llvm-cov report.
+
+    The report is an input, not a trusted measurement: json.loads accepts
+    the NaN/Infinity literals, and `pct < floor` is False for NaN, so a
+    hand-edited "covered": NaN graded a crate "ok" at nan%. Covered above
+    count, a covered-with-zero-count file, and a negative covered/count
+    pair each fabricated a passing percentage the same way, bool read as
+    1/1, and a duplicated covered file diluted an uncovered one. Every
+    other malformed shape (non-object report/data/files, missing
+    summary/lines, string counts, non-string filename) died as a bare
+    traceback. All of it refuses here as ValueError, which main() turns
+    into the documented exit 1. type(...) is int, not isinstance: bool
+    is an int subclass. A 0/0 file stays legitimate (llvm-cov emits
+    them); it contributes nothing and a crate of only 0/0 files still
+    reads as unmeasured in crate_line_pct.
+    """
+    data = report.get("data") if isinstance(report, dict) else None
+    if not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict):
+        raise ValueError("coverage report must carry exactly one data object")
+    files = data[0].get("files")
+    if not isinstance(files, list) or not files:
+        raise ValueError("coverage report contains no measured files")
+    out: list[tuple[str, int, int]] = []
+    seen: set[str] = set()
+    for entry in files:
+        if not isinstance(entry, dict):
+            raise ValueError(f"coverage report file entry is not an object: {entry!r}")
+        name = entry.get("filename")
+        summary = entry.get("summary")
+        lines = summary.get("lines") if isinstance(summary, dict) else None
+        if not isinstance(name, str) or not name.strip() or not isinstance(lines, dict):
+            raise ValueError(
+                f"coverage report file entry lacks filename/summary.lines: {entry!r}")
+        covered, count = lines.get("covered"), lines.get("count")
+        if type(covered) is not int or type(count) is not int \
+                or not 0 <= covered <= count:
+            raise ValueError(
+                f"coverage report lines for {name!r} must be integers with "
+                f"0 <= covered <= count (got covered={covered!r}, count={count!r})")
+        norm = name.replace("\\", "/")
+        if norm in seen:
+            raise ValueError(f"coverage report lists {name!r} more than once")
+        seen.add(norm)
+        out.append((norm, covered, count))
+    return out
 
 
 def crate_line_pct(report: dict, prefix: str,
@@ -373,15 +426,13 @@ def crate_line_pct(report: dict, prefix: str,
     covered = 0
     total = 0
     matched = 0
-    for f in report["data"][0].get("files", []):
-        p = f["filename"].replace("\\", "/")
+    for p, file_covered, file_count in _report_files(report):
         if p.startswith(prefix) or f"/{prefix}" in p:
             if _is_generated_excluded(p, exclude):
                 continue
             matched += 1
-            lines = f["summary"]["lines"]
-            covered += lines["covered"]
-            total += lines["count"]
+            covered += file_covered
+            total += file_count
     if matched == 0 or total == 0:
         return None
     return (100.0 * covered / total, covered, total)
@@ -427,8 +478,9 @@ def grade(report: dict, floors: dict[str, float],
 
     # A workspace figure is reported, never gated -- it is context for the
     # reader, and gating it would reintroduce the masking P1-2 warns about.
-    all_cov = sum(f["summary"]["lines"]["covered"] for f in report["data"][0]["files"])
-    all_tot = sum(f["summary"]["lines"]["count"] for f in report["data"][0]["files"])
+    rows = _report_files(report)
+    all_cov = sum(r[1] for r in rows)
+    all_tot = sum(r[2] for r in rows)
     if all_tot:
         messages.append(
             f"      workspace total: {100.0 * all_cov / all_tot:.1f}% "
@@ -620,6 +672,88 @@ def _self_test_grade_cases(expect) -> None:
     )
     code, _ = grade(skewed, {"platform-sync": 66.0})
     expect("many small covered lines cannot mask one large uncovered file", code == 1)
+
+
+def _self_test_report_cases(expect) -> None:
+    # Malformed report shapes must refuse (ValueError), never grade "ok"
+    # or crash: NaN/Infinity covered passed any floor (`pct < floor` is
+    # False for NaN), covered>count / covered-with-zero-count / a negative
+    # pair fabricated passing percentages, bool read as 1/1, a duplicated
+    # covered file diluted an uncovered one, and the rest trace-backed.
+    # Raw entries: _report() is keyed by path, so it cannot express the
+    # duplicate-file shape at all.
+    def raw(entries):
+        return {"data": [{"files": [
+            {"filename": p, "summary": {"lines": {"count": c, "covered": v}}}
+            for p, v, c in entries]}]}
+
+    floors = {"foundation": 97.0}
+    bad_reports = (
+        ("NaN covered", raw([("foundation/a.rs", float("nan"), 1000)])),
+        ("Infinity covered", raw([("foundation/a.rs", float("inf"), 1000)])),
+        ("covered above count", raw([("foundation/a.rs", 100000, 1000)])),
+        ("covered with zero count", raw(
+            [("foundation/a.rs", 1000, 0), ("foundation/b.rs", 0, 1000)])),
+        ("negative pair", raw(
+            [("foundation/a.rs", 0, 100), ("foundation/b.rs", -900, -1000)])),
+        ("bool counts", raw([("foundation/a.rs", True, True)])),
+        ("float counts", raw([("foundation/a.rs", 980.5, 1000.0)])),
+        ("string covered", raw([("foundation/a.rs", "980", 1000)])),
+        ("duplicate file", raw(
+            [("foundation/a.rs", 0, 1000)] + [("foundation/b.rs", 100, 100)] * 400)),
+        ("missing summary", {"data": [{"files": [{"filename": "foundation/a.rs"}]}]}),
+        ("files not a list", {"data": [{"files": {"foundation/a.rs": {}}}]}),
+        ("report not an object", [1]),
+        ("data empty", {"data": []}),
+        ("second data object ignored", {"data": [
+            {"files": [{"filename": "foundation/a.rs",
+                        "summary": {"lines": {"count": 100, "covered": 100}}}]},
+            {"files": []}]}),
+        ("filename not a string", raw([(123, 980, 1000)])),
+    )
+    for label, report in bad_reports:
+        try:
+            grade(report, floors)
+            expect(f"report case {label!r} is refused, not graded", False)
+        except ValueError:
+            expect(f"report case {label!r} is refused, not graded", True)
+    # 0/0 stays legitimate beside real files, and alone reads unmeasured.
+    code, _ = grade(raw([("foundation/a.rs", 980, 1000),
+                         ("foundation/empty.rs", 0, 0)]), floors)
+    expect("a 0/0 file beside measured files still grades", code == 0)
+    code, msgs = grade(raw([("foundation/empty.rs", 0, 0)]), floors)
+    expect("a crate of only 0/0 files fails as unmeasured, not 100%",
+           code == 1 and any("no files under" in m for m in msgs))
+
+    tmp = tempfile.mkdtemp(dir=fixture_root())
+    try:
+        base = Path(tmp)
+        not_obj = base / "not-obj.json"
+        not_obj.write_text("[1]", encoding="utf-8")
+        try:
+            load_exemptions(not_obj)
+            expect("exemptions in a non-object manifest are refused", False)
+        except ValueError:
+            expect("exemptions in a non-object manifest are refused, "
+                   "not an AttributeError", True)
+        (base / "scripts" / "shell-shims").mkdir(parents=True)
+        shim = base / "scripts" / "shell-shims" / "manifest.json"
+        for label, text in (
+            ("domains not a list", json.dumps({"domains": "alpha"})),
+            ("domains empty", json.dumps({"domains": []})),
+            ("module not a string", json.dumps({"domains": [{"module": 123}]})),
+            ("module missing", json.dumps({"domains": [{"nope": 1}]})),
+            ("document not an object", "[1]"),
+        ):
+            shim.write_text(text, encoding="utf-8")
+            try:
+                shell_shim_excludes(base, "apps/desktop-tauri/")
+                expect(f"shim manifest case {label!r} is refused", False)
+            except ValueError:
+                expect(f"shim manifest case {label!r} is refused, "
+                       "not silently excluded-nothing", True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _self_test_manifest_cases(expect) -> None:
@@ -900,6 +1034,7 @@ def self_test(*, _ladder_owner=None) -> int:
             failures.append(label)
 
     _self_test_grade_cases(expect)
+    _self_test_report_cases(expect)
     _self_test_suggest_cases(expect)
     _self_test_manifest_cases(expect)
     _self_test_shim_cases(expect)
@@ -1379,6 +1514,13 @@ def _suggest(ns, floors: dict) -> int:
         except (OSError, ValueError) as e:
             print(f"FAIL  cannot read the second report {ns.also}: {e}", file=sys.stderr)
             return 1
+        try:
+            _report_files(report)
+            _report_files(report_b)
+        except ValueError as e:
+            print(f"FAIL  a --suggest report is not a well-formed coverage "
+                  f"report: {e}", file=sys.stderr)
+            return 1
         pair_rows = suggestions_pair(report, report_b, floors, {})
         if not pair_rows:
             print("coverage floors --suggest: nothing to raise "
@@ -1390,6 +1532,12 @@ def _suggest(ns, floors: dict) -> int:
             print(f"  raise  {crate:28s} {floor:5.1f} -> {proposed:5.1f}"
                   f"   (measured {ma:.1f}% / {mb:.1f}%)")
         return 0
+    try:
+        _report_files(report)
+    except ValueError as e:
+        print(f"FAIL  {ns.json} is not a well-formed coverage report: {e}",
+              file=sys.stderr)
+        return 1
     rows = suggestions(report, floors, {})
     if not rows:
         print("coverage floors --suggest: nothing to raise "
@@ -1433,7 +1581,7 @@ def _shell_excludes(base: Path, floors: dict):
             for crate, prefix in CRATE_PREFIXES.items()
             if crate in floors
         }
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, ValueError) as e:
         print(
             f"FAIL  cannot read the shell shim manifest for generated-file "
             f"exclusion under {base / 'scripts' / 'shell-shims' / 'manifest.json'}: {e}",
@@ -1458,10 +1606,13 @@ def _load_report(json_path: Path):
             file=sys.stderr,
         )
         return None
-    if not report.get("data") or not report["data"][0].get("files"):
+    try:
+        _report_files(report)
+    except ValueError as e:
         print(
-            f"FAIL  {json_path} contains no measured files -- an empty report "
-            f"reads as 0% everywhere, which is a broken run, not a coverage result",
+            f"FAIL  {json_path} contains no measured files or is malformed "
+            f"({e}) -- an empty or hand-edited report is a broken run, "
+            "not a coverage result",
             file=sys.stderr,
         )
         return None

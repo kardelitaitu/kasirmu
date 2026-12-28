@@ -16277,3 +16277,316 @@ Lessons:
   a tests declaration, so the port wires a sibling instead of editing the old suite.
 - The same domain can differ in argument ORDER between shells; the compiler catches it, but only
   if the port is compiled before it is committed.
+
+## Round 285 — the desktop stock-count doors, ported with its sibling's own table (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/inventory_counts.rs` measured 0/127: ten generated doors, no
+sibling suite, no `test_modules` entry. The tablet twin already had a four-case door suite
+(round 11) and an identical argument order, so this round ported it rather than re-deriving it.
+
+**Three port breaks, each a fact about the two shells:**
+
+1. **The mobile file's `difference` helper test does not compile here** — the tablet shell keeps a
+   local `difference(counted, expected)` helper; the desktop file has only `validate_quantity`
+   and delegates the rest. The helper case was dropped, not emulated.
+2. **The status door is not the same machine.** The tablet shell keeps its own four-pair
+   transition table and REFUSES `draft -> draft` (`invalid stock count status transition`); the
+   desktop shell delegates to the bridge, whose table ALLOWS the no-op. The ported case failed on
+   exactly that assertion, and now pins the delegation as measured with a comment naming the
+   tablet's stricter local rule.
+3. **The unknown-status message differs** — the tablet says `invalid status: archived`, the bridge
+   `invalid status: …`; the assertion reads the shared prefix.
+
+| Before | After |
+|---|---|
+| 0/127 lines (0.0%) | **117/127 (92.1%)** |
+| no shell suite | 6 cases (2 helper + 4 doors) |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A ported suite is a DIFFERENCE DETECTOR: two shells over one bridge are only identical where the
+  shell adds nothing, and a failed assertion is the cheapest way to find where it does.
+- Port the door cases, drop the helper cases the target file does not expose; an emulated helper
+  would test the test.
+
+## Round 286 — the loyalty doors, and a red HEAD the pair walked into (2026-12-28, kasirmu-app)
+
+### The loyalty surface
+
+apps/desktop-tauri/src/commands/loyalty.rs measured 0/125: eight generated doors, no sibling
+suite, no test_modules entry — and the generated file even carried "Retained for the sibling
+test module" comments for a loyalty_tests.rs that does not exist.
+
+Four cases in a new loyalty_shim_tests.rs (owner plus a loyalty:view viewer, store seeded with a
+customer, the baseline bronze tier and four completed sales):
+
+1. the tier doors list and update the ladder — read the baseline bronze tier, rename and recolour
+   it, reread; a ghost tier refuses. Learned the hard way: the ladder may not lose its zero-point
+   floor ("at least one tier must start at zero points"), so the update moves only the
+   presentation fields.
+2. accounts read, create and list — nothing before, get_or_create seeds a zero-point account on
+   the baseline tier, the read carries details, the listing contains it, and a customer id with
+   no customers row refuses (the FK is real).
+3. earning is bound to the sale row and redeeming spends the balance — a forged total refuses
+   ("earn total ... does not match the sale total"), the real total earns, a replay returns the
+   ORIGINAL award, the balance matches, one point is one minor unit, a redemption of 10 leaves the
+   balance minus 10, and an overdraft, a negative redemption and a negative conversion each refuse.
+   The redeem door reads the sale too, so every redemption needs its own completed sale row.
+4. a viewer reads and every write refuses — view-gated doors pass (tiers, account touch, points
+   value), earn/redeem/update-tier return PermissionDenied; the retained
+   require_loyalty_permission adapter is called directly and refuses the viewer at loyalty:manage.
+
+| Before | After |
+|---|---|
+| 0/125 lines (0.0%) | **117/125 (93.6%)** |
+| no shell suite | 4 door cases |
+
+The eight dark lines left are the eight #[tauri::command] attribute lines.
+
+### The red HEAD the pair found
+
+The confirming pair rustpair285 (launched 20:35 on HEAD 3a79161fd) exited 100 on BOTH runs at the
+same test: apps/mobile-tauri/src/commands/workspaces_tests.rs:328,
+resolve_boot_store_returns_primary_store, panicking with
+
+    validation error on device_id: terminal device_id must be exact, not blank/padded/control
+
+Root cause: a new exactness rule inside Store::get_terminal_by_device_id now REFUSES a blank id
+(it used to answer None). The tablet resolve_boot_store pre-flight read calls that door
+unconditionally, while its own resolve_boot_store_core twin returns the primary store first when
+device_id.is_empty(). So a fresh tablet with no caller id and no HOSTNAME/COMPUTERNAME failed boot
+with a validation error instead of resolving to the primary store — a real product defect, not a
+stale fixture.
+
+Repair: the pre-flight read is skipped when the resolved device id is empty, matching the core
+twin (fix(mobile) commit). The same suite then passes 8/8 under --all-features.
+
+Lessons:
+
+- A pair that exits 100 twice at one test is a red HEAD, and the fix belongs in the product when
+  the new rule and the old fallback disagree about the empty value; re-pinning the test would
+  have locked the regression in.
+- On the loyalty surface the redeem door reads the sale row, so a redemption fixture needs a
+  completed sale per redemption — the error names the sale, not the points.
+- A generated file keeps dead adapters alive for a sibling suite that may not exist; calling the
+  adapter from the suite you DO write is what turns it from dead code into a covered gate.
+
+## Round 287 — the tablet loyalty twin (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/loyalty.rs` measured 21/125 lines (16.8%): the tablet had a
+sixty-line `loyalty_tests.rs` covering the invalid-session refusal, the missing-user refusal, the
+permission denial path and one read — four doors of eight, and none of the store work.
+
+The four desktop cases from round 286 ported verbatim into a second module
+(`loyalty_shim_tests.rs`) — the argument order is identical, so the only change the port needed
+was importing `kasirmu_core::permissions` for the retained adapter assertion.
+
+| Before | After |
+|---|---|
+| 21/125 lines (16.8%) | **117/125 (93.6%)** |
+| suite 8 cases | 12 cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A shell suite that covers the REFUSALS is a good sign and a bad measurement: the four cases
+  here all stopped at the gate, so 84% of the file was still dark while the file "had tests".
+- When two shells agree on argument order the port is a copy plus one import — check that first,
+  because the purchasing twin (round 284) differed on five doors and the counts twin (round 285)
+  differed on the status machine.
+
+## Round 288 — the desktop edc doors, ported from the tablet (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/edc.rs` measured 0/146 lines in pair 271. It is the generated
+shim of ten doors over `kasirmu_bridge::edc`, and its 517-line `edc_tests.rs` only exercised the
+DTO/registry layer — no door had ever run in the desktop shell.
+
+Round 281 (tablet twin) already had the four door cases, so they were copied into a second module
+`edc_shim_tests.rs`. The port broke on ONE thing, and it is an argument-order difference this
+shell pair has now shown three times: desktop puts `state` BEFORE the args for the three CRUD
+doors (`create_edc_terminal_scoped(token, state, args)`, update, delete), while the tablet puts
+args last. Six compile errors, all at those call sites; the money doors agree.
+
+| Before | After |
+|---|---|
+| 0/146 lines (0.0%) | **136/146 (93.2%)** |
+| suite 13 cases | 17 cases |
+
+The ten dark lines left are the ten `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- The generated shim surface is the reliable zero on BOTH shells: a domain with no `test_modules`
+  entry measures 0.0% and its sibling test file will still be 500 lines of DTO pinning.
+- Argument order is not a shared convention — check every door signature before porting, not just
+  the first one.
+
+### Repair: the seeded summary the deprecated door now reads
+
+Both runs of pair 286 stopped at
+`kasirmu-mobile commands::products::tests::the_deprecated_unscoped_doors_still_answer_off_the_global_store`
+with `left: 15, right: 8` at `products_tests.rs:1037`. The fixture (round 265) reuses
+`PRODUCTS_SEED`, which now also inserts a `stock_summary` row of 10 for `p-latte`; the deprecated
+`Store::adjust_stock` reads that summary first, so the "seeded 3 + 5" assertion was reading a
+number the fixture itself had moved. The case now deletes the summary row before inserting the
+legacy `inventory` row, which is the path it means to pin: 3 + 5 = 8, suite 42/42.
+
+Lesson: a shared fixture constant is shared STATE — when a product refactor changes which table
+a door reads, every test built on that seed changes meaning at once.
+
+## Round 289 — the tablet staff doors, from the desktop suite (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/staff.rs` measured 53/192 lines (27.6%) in pair 271. It had
+**seventeen** `#[tokio::test]` cases already — but all of them were refusals (invalid session,
+permission denial, role-holder edge cases), so sixteen doors existed only as their gates.
+
+The desktop staff suite from round 259 (four cases: roster reads, role authoring incl. trash and
+restore, a complete ADR #35 profile with `ssn` plus the last-4 mask, and `bootstrap_owner` on a
+fresh db) ported over verbatim — the sixteen door signatures are identical between the shells —
+into a fourth module `staff_shim_tests.rs`.
+
+| Before | After |
+|---|---|
+| 53/192 lines (27.6%) | **175/192 (91.1%)** |
+| suite 17 cases | 43 cases |
+
+The sixteen dark lines left are the sixteen `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- "It already has seventeen tests" is not a coverage claim. A suite that only walks the gates
+  pins the gate, not the door; the tell is a file whose dark count equals its door count.
+- This is the fifth shell pair where the SAME door exists on both sides — desktop staff, mobile
+  staff: identical signatures, so the port is a copy plus a fixture. Check the signature list
+  first; the purchasing/edc pairs disagreed on argument order and paid for it.
+
+## Round 290 — the desktop tax doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/tax.rs` measured **0/125** — eight doors, no sibling suite at all,
+while the tablet twin already had an 883-line suite extracting the same bridge bodies. The suite
+was copied over (28 cases: DTO serde, scoped-tier round trips, the window/scope joins, the
+shared-gate pins) and it alone lifted the file to **58/125 (46.4%)** — the four door cases at its
+tail only drive ONE read and the two refusal paths, so the write doors stayed dark.
+
+Four door cases were then appended as a nested `doors` module on a provisioned-store fixture
+(owner + `reports:view` viewer, `cat-drinks` seeded in the store db):
+
+1. **rate CRUD** — empty list, create VAT 1100 default, list, update to inclusive "VAT 11%",
+   delete, list empty, ghost delete refuses.
+2. **category + dependency doors** — counts report zero before, `set_category_tax_rates_scoped`
+   for `cat-drinks`, the listing carries the rate id, counts report one category after; plus the
+   retained `run_list_category_tax_rates` adapter called directly against the store connection.
+3. **rounding door** — a batch of `[live, ghost]` answers a key for the live row whose value is
+   `None` (unset column = store preference) and `Some(None)` for the ghost, i.e. unknown and
+   unset read identically; an empty batch is an empty map.
+4. **viewer refusals** — all five gated doors refuse `reports:view`, and the retained
+   `require_tax_permission` adapter denies the viewer on the same global-identity gate the owner
+   clears.
+
+| Before | After |
+|---|---|
+| 0/125 lines (0.0%) | **117/125 (93.6%)** |
+| no suite | 32 cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A ported suite is a starting measurement, not a landing: the tablet suite was written against
+  the CORE store helpers, so 46% of the desktop file stayed dark until the doors were driven.
+- The retained `run_*` / `require_*` adapters are real coverage: they carry a gate and a query,
+  and a suite that reaches them through `super::*` is the only reason they still exist.
+
+## Round 291 — the pair that finally sampled the shim campaign (2026-12-28, kasirmu-app)
+
+`rustpair287` ran on the repaired HEAD (the round-288 fixture break) at 21:55:45:
+
+| Run | Window | Tests | Result |
+|---|---|---|---|
+| A | 21:55:45 → 22:14 | 18,228 | 18,228 passed, 17 skipped |
+| B | 22:14:14 → 22:31 | 18,228 | 18,228 passed (1 flaky), 17 skipped |
+
+Identical denominator (146,099 lines both runs), workspace **90.3% / 90.2%** (131,904 / 131,839
+lines), gate `coverage floors: OK.` on BOTH reports, 39 crates graded. The one flaky test was a
+rerun of the same case, not a failure.
+
+`--suggest --also` (the LOWER run minus 2.0, raises only) proposed four, all applied:
+
+| Crate | Floor | Measured (A / B) |
+|---|---|---|
+| kasirmu-app | 42.1 → **50.5** | 52.5 / 52.5 |
+| kasirmu-mobile | 50.6 → **60.9** | 62.9 / 62.9 |
+| kasirmu-api | 92.4 → **92.6** | 94.6 / 94.6 |
+| modules-terminal | 91.2 → **92.1** | 94.1 / 94.1 |
+
+`kasirmu-app` moved **8.4 points** on the strength of rounds 263–290 alone, and the two shells now
+sit at 52.5% / 62.9% with every generated shim domain they carry driven to the low nineties. After
+the write: gate OK on both, `--suggest --also` silent.
+
+Lessons:
+
+- The shim campaign paid exactly where it was aimed: a generated module that measures 0.0% is a
+  whole domain of doors, and each one is worth its weight in a crate the floor was ignoring.
+- The ratchet needs a CONFIRMING pair — this one denied nothing because both runs agreed to the
+  digit, which is what a quiet tree buys.
+
+## Round 292 — the desktop gift-card doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/gift_cards.rs` measured **0/118** — eight doors, no sibling suite,
+while the bridge carried the full lifecycle suite (`crates/kasirmu-bridge/src/gift_cards_tests.rs`).
+The shell surface had never resolved a session.
+
+Four door cases on a provisioned store (owner `staff-gift` + one completed `sale-gift` row):
+
+1. **read doors** — empty list; issue `GC-DOOR-1` (10,000 IDR, active, one transaction); get by
+   number AND by id; an unknown number answers `None` (not an error); status-filtered list has one;
+   balance reports 10,000 / IDR / active.
+2. **value doors** — top-up 2,000 → 7,000; freeze makes status `frozen` and a redeem refuses;
+   unfreeze returns `active`; the balance is still 7,000, so a refused redemption moved no money.
+3. **redeem refusals** — a redemption outside settlement refuses and the message names
+   "settlement"; a negative top-up, a zero-value issue, a duplicate number and a ghost freeze all
+   refuse.
+4. **unknown session** — five doors return `AppError::InvalidSession`.
+
+| Before | After |
+|---|---|
+| 0/118 lines (0.0%) | **110/118 (93.2%)** |
+| no suite | 4 door cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Verification note: this round ran against a `git archive HEAD` snapshot with only the two gift-card
+files overlaid, because another lane had left `crates/kasirmu-lua/src/lib.rs` dirty mid-edit
+(`mlua::Variadic::from(results)` cannot initialize a tuple struct with private fields), which fails
+`--all-features` for the whole workspace. The gift-card suite itself is green 4/4 on that snapshot.
+
+Lesson: `created_by` on a gift card is a STORE-side FK — the user has to exist in the store db, not
+only the global identity db, or the issue door answers `FOREIGN KEY constraint failed`.
+
+## Round 293 — the tablet gift-card doors (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/gift_cards.rs` measured **0/118** in pair 271 — its 921-byte
+`gift_cards_tests.rs` pins a guard and a redaction helper, not a door. Round 292 had just written
+the desktop door suite, so the four cases ported over (as a SECOND module, `gift_cards_shim_tests`)
+and only the argument order changed: the tablet takes `session_token` FIRST on all eight doors,
+including `redeem(token, card, amount, currency, sale_id, state)`, where the desktop takes the
+domain arguments first.
+
+| Before | After |
+|---|---|
+| 0/118 lines (0.0%) | **110/118 (93.2%)** |
+| suite 3 cases | 7 cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- This is the sixth shell pair this campaign has ported, and the arg-order disagreement is now the
+  single most common port break (`purchasing`, `edc`, `gift_cards` differed; `staff`, `loyalty`,
+  `tax` agreed). Read every signature, not the first.
+- A regex-driven reorder is a bad tool for multi-line calls: three of them survived the first pass
+  and the redeem call came out as `(sale, card, amount, …)`, which failed with `invalidsession`
+  because the sale id was read as a token.

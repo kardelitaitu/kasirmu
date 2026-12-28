@@ -191,3 +191,7 @@ pub async fn delete_edc_terminal_scoped(
 #[cfg(test)]
 #[path = "edc_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "edc_shim_tests.rs"]
+mod shim_tests;

@@ -915,6 +915,47 @@ fn resolve_scope_falls_back_when_global_db_busy() {
 }
 
 #[test]
+fn resolve_scope_refuses_when_bound_store_db_is_unreadable() {
+    // The fallback covers a missing/unusable BINDING, not a bound
+    // store that fails to open: once routing has selected the bound
+    // store, an unreadable database there must refuse the command,
+    // never silently reroute its writes to the session store.
+    let state = scoped_state(Some(Some("default")));
+    let bound_path = state.db_manager.store_db_path("default");
+    assert!(
+        !bound_path.exists(),
+        "bound store must not be opened before the probe is planted"
+    );
+    std::fs::write(&bound_path, b"not a sqlite database".repeat(64)).unwrap();
+    assert!(
+        matches!(state.resolve_scope("tok"), Err(AppError::Internal(_))),
+        "unreadable bound store refuses instead of falling back"
+    );
+    assert!(
+        matches!(state.resolve_store("tok"), Err(AppError::Internal(_))),
+        "the refusal is stable, not a one-shot that then reroutes"
+    );
+}
+
+#[test]
+fn resolve_scope_refuses_unsafe_session_store_id() {
+    // With no restaurant binding in play, the session's own store is
+    // the selected store: a blank or unsafe id (corrupt/legacy mint)
+    // must refuse, never fall back to some default store whose data
+    // the session was not scoped to.
+    for store_id in ["", "   ", "../evil", "store id"] {
+        let state = AppState::for_test();
+        let mut ctx = ctx_for("u1", None);
+        ctx.store_id = store_id.into();
+        insert_session(&state, "tok", ctx);
+        assert!(
+            matches!(state.resolve_scope("tok"), Err(AppError::Internal(_))),
+            "unsafe session store_id {store_id:?} must refuse"
+        );
+    }
+}
+
+#[test]
 fn resolve_scope_rejects_unknown_and_expired_tokens() {
     let state = AppState::for_test();
     insert_session(&state, "expired", ctx_for("u1", Some(1)));

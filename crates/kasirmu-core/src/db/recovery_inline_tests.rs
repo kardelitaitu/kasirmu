@@ -737,6 +737,51 @@ fn recovery_pre_restore_snapshot_carries_uncheckpointed_wal_frames() {
     );
 }
 
+/// The candidate side of the same WAL hazard: a backup taken from a crashed
+/// terminal can carry its newest commits only in the candidate's -wal
+/// sidecar. Validation opens the candidate through that sidecar and judges
+/// the last commit, so staging must install that same state -- a byte copy
+/// of the main file alone silently restores the last checkpoint instead.
+#[test]
+fn recovery_candidate_uncheckpointed_wal_frames_are_restored() {
+    let scratch = Scratch::new("candidate_wal");
+    let live = scratch.join("live.db");
+    let candidate = scratch.join("candidate.db");
+    live_db(&live, "live");
+    live_db(&candidate, "checkpointed");
+    {
+        let wal_conn = Connection::open(&candidate).unwrap();
+        wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        wal_conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        wal_conn
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+        Store::new(&wal_conn)
+            .set_setting("restore.marker", "uncheckpointed")
+            .unwrap();
+    }
+    let wal = sidecar_path(&candidate, "-wal");
+    assert!(
+        wal.is_file() && std::fs::metadata(&wal).unwrap().len() > 0,
+        "the test must leave a non-empty candidate WAL sidecar behind"
+    );
+    // No read-write open of the candidate here: closing one would
+    // checkpoint the WAL into the main file and hide the defect.
+
+    restore_from(&candidate, &live).unwrap();
+
+    assert_eq!(
+        marker(&live),
+        "uncheckpointed",
+        "restoring a candidate must install its last commit, not its last checkpoint"
+    );
+}
+
 /// A live file SQLite cannot read is the very reason someone restores, so the
 /// snapshot must not refuse it: it keeps the bytes, so the rollback source and
 /// the operator's evidence both survive.
@@ -862,9 +907,12 @@ fn recovery_restore_into_a_missing_directory_rolls_back_to_absent() {
 
     let err = restore_from(&candidate, &live).unwrap_err();
     let msg = err.to_string();
+    // Staging runs before anything is touched, so a destination directory
+    // that does not exist fails there — no swap is attempted and no
+    // rollback is needed; the error names the staging failure honestly.
     assert!(
-        msg.contains("removed as it was before"),
-        "the rollback outcome must be reported honestly: {msg}"
+        msg.contains("failed to stage"),
+        "the staging failure must be reported honestly: {msg}"
     );
     assert!(!live.exists(), "nothing may be left at the destination");
     assert!(
@@ -979,4 +1027,99 @@ fn recovery_blocked_wal_sidecar_aborts_before_the_swap() {
     );
     std::fs::remove_dir(sidecar_path(&live, "-wal")).unwrap();
     assert_eq!(marker(&live), "live");
+}
+
+// ── restoring FROM the pre-restore snapshot (the undo path) ───────────
+
+/// The pre-restore snapshot is the operator recovery point, so the natural
+/// undo is `restore -i live.db.pre-restore.db`. The snapshot step writes to
+/// that very path: when it ran BEFORE the candidate was staged, it overwrote
+/// the candidate with a copy of the live database, the staged "candidate"
+/// was then the live content, and the restore reported success while the
+/// undo copy was destroyed and nothing was restored.
+#[test]
+fn recovery_restoring_from_the_pre_restore_snapshot_restores_it() {
+    let scratch = Scratch::new("restore-from-snapshot");
+    let live = scratch.join("live.db");
+    live_db(&live, "live");
+    let snapshot = pre_restore_snapshot_path(&live);
+    live_db(&snapshot, "undo");
+
+    restore_from(&snapshot, &live).unwrap();
+
+    assert_eq!(
+        marker(&live),
+        "undo",
+        "restoring from the pre-restore snapshot must install its content"
+    );
+    assert_eq!(
+        marker(&snapshot),
+        "live",
+        "the snapshot path must then hold the database that was replaced"
+    );
+}
+
+/// A hard link is the same file under a second name: canonical paths differ,
+/// so path comparison alone waves it through. Restoring a hard-linked alias
+/// of the live database stages the main file WITHOUT the live -wal (the
+/// alias has its own sidecar names), then deletes that WAL -- silently
+/// rolling the store back to its last checkpoint while reporting success.
+/// The shared predicate must see the alias, which also refuses a backup or
+/// export destination hard-linked to the live database or its WAL.
+#[cfg(unix)]
+#[test]
+fn recovery_refuses_a_hard_link_alias_of_the_live_database() {
+    let scratch = Scratch::new("hardlink-alias");
+    let live = scratch.join("live.db");
+    live_db(&live, "checkpointed");
+    {
+        let wal_conn = Connection::open(&live).unwrap();
+        wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        wal_conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        wal_conn
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+        Store::new(&wal_conn)
+            .set_setting("restore.marker", "uncheckpointed")
+            .unwrap();
+    }
+    let wal = sidecar_path(&live, "-wal");
+    assert!(
+        wal.is_file() && std::fs::metadata(&wal).unwrap().len() > 0,
+        "the test must leave a non-empty live WAL sidecar behind"
+    );
+    let alias = scratch.join("alias.db");
+    std::fs::hard_link(&live, &alias).unwrap();
+    let wal_alias = scratch.join("wal-alias.db");
+    std::fs::hard_link(&wal, &wal_alias).unwrap();
+    let err = restore_from(&alias, &live)
+        .expect_err("a hard-linked alias of the live database is the same file");
+    assert!(err.to_string().contains("same file"), "{err}");
+    assert!(
+        wal.is_file() && std::fs::metadata(&wal).unwrap().len() > 0,
+        "a refused restore must not delete the live WAL"
+    );
+    assert!(
+        !pre_restore_snapshot_path(&live).exists(),
+        "a refused restore must not leave a pre-restore snapshot behind"
+    );
+    assert!(
+        path_targets_live_database(&live, &alias),
+        "a hard link to the live database targets the live database"
+    );
+    assert!(
+        path_targets_live_database(&live, &wal_alias),
+        "a hard link to the live WAL targets the live database"
+    );
+
+    assert_eq!(
+        marker(&live),
+        "uncheckpointed",
+        "the newest commit must still be the live state"
+    );
 }

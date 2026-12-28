@@ -9,8 +9,8 @@ over TCP and carries the multi-terminal KDS state sync.
 ## Purpose
 
 Tablets and the register must see the same kitchen state without a cloud round
-trip. This crate owns the TCP listener, the per-peer offline buffers and both PSK
-transports. It has no Tauri, windowing or GUI dependency, so a headless binary
+trip. This crate owns the TCP listener, the per-peer offline buffers and the
+noise-psk-v2 transport. It has no Tauri, windowing or GUI dependency, so a headless binary
 can drive it.
 
 **Who starts it:** the desktop shell starts it on every launch
@@ -38,33 +38,65 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 - KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing.
 
-- **KDS ingress is vetted whole-ticket.** The tablet refuses a placed or
-  discovery-snapshot ticket whose header `item_count < 1`, any line `qty < 1`,
-  whose quantities overflow i64, or carrying any line whose `kds_order_id`
-  names another ticket (header-only legacy tickets with a positive
-  count pass; the header need not equal the line sum). On desktop and tablet, a
-  line-scoped `kds.order_recalled` (`line_item_id: Some(..)`, blank included)
-  is refused with a warning rather than escalated to a whole-ticket recall —
-  there is no line-recall writer yet; `line_item_id: None` recalls the whole
-  ticket. A tablet `kds.line_item_bumped` whose line does not belong to the
-  named ticket (blank or unknown included) is likewise refused, never applied
-  wherever the line id lives.
+- **KDS ingress is vetted whole-ticket.** The tablet refuses a placed
+  ticket with no items, any line `qty < 1`, quantities overflowing i64, a
+  line whose `kds_order_id` names another ticket, two lines sharing
+  one id, or a line id already resident on the board under a different
+  ticket (a residency lookup that fails also refuses; carrying its own
+  resident lines is the normal re-place refresh and applies). A
+  discovery-snapshot ticket is refused on the same line rules, including
+  the resident-line rule whether or not the resident ticket is in the
+  batch, or a header `item_count < 1` (header-only legacy tickets with a
+  positive count pass; the header need not equal the line sum); a ticket
+  id appearing twice in one discovery snapshot, or one line id carried
+  by two different tickets in one snapshot, refuses both copies/tickets,
+  while unambiguous tickets in the batch still apply. On desktop and
+  tablet, a line-scoped `kds.order_recalled` (`line_item_id: Some(..)`,
+  blank included) is refused with a warning rather than escalated to a
+  whole-ticket recall — there is no line-recall writer yet;
+  `line_item_id: None` recalls the whole ticket. A `kds.line_item_bumped`
+  on either shell (desktop uplink, per open store; tablet) whose line
+  does not belong to the named ticket (blank or unknown included) is
+  likewise refused, never applied wherever the line id lives.
 - **KDS queue snapshots are replaced only whole.** On the desktop, both the
   uplink snapshot rebuild and the queue-cache refresh keep the previous
   snapshot on any partial read (unreadable store, failed line or station
   query, no open store); a ticket is never published line-less or
   broadcast-routed because a read failed, and a genuinely empty queue from
-  fully-read stores still clears the cache.
+  fully-read stores still clears the cache. The uplink rebuild is also
+  refused whole, keeping the previous snapshot, when a ticket id appears
+  twice, one ticket carries a line id twice, or any ticket, line, or
+  station id is malformed (empty, whitespace-bearing, or
+  control-character). The queue-cache refresh is likewise refused whole,
+  keeping the previous snapshot, when any ticket, line, or station id in
+  the refreshed set is malformed. In the queue-cache refresh, an
+  ambiguous cached entry — a ticket id cached twice, a cached ticket
+  carrying a line id twice, a cached line whose `kds_order_id` names
+  another ticket, or one line id resident on two cached tickets (both
+  carriers) — is a cache miss, never a reuse: it is dropped and re-read
+  from the current store.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
 - **Only noise-psk-v2 serves.** The v1 selector (`0x01`) and the legacy JSON
   hello (`{`) are refused with upgrade warnings; nothing serves them any more.
   V2 derives its key via Argon2id over the passphrase and the announced salt
-  (`PskV2Config`).
+  (`PskV2Config`). The announced salt is unauthenticated, so derivation is
+  trust-on-first-use only until a session proves possession of the derived
+  PSK (a decrypted discovery response): then the salt is pinned for the
+  life of the client process, a different announced salt is refused before
+  any Argon2id derivation, and a legitimately re-provisioned store is picked
+  up on client restart. Argon2id therefore runs once per announced salt
+  before proof, and once per store salt thereafter — never per reconnect,
+  and never for fake-server salt churn once a salt is proven.
 - **An undecryptable first Noise frame drops the peer.** In the discovery
   phase, a first frame that fails to decrypt or is not UTF-8 ends the
   connection before any broadcast or replay streaming; a silent peer
   (timeout) and a decryptable non-discover frame still proceed to streaming.
+  A peer that did ask for discovery but whose discovery response cannot be
+  sent (encryption/framing refusal, e.g. a snapshot past the Noise frame
+  cap, or a failed/timed-out write) is likewise dropped rather than
+  streamed replay/broadcasts while it waits for an answer that will never
+  come.
 - **Replay is device-keyed and bounded.** A reconnecting tablet dials from a new
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
   one. Retention is capped twice: 1,024 events per queue and 8,192 total,

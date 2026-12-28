@@ -358,9 +358,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 13 -> 15 (2026-12-28, gate-debt slice 2): the barcode and SKU
     // lookup doors in the bridge grew the PRODUCTS_READ gate their
     // list door and tablet twins already carried. Key set unchanged.
+    // 15 -> 16: the product search-signal write gates on
+    // PRODUCTS_READ, already in the key set.
     (
         "products",
-        15,
+        16,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",
@@ -663,7 +665,11 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // kasirmu-bridge), and the census walks every non-skipped .rs in the directory.
     ("license", 0, &[]),
     ("locations", 0, &[]),
-    ("local_payment", 1, &["SETTINGS_EDIT"]),
+    // 1 -> 0: the tablet rail doors delegate to kasirmu-bridge
+    // local_payment, which carries the SETTINGS_READ read gate and the
+    // SETTINGS_EDIT write gate scoped to the location resource; the
+    // gate moved, it did not disappear.
+    ("local_payment", 0, &[]),
     ("loyalty", 0, &[]),
     ("memo", 0, &[]),
     // 3 -> 4 by the same fd4a0ff6e as the desktop row: the module is parity-shared.
@@ -687,8 +693,10 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // gate it never had (MOBILE-ADJUST-STOCK-SKIPS-PERMISSION-01), so the
         // count and the constant list both move.
         // 9 -> 15: six more gate calls, same key set.
+        // 15 -> 16: the product-search signal write gates on
+        // PRODUCTS_READ, already in the key set.
         "products",
-        15,
+        16,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",

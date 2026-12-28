@@ -243,6 +243,16 @@ pub(super) async fn midtrans_webhook_handler(
             })));
         }
         if is_terminal_ledger_status(&entry.status) {
+            if entry.status == "refund" || entry.status == "void" {
+                // Out-of-order money-back: the payment was returned before
+                // this settlement notification arrived. Never finalize;
+                // the ledger row stays as the reconciliation record.
+                tracing::error!(
+                    order_id = %event.order_id,
+                    ledger_status = %entry.status,
+                    "midtrans: settlement notification after money-back — not finalizing"
+                );
+            }
             // Sequential duplicate (the common redelivery) — the ledger
             // status is the idempotency gate. Fully concurrent duplicates
             // (both reads before either write) may double-enqueue; the
@@ -362,10 +372,21 @@ fn signed_amount_matches_ledger(event: &MidtransNotification, entry: &LedgerEntr
 }
 
 /// The terminal ledger statuses a redelivery must not move a row out of:
-/// the two settled statuses plus `amount_mismatch`, the incident record
-/// that must survive for manual reconciliation. This is one of the two
-/// places that set lives; `mark_status`'s SQL guard is the other, and
-/// they must agree (see `midtrans_ledger`).
+/// the two settled statuses, `amount_mismatch` (the incident record that
+/// must survive for manual reconciliation), and `refund`/`void` (the
+/// money went back to the customer). Notifications can arrive out of
+/// order, so a `refund`/`void` recorded before the delayed `settlement`
+/// notification must win: finalizing on that settlement would complete
+/// the sale and deduct stock for a payment that was returned.
+/// `partial_refund` is deliberately NOT terminal — most of the money
+/// stayed and the sale should still complete; neither are
+/// `expire`/`cancel`/`pending`, where a later signed settlement is
+/// late-paid money that did arrive. This is one of the two places that
+/// set lives; `mark_status`'s SQL guard is the other, and they must
+/// agree (see `midtrans_ledger`).
 fn is_terminal_ledger_status(status: &str) -> bool {
-    is_settlement_status(status) || status == "amount_mismatch"
+    is_settlement_status(status)
+        || status == "amount_mismatch"
+        || status == "refund"
+        || status == "void"
 }

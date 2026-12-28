@@ -8,7 +8,7 @@ package main
 // test in this package authenticates with "Bearer secret-admin-key", which
 // returns from adminKeyOK on the first lines of adminAuth and never reaches the
 // second half - the token -> webOtpStore -> tenant lookup -> admin-email
-// comparison at admin_dashboard.go:69-97. That entire branch was exercised by
+// comparison at admin_dashboard.go:128-147. That entire branch was exercised by
 // nothing, so the auth-semantics changes queued behind an operator action would
 // land unguarded.
 //
@@ -64,7 +64,7 @@ const (
 	adminStatsPath   = "/api/v1/admin/stats"
 	adminTenantsPath = "/api/v1/admin/tenants/"
 
-	// noAdminKey pins the bearer secret empty. adminKeyOK (admin_dashboard.go:53)
+	// noAdminKey pins the bearer secret empty. adminKeyOK (admin_dashboard.go:91)
 	// returns false on an empty expected value, so every grant below is the
 	// session branch - and an ambient OZ_ADMIN_KEY on a developer machine cannot
 	// quietly become the authenticator.
@@ -193,7 +193,7 @@ func requireDenied(t *testing.T, label string, rec *httptest.ResponseRecorder) {
 // the thing we intend to change: the gate must produce a decision - 2xx, 401 or
 // 403 - and never a 5xx, a 404 (route gone), or an empty non-response. adminAuth
 // has a live branch that returns false WITHOUT writing anything
-// (admin_dashboard.go:83-85, a session whose tenant row is gone), so "the gate
+// (admin_dashboard.go:134-137, a session whose tenant row is gone), so "the gate
 // answered with a status" is a real property, not a tautology. It cannot regress
 // when the guard lands: it goes red only for a defect, and it logs which way the
 // gate moved so a flip is visible in the run.

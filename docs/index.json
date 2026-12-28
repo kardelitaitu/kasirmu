@@ -44,7 +44,7 @@
     "5. Minted identities are never trimmed into another identity",
     "What this document is not"
    ],
-   "keywords": "adjust allow because bound cart check conditional core crates enforced exists fails foundation guard inventory kasirmu layer lines lokasi longer money named negative opname pair penjualan platform products produk qty rejects retur sinkronisasi src stale still stok summary tests",
+   "keywords": "adjust allow because bound cart check conditional core crates enforced exists fails foundation guard inventory kasirmu layer lines lokasi money must named negative opname pair penjualan platform products produk qty rejects retur sinkronisasi src stale still stok summary tests",
    "audited": "2026-10-19"
   },
   {
@@ -626,7 +626,7 @@
    "path": "docs/decisions/2026-07-18-multi-location-inventory.md",
    "class": "claims",
    "title": "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
-   "lines": 1731,
+   "lines": 1741,
    "headings": [
     "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
     "Context",
@@ -684,7 +684,7 @@
     "Related",
     "COR-13 — an unknown inventory transaction type must fail the read"
    ],
-   "keywords": "across active added adjust aggregate allow any archive auto back batch begin below bom both caller cashier change check column complete composite con constraint core count crates create created credit critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every exist existing features finding foreign full function future gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir kasirmu lanjutkan ledger line list lokasi lookup low medium modules movements multiple name needs never null old opens opname partial payment pelanggan pembayaran pending pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolve resolved restrict resume retur returns reverse row rule screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses v1 view warehouse without workspaces",
+   "keywords": "across active added adjust aggregate allow any archive auto back batch begin below bom both caller cashier change check column complete composite con constraint core count crates create created credit critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every exist existing features finding foreign full function future gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir kasirmu lanjutkan ledger legacy line list lokasi lookup low medium modules movements multiple name needs never null old opens opname partial payment pelanggan pembayaran pending pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolved restrict resume retur returns reverse row rule screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses v1 view warehouse without workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -1992,7 +1992,7 @@
    "path": "docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
    "class": "claims",
    "title": "ADR #57: Client Tamper Resistance Without Play Integrity",
-   "lines": 1209,
+   "lines": 1214,
    "headings": [
     "ADR #57: Client Tamper Resistance Without Play Integrity",
     "1. Context",
@@ -2038,7 +2038,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1413,
+   "lines": 1438,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -2085,7 +2085,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every expires false features field free gate gated grace inside kasirmu keeps kuota langganan license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships side sinkronisasi src still subscription sync terminal test tier tsx until v1 verification window without written wrong",
+   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every expires false features field free gate gated grace inside kasirmu keeps kuota langganan ledger license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships side sinkronisasi src still subscription sync terminal test tier till tsx v1 verification window without wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2858,7 +2858,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both caller cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted process produk profile quota rate read receipt record registered requires resolved resume retur row sale sales scoped sections server session set sinkronisasi specta src status stock stok store struk summary table tablet tauri tenant token toko transfer update user variant workspace write",
+   "keywords": "active adr apps bindings both caller cancel card cart cashier check count create delete desktop device dinamis entity every generate gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted process produk profile quota rate read receipt record registered requires resolved resume retur return row sale sales scoped sections server session set sinkronisasi specta src status stock stok store struk summary table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -3543,14 +3543,14 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client component contract count cta custom daily dashboard data default email end enforce every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
+   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 94,
+   "lines": 96,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3566,7 +3566,7 @@
     "Language",
     "Session Lock"
    ],
-   "keywords": "again applies available backoff barcode buttons cannot card cart cashier change confirm discount diskon enter item lanjutkan left mark min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retur saved screen select struk swipe tab tap ticket urgent workspace",
+   "keywords": "again applies available back backoff buttons cannot card cart cashier change enter lanjutkan left min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select size struk swipe tab table tap ticket urgent workspace",
    "audited": "2026-10-11"
   },
   {
@@ -3990,7 +3990,7 @@
    "path": "docs/operations/docker-deployment.md",
    "class": "claims",
    "title": "Docker Deployment Guide — Full-Stack kasir.mu",
-   "lines": 678,
+   "lines": 692,
    "headings": [
     "Docker Deployment Guide — Full-Stack kasir.mu",
     "Architecture Overview",
@@ -4029,7 +4029,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host kasirmu licence lisensi migrate min missing msys must name needs network never open ops ozpos password pengguna pocketbase pos private project rate read secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
+   "keywords": "adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host instead kasirmu licence lisensi migrate min missing name network never open ops ozpos parse password pengguna pocketbase pos private project rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
    "audited": "2026-10-11"
   },
   {
@@ -4202,7 +4202,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1992,
+   "lines": 1998,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4521,7 +4521,7 @@
    "path": "docs/plans/_active/todo-audit-and-analytics-deferred-index.md",
    "class": "in-flight",
    "title": "Deferred items index — analytics and UI surfaces pending a human look",
-   "lines": 1964,
+   "lines": 1960,
    "headings": [
     "Deferred items index — analytics and UI surfaces pending a human look",
     "Completed (no longer open)",
@@ -16459,7 +16459,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 16280,
+   "lines": 16593,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16766,9 +16766,18 @@
     "Round 281 — the license doors, and the probe that answers instead of erroring (2026-12-28, kasirmu-app)",
     "Round 282 — the tablet floor-plan service doors (2026-12-28, kasirmu-app)",
     "Round 283 — the purchasing doors, and a list gated harder than the read (2026-12-28, kasirmu-app)",
-    "Round 284 — the tablet twin of the purchasing doors (2026-12-28, kasirmu-app)"
+    "Round 284 — the tablet twin of the purchasing doors (2026-12-28, kasirmu-app)",
+    "Round 285 — the desktop stock-count doors, ported with its sibling's own table (2026-12-28, kasirmu-app)",
+    "Round 286 — the loyalty doors, and a red HEAD the pair walked into (2026-12-28, kasirmu-app)",
+    "Round 287 — the tablet loyalty twin (2026-12-28, kasirmu-app)",
+    "Round 288 — the desktop edc doors, ported from the tablet (2026-12-28, kasirmu-app)",
+    "Round 289 — the tablet staff doors, from the desktop suite (2026-12-28, kasirmu-app)",
+    "Round 290 — the desktop tax doors (2026-12-28, kasirmu-app)",
+    "Round 291 — the pair that finally sampled the shim campaign (2026-12-28, kasirmu-app)",
+    "Round 292 — the desktop gift-card doors (2026-12-28, kasirmu-app)",
+    "Round 293 — the tablet gift-card doors (2026-12-28, kasirmu-app)"
    ],
-   "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
+   "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

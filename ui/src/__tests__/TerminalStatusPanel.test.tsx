@@ -238,6 +238,18 @@ describe('TerminalStatusPanel', () => {
     });
   });
 
+  it('prints an unparseable heartbeat as the raw value and counts it offline', async () => {
+    mockListTerminals.mockResolvedValue([makeTerminal({ lastSeenAt: 'not-a-timestamp' })]);
+    renderPanel();
+
+    await waitFor(() => {
+      expect(screen.getByText('not-a-timestamp')).toBeDefined();
+    });
+    expect(screen.queryByText('Invalid Date')).toBeNull();
+    expect(document.querySelector('.terminal-status-dot--offline')).toBeTruthy();
+    expect(screen.getByText('0 / 1 online')).toBeDefined();
+  });
+
   // ── ARIA ───────────────────────────────────────────────────────
 
   it('renders terminal list with role=list and listitems', async () => {

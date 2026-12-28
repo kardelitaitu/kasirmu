@@ -169,7 +169,8 @@ pub struct CloudServerConfig {
     pub require_tls: bool,
 
     /// Maximum number of connections in the PostgreSQL pool
-    /// (`OZ_DB_POOL_SIZE`, default: `8`). Ignored for SQLite.
+    /// (`OZ_DB_POOL_SIZE`, default: `8`, maximum: `1024`).
+    /// Ignored for SQLite.
     pub db_pool_size: usize,
 
     /// When `true` (default), startup applies the full schema (`PG_INIT`) to
@@ -415,6 +416,9 @@ impl CloudServerConfig {
     /// * `OZ_API_PORT` / `OZ_SMTP_PORT`, when set and non-blank, must be
     ///   usable ports (1-65535); a malformed value refuses the boot
     ///   instead of silently substituting the default.
+    /// * `OZ_LOG_FORMAT`, when set and non-blank, must be `json` or
+    ///   `plain` (trimmed, case-insensitive); anything else refuses
+    ///   the boot instead of silently logging plain.
     /// * `OZ_ADMIN_KEY` is treated as unset when empty (Docker passes `""`
     ///   for absent host variables). It is REQUIRED in every environment
     ///   (ADR-83 D1): a boot without it fails unless `OZ_ALLOW_OPEN_MINT=1`
@@ -497,10 +501,7 @@ impl CloudServerConfig {
 
         let port = parse_port_via(&lookup, "OZ_API_PORT", 3099)?;
 
-        let log_format = match lookup("OZ_LOG_FORMAT").as_deref() {
-            Some("json") => LogFormat::Json,
-            _ => LogFormat::Plain,
-        };
+        let log_format = parse_log_format(lookup("OZ_LOG_FORMAT"))?;
 
         let enforce_plans = env_bool_via(&lookup, "OZ_ENFORCE_PLANS");
         let sync_min_app_version = parse_sync_min_app_version(lookup("OZ_SYNC_MIN_APP_VERSION"))?;
@@ -529,10 +530,10 @@ impl CloudServerConfig {
         // scripts/verify/verify-root-policy.py keeps its no-patterns allowlist honest.
         // The parent directory is created in Db::connect_sqlite, not here, so
         // that reading this config never touches the filesystem.
-        let db_path = lookup("OZ_DB_PATH").unwrap_or_else(|| "var/kasir.db".into());
+        let db_path = parse_db_path(lookup("OZ_DB_PATH"));
         let require_tls =
             resolve_require_tls(env_bool_via(&lookup, "OZ_DB_REQUIRE_TLS"), production);
-        let db_pool_size = env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8);
+        let db_pool_size = parse_db_pool_size_via(&lookup)?;
         // Schema application is on by default; only an explicit `0`/`false`/
         // `off` disables it (the opposite of `env_bool`, where unset means
         // false). `OZ_APPLY_SCHEMA=0` is the post-cutover deployment shape.
@@ -920,24 +921,83 @@ fn warn_plan_gating_disabled(production: bool, enforce_plans: bool) {
         );
     }
 }
-/// Parse a positive integer from an injectable lookup.
-///
-/// Returns `default` when the variable is unset, empty, or not a positive
-/// integer — the pool must always have at least one connection.
-fn env_usize_via(lookup: &impl Fn(&str) -> Option<String>, name: &str, default: usize) -> usize {
-    parse_usize(lookup(name).as_deref().unwrap_or(""), default)
+
+/// Parse `OZ_LOG_FORMAT`: unset or blank is the documented plain
+/// default (blank is the Docker/compose shape for an absent host
+/// variable), and the vocabulary is normalised the way every other
+/// string setting in this file already is — surrounding whitespace
+/// stripped, case folded — so `OZ_LOG_FORMAT=" JSON\r"` from a CRLF
+/// `.env` still selects structured logs. Anything else present
+/// refuses the boot naming the variable: silently substituting plain
+/// would boot a healthy-looking server whose logs the aggregator the
+/// operator configured cannot parse, with no error anywhere — the
+/// same typo class `parse_port_via` already refuses. An explicit
+/// `plain` stays legal: it booted plain through the old fallthrough,
+/// and refusing it would break a deployment that spelled the default.
+fn parse_log_format(raw: Option<String>) -> Result<LogFormat, String> {
+    let Some(value) = raw.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
+        return Ok(LogFormat::Plain);
+    };
+    if value.eq_ignore_ascii_case("json") {
+        Ok(LogFormat::Json)
+    } else if value.eq_ignore_ascii_case("plain") {
+        Ok(LogFormat::Plain)
+    } else {
+        Err(format!(
+            "OZ_LOG_FORMAT must be json or plain, got {value:?}; \
+             refusing to boot on a substituted default"
+        ))
+    }
 }
 
-/// Parse a positive integer from a string, falling back to `default`.
+/// Resolve `OZ_DB_PATH`: unset or blank is the documented default
+/// file, and surrounding whitespace is stripped, matching the other
+/// string settings in this file. Blank is the Docker/compose shape
+/// for an absent host variable, and it must never reach SQLite
+/// verbatim: an empty filename opens a private temporary database
+/// that is deleted on close, so the server would boot healthy and
+/// lose every write on restart. A padded path (CRLF env file) would
+/// likewise open a different file than the operator named.
+fn parse_db_path(raw: Option<String>) -> String {
+    raw.map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "var/kasir.db".into())
+}
+
+/// Largest legal `OZ_DB_POOL_SIZE`. The pool bound is the only
+/// thing between request load and unbounded PostgreSQL connections,
+/// and each server connection costs megabytes on the database host,
+/// so a value past this is an extra-zero typo, not a deployment
+/// shape: even a large single-instance pool sits far below it.
+const MAX_DB_POOL_SIZE: usize = 1024;
+
+/// Parse `OZ_DB_POOL_SIZE` from an injectable lookup.
 ///
-/// Extracted as a pure helper so the parsing rules are unit-testable
-/// without environment mutation.
-fn parse_usize(s: &str, default: usize) -> usize {
-    s.trim()
-        .parse::<usize>()
-        .ok()
-        .filter(|n| *n > 0)
-        .unwrap_or(default)
+/// Unset or blank (the Docker/compose shape for an absent host
+/// variable) yields the default `8`, and surrounding whitespace is
+/// stripped, matching the other string settings in this file.
+/// Anything else present must be a usable bound: a value that does
+/// not parse, is `0`, or exceeds [`MAX_DB_POOL_SIZE`] refuses the
+/// boot naming the variable. Silently substituting the default
+/// instead would boot a healthy-looking server whose pool the
+/// operator did not choose — a typo meant to raise the pool under
+/// load keeps starving at 8 with no error anywhere — the same typo
+/// class `parse_port_via` already refuses.
+fn parse_db_pool_size_via(lookup: &impl Fn(&str) -> Option<String>) -> Result<usize, String> {
+    let Some(raw) = lookup("OZ_DB_POOL_SIZE") else {
+        return Ok(8);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(8);
+    }
+    match raw.parse::<usize>() {
+        Ok(size) if (1..=MAX_DB_POOL_SIZE).contains(&size) => Ok(size),
+        _ => Err(format!(
+            "OZ_DB_POOL_SIZE must be a whole number between 1 and {MAX_DB_POOL_SIZE}, \
+             got {raw:?}; refusing to boot on a substituted default"
+        )),
+    }
 }
 
 /// Validate production-mode requirements.

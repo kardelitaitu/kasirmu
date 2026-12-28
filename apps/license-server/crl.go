@@ -189,17 +189,29 @@ func (c *crlCache) get(owner any, build func() (*CrlResponse, error)) (*CrlRespo
 
 var licenseCrlCache = &crlCache{ttl: crlCacheTTL, now: time.Now}
 
+// crlMarshalPayload and crlSignPayload are the fault-injection seams
+// for buildSignedCrl's serialize/sign arms: a CrlPayload of plain
+// strings cannot fail to marshal and a loaded RSA key cannot fail to
+// sign, so without seams those fail-closed arms are unprovable.
+// Production never reassigns them; tests stub them to prove a
+// serialize/sign failure errors instead of serving an unsigned or
+// empty revocation list.
+var (
+	crlMarshalPayload = jsonMarshal
+	crlSignPayload    = signDetached
+)
+
 // buildSignedCrl builds and signs a fresh CRL response.
 func buildSignedCrl(app core.App) (*CrlResponse, error) {
 	payload, err := buildCrlPayload(app)
 	if err != nil {
 		return nil, err
 	}
-	payloadBytes, err := jsonMarshal(payload)
+	payloadBytes, err := crlMarshalPayload(payload)
 	if err != nil {
 		return nil, fmt.Errorf("crl: serialize payload: %w", err)
 	}
-	sig, err := signDetached(payloadBytes)
+	sig, err := crlSignPayload(payloadBytes)
 	if err != nil {
 		return nil, fmt.Errorf("crl: sign payload: %w", err)
 	}

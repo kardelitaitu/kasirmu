@@ -1652,14 +1652,13 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     ),
     (
         "session_only_read",
-        "deliberate session-only read/write-signal: queue status counts, currency/feature/version reference, own product-search signal; writes in this class are device-local signals. The BRIDGE-7 hardware, scale and EDC-status doors left this class on 2026-12-28 when they grew named permission gates in the bridge (hardware batch slices A/B), and the promotion/floor-plan reads left it the same day (slice A: sales:process|promotions:edit, sales:view, sales:process|sales:view), so no register, promotion or floor-plan door remains session-only here",
+        "deliberate session-only read: queue status counts and currency/feature/version reference. The product-search write-signal left this class on 2026-12-28 when it grew the PRODUCTS_READ gate in the tablet wrapper, so no write remains session-only here. The BRIDGE-7 hardware, scale and EDC-status doors left this class on 2026-12-28 when they grew named permission gates in the bridge (hardware batch slices A/B), and the promotion/floor-plan reads left it the same day (slice A: sales:process|promotions:edit, sales:view, sales:process|sales:view), so no register, promotion or floor-plan door remains session-only here",
         &[
             "currencies::list_currencies_scoped",
             "features::list_all_features_scoped",
             "health::version_scoped",
             "offline::pending_offline_count_scoped",
             "offline::offline_queue_status_summary_scoped",
-            "products::record_product_search_scoped",
         ],
     ),
 ];

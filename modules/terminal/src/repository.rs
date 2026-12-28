@@ -8,7 +8,7 @@ next: none | perf: N/A
 
 use crate::error::TerminalError;
 use crate::models::Terminal;
-use foundation::identity::present_verbatim;
+use foundation::identity::{present_verbatim, validate_identity_exact};
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
 use rusqlite::Connection;
@@ -56,18 +56,23 @@ impl<'a> TerminalRepository<'a> {
     /// shape as the inventory module lookup.
     ///
     /// A blank stored `terminal_secret` reads as absent (`None`), never
-    /// `Some("")`: the register/update doors do not refuse a blank
-    /// secret, so such a row is mintable, and presenting it as a
-    /// credential would let any blank presentation match it. A padded
-    /// real secret is exact credential material and round-trips
-    /// verbatim.
+    /// `Some("")`: the core register/update doors land a blank secret
+    /// as NULL, so such a row is legacy/mirrored material, and
+    /// presenting it as a credential would let any blank presentation
+    /// match it. A padded real secret is exact credential material and
+    /// round-trips verbatim.
+    ///
+    /// A stored blank, whitespace-padded, or control-bearing
+    /// `device_id` refuses the lookup outright, for the same reason
+    /// the id argument does: the mint doors refuse such device
+    /// identities, so the row is legacy/mirrored material, and
+    /// answering it would present the shared blank device identity —
+    /// secret and active flag included — to a caller whose binding
+    /// check against a blank device id would then pass for anyone.
+    /// Interior plain space stays allowed so a stored legacy
+    /// hostname-style device id carrying one still resolves.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
-        if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
-            return Err(TerminalError::validation(
-                "id",
-                "terminal id must not be empty, whitespace-padded, or contain control characters",
-            ));
-        }
+        refuse_inexact_identity("id", id)?;
         let rows = self.ns.own().query(
             "SELECT id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at
              FROM terminals WHERE id = ?1",
@@ -86,8 +91,27 @@ impl<'a> TerminalRepository<'a> {
                 })
             },
         )?;
-        Ok(rows.into_iter().next())
+        let terminal = rows.into_iter().next();
+        if let Some(terminal) = &terminal {
+            refuse_inexact_identity("device_id", &terminal.device_id)?;
+        }
+        Ok(terminal)
     }
+}
+
+/// One identity value must be exact: blank, whitespace-padded, and
+/// control-bearing spellings refuse, interior plain space is part of
+/// the value and kept. Shared by the id argument and the stored
+/// `device_id` projection so the two doors cannot drift.
+fn refuse_inexact_identity(field: &'static str, value: &str) -> Result<(), TerminalError> {
+    validate_identity_exact(field, value).map_err(|_| {
+        TerminalError::validation(
+            field,
+            format!(
+                "terminal {field} must not be empty, whitespace-padded, or contain control characters"
+            ),
+        )
+    })
 }
 
 #[cfg(test)]

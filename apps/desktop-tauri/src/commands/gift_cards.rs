@@ -163,3 +163,7 @@ pub async fn unfreeze_gift_card_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "gift_cards_tests.rs"]
+mod tests;

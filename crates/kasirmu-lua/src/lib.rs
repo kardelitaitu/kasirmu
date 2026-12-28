@@ -15,7 +15,10 @@ next: none — crate stable | perf: N/A
 //! Every script executes in a restricted environment:
 //!
 //! - **Removed globals**: `io`, `loadfile`, `dofile`, `require`,
-//!   `package`, `debug`, `rawget`, `rawset`, `coroutine` (removed because
+//!   `package`, `debug`, `rawget`, `rawset`, `rawequal`, `rawlen`,
+//!   `collectgarbage`, `module`, `load`, `print`, `warn` (ungated
+//!   stdout/stderr channels — plugin output goes through the
+//!   permission-gated `oz.log`), and `coroutine` (removed because
 //!   hooks are per-thread and a coroutine would escape the instruction limit)
 //! - **Restricted globals**: `os` — `date`, `time`, and `clock` are available
 //!   (read-only); `os.execute`, `os.remove`, `os.rename`, `os.exit` are nil
@@ -36,9 +39,47 @@ next: none — crate stable | perf: N/A
 //!   budget (loads get a larger one). On breach the VM is poisoned —
 //!   every further instruction errors — so the abort unwinds through
 //!   any nesting of `pcall` instead of being caught and retried. A
-//!   single long-running C call (e.g. a huge `string.gsub`) cannot be
-//!   interrupted mid-call; the deadline fires on the next instruction
-//!   after it returns.
+//!   single long-running C call cannot be interrupted mid-call; the
+//!   deadline fires on the next instruction after it returns, which
+//!   is why the one C call whose cost is exponential in its inputs
+//!   is budgeted before it starts (next bullet).
+//! - **Pattern work budget**: `string.find`/`match`/`gmatch`/`gsub`
+//!   (including method syntax) run through a guard that estimates
+//!   matcher work from the subject length and the pattern's
+//!   quantifier/back-reference count and refuses — as an ordinary
+//!   catchable Lua error — pairs whose estimate exceeds the
+//!   sandbox budget. Nested quantifiers over a failing subject
+//!   otherwise backtrack exponentially inside one uninterruptible
+//!   C call (measured: about 23 s at subject length 28, hours
+//!   around 40), freezing checkout despite the budgets above. The
+//!   guard also checks the invocation deadline before delegating,
+//!   so repeated admitted calls cannot outrun it between
+//!   counting-hook firings. Ordinary patterns (anchored prefixes,
+//!   captures, plain find) are unaffected.
+//! - **Sort work budget**: `table.sort` is likewise one C call
+//!   executing no Lua instructions, and its cost is comparisons
+//!   times a memcmp of the compared strings' common prefix — a
+//!   table built by `table.move` doubling alternating two
+//!   strings that differ only after a 1 MB prefix measured about
+//!   2.3 s in one call. A guard estimates comparison work from
+//!   the array length and longest string element and refuses
+//!   over-budget sorts as a catchable Lua error, checking the
+//!   invocation deadline first. Shapes the estimate cannot be
+//!   honest about — an array metatable that can lie about length
+//!   or elements, a non-Lua comparator or element `__lt` running
+//!   per comparison uncounted — refuse the same way. Ordinary
+//!   sorts of plain arrays are unaffected.
+//! - **Deadline-checked constructors**: `string.format`,
+//!   `string.rep`, and `table.concat` are linear in an output the
+//!   memory cap bounds, so they need no work budget; their doors
+//!   still check the invocation deadline before delegating, so a
+//!   loop of individually cheap-to-start C calls cannot outrun
+//!   the deadline between counting-hook firings.
+//! - **Move range budget**: `table.move` copies element by
+//!   element in C, nils included, over a range no memory cap
+//!   bounds (measured about 310 ms for 10M nils, tens of seconds
+//!   around 1e9); a guard refuses ranges over the sandbox budget
+//!   as a catchable Lua error, checking the deadline first.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
 //!
@@ -176,6 +217,480 @@ fn install_budget_hook(lua: &mlua::Lua, state: &Arc<Mutex<InvocationState>>) -> 
     )
 }
 
+/// Budget for one pattern-matching call, in estimated matcher
+/// steps (see [`pattern_work_estimate`]). The estimate deliberately
+/// over-counts — it charges `(subject + 1)` per quantifier where
+/// the real partition count divides by the quantifier factorial —
+/// so an admitted call's true matcher work stays in the low
+/// millions of simple C steps (tens of milliseconds at most,
+/// measured), a small fraction of the 250 ms hook budget. The
+/// exponential shapes this refuses estimate in the billions.
+/// Legitimate plugin patterns sit far below it: an anchored SKU
+/// prefix estimates in single digits, a trim pattern
+/// (`^%s*(.-)%s*$`) on a 100-byte subject around a million, an
+/// email-shaped pattern on a 30-byte subject under a million.
+const MAX_PATTERN_WORK: u64 = 4_000_000;
+
+/// Estimate the matcher work of one pattern call, saturating above
+/// [`MAX_PATTERN_WORK`].
+///
+/// Lua's matcher backtracks over every way the quantified items
+/// can partition the subject, so work grows as roughly
+/// `(subject_len + 1) ^ k` for `k` quantified items, times another
+/// `subject_len` factor when the pattern is unanchored (the matcher
+/// retries at every start position; `gsub`/`gmatch` likewise scan).
+/// Back-references (`%1`..`%9`) and balanced matches (`%bxy`) each
+/// add a subject-length factor of their own and count as
+/// quantified items; frontier patterns (`%f[set]`) count too,
+/// conservatively, though each check is constant-time. A literal scan term
+/// (`subject_len * pattern_len`, or just `pattern_len` when
+/// anchored) covers quantifier-free patterns. Plain find is a
+/// literal search, so it pays only the scan term. The count is
+/// conservative by design: quantifier characters inside `[...]`
+/// sets and escaped with `%` are literals and do not count, but a
+/// quantifier after a capture group (a literal in Lua patterns)
+/// does — refusing a rare odd pattern beats admitting an
+/// exponential one.
+fn pattern_work_estimate(subject_len: usize, pattern: &[u8], plain: bool) -> u64 {
+    let anchored = !plain && pattern.first() == Some(&b'^');
+    let mut quantified: u32 = 0;
+    if !plain {
+        let mut i = 0;
+        while i < pattern.len() {
+            match pattern[i] {
+                b'%' if i + 1 < pattern.len() => {
+                    match pattern[i + 1] {
+                        // `%bxy` balanced match: scans the subject.
+                        b'b' => {
+                            quantified += 1;
+                            i += 4;
+                        }
+                        // `%f[set]` frontier: set follows the escape.
+                        b'f' => {
+                            quantified += 1;
+                            i += 2;
+                            i = skip_pattern_set(pattern, i);
+                        }
+                        // Back-reference: compares a captured span.
+                        b'1'..=b'9' => {
+                            quantified += 1;
+                            i += 2;
+                        }
+                        // Escaped literal or character class (`%d`).
+                        _ => i += 2,
+                    }
+                }
+                b'[' => i = skip_pattern_set(pattern, i),
+                _ => i += 1,
+            }
+            // A quantifier binds to the item just consumed.
+            if i < pattern.len() && matches!(pattern[i], b'*' | b'+' | b'-' | b'?') {
+                quantified += 1;
+                i += 1;
+            }
+        }
+    }
+    let exponent = quantified + u32::from(!anchored);
+    let base = subject_len as u64 + 1;
+    let mut work: u64 = 1;
+    for _ in 0..exponent {
+        work = work.saturating_mul(base);
+        if work > MAX_PATTERN_WORK {
+            return work;
+        }
+    }
+    let scan = if anchored {
+        pattern.len() as u64
+    } else {
+        (subject_len as u64).saturating_mul(pattern.len() as u64)
+    };
+    work.saturating_add(scan)
+}
+
+/// Index just past the `[...]` set starting at `i` (or past the end
+/// of the pattern for an unterminated set, which the real matcher
+/// then refuses as malformed).
+fn skip_pattern_set(pattern: &[u8], mut i: usize) -> usize {
+    if pattern.get(i) != Some(&b'[') {
+        return i;
+    }
+    i += 1;
+    if pattern.get(i) == Some(&b'^') {
+        i += 1;
+    }
+    // A `]` immediately after `[` or `[^` is a literal member.
+    if pattern.get(i) == Some(&b']') {
+        i += 1;
+    }
+    while i < pattern.len() && pattern[i] != b']' {
+        // `%x` inside a set is an escape/class, never the closer.
+        i += if pattern[i] == b'%' { 2 } else { 1 };
+    }
+    i + 1
+}
+
+/// Refuse a pattern call whose estimated matcher work exceeds
+/// [`MAX_PATTERN_WORK`], as an ordinary Lua error the plugin can
+/// `pcall`-catch and fall back from.
+fn check_pattern_budget(subject_len: usize, pattern: &[u8], plain: bool) -> mlua::Result<()> {
+    if pattern_work_estimate(subject_len, pattern, plain) > MAX_PATTERN_WORK {
+        return Err(mlua::Error::RuntimeError(format!(
+            "pattern matching refused: estimated matcher work exceeds the sandbox budget ({MAX_PATTERN_WORK} steps); simplify the pattern or shorten the subject"
+        )));
+    }
+    Ok(())
+}
+
+/// The deadline half of the pattern guard: the counting hook only
+/// fires every [`HOOK_INTERVAL`] instructions, so a loop of
+/// individually admitted C calls could otherwise run far past the
+/// invocation deadline before any check. Checking here bounds the
+/// overshoot to the single call already in flight. A breach
+/// poisons the invocation exactly as the hook's does.
+fn check_invocation_deadline(state: &Arc<Mutex<InvocationState>>) -> mlua::Result<()> {
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    if state.poisoned {
+        return Err(mlua::Error::RuntimeError(
+            "script aborted: invocation budget exceeded".to_string(),
+        ));
+    }
+    if state.deadline.is_some_and(|d| Instant::now() >= d) {
+        state.poisoned = true;
+        return Err(mlua::Error::RuntimeError(
+            "script aborted: invocation deadline exceeded".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Byte length of a value the string library would coerce to a
+/// string (strings and numbers), or `None` for values the real
+/// function refuses instantly with a type error.
+fn coercible_string_len(value: &mlua::Value) -> Option<usize> {
+    match value {
+        mlua::Value::String(s) => Some(s.as_bytes().len()),
+        mlua::Value::Integer(i) => Some(i.to_string().len()),
+        mlua::Value::Number(f) => Some(f.to_string().len()),
+        _ => None,
+    }
+}
+
+/// Bytes of a coercible pattern argument; see
+/// [`coercible_string_len`].
+fn coercible_string_bytes(value: &mlua::Value) -> Option<Vec<u8>> {
+    match value {
+        mlua::Value::String(s) => Some(s.as_bytes().to_vec()),
+        mlua::Value::Integer(i) => Some(i.to_string().into_bytes()),
+        mlua::Value::Number(f) => Some(f.to_string().into_bytes()),
+        _ => None,
+    }
+}
+
+/// Wrap the four pattern functions in the real `string` table with
+/// the work-budget and deadline guard, before the read-only proxy
+/// is layered over the table — so `string.match(...)` and
+/// `subject:match(...)` (which resolves through the same table)
+/// both reach the guard, and no plugin can recover the unwrapped
+/// originals (`debug` is removed, the proxy and string metatable
+/// are protected). Arguments and results pass through untouched,
+/// including `gsub` replacement functions/tables and captures;
+/// the `gmatch` iterator is wrapped the same way so each step
+/// re-checks the deadline.
+fn install_pattern_guards(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    let string_tbl: mlua::Table = lua
+        .globals()
+        .get("string")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    for name in ["find", "match", "gmatch", "gsub"] {
+        let original: mlua::Function = string_tbl
+            .get(name)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let state = Arc::clone(state);
+        let is_find = name == "find";
+        let is_gmatch = name == "gmatch";
+        let wrapper = lua
+            .create_function(
+                move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                    check_invocation_deadline(&state)?;
+                    if let (Some(subject_len), Some(pattern)) = (
+                        args.first().and_then(coercible_string_len),
+                        args.get(1).and_then(coercible_string_bytes),
+                    ) {
+                        // `string.find(s, p, init, plain)`: any truthy
+                        // fourth argument makes it a literal search.
+                        let plain = is_find
+                            && args.get(3).is_some_and(|v| {
+                                !matches!(v, mlua::Value::Nil | mlua::Value::Boolean(false))
+                            });
+                        check_pattern_budget(subject_len, &pattern, plain)?;
+                    }
+                    let mut results: Vec<mlua::Value> =
+                        original.call::<mlua::Variadic<mlua::Value>>(args)?.into_iter().collect();
+                    if is_gmatch
+                        && let Some(mlua::Value::Function(iterator)) = results.first().cloned()
+                    {
+                        let state = Arc::clone(&state);
+                        let guarded = lua.create_function(
+                            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                                check_invocation_deadline(&state)?;
+                                iterator.call(args)
+                            },
+                        )?;
+                        results[0] = mlua::Value::Function(guarded);
+                    }
+                    Ok(mlua::Variadic::from(results))
+                },
+            )
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        string_tbl
+            .set(name, wrapper)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Budget for one `table.sort` call, in estimated comparison
+/// work (see [`sort_work_estimate`]). Calibrated from measurement
+/// in the debug test profile: sorting 262k numbers (about 4.7M
+/// comparisons) took about 140 ms, and the 4096-entry sort over
+/// strings sharing a 1 MB prefix about 2.3 s — roughly 30 ns per
+/// comparison plus memcmp at tens of GB/s. This budget admits a
+/// worst case around 60 ms of that measured cost, a fraction of
+/// the 250 ms hook budget, while ordinary plugin sorts (cart
+/// lines, SKUs) estimate orders of magnitude under it.
+const MAX_SORT_WORK: u64 = 512_000_000;
+
+/// Per-comparison cost floor in [`sort_work_estimate`], in
+/// byte-equivalents: the C sort loop's own per-comparison work
+/// (element fetch, type dispatch) costs about as much as memcmp
+/// of a few hundred bytes, so number sorts are budgeted by
+/// comparison count even though they compare no string bytes.
+const SORT_COMPARISON_OVERHEAD: u64 = 256;
+
+/// Estimate the comparison work of one `table.sort` call,
+/// saturating above [`MAX_SORT_WORK`]: roughly `n * ceil(log2 n)`
+/// comparisons, each costing the overhead plus up to the longest
+/// string element's length (a string comparison memcmps the
+/// common prefix, which an attacker makes nearly the whole
+/// string by alternating two strings that differ only at the
+/// end).
+fn sort_work_estimate(n: usize, max_string_len: usize) -> u64 {
+    if n < 2 {
+        return 0;
+    }
+    let comparisons = (n as u64).saturating_mul(u64::from(usize::BITS - (n - 1).leading_zeros()));
+    comparisons.saturating_mul(SORT_COMPARISON_OVERHEAD.saturating_add(max_string_len as u64))
+}
+
+/// Refuse a sort whose estimated comparison work exceeds
+/// [`MAX_SORT_WORK`], as an ordinary Lua error the plugin can
+/// `pcall`-catch and fall back from. The estimate is only honest
+/// for a plain array: a metatable can lie about length and
+/// elements between this scan and the sort (stateful
+/// `__len`/`__index`), and a C comparator or C `__lt` runs per
+/// comparison executing no Lua instructions for the hook to
+/// count, so those shapes refuse outright. A Lua comparator or
+/// Lua `__lt` is instruction-counted and deadline-checked by the
+/// hook, so it needs no estimate beyond the deadline check the
+/// wrapper already did.
+fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> mlua::Result<()> {
+    let refuse = |why: &str| {
+        Err(mlua::Error::RuntimeError(format!(
+            "sorting refused: {why}; sort a plain array of fewer or shorter elements"
+        )))
+    };
+    match comparator {
+        None | Some(mlua::Value::Nil) => {}
+        Some(mlua::Value::Function(f)) if f.info().what == "Lua" => {}
+        Some(_) => return refuse("the comparator is not a Lua function"),
+    }
+    if table.metatable().is_some() {
+        return refuse("the array has a metatable");
+    }
+    let n = table.raw_len();
+    let mut max_string_len = 0usize;
+    for i in 1..=n {
+        match table.raw_get::<mlua::Value>(i)? {
+            mlua::Value::String(s) => {
+                max_string_len = max_string_len.max(s.as_bytes().len());
+                if sort_work_estimate(n, max_string_len) > MAX_SORT_WORK {
+                    return refuse("estimated comparison work exceeds the sandbox budget");
+                }
+            }
+            mlua::Value::Table(element) => {
+                if let Some(metatable) = element.metatable() {
+                    match metatable.raw_get::<mlua::Value>("__lt")? {
+                        mlua::Value::Nil => {}
+                        mlua::Value::Function(f) if f.info().what == "Lua" => {}
+                        _ => return refuse("an element comparison is not a Lua function"),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if sort_work_estimate(n, max_string_len) > MAX_SORT_WORK {
+        return refuse("estimated comparison work exceeds the sandbox budget");
+    }
+    Ok(())
+}
+
+/// Wrap `table.sort` in the real `table` library with the
+/// work-budget and deadline guard, before the read-only proxy is
+/// layered over the table — the same placement as
+/// [`install_pattern_guards`], so no plugin can recover the
+/// unwrapped original. Default-comparison sort is the other
+/// stdlib C call whose cost is superlinear in its inputs while
+/// executing no Lua instructions: comparisons times a memcmp of
+/// the common prefix, over a table `table.move` doubling builds
+/// inside the instruction and memory budgets (measured about
+/// 2.3 s for 4096 entries over a 1 MB shared prefix, scaling
+/// with both). Arguments and results pass through untouched; a
+/// non-table first argument delegates so the real function raises
+/// its own type error.
+fn install_sort_guard(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    let table_tbl: mlua::Table = lua
+        .globals()
+        .get("table")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let original: mlua::Function = table_tbl
+        .get("sort")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let state = Arc::clone(state);
+    let wrapper = lua
+        .create_function(
+            move |_,
+                  args: mlua::Variadic<mlua::Value>|
+                  -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                check_invocation_deadline(&state)?;
+                if let Some(mlua::Value::Table(table)) = args.first() {
+                    check_sort_budget(table, args.get(1))?;
+                }
+                original.call(args)
+            },
+        )
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    table_tbl
+        .set("sort", wrapper)
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    Ok(())
+}
+
+/// Wrap the remaining expensive stdlib constructors —
+/// `string.format`, `string.rep`, `table.concat` — with the
+/// deadline check alone, in the real library tables before the
+/// read-only proxies seal them. Each is linear in an output the
+/// memory cap bounds (`format` width/precision are capped by Lua
+/// itself), so no work estimate is needed; but a loop of them
+/// executes few instructions per call, so the counting hook can
+/// notice a breached deadline hundreds of milliseconds late
+/// (measured about 300 ms for a `rep` loop). Checking at the
+/// door bounds the overshoot to the single call in flight, the
+/// same deadline half the pattern and sort guards carry.
+/// Arguments and results pass through untouched, including
+/// method syntax (`("x"):rep(3)` resolves through the same
+/// string table).
+fn install_deadline_guards(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    for (library, name) in [("string", "format"), ("string", "rep"), ("table", "concat")] {
+        let library_tbl: mlua::Table = lua
+            .globals()
+            .get(library)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let original: mlua::Function = library_tbl
+            .get(name)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let state = Arc::clone(state);
+        let wrapper = lua
+            .create_function(
+                move |_,
+                      args: mlua::Variadic<mlua::Value>|
+                      -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                    check_invocation_deadline(&state)?;
+                    original.call(args)
+                },
+            )
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        library_tbl
+            .set(name, wrapper)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Maximum element range one `table.move` call may copy. The C
+/// loop copies element by element, nils included, executing no
+/// Lua instructions, and the range is an explicit argument no
+/// memory cap bounds: measured about 310 ms moving 10M nils in
+/// the debug test profile, so an uncapped range around 1e9
+/// freezes checkout for tens of seconds in one call. This cap
+/// bounds one call to roughly 30 ms of that measured cost while
+/// staying far above any array a plugin can build inside the
+/// instruction and memory budgets.
+const MAX_MOVE_RANGE: i128 = 1_000_000;
+
+/// Integer value of an argument the table library would accept
+/// as an index (integers, and floats with an integral value), or
+/// `None` for values the real function refuses instantly with a
+/// type error.
+fn coercible_integer(value: &mlua::Value) -> Option<i128> {
+    match value {
+        mlua::Value::Integer(i) => Some(i128::from(*i)),
+        mlua::Value::Number(f) if f.is_finite() && f.fract() == 0.0 => Some(*f as i128),
+        _ => None,
+    }
+}
+
+/// Wrap `table.move` in the real `table` library with a range
+/// budget and the deadline check, before the read-only proxy
+/// seals it — the same placement as the pattern and sort guards.
+/// Arguments and results pass through untouched; a range the
+/// guard cannot read delegates so the real function raises its
+/// own type error, and an empty range (`e < f`) is the no-op Lua
+/// defines it as.
+fn install_move_guard(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    let table_tbl: mlua::Table = lua
+        .globals()
+        .get("table")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let original: mlua::Function = table_tbl
+        .get("move")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let state = Arc::clone(state);
+    let wrapper = lua
+        .create_function(
+            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                check_invocation_deadline(&state)?;
+                if let (Some(first), Some(last)) = (
+                    args.get(1).and_then(coercible_integer),
+                    args.get(2).and_then(coercible_integer),
+                ) && last - first + 1 > MAX_MOVE_RANGE
+                {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "move refused: range exceeds the sandbox budget ({MAX_MOVE_RANGE} elements); move fewer elements"
+                    )));
+                }
+                original.call(args)
+            },
+        )
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    table_tbl
+        .set("move", wrapper)
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    Ok(())
+}
+
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
@@ -283,6 +798,10 @@ impl LuaRuntime {
         lua.set_memory_limit(MEMORY_LIMIT)
             .map_err(|e| LuaError::Init(format!("set memory limit failed: {e}")))?;
 
+        // Invocation budget state first: the pattern guards installed
+        // in the sandbox below capture it for their deadline check.
+        let state = Arc::new(Mutex::new(InvocationState::default()));
+
         // Sandbox: strip dangerous globals.
         {
             let globals = lua.globals();
@@ -302,6 +821,15 @@ impl LuaRuntime {
                 "collectgarbage",
                 "module",
                 "load",
+                // Ungated output channels: `oz.log` requires the
+                // `log:write` permission, so `print` (stdout) and
+                // `warn` (stderr) must not let a plugin without that
+                // permission write output — or spam it, one call
+                // emitting a multi-MiB string the instruction budget
+                // barely throttles. No script in this repository
+                // uses either.
+                "print",
+                "warn",
                 // LUA-C: Lua hooks are per-thread state, so `coroutine.wrap` runs
                 // its body on a NEW Lua thread that the instruction-limit hook
                 // below never observes — a coroutine could loop past
@@ -335,6 +863,16 @@ impl LuaRuntime {
             globals
                 .set("os", safe_os)
                 .map_err(|e| LuaError::Init(e.to_string()))?;
+
+            // Pattern and sort work budgets
+            // (LUA-PATTERN-BACKTRACKING-DOS-01 and its table.sort
+            // twin): wrap find/match/gmatch/gsub in the real string
+            // table and sort in the real table library before the
+            // read-only proxy below seals them.
+            install_pattern_guards(&lua, &state)?;
+            install_sort_guard(&lua, &state)?;
+            install_deadline_guards(&lua, &state)?;
+            install_move_guard(&lua, &state)?;
 
             // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
             // `__index` to these globals, so every plugin resolves
@@ -393,7 +931,6 @@ impl LuaRuntime {
             .map_err(|e| LuaError::Init(e.to_string()))?;
         }
 
-        let state = Arc::new(Mutex::new(InvocationState::default()));
         install_budget_hook(&lua, &state).map_err(|e| LuaError::Init(e.to_string()))?;
 
         Ok(Self {

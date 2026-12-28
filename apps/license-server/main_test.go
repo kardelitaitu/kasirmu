@@ -1517,6 +1517,27 @@ func TestLicenseServeHandler_BootsFreshVolumeAndMountsRoutes(t *testing.T) {
 			se.Server.ReadHeaderTimeout, se.Server.IdleTimeout, se.Server.MaxHeaderBytes)
 	}
 
+	assertBootCollectionsAndFields(t, app)
+	assertBootGenericAPILocked(t, app)
+
+	// Trusted-proxy seeding for the client-IP collapse middleware.
+	if got := app.Settings().TrustedProxy.Headers; len(got) != 1 || got[0] != "X-Forwarded-For" {
+		t.Errorf("TrustedProxy.Headers = %v, want [X-Forwarded-For]", got)
+	}
+
+	assertBootRoutesMounted(t, mux)
+
+	// Restart on the same volume: the handler is idempotent — second
+	// boot neither errors nor reopens the generic API.
+	_, mux2 := bootLicenseApp(t, app)
+	if rec := doJSON(mux2, http.MethodGet, "/", "", ""); rec.Code != http.StatusMovedPermanently {
+		t.Errorf("second boot GET / = %d, want 301", rec.Code)
+	}
+}
+
+// assertBootCollectionsAndFields pins fresh-volume schema creation.
+func assertBootCollectionsAndFields(t *testing.T, app *tests.TestApp) {
+	t.Helper()
 	// Fresh volume: embedded schema imported and every programmatic
 	// boot collection created by the same handler.
 	for _, name := range append(slices.Clone(requiredCollections),
@@ -1547,7 +1568,11 @@ func TestLicenseServeHandler_BootsFreshVolumeAndMountsRoutes(t *testing.T) {
 			}
 		}
 	}
+}
 
+// assertBootGenericAPILocked pins the generic-API lock sweep.
+func assertBootGenericAPILocked(t *testing.T, app *tests.TestApp) {
+	t.Helper()
 	// Generic-API lock sweep ran last: no non-system collection is
 	// reachable through PocketBase's generic records API, and the
 	// default publicly-registerable users collection is gone.
@@ -1568,12 +1593,11 @@ func TestLicenseServeHandler_BootsFreshVolumeAndMountsRoutes(t *testing.T) {
 			t.Errorf("collection %q has non-superuser API rules after boot", coll.Name)
 		}
 	}
+}
 
-	// Trusted-proxy seeding for the client-IP collapse middleware.
-	if got := app.Settings().TrustedProxy.Headers; len(got) != 1 || got[0] != "X-Forwarded-For" {
-		t.Errorf("TrustedProxy.Headers = %v, want [X-Forwarded-For]", got)
-	}
-
+// assertBootRoutesMounted pins mounted routes and their gates.
+func assertBootRoutesMounted(t *testing.T, mux http.Handler) {
+	t.Helper()
 	// Routes are mounted (not 404) and their gates answer: root
 	// redirects to the admin UI, CRL is public, status/admin refuse
 	// unauthenticated callers.
@@ -1592,13 +1616,6 @@ func TestLicenseServeHandler_BootsFreshVolumeAndMountsRoutes(t *testing.T) {
 	}
 	if rec := doJSON(mux, http.MethodGet, "/api/v1/admin/health", "Bearer boot-test-admin-key-0123456789", ""); rec.Code != http.StatusOK {
 		t.Errorf("admin-key GET /api/v1/admin/health = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-
-	// Restart on the same volume: the handler is idempotent — second
-	// boot neither errors nor reopens the generic API.
-	_, mux2 := bootLicenseApp(t, app)
-	if rec := doJSON(mux2, http.MethodGet, "/", "", ""); rec.Code != http.StatusMovedPermanently {
-		t.Errorf("second boot GET / = %d, want 301", rec.Code)
 	}
 }
 
@@ -1976,13 +1993,46 @@ func TestLicenseServeHandler_RouteAuthMatrix(t *testing.T) {
 func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 	app := newMainTestApp(t)
 
+	tenant, keyRec, subRec := seedLegacyCollections(t, app)
+
+	ensures := legacyFieldEnsures()
+	for _, ensure := range ensures {
+		if err := ensure.run(app); err != nil {
+			t.Fatalf("ensure %s on legacy volume: %v", ensure.name, err)
+		}
+	}
+
+	assertLegacyFieldTypes(t, app)
+	assertLegacyPaymentProviderFields(t, app)
+	assertLegacyBackfills(t, app, keyRec, subRec)
+	assertLegacyLookupIndex(t, app, tenant)
+
+	// Idempotent: the whole sequence again, values unchanged.
+	for _, ensure := range ensures {
+		if err := ensure.run(app); err != nil {
+			t.Fatalf("second ensure %s must be a no-op: %v", ensure.name, err)
+		}
+	}
+	field, _ := mainField(t, app, "license_keys", "payment_provider").(*core.SelectField)
+	if len(field.Values) != 3 {
+		t.Errorf("payment_provider values after second run = %v, want no duplicate manual", field.Values)
+	}
+	gotKey, _ := app.FindRecordById("license_keys", keyRec.Id)
+	if got := gotKey.GetString("payment_provider"); got != "manual" {
+		t.Errorf("second run rewrote payment_provider to %q, want manual preserved", got)
+	}
+}
+
+// seedLegacyCollections creates pre-feature collections with rows.
+func seedLegacyCollections(t *testing.T, app *tests.TestApp) (tenant, keyRec, subRec *core.Record) {
+	t.Helper()
 	tenants := core.NewBaseCollection("tenants")
 	tenants.Fields.Add(
 		&core.EmailField{Name: "email", Required: true},
 		&core.SelectField{Name: "status", Required: true, Values: []string{"active", "suspended"}},
 	)
 	saveMainCollection(t, app, tenants)
-	tenant := core.NewRecord(tenants)
+	tenant = core.NewRecord(tenants)
 	tenant.Set("email", "legacy@example.com")
 	tenant.Set("status", "active")
 	if err := app.Save(tenant); err != nil {
@@ -1996,7 +2046,7 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 		&core.TextField{Name: "midtrans_sub_id", Max: 100},
 	)
 	saveMainCollection(t, app, licenseKeys)
-	keyRec := core.NewRecord(licenseKeys)
+	keyRec = core.NewRecord(licenseKeys)
 	keyRec.Set("key", "LEGACY-KEY")
 	if err := app.Save(keyRec); err != nil {
 		t.Fatalf("seed license key: %v", err)
@@ -2006,7 +2056,7 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 	subs.Fields.Add(&core.SelectField{Name: "status", Required: true,
 		Values: []string{"active", "expired", "grace_period"}})
 	saveMainCollection(t, app, subs)
-	subRec := core.NewRecord(subs)
+	subRec = core.NewRecord(subs)
 	subRec.Set("status", "active")
 	if err := app.Save(subRec); err != nil {
 		t.Fatalf("seed subscription: %v", err)
@@ -2015,11 +2065,18 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 	machines := core.NewBaseCollection("tenant_machines")
 	machines.Fields.Add(&core.TextField{Name: "machine_id"})
 	saveMainCollection(t, app, machines)
+	return tenant, keyRec, subRec
+}
 
-	ensures := []struct {
-		name string
-		run  func(core.App) error
-	}{
+// legacyFieldEnsure is one boot field migration.
+type legacyFieldEnsure struct {
+	name string
+	run  func(core.App) error
+}
+
+// legacyFieldEnsures lists the field migrations in boot order.
+func legacyFieldEnsures() []legacyFieldEnsure {
+	return []legacyFieldEnsure{
 		{"api_key_lookup", ensureAPIKeyLookupField},
 		{"password_hash", ensurePasswordHashField},
 		{"password_reset_at", ensurePasswordResetAtField},
@@ -2032,12 +2089,11 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 		{"pause", ensurePauseFields},
 		{"hardware_fingerprint", ensureTenantMachinesHardwareFingerprint},
 	}
-	for _, ensure := range ensures {
-		if err := ensure.run(app); err != nil {
-			t.Fatalf("ensure %s on legacy volume: %v", ensure.name, err)
-		}
-	}
+}
 
+// assertLegacyFieldTypes pins migrated field types/visibility.
+func assertLegacyFieldTypes(t *testing.T, app *tests.TestApp) {
+	t.Helper()
 	if f := mainField(t, app, "tenants", "api_key_lookup"); f.Type() != core.FieldTypeText || !f.GetHidden() {
 		t.Errorf("api_key_lookup = type %q hidden %v, want hidden text", f.Type(), f.GetHidden())
 	}
@@ -2059,6 +2115,11 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 	if f := mainField(t, app, "tenant_machines", "hardware_fingerprint"); f.Type() != core.FieldTypeText {
 		t.Errorf("hardware_fingerprint type = %q, want text", f.Type())
 	}
+}
+
+// assertLegacyPaymentProviderFields pins payment_provider/status selects.
+func assertLegacyPaymentProviderFields(t *testing.T, app *tests.TestApp) {
+	t.Helper()
 	for _, collName := range []string{"license_keys", "subscriptions"} {
 		field, ok := mainField(t, app, collName, "payment_provider").(*core.SelectField)
 		if !ok {
@@ -2074,7 +2135,11 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 	}
 	mainField(t, app, "subscriptions", "paused_at")
 	mainField(t, app, "subscriptions", "paused_until")
+}
 
+// assertLegacyBackfills pins backfilled rows and widened selects.
+func assertLegacyBackfills(t *testing.T, app *tests.TestApp, keyRec, subRec *core.Record) {
+	t.Helper()
 	// Backfills repaired the pre-feature rows.
 	gotKey, err := app.FindRecordById("license_keys", keyRec.Id)
 	if err != nil {
@@ -2101,7 +2166,11 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 	if err := app.Save(gotSub); err != nil {
 		t.Errorf("paused status must save after widening: %v", err)
 	}
+}
 
+// assertLegacyLookupIndex pins the api_key_lookup partial unique index.
+func assertLegacyLookupIndex(t *testing.T, app *tests.TestApp, tenant *core.Record) {
+	t.Helper()
 	// The api_key_lookup partial unique index: duplicates refuse,
 	// empty lookups (unmigrated rows) coexist.
 	gotTenant, err := app.FindRecordById("tenants", tenant.Id)
@@ -2128,21 +2197,6 @@ func TestEnsureLegacyFields_MigratePreFeatureCollections(t *testing.T) {
 	emptyLookup.Set("status", "active")
 	if err := app.Save(emptyLookup); err != nil {
 		t.Errorf("empty api_key_lookup must coexist (partial index): %v", err)
-	}
-
-	// Idempotent: the whole sequence again, values unchanged.
-	for _, ensure := range ensures {
-		if err := ensure.run(app); err != nil {
-			t.Fatalf("second ensure %s must be a no-op: %v", ensure.name, err)
-		}
-	}
-	field, _ := mainField(t, app, "license_keys", "payment_provider").(*core.SelectField)
-	if len(field.Values) != 3 {
-		t.Errorf("payment_provider values after second run = %v, want no duplicate manual", field.Values)
-	}
-	gotKey, _ = app.FindRecordById("license_keys", keyRec.Id)
-	if got := gotKey.GetString("payment_provider"); got != "manual" {
-		t.Errorf("second run rewrote payment_provider to %q, want manual preserved", got)
 	}
 }
 
@@ -2336,82 +2390,94 @@ func TestEnsureMigrations_SaveFailureIsRefusalAndNotPersisted(t *testing.T) {
 }
 
 func TestBackfills_ListAndSaveFailuresRefuse(t *testing.T) {
-	t.Run("region list failure", func(t *testing.T) {
-		app := newMainTestApp(t)
-		tenants := core.NewBaseCollection("tenants")
-		tenants.Fields.Add(&core.SelectField{Name: "region", MaxSelect: 1, Values: []string{regionGlobal}})
-		saveMainCollection(t, app, tenants)
-		if _, err := app.DB().NewQuery("DROP TABLE tenants").Execute(); err != nil {
-			t.Fatalf("drop tenants: %v", err)
-		}
-		if err := backfillTenantRegions(app); err == nil ||
-			!strings.Contains(err.Error(), "failed to list tenants for region backfill") {
-			t.Errorf("backfill with dropped table = %v, want list refusal", err)
-		}
-	})
-	t.Run("region save failure", func(t *testing.T) {
-		app := newMainTestApp(t)
-		tenants := core.NewBaseCollection("tenants")
-		tenants.Fields.Add(
-			&core.EmailField{Name: "email", Required: true},
-			&core.SelectField{Name: "region", MaxSelect: 1, Values: []string{regionGlobal}},
-		)
-		saveMainCollection(t, app, tenants)
-		rec := core.NewRecord(tenants)
-		rec.Set("email", "blank-region@example.com")
-		if err := app.Save(rec); err != nil {
-			t.Fatalf("seed tenant: %v", err)
-		}
-		if _, err := app.DB().NewQuery(
-			"CREATE TRIGGER slice_l_no_tenant_update BEFORE UPDATE ON tenants BEGIN SELECT RAISE(ABORT, 'slice-l corrupt'); END").Execute(); err != nil {
-			t.Fatalf("install trigger: %v", err)
-		}
-		err := ensureRegionField(app)
-		if err == nil || !strings.Contains(err.Error(), "failed to backfill region for tenant "+rec.Id) {
-			t.Errorf("backfill save failure = %v, want refusal naming the tenant", err)
-		}
-	})
-	t.Run("payment_provider list failure", func(t *testing.T) {
-		app := newMainTestApp(t)
-		for _, name := range []string{"license_keys", "subscriptions"} {
-			coll := core.NewBaseCollection(name)
-			coll.Fields.Add(&core.SelectField{Name: "payment_provider", MaxSelect: 1,
-				Values: []string{"paddle", "midtrans", "manual"}})
-			saveMainCollection(t, app, coll)
-		}
-		if _, err := app.DB().NewQuery("DROP TABLE license_keys").Execute(); err != nil {
-			t.Fatalf("drop license_keys: %v", err)
-		}
-		if err := ensurePaymentProviderField(app); err == nil ||
-			!strings.Contains(err.Error(), "failed to list license_keys for payment_provider backfill") {
-			t.Errorf("payment backfill with dropped table = %v, want list refusal", err)
-		}
-	})
-	t.Run("payment_provider save failure", func(t *testing.T) {
-		app := newMainTestApp(t)
-		var keyRec *core.Record
-		for _, name := range []string{"license_keys", "subscriptions"} {
-			coll := core.NewBaseCollection(name)
-			coll.Fields.Add(&core.SelectField{Name: "payment_provider", MaxSelect: 1,
-				Values: []string{"paddle", "midtrans", "manual"}})
-			saveMainCollection(t, app, coll)
-			if name == "license_keys" {
-				keyRec = core.NewRecord(coll)
-				if err := app.Save(keyRec); err != nil {
-					t.Fatalf("seed license key: %v", err)
-				}
+	t.Run("region list failure", checkBackfillRegionListFailure)
+	t.Run("region save failure", checkBackfillRegionSaveFailure)
+	t.Run("payment_provider list failure", checkBackfillPaymentProviderListFailure)
+	t.Run("payment_provider save failure", checkBackfillPaymentProviderSaveFailure)
+}
+
+// checkBackfillRegionListFailure is a subtest of TestBackfills_ListAndSaveFailuresRefuse.
+func checkBackfillRegionListFailure(t *testing.T) {
+	app := newMainTestApp(t)
+	tenants := core.NewBaseCollection("tenants")
+	tenants.Fields.Add(&core.SelectField{Name: "region", MaxSelect: 1, Values: []string{regionGlobal}})
+	saveMainCollection(t, app, tenants)
+	if _, err := app.DB().NewQuery("DROP TABLE tenants").Execute(); err != nil {
+		t.Fatalf("drop tenants: %v", err)
+	}
+	if err := backfillTenantRegions(app); err == nil ||
+		!strings.Contains(err.Error(), "failed to list tenants for region backfill") {
+		t.Errorf("backfill with dropped table = %v, want list refusal", err)
+	}
+}
+
+// checkBackfillRegionSaveFailure is a subtest of TestBackfills_ListAndSaveFailuresRefuse.
+func checkBackfillRegionSaveFailure(t *testing.T) {
+	app := newMainTestApp(t)
+	tenants := core.NewBaseCollection("tenants")
+	tenants.Fields.Add(
+		&core.EmailField{Name: "email", Required: true},
+		&core.SelectField{Name: "region", MaxSelect: 1, Values: []string{regionGlobal}},
+	)
+	saveMainCollection(t, app, tenants)
+	rec := core.NewRecord(tenants)
+	rec.Set("email", "blank-region@example.com")
+	if err := app.Save(rec); err != nil {
+		t.Fatalf("seed tenant: %v", err)
+	}
+	if _, err := app.DB().NewQuery(
+		"CREATE TRIGGER slice_l_no_tenant_update BEFORE UPDATE ON tenants BEGIN SELECT RAISE(ABORT, 'slice-l corrupt'); END").Execute(); err != nil {
+		t.Fatalf("install trigger: %v", err)
+	}
+	err := ensureRegionField(app)
+	if err == nil || !strings.Contains(err.Error(), "failed to backfill region for tenant "+rec.Id) {
+		t.Errorf("backfill save failure = %v, want refusal naming the tenant", err)
+	}
+}
+
+// checkBackfillPaymentProviderListFailure is a subtest of TestBackfills_ListAndSaveFailuresRefuse.
+func checkBackfillPaymentProviderListFailure(t *testing.T) {
+	app := newMainTestApp(t)
+	for _, name := range []string{"license_keys", "subscriptions"} {
+		coll := core.NewBaseCollection(name)
+		coll.Fields.Add(&core.SelectField{Name: "payment_provider", MaxSelect: 1,
+			Values: []string{"paddle", "midtrans", "manual"}})
+		saveMainCollection(t, app, coll)
+	}
+	if _, err := app.DB().NewQuery("DROP TABLE license_keys").Execute(); err != nil {
+		t.Fatalf("drop license_keys: %v", err)
+	}
+	if err := ensurePaymentProviderField(app); err == nil ||
+		!strings.Contains(err.Error(), "failed to list license_keys for payment_provider backfill") {
+		t.Errorf("payment backfill with dropped table = %v, want list refusal", err)
+	}
+}
+
+// checkBackfillPaymentProviderSaveFailure is a subtest of TestBackfills_ListAndSaveFailuresRefuse.
+func checkBackfillPaymentProviderSaveFailure(t *testing.T) {
+	app := newMainTestApp(t)
+	var keyRec *core.Record
+	for _, name := range []string{"license_keys", "subscriptions"} {
+		coll := core.NewBaseCollection(name)
+		coll.Fields.Add(&core.SelectField{Name: "payment_provider", MaxSelect: 1,
+			Values: []string{"paddle", "midtrans", "manual"}})
+		saveMainCollection(t, app, coll)
+		if name == "license_keys" {
+			keyRec = core.NewRecord(coll)
+			if err := app.Save(keyRec); err != nil {
+				t.Fatalf("seed license key: %v", err)
 			}
 		}
-		if _, err := app.DB().NewQuery(
-			"CREATE TRIGGER slice_l_no_key_update BEFORE UPDATE ON license_keys BEGIN SELECT RAISE(ABORT, 'slice-l corrupt'); END").Execute(); err != nil {
-			t.Fatalf("install trigger: %v", err)
-		}
-		err := ensurePaymentProviderField(app)
-		if err == nil || !strings.Contains(err.Error(),
-			fmt.Sprintf("failed to backfill payment_provider for license_keys %q", keyRec.Id)) {
-			t.Errorf("payment backfill save failure = %v, want refusal naming the record", err)
-		}
-	})
+	}
+	if _, err := app.DB().NewQuery(
+		"CREATE TRIGGER slice_l_no_key_update BEFORE UPDATE ON license_keys BEGIN SELECT RAISE(ABORT, 'slice-l corrupt'); END").Execute(); err != nil {
+		t.Fatalf("install trigger: %v", err)
+	}
+	err := ensurePaymentProviderField(app)
+	if err == nil || !strings.Contains(err.Error(),
+		fmt.Sprintf("failed to backfill payment_provider for license_keys %q", keyRec.Id)) {
+		t.Errorf("payment backfill save failure = %v, want refusal naming the record", err)
+	}
 }
 
 // TestEnsureCreatedCollections_NormalizeLegacyPublicRules pins the
@@ -2456,125 +2522,145 @@ func TestEnsureCreatedCollections_NormalizeLegacyPublicRules(t *testing.T) {
 }
 
 func TestEnsureGenericAPILocked_CorruptionAndUsersArms(t *testing.T) {
-	emptyUsers := func(t *testing.T, app core.App) {
-		t.Helper()
-		if _, err := app.DB().NewQuery("DELETE FROM users").Execute(); err != nil {
-			t.Fatalf("empty users: %v", err)
-		}
-		// The test app seeds demo collections with relations into
-		// users, which block its deletion; a fresh production volume
-		// has no such references. Remove the demo collections (in
-		// dependency order, by retry) to reach the production shape.
-		// users.rel points back at a demo collection, so drop it first
-		// to break the cycle.
-		users, err := app.FindCollectionByNameOrId("users")
-		if err != nil {
-			t.Fatalf("find users: %v", err)
-		}
-		if users.Fields.GetByName("rel") != nil {
-			users.Fields.RemoveByName("rel")
-			if err := app.Save(users); err != nil {
-				t.Fatalf("drop users.rel: %v", err)
-			}
-		}
-		for {
-			colls, err := app.FindAllCollections()
-			if err != nil {
-				t.Fatalf("list collections: %v", err)
-			}
-			progress := false
-			remaining := 0
-			for _, coll := range colls {
-				if coll.System || coll.Name == "users" {
-					continue
-				}
-				remaining++
-				if err := app.Delete(coll); err == nil {
-					progress = true
-				}
-			}
-			if remaining == 0 {
-				return
-			}
-			if !progress {
-				t.Fatalf("could not clear demo collections blocking users deletion")
-			}
+	t.Run("empty users collection is deleted", checkGenericAPILockedDeletesEmptyUsers)
+	t.Run("users count failure refuses", checkGenericAPILockedUsersCountFailure)
+	t.Run("collection list failure refuses", checkGenericAPILockedCollectionListFailure)
+	t.Run("users delete failure refuses", checkGenericAPILockedUsersDeleteFailure)
+	t.Run("rule normalization failure refuses and does not persist", checkGenericAPILockedRuleNormalizationFailure)
+	t.Run("superuser-only rules are a no-save no-op", checkGenericAPILockedSuperuserOnlyNoOp)
+}
+
+// emptyUsersCollection empties and dereferences the default users
+// collection so the lock sweep can delete it.
+func emptyUsersCollection(t *testing.T, app core.App) {
+	t.Helper()
+	if _, err := app.DB().NewQuery("DELETE FROM users").Execute(); err != nil {
+		t.Fatalf("empty users: %v", err)
+	}
+	// The test app seeds demo collections with relations into
+	// users, which block its deletion; a fresh production volume
+	// has no such references. Remove the demo collections (in
+	// dependency order, by retry) to reach the production shape.
+	// users.rel points back at a demo collection, so drop it first
+	// to break the cycle.
+	users, err := app.FindCollectionByNameOrId("users")
+	if err != nil {
+		t.Fatalf("find users: %v", err)
+	}
+	if users.Fields.GetByName("rel") != nil {
+		users.Fields.RemoveByName("rel")
+		if err := app.Save(users); err != nil {
+			t.Fatalf("drop users.rel: %v", err)
 		}
 	}
+	for {
+		colls, err := app.FindAllCollections()
+		if err != nil {
+			t.Fatalf("list collections: %v", err)
+		}
+		progress := false
+		remaining := 0
+		for _, coll := range colls {
+			if coll.System || coll.Name == "users" {
+				continue
+			}
+			remaining++
+			if err := app.Delete(coll); err == nil {
+				progress = true
+			}
+		}
+		if remaining == 0 {
+			return
+		}
+		if !progress {
+			t.Fatalf("could not clear demo collections blocking users deletion")
+		}
+	}
+}
 
-	t.Run("empty users collection is deleted", func(t *testing.T) {
-		app := newMainTestApp(t)
-		emptyUsers(t, app)
-		logs := captureMainLog(t)
-		if err := ensureGenericAPILocked(app); err != nil {
-			t.Fatalf("lock sweep: %v", err)
-		}
-		if _, err := app.FindCollectionByNameOrId("users"); err == nil {
-			t.Error("empty default users collection must be deleted by the sweep")
-		}
-		if !strings.Contains(logs.String(), "deleted default users auth collection") {
-			t.Errorf("users deletion not logged:\n%s", logs.String())
-		}
-	})
-	t.Run("users count failure refuses", func(t *testing.T) {
-		app := newMainTestApp(t)
-		if _, err := app.DB().NewQuery("DROP TABLE users").Execute(); err != nil {
-			t.Fatalf("drop users: %v", err)
-		}
-		if err := ensureGenericAPILocked(app); err == nil ||
-			!strings.Contains(err.Error(), "count users records") {
-			t.Errorf("sweep with dropped users table = %v, want count refusal", err)
-		}
-	})
-	t.Run("collection list failure refuses", func(t *testing.T) {
-		app := newMainTestApp(t)
-		if _, err := app.DB().NewQuery("DROP TABLE _collections").Execute(); err != nil {
-			t.Fatalf("drop _collections: %v", err)
-		}
-		if err := ensureGenericAPILocked(app); err == nil ||
-			!strings.Contains(err.Error(), "list collections") {
-			t.Errorf("sweep with dropped _collections = %v, want list refusal", err)
-		}
-	})
-	t.Run("users delete failure refuses", func(t *testing.T) {
-		app := newMainTestApp(t)
-		emptyUsers(t, app)
-		corruptCollectionWrites(t, app, "DELETE")
-		if err := ensureGenericAPILocked(app); err == nil ||
-			!strings.Contains(err.Error(), "delete default users collection") ||
-			!strings.Contains(err.Error(), "slice-l corrupt") {
-			t.Errorf("sweep with corrupt collection delete = %v, want delete refusal", err)
-		}
-	})
-	t.Run("rule normalization failure refuses and does not persist", func(t *testing.T) {
-		app := newMainTestApp(t) // users holds records with public rules
-		corruptCollectionWrites(t, app, "UPDATE")
-		err := ensureGenericAPILocked(app)
-		if err == nil || !strings.Contains(err.Error(), "failed to normalize") {
-			t.Fatalf("sweep with corrupt collection update = %v, want normalize refusal", err)
-		}
-		users, findErr := app.FindCollectionByNameOrId("users")
-		if findErr != nil {
-			t.Fatalf("find users: %v", findErr)
-		}
-		if users.CreateRule == nil {
-			t.Error("users rules changed despite the refused normalization")
-		}
-	})
-	t.Run("superuser-only rules are a no-save no-op", func(t *testing.T) {
-		app := newMainTestApp(t)
-		coll := saveMainCollection(t, app, core.NewBaseCollection("already_locked"))
-		corruptCollectionWrites(t, app, "UPDATE")
-		if err := ensureSuperuserOnlyRules(app, coll); err != nil {
-			t.Errorf("already superuser-only must not attempt a save, got %v", err)
-		}
-		public := ""
-		coll.ListRule = &public
-		if err := ensureSuperuserOnlyRules(app, coll); err == nil ||
-			!strings.Contains(err.Error(), "failed to normalize already_locked API rules") {
-			t.Errorf("public rules with corrupt save = %v, want normalize refusal", err)
-		}
-	})
+// checkGenericAPILockedDeletesEmptyUsers is a subtest of TestEnsureGenericAPILocked_CorruptionAndUsersArms.
+func checkGenericAPILockedDeletesEmptyUsers(t *testing.T) {
+	app := newMainTestApp(t)
+	emptyUsersCollection(t, app)
+	logs := captureMainLog(t)
+	if err := ensureGenericAPILocked(app); err != nil {
+		t.Fatalf("lock sweep: %v", err)
+	}
+	if _, err := app.FindCollectionByNameOrId("users"); err == nil {
+		t.Error("empty default users collection must be deleted by the sweep")
+	}
+	if !strings.Contains(logs.String(), "deleted default users auth collection") {
+		t.Errorf("users deletion not logged:\n%s", logs.String())
+	}
+}
+
+// checkGenericAPILockedUsersCountFailure is a subtest of TestEnsureGenericAPILocked_CorruptionAndUsersArms.
+func checkGenericAPILockedUsersCountFailure(t *testing.T) {
+	app := newMainTestApp(t)
+	if _, err := app.DB().NewQuery("DROP TABLE users").Execute(); err != nil {
+		t.Fatalf("drop users: %v", err)
+	}
+	if err := ensureGenericAPILocked(app); err == nil ||
+		!strings.Contains(err.Error(), "count users records") {
+		t.Errorf("sweep with dropped users table = %v, want count refusal", err)
+	}
+}
+
+// checkGenericAPILockedCollectionListFailure is a subtest of TestEnsureGenericAPILocked_CorruptionAndUsersArms.
+func checkGenericAPILockedCollectionListFailure(t *testing.T) {
+	app := newMainTestApp(t)
+	if _, err := app.DB().NewQuery("DROP TABLE _collections").Execute(); err != nil {
+		t.Fatalf("drop _collections: %v", err)
+	}
+	if err := ensureGenericAPILocked(app); err == nil ||
+		!strings.Contains(err.Error(), "list collections") {
+		t.Errorf("sweep with dropped _collections = %v, want list refusal", err)
+	}
+}
+
+// checkGenericAPILockedUsersDeleteFailure is a subtest of TestEnsureGenericAPILocked_CorruptionAndUsersArms.
+func checkGenericAPILockedUsersDeleteFailure(t *testing.T) {
+	app := newMainTestApp(t)
+	emptyUsersCollection(t, app)
+	corruptCollectionWrites(t, app, "DELETE")
+	if err := ensureGenericAPILocked(app); err == nil ||
+		!strings.Contains(err.Error(), "delete default users collection") ||
+		!strings.Contains(err.Error(), "slice-l corrupt") {
+		t.Errorf("sweep with corrupt collection delete = %v, want delete refusal", err)
+	}
+}
+
+// checkGenericAPILockedRuleNormalizationFailure is a subtest of TestEnsureGenericAPILocked_CorruptionAndUsersArms.
+func checkGenericAPILockedRuleNormalizationFailure(t *testing.T) {
+	app := newMainTestApp(t) // users holds records with public rules
+	corruptCollectionWrites(t, app, "UPDATE")
+	err := ensureGenericAPILocked(app)
+	if err == nil || !strings.Contains(err.Error(), "failed to normalize") {
+		t.Fatalf("sweep with corrupt collection update = %v, want normalize refusal", err)
+	}
+	users, findErr := app.FindCollectionByNameOrId("users")
+	if findErr != nil {
+		t.Fatalf("find users: %v", findErr)
+	}
+	if users.CreateRule == nil {
+		t.Error("users rules changed despite the refused normalization")
+	}
+}
+
+// checkGenericAPILockedSuperuserOnlyNoOp is a subtest of TestEnsureGenericAPILocked_CorruptionAndUsersArms.
+func checkGenericAPILockedSuperuserOnlyNoOp(t *testing.T) {
+	app := newMainTestApp(t)
+	coll := saveMainCollection(t, app, core.NewBaseCollection("already_locked"))
+	corruptCollectionWrites(t, app, "UPDATE")
+	if err := ensureSuperuserOnlyRules(app, coll); err != nil {
+		t.Errorf("already superuser-only must not attempt a save, got %v", err)
+	}
+	public := ""
+	coll.ListRule = &public
+	if err := ensureSuperuserOnlyRules(app, coll); err == nil ||
+		!strings.Contains(err.Error(), "failed to normalize already_locked API rules") {
+		t.Errorf("public rules with corrupt save = %v, want normalize refusal", err)
+	}
 }
 
 func TestWarnAdminTenantState_Arms(t *testing.T) {
