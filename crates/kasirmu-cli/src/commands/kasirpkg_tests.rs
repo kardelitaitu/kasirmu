@@ -1578,6 +1578,38 @@ fn kasirpkg_fresh_import_restores_the_package_customer_balance() {
 }
 
 #[test]
+fn kasirpkg_import_refuses_a_negative_customer_balance() {
+    // IMPORT-CUSTOMER-BALANCE-SIGN-01: the customers INSERT arm carries the
+    // package balance verbatim. Export reads through the floored customer
+    // projection, so a negative loyalty/total-spent value can only be a
+    // hand-edited package; storing it would plant a balance every read then
+    // has to floor. Refuse like the bridge product-money gate
+    // (IMPORT-MONEY-SIGN-01), naming the field, and write nothing.
+    for (loyalty, spent, needle) in [
+        (-1, 0, "negative loyalty points"),
+        (0, -1, "negative total spent"),
+    ] {
+        let conn = import_target_db();
+        let mut payload = first_import_payload();
+        let mut c = customer_fixture("cust-neg", "Negative", Some("neg@example.com"));
+        c.loyalty_points = loyalty;
+        c.total_spent_minor = spent;
+        payload.customers = Some(vec![serde_json::to_value(c).unwrap()]);
+        let (path, _dir) = package_for(&payload);
+        let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+            .expect_err("a negative customer balance must be refused");
+        assert!(
+            err.to_string().contains(needle),
+            "the refusal must name the field ({needle}), got: {err}"
+        );
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM customers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "a refused import writes no customer row");
+    }
+}
+
+#[test]
 fn kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched() {
     // (b2) The other half of "updates, and only in the same columns". The old
     // UPDATE arms wrote a FIXED column list, so a re-import left the

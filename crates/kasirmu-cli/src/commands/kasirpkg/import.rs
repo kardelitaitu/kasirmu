@@ -562,6 +562,28 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
         )?;
         for (row, val) in customers.into_iter().enumerate() {
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
+            // IMPORT-CUSTOMER-BALANCE-SIGN-01 (bridge twin in
+            // `refuse_negative`): the INSERT arm below
+            // carries the package balance verbatim, and export reads
+            // through the floored customer projection, so a negative
+            // loyalty/total-spent value is a hand-edited package, never a
+            // real balance. Refuse by name like IMPORT-MONEY-SIGN-01
+            // instead of planting a stored negative every read must floor;
+            // the `?` rolls the whole import transaction back.
+            if cust.loyalty_points < 0 {
+                anyhow::bail!(
+                    "package customer {} carries negative loyalty points ({}); a customer balance cannot be negative. Nothing was imported.",
+                    cust.id,
+                    cust.loyalty_points
+                );
+            }
+            if cust.total_spent_minor < 0 {
+                anyhow::bail!(
+                    "package customer {} carries negative total spent ({}); a customer balance cannot be negative. Nothing was imported.",
+                    cust.id,
+                    cust.total_spent_minor
+                );
+            }
             let email_str = cust.email.map(|e| e.to_string());
             let phone_str = cust.phone.map(|p| p.to_string());
             let currency = if cust.currency.trim().is_empty() {

@@ -3502,14 +3502,14 @@ async fn import_nulls_a_sale_customer_and_line_tax_rate_the_store_lacks() {
 /// fantastically profitable — permanently, because the row is imported.
 #[test]
 fn an_import_refuses_a_negative_price_or_cost() {
-    assert!(check_imported_product_money("SKU-OK", 100, 50).is_ok());
-    let price = check_imported_product_money("SKU-NEG-PRICE", -1, 50)
+    assert!(refuse_negative("product", "SKU-OK", ("price", 100), ("cost", 50)).is_ok());
+    let price = refuse_negative("product", "SKU-NEG-PRICE", ("price", -1), ("cost", 50))
         .expect_err("a negative price must be refused");
     assert!(
         price.to_string().contains("negative price"),
         "the refusal must name the price, got: {price}"
     );
-    let cost = check_imported_product_money("SKU-NEG-COST", 100, -1)
+    let cost = refuse_negative("product", "SKU-NEG-COST", ("price", 100), ("cost", -1))
         .expect_err("a negative cost must be refused");
     assert!(
         cost.to_string().contains("negative cost"),
@@ -3517,11 +3517,60 @@ fn an_import_refuses_a_negative_price_or_cost() {
     );
 }
 
+/// IMPORT-CUSTOMER-BALANCE-SIGN-01: the customers INSERT arm carries the
+/// package balance verbatim and export reads through the floored projection,
+/// so a negative loyalty/total-spent value is a hand-edited package. Refuse
+/// by name (wired in the preflight, so preview and import agree) instead of
+/// planting a stored negative.
+#[test]
+fn an_import_refuses_a_negative_customer_balance() {
+    assert!(
+        refuse_negative(
+            "customer",
+            "cust-ok",
+            ("loyalty points", 500),
+            ("total spent", 12_345)
+        )
+        .is_ok()
+    );
+    assert!(
+        refuse_negative(
+            "customer",
+            "cust-zero",
+            ("loyalty points", 0),
+            ("total spent", 0)
+        )
+        .is_ok()
+    );
+    let loyalty = refuse_negative(
+        "customer",
+        "cust-neg-points",
+        ("loyalty points", -1),
+        ("total spent", 0),
+    )
+    .expect_err("negative loyalty points must be refused");
+    assert!(
+        loyalty.to_string().contains("negative loyalty points"),
+        "the refusal must name the loyalty points, got: {loyalty}"
+    );
+    let spent = refuse_negative(
+        "customer",
+        "cust-neg-spent",
+        ("loyalty points", 0),
+        ("total spent", -1),
+    )
+    .expect_err("negative total spent must be refused");
+    assert!(
+        spent.to_string().contains("negative total spent"),
+        "the refusal must name the total spent, got: {spent}"
+    );
+}
+
 #[tokio::test]
 async fn import_preview_refuses_a_package_the_import_would_refuse() {
     // IMPORT-PREVIEW-SKIPS-IMPORT-GATES-01: `import_data` runs
     // `gate_import_product_batch`, `gate_import_user_batch` and the per-row
-    // `check_imported_product_money`; `import_preview` ran none of them. A
+    // `refuse_negative`; `import_preview` ran none of them. A
     // package the import refuses therefore previewed as a clean import — the
     // operator is told "3 products, 0 issues" and then hits a refusal with no
     // way to tell which row it was.
