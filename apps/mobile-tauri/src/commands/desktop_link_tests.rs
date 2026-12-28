@@ -261,4 +261,109 @@ mod doors {
         let printed = format!("{terminal:?}");
         assert!(!printed.contains("sec-123"), "{printed}");
     }
+
+    fn seeded_app() -> tauri::App<tauri::test::MockRuntime> {
+        let conn = migrations::fresh_db();
+        // A pre-M3c plaintext row is still accepted by sealed_api_key (bridge
+        // license_tests.rs:807), which is the cheapest way to reach the doors'
+        // post-credential half without standing up an activation.
+        kasirmu_core::settings::Settings::set(&conn, "license.api_key", "oz-legacy-key")
+            .expect("seed the api key");
+        let state = AppState::for_test_with_conn(conn);
+        tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_seeded_credential_lets_the_email_link_doors_reach_the_server() {
+        let _guard = env_lock();
+        let (origin, server) = multi_shot_server(vec![
+            ("HTTP/1.1 200 OK", r#"{"status":"sent"}"#.to_string()),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"tenantId":"t-1","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
+            ),
+        ]);
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = seeded_app();
+        let state = app.state::<AppState>();
+
+        link_device_email_request("owner@example.com".into(), state.clone())
+            .await
+            .expect("a seeded device may ask for a link code");
+        let account = link_device_email_consume("code-1".into(), state.clone())
+            .await
+            .expect("a valid code returns the account");
+        assert_eq!(account.tenant_id, "t-1");
+        assert_eq!(account.email, "owner@example.com");
+        assert!(account.verified);
+        let terminal = account.terminal.expect("the earned credential survives");
+        assert!(terminal.issued);
+        assert_eq!(terminal.terminal_id.as_deref(), Some("term-1"));
+        assert!(
+            terminal.device_secret.is_none(),
+            "the device secret must not cross IPC: {terminal:?}"
+        );
+
+        let seen = server.join().expect("server thread");
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        assert_eq!(seen.len(), 2);
+        for request in &seen {
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("authorization: bearer oz-legacy-key"),
+                "the stored credential authenticates both doors: {request}"
+            );
+        }
+        assert!(seen[1].contains(r#""code":"code-1""#), "{}", seen[1]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_link_code_is_the_error_the_wizard_shows() {
+        let _guard = env_lock();
+        let (origin, server) = multi_shot_server(vec![(
+            "HTTP/1.1 400 Bad Request",
+            r#"{"error":"invalid or expired link code"}"#.to_string(),
+        )]);
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = seeded_app();
+        let state = app.state::<AppState>();
+
+        let consume = link_device_email_consume("expired-code".into(), state.clone()).await;
+        let _ = server.join().expect("server thread");
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+
+        let text = format!("{consume:?}");
+        assert!(consume.is_err(), "an expired code must refuse");
+        assert!(
+            text.to_ascii_lowercase().contains("expired"),
+            "the server's reason reaches the wizard: {text}"
+        );
+    }
+    #[tokio::test]
+    async fn a_consume_that_earns_nothing_still_returns_the_account() {
+        let _guard = env_lock();
+        let (origin, server) = multi_shot_server(vec![(
+            "HTTP/1.1 200 OK",
+            r#"{"tenantId":"t-2","email":"owner@example.com","verified":true}"#.to_string(),
+        )]);
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = seeded_app();
+        let state = app.state::<AppState>();
+
+        let account = link_device_email_consume("code-2".into(), state.clone())
+            .await
+            .expect("a link without a credential still proves the account");
+        let _ = server.join().expect("server thread");
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+
+        assert_eq!(account.tenant_id, "t-2");
+        assert!(
+            account.terminal.is_none(),
+            "nothing was issued, nothing is stored"
+        );
+    }
 }

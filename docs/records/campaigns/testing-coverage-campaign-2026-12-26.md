@@ -16014,3 +16014,49 @@ Lessons:
   reads the environment live on every call.
 - The `Debug` redaction assertions belong on BOTH sides of a door: the value the renderer gets and
   the value a panic message would print.
+
+## Round 279 — the half of the device-link doors that needs a credential (2026-12-28, kasirmu-app)
+
+Round 278 left `apps/mobile-tauri/src/commands/desktop_link.rs` at 77/151 with the email-link
+bodies dark PAST their credential read: `stored_credentials` refuses on a fresh install, so every
+line after it was unreachable. The block that stood in the way is one settings row, and it does
+not need an activation: `sealed_api_key` still accepts a legacy PLAINTEXT row
+(`crates/kasirmu-bridge/src/license_tests.rs:807`), so seeding `license.api_key` with a plain
+string is enough for the reader to answer with it.
+
+A `seeded_app()` fixture (fresh db + `Settings::set("license.api_key", "oz-legacy-key")`) and
+three cases:
+
+1. **a seeded credential lets the email-link doors reach the server** — request code, then
+   consume a reply carrying `tenantId` / `email` / `verified` / `terminal`. The account comes
+   back with the device secret STRIPPED from the terminal and the id intact; both raw requests
+   carry `authorization: Bearer oz-legacy-key`; the consume body is `{"code":"code-1",...}`.
+2. **a refused link code is the error the wizard shows** — a 400 with `invalid or expired link
+   code`; the reason reaches the caller instead of a generic internal.
+3. **a consume that earns nothing still returns the account** — a reply with no `terminal` key
+   returns `tenant_id`/`email` and `terminal: None`, i.e. the no-credential arm of the same door.
+
+| Before (round 278) | After |
+|---|---|
+| 77/151 lines (51.0%) | **99/151 (65.6%)** |
+| 10 tests | 13 tests |
+
+A fourth candidate was written, run, and REMOVED: `link_device_google` against a loopback start
+reply. The mock runtime `open_in_browser` answers Ok, so the bridge opens the consent URL and then
+parks on its loopback listener for the full `LINK_WAIT` of 300 seconds — the single case held the
+suite for exactly 300.08 s and passed only by timing out. It is not worth five minutes of every
+future run, so it is gone; the whole Google block (23-83) stays dark and is recorded here as
+needing either a shorter timeout seam or a browser handoff that can fail on demand.
+
+Remaining dark (52 lines): the Google block above, one `.await?` continuation at 130, and sixteen
+`#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A credential-gated door has a plaintext legacy reader as its cheapest test seam — check the
+  reader before reaching for the encryption path the writer uses.
+- Assert the WIRE, not just the reply: the bearer header and the exact JSON field names are what
+  the server contract actually is (the body says `code`, not `link_code`, and the first version
+  of this case asserted the wrong one).
+- A test that passes by exhausting a 300 s timeout is a five-minute tax on every later run;
+  remove it and record why, rather than keeping the green.
