@@ -106,7 +106,8 @@ async fn session_config(
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db);
-        let config = SyncConfig::from_settings(&store)?.ok_or_else(|| {
+        let config = crate::sync::usable_sync_config(SyncConfig::from_settings(&store)?)
+            .ok_or_else(|| {
             BridgeError::Invalid(
                 "Cloud sync is not configured — QRIS Auto needs the server URL and API token (Settings → Cloud Sync)."
                     .into(),

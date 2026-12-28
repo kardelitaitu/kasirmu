@@ -70,7 +70,7 @@ fn refreshed_sync_config(
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
-    Ok(SyncConfig::from_settings(&store)?)
+    Ok(usable_sync_config(SyncConfig::from_settings(&store)?))
 }
 
 /// Apply a fetched pull snapshot to the session store (Phase 4 of
@@ -151,9 +151,10 @@ pub async fn store_linked_terminal(
         server_url
     };
 
-    if !server_url.trim().is_empty() {
+    let server_url = server_url.trim();
+    if sync_target_usable(Some(server_url)) == Some(true) {
         let token_resp =
-            sync_client::request_token_client_credentials(&server_url, terminal_id, device_secret)
+            sync_client::request_token_client_credentials(server_url, terminal_id, device_secret)
                 .await;
         // Collapsed: `token.is_some()` was checked and then re-proved by the
         // `if let` immediately inside it, so the outer test could only ever be
@@ -195,6 +196,13 @@ fn sync_target_usable(server_url: Option<&str>) -> Option<bool> {
             && parsed.query().is_none()
             && parsed.fragment().is_none()
     }))
+}
+
+/// A config whose stored URL is unusable reads as not configured at egress.
+pub(crate) fn usable_sync_config(config: Option<SyncConfig>) -> Option<SyncConfig> {
+    let mut config = config.filter(|c| sync_target_usable(Some(&c.server_url)) == Some(true))?;
+    config.server_url = config.server_url.trim().to_string();
+    Some(config)
 }
 
 /// Reject a save that would claim sync is on while it cannot run.
@@ -347,7 +355,6 @@ pub async fn get_sync_settings_scoped(
     let server_url = Settings::get_sync_server_url(&db)?;
     let api_key = Settings::get_sync_api_key(&db)?;
     let enabled = Settings::is_sync_enabled(&db)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let resolved = kasirmu_core::attestation::resolved_origin();
     Ok(foundation::sync_dto::sync_settings_dto(
         server_url,
@@ -364,9 +371,7 @@ pub async fn update_sync_settings(
     args: UpdateSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
     let db = ctx.lock_global().await;
-    update_sync_settings_data(&db, &args)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(())
+    Ok(update_sync_settings_data(&db, &args)?)
 }
 
 /// Update sync settings (scoped).
@@ -381,9 +386,7 @@ pub async fn update_sync_settings_scoped(
         .await?;
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
-    update_sync_settings_data(&db, &args)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(())
+    Ok(update_sync_settings_data(&db, &args)?)
 }
 
 /// Get PG sync settings (scoped).
@@ -413,9 +416,7 @@ pub async fn update_pg_sync_settings_scoped(
         .await?;
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
-    update_pg_sync_settings_data(&db, &args)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(())
+    Ok(update_pg_sync_settings_data(&db, &args)?)
 }
 
 /// Request a sync token (scoped).
@@ -432,14 +433,22 @@ pub async fn request_sync_token_scoped(
         let db = lock_store_db(&conn)?;
         Settings::get_sync_server_url(&db)?.filter(|s| !s.trim().is_empty())
     }; // conn + db dropped here — std::sync::MutexGuard is not Send
+    let unusable = matches!(&resolved, Some(u) if sync_target_usable(Some(u)) != Some(true));
     match resolved {
-        Some(u) => {
-            Ok(sync_client::request_token(&u, sync_client::admin_key_from_env().as_deref()).await)
-        }
-        None => Ok(sync_client::TokenResult {
+        Some(u) if !unusable => Ok(sync_client::request_token(
+            u.trim(),
+            sync_client::admin_key_from_env().as_deref(),
+        )
+        .await),
+        _ => Ok(sync_client::TokenResult {
             ok: false,
             token: None,
-            status: "No server URL configured".into(),
+            status: if unusable {
+                "Configured sync server URL is not usable"
+            } else {
+                "No server URL configured"
+            }
+            .into(),
             expires_at: None,
         }),
     }
@@ -458,11 +467,8 @@ pub async fn get_sync_plan_scoped(
         let conn = open_store_conn(ctx, &session.store_id)?;
         let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
-        let config = SyncConfig::from_settings(&store)?;
-        match config {
-            Some(c) => (Some(c.server_url), c.api_key),
-            None => (None, None),
-        }
+        let config = usable_sync_config(SyncConfig::from_settings(&store)?);
+        config.map_or((None, None), |c| (Some(c.server_url), c.api_key))
     };
     match (url, api_key) {
         (Some(u), Some(key)) => Ok(sync_client::fetch_tenant_plan(&u, &key).await),
@@ -563,14 +569,12 @@ pub async fn sync_run_scoped(
         let conn = open_store_conn(ctx, &session.store_id)?;
         let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
-        match SyncConfig::from_settings(&store)? {
-            Some(c) => c,
-            None => {
-                return Ok(sync_attempt_result(
-                    foundation::sync_dto::SyncAttemptOutcome::not_configured(),
-                ));
-            }
-        }
+        let Some(config) = usable_sync_config(SyncConfig::from_settings(&store)?) else {
+            return Ok(sync_attempt_result(
+                foundation::sync_dto::SyncAttemptOutcome::not_configured(),
+            ));
+        };
+        config
     };
 
     let mut totals = foundation::sync_dto::SyncAttemptTotals::default();
@@ -699,19 +703,16 @@ pub async fn sync_pull_scoped(
         let conn = open_store_conn(ctx, &session.store_id)?;
         let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
-        SyncConfig::from_settings(&store)?
+        usable_sync_config(SyncConfig::from_settings(&store)?)
     };
 
-    let config = match config_opt {
-        Some(c) => c,
-        None => {
-            return Ok(PullResult {
-                products_pulled: 0,
-                tax_rates_pulled: 0,
-                users_pulled: 0,
-                error: Some("Sync is not configured or disabled".into()),
-            });
-        }
+    let Some(config) = config_opt else {
+        return Ok(PullResult {
+            products_pulled: 0,
+            tax_rates_pulled: 0,
+            users_pulled: 0,
+            error: Some("Sync is not configured or disabled".into()),
+        });
     };
 
     // Phase 2: Async HTTP fetch (no DB lock held).
@@ -871,6 +872,7 @@ async fn sync_server_credentials(
             (url, key)
         }
     };
+    let url = url.filter(|u| sync_target_usable(Some(u)) == Some(true));
     let key = key.filter(|k| !k.trim().is_empty());
     Ok(foundation::sync_dto::normalize_sync_server_base(url).map(|url| (url, key)))
 }

@@ -368,18 +368,15 @@ pub async fn retry_offline_sync_scoped(
         let pending = store.list_pending_offline_for_push_bounded(
             kasirmu_core::offline::DEFAULT_MAX_OUTBOX_BATCH_ITEMS,
         )?;
-        let config = SyncConfig::from_settings(&store)?;
+        let config = crate::sync::usable_sync_config(SyncConfig::from_settings(&store)?);
         (pending, config)
     };
 
     let total_count = pending_items.len() as i64;
-    let config = match config_opt {
-        Some(c) => c,
-        None => {
-            return Err(BridgeError::Invalid(
-                "Sync is not configured or disabled — items remain pending".into(),
-            ));
-        }
+    let Some(config) = config_opt else {
+        return Err(BridgeError::Invalid(
+            "Sync is not configured or disabled — items remain pending".into(),
+        ));
     };
 
     if pending_items.is_empty() {

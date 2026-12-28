@@ -6620,3 +6620,222 @@ async fn blank_sync_key_sends_no_bearer_at_conflict_doors() {
         requests[0]
     );
 }
+
+/// Every sync egress door must refuse a stored URL the enabled-target
+/// validator would refuse, without presenting the stored key, the
+/// admin key, terminal secret, or URL basic-auth to that host. A
+/// disabled save stores any spelling while preserving the key, and
+/// the linked-terminal door flips sync on over whatever spelling is
+/// stored, so the egress doors — not only the settings save — own
+/// this verdict. The probe doors already refuse; this pins the
+/// SYNC_MANAGE doors and their config-sharing twins.
+#[tokio::test]
+async fn s34_manage_egress_doors_refuse_unusable_stored_url_without_egress() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    // Capture server: answers anything, records every request, so
+    // "zero egress" is a count, not a timeout.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = Arc::clone(&captured);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let request = read_http_request(&mut socket).await;
+            sink.lock().unwrap().push(request);
+            let body = r#"{"token":{"token":"minted-key"},"plan":"pro","results":[{"outcome":"accepted"}],"conflicts":[]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+
+    let bridge = crate::testing::TestBridge::new();
+    let manage = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let sales = bridge.token_granting(permissions::SALES_PROCESS).await;
+    let ctx = bridge.ctx();
+    let credential_url = url.replacen("http://", "http://sync-user:sync-pass@", 1);
+
+    // Query, fragment, and non-http spellings refuse at the token
+    // door (the admin-key presenter) with the not-usable verdict.
+    for bad in [
+        format!("{url}?tenant=1"),
+        format!("{url}#frag"),
+        url.replacen("http://", "ftp://", 1),
+    ] {
+        {
+            let conn = bridge.db_manager().open_store("store-pin").unwrap();
+            let db = conn.lock().unwrap();
+            Settings::set_sync_server_url(&db, &bad).unwrap();
+        }
+        let token = request_sync_token_scoped(&ctx, &manage).await.unwrap();
+        assert!(!token.ok && token.token.is_none(), "{bad}: {token:?}");
+        assert_eq!(
+            token.status, "Configured sync server URL is not usable",
+            "{bad}"
+        );
+    }
+
+    // The full census over a credential-bearing stored URL, sync
+    // enabled and key preserved, one item queued: every door answers
+    // its not-configured shape and nothing leaves the machine.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_server_url(&db, &credential_url).unwrap();
+        Settings::set_sync_api_key(&db, "stored-key").unwrap();
+        Settings::set_sync_enabled(&db, true).unwrap();
+        Settings::set_sync_terminal_id(&db, "term-s34").unwrap();
+        Settings::set_sync_terminal_secret(&db, "secret-s34").unwrap();
+        Store::new(&db)
+            .enqueue_offline_priority(
+                "s34-action",
+                r#"{"n":1}"#,
+                kasirmu_core::offline::SyncPriority::Normal,
+            )
+            .unwrap();
+    }
+    {
+        // Conflict credentials and the linked-terminal mint read the
+        // global DB on this ctx.
+        let global = ctx.lock_global().await;
+        Settings::set_sync_server_url(&global, &credential_url).unwrap();
+        Settings::set_sync_api_key(&global, "stored-key").unwrap();
+    }
+
+    let token = request_sync_token_scoped(&ctx, &manage).await.unwrap();
+    assert!(!token.ok && token.token.is_none(), "{token:?}");
+    assert_eq!(token.status, "Configured sync server URL is not usable");
+    assert!(!token.status.contains("sync-pass"), "{token:?}");
+
+    let plan = get_sync_plan_scoped(&ctx, &manage).await.unwrap();
+    assert!(!plan.ok && plan.plan.is_none(), "{plan:?}");
+    assert!(plan.status.contains("not configured"), "{plan:?}");
+
+    let run = sync_run_scoped(&ctx, &manage).await.unwrap();
+    assert_eq!((run.synced, run.failed), (0, 0), "{run:?}");
+    assert!(
+        run.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not configured")),
+        "{run:?}"
+    );
+
+    let main_db = bridge
+        .db_manager()
+        .checked_store_db_path("store-pin")
+        .unwrap()
+        .with_file_name("main.db");
+    let pull = sync_pull_scoped(
+        &ctx,
+        &manage,
+        SyncPullArgs {
+            confirm_destructive: true,
+        },
+        &main_db,
+    )
+    .await
+    .unwrap();
+    assert!(
+        pull.error
+            .as_deref()
+            .is_some_and(|e| e.contains("not configured")),
+        "{pull:?}"
+    );
+    assert_eq!(s17_backup_count(&bridge), 0, "no backup for a refused pull");
+
+    assert!(
+        list_sync_conflicts_scoped(&ctx, &manage, ListSyncConflictsArgs::default())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !resolve_sync_conflict_scoped(
+            &ctx,
+            &manage,
+            ResolveSyncConflictArgs {
+                id: "conf-s34".into(),
+                resolution: "local".into(),
+            },
+        )
+        .await
+        .unwrap()
+    );
+
+    let retry_err = crate::offline::retry_offline_sync_scoped(&ctx, &manage)
+        .await
+        .expect_err("retry must refuse an unusable stored URL");
+    assert!(
+        matches!(&retry_err, BridgeError::Invalid(msg) if msg.contains("not configured")),
+        "{retry_err:?}"
+    );
+    assert_eq!(s17_pending(&bridge), 1, "the queued item stays pending");
+
+    let qris_err = crate::qris_auto::qris_auto_status_scoped(&ctx, &sales, "order-s34")
+        .await
+        .expect_err("QRIS status must refuse an unusable stored URL");
+    assert!(
+        matches!(&qris_err, BridgeError::Invalid(msg) if msg.contains("not configured")),
+        "{qris_err:?}"
+    );
+
+    // The linked-terminal mint presents the device secret: it must
+    // not fire over the credential-bearing stored URL, and the
+    // preserved key must survive untouched.
+    let cred = kasirmu_core::desktop_link::TerminalCredential {
+        issued: true,
+        terminal_id: Some("term-s34".into()),
+        device_secret: Some("secret-s34".into()),
+        reason: None,
+    };
+    assert!(store_linked_terminal(&ctx, Some(&cred)).await.unwrap());
+    {
+        let global = ctx.lock_global().await;
+        assert_eq!(
+            Settings::get_sync_api_key(&global).unwrap().as_deref(),
+            Some("stored-key"),
+            "no mint overwrote the preserved key"
+        );
+    }
+
+    assert!(
+        captured.lock().unwrap().is_empty(),
+        "unusable stored URL must see zero egress: {:?}",
+        captured.lock().unwrap()
+    );
+
+    // Control: a legitimate padded URL still works — the gate trims
+    // the spelling it approved instead of refusing or mangling it.
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        Settings::set_sync_server_url(&db, &format!("  {url}  ")).unwrap();
+    }
+    let plan = get_sync_plan_scoped(&ctx, &manage).await.unwrap();
+    assert!(plan.ok, "{plan:?}");
+    assert_eq!(plan.plan.as_deref(), Some("pro"));
+    let token = request_sync_token_scoped(&ctx, &manage).await.unwrap();
+    assert!(token.ok, "{token:?}");
+    assert_eq!(token.token.as_deref(), Some("minted-key"));
+    let requests = captured.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests[0].starts_with("GET /api/v1/tenants/me/plan "),
+        "{}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("POST /api/v1/tokens "),
+        "{}",
+        requests[1]
+    );
+    server.abort();
+}
