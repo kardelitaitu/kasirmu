@@ -319,6 +319,12 @@ def load_baseline(path: Path) -> dict[str, int] | None:
 
 
 def self_test() -> int:
+    # Explicit checks, not assert statements: `python -O` strips
+    # asserts, which would let this self-test pass vacuously.
+    def check(condition, message):
+        if not condition:
+            raise AssertionError(message)
+
     with tempfile.TemporaryDirectory(prefix="sync-serde-budget-") as tmp:
         root = Path(tmp)
         src = root / SCOPE
@@ -356,26 +362,33 @@ def self_test() -> int:
 
         counts = measure(root)
         expected = {f"{SCOPE}/a.rs": 3, f"{SCOPE}/queue/b.rs": 1}
-        assert counts == expected, f"measure: {counts} != {expected}"
+        check(counts == expected, f"measure: {counts} != {expected}")
 
         # Clean control and decrease pass; increase and new file fail.
-        assert compare(counts, counts) == ([], [])
+        check(compare(counts, counts) == ([], []),
+              "clean compare must pass")
         decreased = {f"{SCOPE}/a.rs": 2, f"{SCOPE}/queue/b.rs": 1}
         inc, dec = compare(decreased, counts)
-        assert inc == [] and len(dec) == 1, (inc, dec)
+        check(inc == [] and len(dec) == 1,
+              f"decrease compare: {(inc, dec)}")
         gone = {f"{SCOPE}/a.rs": 3}
         inc, dec = compare(gone, counts)
-        assert inc == [] and len(dec) == 1, (inc, dec)
+        check(inc == [] and len(dec) == 1,
+              f"decrease compare: {(inc, dec)}")
         increased = {f"{SCOPE}/a.rs": 4, f"{SCOPE}/queue/b.rs": 1}
         inc, _ = compare(increased, counts)
-        assert len(inc) == 1 and "+1" in inc[0], inc
+        check(len(inc) == 1 and "+1" in inc[0],
+              f"increase compare: {inc}")
         new_file = dict(counts, **{f"{SCOPE}/new.rs": 1})
         inc, _ = compare(new_file, counts)
-        assert len(inc) == 1 and "new file" in inc[0], inc
+        check(len(inc) == 1 and "new file" in inc[0],
+              f"new-file compare: {inc}")
 
         # A default_something identifier is not the default token.
-        assert count_defaults('#[serde(default_value = "x")] struct E;') == 0
-        assert count_defaults("#[serde(default)] struct E;") == 1
+        check(count_defaults('#[serde(default_value = "x")] struct E;') == 0,
+              "default_value is not the default token")
+        check(count_defaults("#[serde(default)] struct E;") == 1,
+              "serde(default) must count once")
 
         # Malformed baseline counts must refuse (exit 2), never coerce.
         # load_baseline used to int()-coerce every count: true, 1.0, 1.9
@@ -406,16 +419,18 @@ def self_test() -> int:
             json.dumps({"counts": {f"{SCOPE}/a.rs": 0,
                                    f"{SCOPE}/queue/b.rs": 3}}),
             encoding="utf-8")
-        assert load_baseline(fixture_baseline) == {
-            f"{SCOPE}/a.rs": 0, f"{SCOPE}/queue/b.rs": 3}
+        check(load_baseline(fixture_baseline) == {
+            f"{SCOPE}/a.rs": 0, f"{SCOPE}/queue/b.rs": 3},
+            "zero ceiling must load as a real ceiling")
         # Through main(): a string count that int() would coerce into an
         # exact-fit ceiling must exit 2, not pass the fixture tree.
         fixture_baseline.write_text(
             json.dumps({"counts": {f"{SCOPE}/a.rs": "3",
                                    f"{SCOPE}/queue/b.rs": 1}}),
             encoding="utf-8")
-        assert main(["--root", str(root),
-                     "--baseline-file", str(fixture_baseline)]) == 2
+        check(main(["--root", str(root),
+                    "--baseline-file", str(fixture_baseline)]) == 2,
+              "string-count baseline through main() must exit 2")
 
     print(
         "SELF-TEST OK (counting, comment/string stripping, cfg(test) "
