@@ -44,7 +44,7 @@
     "5. Minted identities are never trimmed into another identity",
     "What this document is not"
    ],
-   "keywords": "adjust allow because bound cart check conditional core crates enforced exists fails foundation guard inventory kasirmu layer lines lokasi longer money named negative opname pair penjualan platform products produk qty rejects retur sinkronisasi src stale still stok summary tests",
+   "keywords": "adjust allow because bound cart check conditional core crates enforced exists fails foundation guard inventory kasirmu layer lines lokasi money must named negative opname pair penjualan platform products produk qty rejects retur sinkronisasi src stale still stok summary tests",
    "audited": "2026-10-19"
   },
   {
@@ -626,7 +626,7 @@
    "path": "docs/decisions/2026-07-18-multi-location-inventory.md",
    "class": "claims",
    "title": "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
-   "lines": 1731,
+   "lines": 1741,
    "headings": [
     "ADR #18: Multi-Location Inventory — Workspace-Bound Stock Locations for Wholesale & Retail",
     "Context",
@@ -684,7 +684,7 @@
     "Related",
     "COR-13 — an unknown inventory transaction type must fail the read"
    ],
-   "keywords": "across active added adjust aggregate allow any archive auto back batch begin below bom both caller cashier change check column complete composite con constraint core count crates create created credit critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every exist existing features finding foreign full function future gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir kasirmu lanjutkan ledger line list lokasi lookup low medium modules movements multiple name needs never null old opens opname partial payment pelanggan pembayaran pending pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolve resolved restrict resume retur returns reverse row rule screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses v1 view warehouse without workspaces",
+   "keywords": "across active added adjust aggregate allow any archive auto back batch begin below bom both caller cashier change check column complete composite con constraint core count crates create created credit critical customer dashboard data database deducts default delete delta destination dialog drops end entry event every exist existing features finding foreign full function future gudang immediate index ingredients inside instance instances instead integer item json karyawan kasir kasirmu lanjutkan ledger legacy line list lokasi lookup low medium modules movements multiple name needs never null old opens opname partial payment pelanggan pembayaran pending pengguna penjualan pragma prevents primary pro produk qty reason rebuild receive received records references refund rename resolution resolved restrict resume retur returns reverse row rule screen section set shortfall silently single sku source sql src staff status stok store summary terminal text toko tsx units user uses v1 view warehouse without workspaces",
    "audited": "2026-10-11"
   },
   {

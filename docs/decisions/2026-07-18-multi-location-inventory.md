@@ -23,7 +23,7 @@ status: Implemented (2026-07-19; re-derived 2026-12-25)
 > `reverse_expired_transfer`. Actual surface:
 > `adjust_stock_at_location_with_reason`
 > (`crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:189`),
-> `adjust_stock_in_tx` (`db/products_stock_query.rs:436`, deprecated),
+> `adjust_stock_in_tx` (`db/products_stock_query.rs:448`, deprecated),
 > `get_stock` (`products_stock_query.rs:20`), `low_stock_alerts_at_location`/
 > `active_stock_alerts` (`db/reports/product_sales.rs:265,321`),
 > `get_workspace_locations` (`location_resolver.rs:140`). Deleted UI
@@ -37,6 +37,16 @@ status: Implemented (2026-07-19; re-derived 2026-12-25)
 > whole-sale refusal, two dishes sharing an ingredient deduct what is
 > available and warn (the kitchen never blocks), and on the retry door a
 > resolved line and an unresolved or dish line draw from the same net pool.
+>
+> **Legacy location-less adjust (2026-12-28).** The deprecated location-less
+> doors (`adjust_stock_with_reason`, `adjust_stock_in_tx`, and `adjust_stock`
+> through them) no longer stamp the cross-location aggregate over the
+> canonical-default summary row when the product has any `stock_summary` row:
+> the delta is attributed to the canonical default location through
+> `adjust_stock_at_location_with_reason`, the return stays the cross-location
+> total, and a deduction larger than the canonical row holds refuses atomically
+> with `InsufficientStockAtLocation` even when other locations could cover it.
+> Products with no summary rows keep the legacy single-table stamp.
 **Author:** Architecture Team & kasir.mu Contributors
 **Tags:** inventory, multi-location, stock, wholesale, workspace, retail-pos, warehouse
 
