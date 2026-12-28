@@ -38,6 +38,11 @@ mod lan_backoff;
 /// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_identity;
+/// Sync-URL derivation from the attested origin, kept out of
+/// `app_setup` so it is testable (same reason as `lan_identity`:
+/// `app_setup` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod sync_origin;
 
 /// Tablet image download manager daemon (spec 0046b §3.7) — keeps the
 /// local image cache (`$APPCACHE/images/`) in sync with the catalog.

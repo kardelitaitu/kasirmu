@@ -209,7 +209,8 @@ fn spawn_server_origin_attestation(derive_app_handle: tauri::AppHandle) {
     // today until the cascade resolves to the fallback.
     platform_startup::spawn_once("server origin attestation", async move {
         let nonce = kasirmu_core::attestation::generate_nonce();
-        match kasirmu_core::attestation::resolve_attested_origin(&nonce).await {
+        let attested = kasirmu_core::attestation::resolve_attested_origin(&nonce).await;
+        match &attested {
             Some(resolved) => tracing::info!(
                 origin = %resolved.url,
                 source = resolved.source.as_str(),
@@ -226,7 +227,12 @@ fn spawn_server_origin_attestation(derive_app_handle: tauri::AppHandle) {
         //
         // Runs AFTER the cascade so it stores the attested winner rather
         // than the compiled default, and writes only when nothing is
-        // configured: an explicit operator URL always wins. It does NOT
+        // configured: an explicit operator URL always wins. Only an
+        // origin that actually attested may be persisted — when the
+        // cascade resolves nothing (offline first boot), deriving from
+        // `resolved_origin()` would freeze the env override or the
+        // compiled MAIN default and block a later attested FALLBACK
+        // (see `sync_origin`). It does NOT
         // enable sync and does NOT mint a credential, so sync still will
         // not start — the pill keeps saying "Not configured" until a
         // credential arrives. Enabling it here would draw a green dot over
@@ -234,8 +240,10 @@ fn spawn_server_origin_attestation(derive_app_handle: tauri::AppHandle) {
         {
             let state = derive_app_handle.state::<AppState>();
             let conn = state.db.lock().await;
-            let origin = kasirmu_core::attestation::resolved_origin().url;
-            if let Err(e) = kasirmu_core::derive_sync_url_if_unset(&conn, &origin) {
+            let attested_url = attested.as_ref().map(|resolved| resolved.url.as_str());
+            if let Err(e) =
+                crate::sync_origin::derive_sync_url_from_attested_origin(&conn, attested_url)
+            {
                 tracing::warn!(
                     error = %e,
                     "could not derive the sync server URL from the attested origin;                          sync settings left untouched"
