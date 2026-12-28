@@ -514,6 +514,12 @@ async fn wave5_product_read_doors_deny_session_without_products_read() {
         .await,
         Err(AppError::PermissionDenied(_))
     ));
+    // The popularity write-signal is a product door too: a session that
+    // cannot read the catalog must not be able to inflate its ranking.
+    assert!(matches!(
+        record_product_search_scoped("lite-token".into(), "LATTE".into(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
 }
 
 // ── Create/update atomicity vs bridge twin ─────────────────────────
