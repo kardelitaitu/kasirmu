@@ -359,6 +359,19 @@ func handlePairingPoll(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// Poll is the delivery door for the sync-terminal device
+		// secret claim registered, so tenant status is re-checked
+		// here, not only at claim: a suspension landing between
+		// claim and poll (inside the session TTL) must not still
+		// hand over the credential, exactly as desktop-link consume
+		// and exchange consume refuse at delivery. The session is
+		// left intact, so a tenant reactivated inside the TTL can
+		// still poll the same token.
+		tenant, err := app.FindRecordById("tenants", session.TenantID)
+		if err != nil || tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
+		}
+
 		return e.JSON(http.StatusOK, map[string]any{
 			"status":    "claimed",
 			"tenant_id": session.TenantID,
