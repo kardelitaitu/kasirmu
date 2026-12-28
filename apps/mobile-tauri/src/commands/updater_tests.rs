@@ -2015,3 +2015,33 @@ fn a_partially_malformed_version_never_shifts_its_components() {
     assert!(!result.update_available);
     assert!(!result.release_without_asset);
 }
+
+#[test]
+fn update_clients_do_not_honour_env_proxy() {
+    // Both update URLs are validated before the fetch (HTTPS, or loopback
+    // HTTP for a dev server), but reqwest's default client also honours
+    // HTTP_PROXY/HTTPS_PROXY from the environment: the validated request
+    // is then handed to a proxy the URL never named. For the loopback-HTTP
+    // manifest that proxy receives the request in cleartext and can answer
+    // with a manifest of its own -- and because the manifest carries both
+    // the APK url and the sha256 it is verified against, a rewritten
+    // manifest verifies the attacker's APK. For HTTPS the proxy still
+    // learns the update host/timing and can stall or refuse the update.
+    // The image-download and sync clients set `no_proxy` for the same
+    // reason; the updater clients must too. Behavioural proof would need
+    // mutating process env, which races parallel tests building clients,
+    // and reqwest does not expose its proxy config at runtime, so the
+    // property is pinned on the source like the redirect-policy count.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains(".no_proxy()"))
+            .count(),
+        2,
+        "manifest and download clients must both refuse env/system proxies"
+    );
+}

@@ -252,10 +252,7 @@ fn parse_version(v: &str) -> Option<Vec<u32>> {
 /// used to shift the rest left, so "0.x.2" read as [0, 2] and outranked a
 /// running 0.1.0.
 pub fn is_version_newer(current: &str, remote: &str) -> bool {
-    match (parse_version(current), parse_version(remote)) {
-        (Some(current), Some(remote)) => remote > current,
-        _ => false,
-    }
+    matches!((parse_version(current), parse_version(remote)), (Some(c), Some(r)) if r > c)
 }
 
 /// Whether `current` is older than `minimum`.
@@ -467,6 +464,7 @@ pub async fn check_app_update(
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .redirect(update_redirect_policy())
+        .no_proxy()
         .build()
         .map_err(|e| AppError::Internal(format!("HTTP client build: {e}")))?;
 
@@ -715,6 +713,7 @@ fn build_download_client(
         .read_timeout(read_timeout)
         .connect_timeout(connect_timeout)
         .redirect(update_redirect_policy())
+        .no_proxy()
         .build()
         .map_err(|e| AppError::Internal(format!("Download client build: {e}")))
 }
