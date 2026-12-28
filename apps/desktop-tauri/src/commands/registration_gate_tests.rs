@@ -1777,21 +1777,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "app-start entitlement caps for tier gates; fail-closed Free on tamper",
     ),
     (
-        "topology::load_topology",
-        "session-justified",
-        "topology editor read; session required by ruling, named branch refused outside caller assignment (gate-debt batch 2), write separately gated",
-    ),
-    (
-        "topology::load_topology_template",
-        "session-justified",
-        "template read; session required, named branch refused outside caller assignment (gate-debt batch 2), write separately gated",
-    ),
-    (
-        "topology::list_topology_templates",
-        "session-justified",
-        "template name list for editor; named branch refused outside caller assignment (gate-debt batch 2)",
-    ),
-    (
         "offline::offline_queue_status_summary_scoped",
         "session-justified",
         "queue counts/status only, no payloads",

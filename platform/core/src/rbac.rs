@@ -643,6 +643,15 @@ pub mod permissions {
     pub const MEMO_STOP: &str = "memo:stop";
 
     // ── Topology ──────────────────────────────────────────────────
+    /// Read the topology graph and its diagram templates for a branch
+    /// the caller is assigned to (gate-debt slice B, 2026-12-28: the
+    /// three read doors were session-only, and the unnamed legacy
+    /// graph answered any session). Manager/Admin/Auditor presets;
+    /// `topology:write` holders read through the same doors
+    /// (view follows manage), so a custom write-only role is not
+    /// locked out of the diagram it authors.
+    pub const TOPOLOGY_READ: &str = "topology:read";
+
     /// Mutate the topology graph (Apply, location creation, rename,
     /// templates, property edits). Phase 1 §I: dedicated key replacing
     /// the broader `staff:update` gate the editor currently rides;

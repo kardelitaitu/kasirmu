@@ -641,6 +641,24 @@ pub const ALL: &[Migration] = &[
         id: "20261228_staff_preset_revocation_repair.sql",
         sql: include_str!("../migrations/20261228_staff_preset_revocation_repair.sql"),
     },
+    // Gate-debt slice B (2026-12-28): Manager/Admin/Auditor presets
+    // grant the new `topology:read` key; the topology read doors now
+    // gate on it (or `topology:write`). The preset change alone
+    // reaches only fresh installs and explicit reseeds — nothing
+    // reseeds roles on startup, and the authoritative global identity
+    // DB is never reseeded on an existing install — so this data-only
+    // migration appends the grant to the existing preset rows.
+    // Exact-id predicates: authored custom roles are untouched. No
+    // table, index or trigger — the schema surface pins are
+    // unchanged, and the PG twin regenerates from final SQLite state
+    // (the generator drops DML, correct here: a fresh PG schema seeds
+    // roles from presets). Appended at the registry tail so no
+    // earlier migration reorders; the frozen 20261228 repair files
+    // above are not edited.
+    Migration {
+        id: "20261228_topology_read_grant.sql",
+        sql: include_str!("../migrations/20261228_topology_read_grant.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

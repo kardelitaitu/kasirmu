@@ -103,37 +103,59 @@ pub async fn authorize_topology_write(
     topology_setting_key(branch_id)
 }
 
-/// Refuse a topology read naming a branch outside the caller's
-/// assignment branch dimension (gate-debt batch 2).
+/// Refuse a topology door naming a branch outside the caller's
+/// assignment branch dimension (gate-debt batch 2; unnamed arm
+/// closed in slice B).
 ///
-/// R1 keeps these reads session-only — the topology family declares no
-/// read permission — but the branch id is caller-named, and the write
-/// doors already scope `TOPOLOGY_WRITE` to that branch. Without this
-/// check a branch-scoped member could read every other branch's diagram
-/// and templates. Global assignments and legacy users without an
-/// assignment row are not scope-restricted, matching every other scoped
-/// gate; an unnamed branch (the legacy unscoped graph) is unchanged.
+/// A scoped caller whose branch dimension is a list may reach only
+/// the branches on it: another branch refuses, and so does the
+/// unnamed legacy graph — naming no branch used to answer any
+/// session, which handed a branch-scoped member the unscoped
+/// diagram and templates. Global assignments, `branches_all`
+/// scoped assignments (every branch), and legacy users without an
+/// assignment row are not branch-restricted, matching every other
+/// scoped gate.
+fn require_topology_branch_assignment(
+    store: &kasirmu_core::db::Store<'_>,
+    user_id: &str,
+    branch_id: Option<&str>,
+) -> Result<(), BridgeError> {
+    let assignment = store.assignment_for_user(user_id)?;
+    if let Some(assignment) = assignment
+        && assignment.scope_mode == kasirmu_core::db::assignments::ScopeMode::Scoped
+        && !assignment.branches_all
+        && !branch_id.is_some_and(|branch| assignment.branches.iter().any(|b| b == branch))
+    {
+        return Err(BridgeError::PermissionDenied(
+            "branch is outside the caller assignment".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Authorize a topology read (gate-debt slice B): the caller must
+/// hold `topology:read` or `topology:write` (view follows manage,
+/// so a custom write-only role reads the diagram it authors) and
+/// the named branch — or the unnamed legacy graph — must sit inside
+/// the caller's assignment branch dimension. These doors were
+/// session-only; a Staff session read every branch's configuration.
 async fn authorize_topology_read(
     ctx: &BridgeCtx<'_>,
     session: &kasirmu_core::session::SessionContext,
     branch_id: Option<&str>,
 ) -> Result<(), BridgeError> {
-    let Some(branch_id) = branch_id else {
-        return Ok(());
-    };
-    let assignment = {
-        let global_db = ctx.db.lock().await;
-        ctx.store(&global_db)
-            .assignment_for_user(&session.user_id)?
-    };
-    if let Some(assignment) = assignment
-        && assignment.scope_mode == kasirmu_core::db::assignments::ScopeMode::Scoped
-        && !assignment.branches_all
-        && !assignment.branches.iter().any(|b| b == branch_id)
+    let global_db = ctx.db.lock().await;
+    let global_store = ctx.store(&global_db);
+    require_topology_branch_assignment(&global_store, &session.user_id, branch_id)?;
+    if ctx
+        .require_permission_for_user(&global_store, &session.user_id, permissions::TOPOLOGY_READ)
+        .is_err()
     {
-        return Err(BridgeError::PermissionDenied(
-            "branch is outside the caller assignment".into(),
-        ));
+        ctx.require_permission_for_user(
+            &global_store,
+            &session.user_id,
+            permissions::TOPOLOGY_WRITE,
+        )?;
     }
     Ok(())
 }
@@ -160,8 +182,8 @@ pub async fn load_topology_template(
 ) -> Result<Option<Value>, BridgeError> {
     let topo_key = topology_setting_key(branch_id.as_deref())?;
     let session = ctx.resolve_session(&session_token)?;
-    // Reading a template reveals a branch's configuration, so it needs a
-    // session — but not the write capability. The named branch must sit
+    // Reading a template reveals a branch's configuration, so it needs
+    // topology:read (or topology:write) and the named branch must sit
     // inside the caller's assignment (authorize_topology_read).
     authorize_topology_read(ctx, &session, branch_id.as_deref()).await?;
     let conn = ctx.db.lock().await;
@@ -209,11 +231,10 @@ pub async fn delete_topology_template(
 /// editor repair it.
 pub async fn load_topology(
     ctx: &BridgeCtx<'_>,
-    // R1 (todo-topology-editor.md §5, ruled 2026-09-16): this read requires
-    // a session, mirroring load_topology_template — the parameter landed in
-    // all three layers before the body enforced it, so the session test in
-    // `topology_command_tests.rs` failed for the RIGHT reason (behavior,
-    // not compile) against the stage-1 body.
+    // R1 (todo-topology-editor.md §5, ruled 2026-09-16) put this read
+    // behind a session, mirroring load_topology_template; gate-debt
+    // slice B (2026-12-28) raised it to topology:read|topology:write
+    // inside the caller's branch assignment (authorize_topology_read).
     session_token: String,
     branch_id: Option<String>,
 ) -> Result<Option<Value>, BridgeError> {
@@ -358,11 +379,12 @@ pub async fn pin_topology_revision(
 
 /// ADR #46 §1/§8: one branch's deploy history, newest first, metadata only.
 ///
-/// Gated on `AUDIT_VIEW`, not `TOPOLOGY_WRITE`. Revision history answers the
-/// same question the audit screen answers — who changed this, when, and why —
-/// for the same audience, and `audit:view` already gates it. Gating on write
-/// would deny a manager who has every right to read the record; inventing a
-/// `topology:read` key would need role seeds and is out of scope (Rule 3).
+/// Gated on `AUDIT_VIEW`, not `TOPOLOGY_WRITE` or `TOPOLOGY_READ`.
+/// Revision history answers the same question the audit screen answers —
+/// who changed this, when, and why — for the same audience, and
+/// `audit:view` already gates it. The branch must also sit inside the
+/// caller's assignment (slice B): audit:view alone used to read every
+/// branch's history, and the unnamed legacy history, unscoped.
 pub async fn list_topology_revisions(
     ctx: &BridgeCtx<'_>,
     session_token: String,
@@ -378,6 +400,10 @@ pub async fn list_topology_revisions(
     // Same branch-id refusal as the write doors (see pin above):
     // Some("") is not the unscoped graph, None is.
     topology_setting_key(branch_id.as_deref())?;
+    {
+        let global_store = ctx.store(&global_db);
+        require_topology_branch_assignment(&global_store, &session.user_id, branch_id.as_deref())?;
+    }
     // `""` is the unscoped legacy graph, the same convention the write path
     // and the retention sweep use.
     list_topology_revision_summaries(
@@ -403,6 +429,10 @@ pub async fn load_topology_revision(
         ctx.require_permission_for_user(&global_store, &session.user_id, permissions::AUDIT_VIEW)?;
     }
     topology_setting_key(branch_id.as_deref())?;
+    {
+        let global_store = ctx.store(&global_db);
+        require_topology_branch_assignment(&global_store, &session.user_id, branch_id.as_deref())?;
+    }
     let branch_id = branch_id.as_deref().unwrap_or("");
     match load_topology_revision_row(&global_db, branch_id, revision)? {
         TopologyRevisionLookup::NotFound => Ok(TopologyRevisionGraphResult {

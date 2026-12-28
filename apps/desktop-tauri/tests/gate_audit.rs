@@ -534,7 +534,15 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // `tests` to `skip` would stop ever looking at it. The tablet census
     // keeps its own top-level `registration_gate_debt.generated` row.
     ("tests", 0, &[]),
-    ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
+    // 6 -> 8 (2026-12-28, gate-debt slice B): the three topology read
+    // doors gate on TOPOLOGY_READ|TOPOLOGY_WRITE in the bridge
+    // authorize_topology_read helper (two gate calls); revision doors
+    // keep AUDIT_VIEW plus the branch-assignment check.
+    (
+        "topology",
+        8,
+        &["AUDIT_VIEW", "TOPOLOGY_READ", "TOPOLOGY_WRITE"],
+    ),
     // Bridge `updater_guard` (e808ef168) is pure URL/digest trust
     // predicates extracted from the tablet updater: no commands, no
     // gate calls (the tablet shell keeps the session checks, pinned
@@ -1299,6 +1307,7 @@ fn permission_value(name: &str) -> &'static str {
         ("TABLES_CREATE", p::TABLES_CREATE),
         ("TABLES_DELETE", p::TABLES_DELETE),
         ("TABLES_EDIT", p::TABLES_EDIT),
+        ("TOPOLOGY_READ", p::TOPOLOGY_READ),
         ("TOPOLOGY_WRITE", p::TOPOLOGY_WRITE),
         ("TERMINALS_DELETE", p::TERMINALS_DELETE),
         ("TERMINALS_EDIT", p::TERMINALS_EDIT),

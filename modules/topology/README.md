@@ -30,7 +30,7 @@ Present node, wire, endpoint, and branch-profile identities must be non-empty wi
 | Crate        | `modules-topology` |
 | Version      | `1.0.0`            |
 | Dependencies | `["settings"]`     |
-| Permissions  | `topology:write`   |
+| Permissions  | `topology:read`, `topology:write` |
 
 The `settings` dependency is the settings namespace the envelope,
 templates, runtime plan, ledger and recovery journal live in, reached

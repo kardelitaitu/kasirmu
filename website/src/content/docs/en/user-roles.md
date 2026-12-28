@@ -46,6 +46,7 @@ a full-screen view with three tabs — **Staff**, **Roles**, and **Trash** — r
 | Audit log                         | —     | ✓       | view    | ✓     | ✓     |
 | Kitchen Display (view, update)    | ✓     | ✓       | view    | ✓     | ✓     |
 | Terminals (register, edit, delete) | —    | ✓       | —       | ✓     | ✓     |
+| Store layout (topology)           | —     | read    | read    | ✓     | ✓     |
 | Workspace access                  | assigned | ✓     | ✓       | ✓     | ✓     |
 
 Legend: **✓** full access · **read** view only · **assigned** only the
@@ -67,6 +68,14 @@ authoritative list:
   promotions, staff, settings, reports, audit, terminals) requires **manager
   or above**, and voids, refunds, and price-sensitive actions are manager+
   as well.
+- **Store layout (topology) is read for Manager and Auditor, full for
+  Admin and Owner.** The diagram and its templates gate on
+  `topology:read` (or `topology:write`, which Admin and Owner hold):
+  a Manager opens the Topology screen view-only and an Auditor can
+  inspect the layout, but applying changes stays Admin/Owner. Staff
+  has no topology access. A branch-scoped account reads only its own
+  branches' diagrams — the unnamed legacy layout is for global
+  accounts.
 - **Owner** is seeded with a global wildcard. **Admin** is global except
   ownership transfer, billing, and irreversible actions such as staff
   deletion. **Auditor** is global and read-only: it views operational data

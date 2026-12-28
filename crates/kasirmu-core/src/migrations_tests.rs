@@ -4742,6 +4742,84 @@ fn staff_products_read_grant_reaches_existing_role_row_once() {
     );
 }
 
+/// Gate-debt slice B (2026-12-28): an existing install's Manager,
+/// Admin and Auditor rows gain `topology:read` from the data
+/// migration — the preset change alone never reaches them, because
+/// nothing reseeds roles on startup. Authored custom roles and the
+/// Staff preset are untouched, an already-granted row is not
+/// double-granted, the empty array gains the grant without a leading
+/// comma, a non-array value is left alone, and replaying the file
+/// (drift path) is a no-op.
+#[test]
+fn topology_read_grant_reaches_existing_role_rows_once() {
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-manager', 'Manager', 'Ops', '[\"sales:view\",\"audit:view\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-admin', 'Admin', 'Ops', '[\"topology:write\",\"topology:read\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-auditor', 'Auditor', 'Read', '[]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-staff', 'Staff', 'Checkout', '[\"sales:process\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-custom-cashier', 'Cashier', 'Authored', '[\"sales:process\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let grant = include_str!("../migrations/20261228_topology_read_grant.sql");
+    conn.execute_batch(grant).unwrap();
+    // The drift path replays the file; the guards must keep it a no-op.
+    conn.execute_batch(grant).unwrap();
+
+    let permissions_of = |conn: &rusqlite::Connection, id: &str| -> String {
+        conn.query_row("SELECT permissions FROM roles WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    for id in ["role-manager", "role-admin", "role-auditor"] {
+        let permissions = permissions_of(&conn, id);
+        assert_eq!(
+            permissions.matches("\"topology:read\"").count(),
+            1,
+            "{id} must gain topology:read exactly once: {permissions}"
+        );
+        assert!(
+            permissions.starts_with('[') && !permissions.starts_with("[,"),
+            "{id} permissions must stay a well-formed array: {permissions}"
+        );
+    }
+    assert!(
+        permissions_of(&conn, "role-manager").contains("\"sales:view\""),
+        "existing Manager grants must survive the append"
+    );
+    assert_eq!(
+        permissions_of(&conn, "role-staff"),
+        "[\"sales:process\"]",
+        "the Staff preset must not gain topology:read"
+    );
+    assert_eq!(
+        permissions_of(&conn, "role-custom-cashier"),
+        "[\"sales:process\"]",
+        "authored custom roles must be untouched"
+    );
+
+    // A non-array permissions value is left alone, not rewritten.
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-manager', 'Manager', 'Ops', 'not-json',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute_batch(grant).unwrap();
+    assert_eq!(permissions_of(&conn, "role-manager"), "not-json");
+}
+
 /// Combined preset repair (2026-12-28): every grant added to a preset
 /// role after that role was introduced reaches an existing install's
 /// preset row exactly once. Preset-table changes alone never reach

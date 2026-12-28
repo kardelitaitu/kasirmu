@@ -239,6 +239,7 @@ fn auditor_preset_is_read_only() {
         permissions::STAFF_READ,
         permissions::REPORTS_VIEW,
         permissions::AUDIT_VIEW,
+        permissions::TOPOLOGY_READ,
     ] {
         assert!(
             preset.permissions.contains(&read),
@@ -252,6 +253,7 @@ fn auditor_preset_is_read_only() {
         permissions::REPORTS_EXPORT,
         permissions::AUDIT_EXPORT,
         permissions::CUSTOMERS_CREATE,
+        permissions::TOPOLOGY_WRITE,
     ] {
         assert!(
             !preset.permissions.contains(&write),
@@ -395,6 +397,59 @@ fn memo_stop_follows_the_a2_ruling_owner_admin_only() {
             "{role_id} must not carry a memo family wildcard"
         );
     }
+}
+
+#[test]
+fn topology_read_follows_the_slice_b_grants() {
+    // Gate-debt slice B (2026-12-28): the topology read doors gate on
+    // topology:read|topology:write. Manager (Topology screen view-only),
+    // Admin and Auditor hold the read key explicitly; Staff (checkout
+    // only) and the bare Custom preset do not, and no role carries a
+    // `topology:*` family wildcard. Manager still does NOT hold
+    // topology:write — Apply stays Admin/Owner.
+    for role_id in [
+        builtin_roles::MANAGER,
+        builtin_roles::ADMIN,
+        builtin_roles::AUDITOR,
+    ] {
+        let preset = ROLE_PRESETS
+            .iter()
+            .find(|p| p.id == role_id)
+            .unwrap_or_else(|| panic!("preset {role_id}"));
+        assert!(
+            preset.permissions.contains(&permissions::TOPOLOGY_READ),
+            "{role_id} must grant topology:read"
+        );
+    }
+    for role_id in [builtin_roles::STAFF, builtin_roles::CUSTOM] {
+        let preset = ROLE_PRESETS
+            .iter()
+            .find(|p| p.id == role_id)
+            .unwrap_or_else(|| panic!("preset {role_id}"));
+        assert!(
+            !preset.permissions.contains(&permissions::TOPOLOGY_READ),
+            "{role_id} must not grant topology:read"
+        );
+        assert!(
+            !preset.permissions.contains(&permissions::TOPOLOGY_WRITE),
+            "{role_id} must not grant topology:write"
+        );
+    }
+    for preset in ROLE_PRESETS {
+        assert!(
+            !preset.permissions.contains(&"topology:*"),
+            "{} must grant topology keys explicitly, never a family wildcard",
+            preset.id
+        );
+    }
+    let manager = ROLE_PRESETS
+        .iter()
+        .find(|p| p.id == builtin_roles::MANAGER)
+        .unwrap_or_else(|| panic!("preset manager"));
+    assert!(
+        !manager.permissions.contains(&permissions::TOPOLOGY_WRITE),
+        "Manager reads the topology view-only; Apply stays topology:write"
+    );
 }
 
 // ── PC4 pins: exact-match role-id predicates ─────────────────────

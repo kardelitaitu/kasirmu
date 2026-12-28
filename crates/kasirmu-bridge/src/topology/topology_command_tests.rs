@@ -462,6 +462,86 @@ async fn slice8_auditor(bridge: &crate::testing::TestBridge) -> String {
         .await
 }
 
+async fn slice8_reader(bridge: &crate::testing::TestBridge) -> String {
+    bridge
+        .token_granting(kasirmu_core::permissions::TOPOLOGY_READ)
+        .await
+}
+
+/// Seed the built-in presets and a session for a user holding `role_id`
+/// (no assignment row: the legacy/global shape). `suffix` keeps users
+/// distinct when one bridge hosts several holders of the same preset.
+async fn slice8_preset_token(
+    bridge: &crate::testing::TestBridge,
+    role_id: &str,
+    suffix: &str,
+) -> String {
+    let user_id = format!("user-{suffix}");
+    let token = format!("token-{suffix}");
+    {
+        let conn = bridge.ctx().db.lock().await;
+        kasirmu_core::db::Store::new(&conn)
+            .seed_default_roles()
+            .unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES (?1, ?2, 'hash', ?3, ?4, 1, ?5, ?5)",
+            rusqlite::params![
+                &user_id,
+                format!("pin-{suffix}"),
+                format!("Preset user {suffix}"),
+                role_id,
+                "2026-07-31T00:00:00.000Z",
+            ],
+        )
+        .unwrap();
+    }
+    bridge.sessions().write().unwrap().insert(
+        token.clone(),
+        kasirmu_core::session::SessionContext::new(
+            user_id,
+            role_id.to_owned(),
+            "terminal-pin".into(),
+            "store-pin".into(),
+            "instance-pin".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    token
+}
+
+/// Give the `user-{suffix}` fixture an assignment: `Some(branches)` is a
+/// scoped branch list, `None` here means branches_all scoped (every
+/// branch, still not global mode).
+async fn slice8_assign_branches(
+    bridge: &crate::testing::TestBridge,
+    suffix: &str,
+    role_id: &str,
+    branches: Option<Vec<String>>,
+) {
+    let (branches_all, branches) = match branches {
+        Some(list) => (false, list),
+        None => (true, vec![]),
+    };
+    let conn = bridge.ctx().db.lock().await;
+    kasirmu_core::db::Store::new(&conn)
+        .set_assignment(
+            &format!("user-{suffix}"),
+            role_id,
+            &kasirmu_core::db::assignments::AssignmentSpec {
+                scope_mode: kasirmu_core::db::assignments::ScopeMode::Scoped,
+                branches_all,
+                branches,
+                workspaces_all: true,
+                workspaces: vec![],
+                scope_type: kasirmu_core::db::assignments::ScopeType::Organization,
+                scope_id: None,
+            },
+        )
+        .unwrap();
+}
+
 #[tokio::test]
 async fn slice8_probe_and_authorize_gates() {
     let bridge = crate::testing::TestBridge::new();
@@ -521,10 +601,12 @@ async fn slice8_template_crud_branch_isolation_and_refusals() {
     let bridge = crate::testing::TestBridge::new();
     let writer = slice8_writer(&bridge).await;
     let auditor = slice8_auditor(&bridge).await;
+    let reader = slice8_reader(&bridge).await;
     let ctx = bridge.ctx();
     let branch = Some("branch-a".to_owned());
 
-    // Writes need topology:write; reads need only a session.
+    // Writes need topology:write; reads need topology:read (or write).
+    // audit:view alone is neither.
     assert!(matches!(
         save_topology_template(
             &ctx,
@@ -564,22 +646,21 @@ async fn slice8_template_crud_branch_isolation_and_refusals() {
     )
     .await
     .unwrap();
+    assert!(matches!(
+        list_topology_templates(&ctx, auditor.clone(), branch.clone()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
     assert_eq!(
-        list_topology_templates(&ctx, auditor.clone(), branch.clone())
+        list_topology_templates(&ctx, reader.clone(), branch.clone())
             .await
             .unwrap(),
         vec!["apple".to_owned(), "Weekend Setup".to_owned()],
         "names list sorted for display"
     );
     assert_eq!(
-        load_topology_template(
-            &ctx,
-            auditor.clone(),
-            "Weekend Setup".into(),
-            branch.clone()
-        )
-        .await
-        .unwrap(),
+        load_topology_template(&ctx, reader.clone(), "Weekend Setup".into(), branch.clone())
+            .await
+            .unwrap(),
         Some(serde_json::json!({"nodes": [{"id": "n1"}]}))
     );
 
@@ -666,24 +747,23 @@ async fn slice8_template_crud_branch_isolation_and_refusals() {
 
 #[tokio::test]
 async fn topology_reads_refuse_a_branch_outside_the_callers_assignment() {
-    // Gate-debt batch 2: R1 keeps topology reads session-only (no read
-    // permission exists in the family), but the branch id is
-    // caller-named and nothing checked it against the caller's
-    // assignment — a branch-scoped member could read every other
-    // branch's diagram and templates. The write doors already scope
-    // TOPOLOGY_WRITE to the named branch; reads now refuse a named
-    // branch outside the assignment's branch dimension. Global and
-    // legacy (no assignment row) callers are unchanged.
+    // Gate-debt batch 2: the branch id is caller-named and nothing
+    // checked it against the caller's assignment — a branch-scoped
+    // member could read every other branch's diagram and templates.
+    // Reads refuse a named branch outside the assignment's branch
+    // dimension (and, since slice B, also require topology:read or
+    // topology:write — the reader fixture holds the read key).
+    // Global and legacy (no assignment row) callers are unchanged.
     let bridge = crate::testing::TestBridge::new();
     let writer = slice8_writer(&bridge).await;
-    let auditor = slice8_auditor(&bridge).await;
+    let auditor = slice8_reader(&bridge).await;
     let ctx = bridge.ctx();
     {
         let conn = ctx.db.lock().await;
         kasirmu_core::db::Store::new(&conn)
             .set_assignment(
-                "user-pin-audit:view",
-                "role-pin-audit:view",
+                "user-pin-topology:read",
+                "role-pin-topology:read",
                 &kasirmu_core::db::assignments::AssignmentSpec {
                     scope_mode: kasirmu_core::db::assignments::ScopeMode::Scoped,
                     branches_all: false,
@@ -706,7 +786,7 @@ async fn topology_reads_refuse_a_branch_outside_the_callers_assignment() {
     .await
     .unwrap();
 
-    // In-scope branch reads still work session-only.
+    // In-scope branch reads work for the topology:read holder.
     assert!(
         list_topology_templates(&ctx, auditor.clone(), Some("branch-a".into()))
             .await
@@ -740,6 +820,234 @@ async fn topology_reads_refuse_a_branch_outside_the_callers_assignment() {
             .await
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn topology_reads_require_topology_read_or_write() {
+    // Gate-debt slice B: the three read doors were session-only, so a
+    // Staff (or zero-permission) session read any branch's diagram and
+    // templates, and the unnamed legacy graph answered everyone. They
+    // now require topology:read or topology:write (view follows
+    // manage). Manager/Admin/Auditor presets hold the read key;
+    // Staff/Custom do not.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    save_topology_template(
+        &ctx,
+        writer.clone(),
+        "Weekend".into(),
+        serde_json::json!({"nodes": []}),
+        Some("branch-a".into()),
+    )
+    .await
+    .unwrap();
+
+    // Staff preset and a zero-permission custom role are denied on
+    // all three doors, named branch and unnamed legacy alike.
+    let staff = slice8_preset_token(&bridge, "role-staff", "staff-reader").await;
+    let zero = {
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES ('role-zero-topo', 'Zero', 'No grants', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        slice8_preset_token(&bridge, "role-zero-topo", "zero-reader").await
+    };
+    for denied_token in [staff, zero] {
+        for branch in [Some("branch-a".to_owned()), None] {
+            for denied in [
+                load_topology(&ctx, denied_token.clone(), branch.clone())
+                    .await
+                    .map(|_| ()),
+                load_topology_template(
+                    &ctx,
+                    denied_token.clone(),
+                    "Weekend".into(),
+                    branch.clone(),
+                )
+                .await
+                .map(|_| ()),
+                list_topology_templates(&ctx, denied_token.clone(), branch)
+                    .await
+                    .map(|_| ()),
+            ] {
+                assert!(
+                    matches!(denied, Err(BridgeError::PermissionDenied(_))),
+                    "{denied:?}"
+                );
+            }
+        }
+    }
+
+    // Manager/Admin/Auditor presets (global shape) read named and
+    // unnamed; a custom topology:write-only holder reads too.
+    for (role_id, suffix) in [
+        ("role-manager", "manager-reader"),
+        ("role-admin", "admin-reader"),
+        ("role-auditor", "auditor-reader"),
+    ] {
+        let token = slice8_preset_token(&bridge, role_id, suffix).await;
+        for branch in [Some("branch-a".to_owned()), None] {
+            assert!(
+                load_topology(&ctx, token.clone(), branch.clone())
+                    .await
+                    .is_ok(),
+                "{role_id} must read {branch:?}"
+            );
+            assert!(
+                list_topology_templates(&ctx, token.clone(), branch)
+                    .await
+                    .is_ok(),
+                "{role_id} must list templates"
+            );
+        }
+        assert!(
+            load_topology_template(&ctx, token, "Weekend".into(), Some("branch-a".into()))
+                .await
+                .unwrap()
+                .is_some(),
+            "{role_id} must load the template"
+        );
+    }
+    assert!(
+        load_topology(&ctx, writer.clone(), None).await.is_ok(),
+        "topology:write alone reads the unnamed graph"
+    );
+    assert!(
+        list_topology_templates(&ctx, writer, Some("branch-a".into()))
+            .await
+            .is_ok(),
+        "topology:write alone lists templates"
+    );
+}
+
+#[tokio::test]
+async fn topology_reads_scoped_manager_own_branch_only() {
+    // Slice B unnamed-branch hole: a branch-scoped Manager read the
+    // legacy unscoped graph by naming no branch. Scoped callers are
+    // denied the unnamed graph and other branches; their own branch
+    // reads, and a branches_all scoped caller (every branch) may
+    // read the unnamed graph like a global holder.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let scoped = slice8_preset_token(&bridge, "role-manager", "scoped-manager").await;
+    slice8_assign_branches(
+        &bridge,
+        "scoped-manager",
+        "role-manager",
+        Some(vec!["branch-a".into()]),
+    )
+    .await;
+
+    for branch in [Some("branch-a".to_owned())] {
+        assert!(
+            load_topology(&ctx, scoped.clone(), branch.clone())
+                .await
+                .is_ok()
+        );
+        assert!(
+            list_topology_templates(&ctx, scoped.clone(), branch.clone())
+                .await
+                .is_ok()
+        );
+        assert!(
+            load_topology_template(&ctx, scoped.clone(), "Weekend".into(), branch)
+                .await
+                .is_ok()
+        );
+    }
+    for branch in [Some("branch-b".to_owned()), None] {
+        for denied in [
+            load_topology(&ctx, scoped.clone(), branch.clone())
+                .await
+                .map(|_| ()),
+            load_topology_template(&ctx, scoped.clone(), "Weekend".into(), branch.clone())
+                .await
+                .map(|_| ()),
+            list_topology_templates(&ctx, scoped.clone(), branch)
+                .await
+                .map(|_| ()),
+        ] {
+            assert!(
+                matches!(denied, Err(BridgeError::PermissionDenied(_))),
+                "{denied:?}"
+            );
+        }
+    }
+
+    let all_branches = slice8_preset_token(&bridge, "role-manager", "all-manager").await;
+    slice8_assign_branches(&bridge, "all-manager", "role-manager", None).await;
+    assert!(
+        load_topology(&ctx, all_branches.clone(), None)
+            .await
+            .is_ok(),
+        "branches_all scoped holder reads the unnamed graph"
+    );
+    assert!(
+        load_topology(&ctx, all_branches, Some("branch-b".into()))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn topology_revisions_refuse_branch_outside_assignment() {
+    // Slice B: revision history rode audit:view unscoped — a
+    // branch-scoped auditor read every branch's deploy history and
+    // graphs, plus the unnamed legacy history. The branch-assignment
+    // check now applies; audit:view is still required.
+    let bridge = crate::testing::TestBridge::new();
+    let ctx = bridge.ctx();
+    let scoped = slice8_preset_token(&bridge, "role-auditor", "scoped-auditor").await;
+    slice8_assign_branches(
+        &bridge,
+        "scoped-auditor",
+        "role-auditor",
+        Some(vec!["branch-a".into()]),
+    )
+    .await;
+
+    assert!(
+        list_topology_revisions(&ctx, scoped.clone(), Some("branch-a".into()), None)
+            .await
+            .is_ok(),
+        "own branch history reads"
+    );
+    assert_eq!(
+        load_topology_revision(&ctx, scoped.clone(), Some("branch-a".into()), 1)
+            .await
+            .unwrap()
+            .status,
+        "not-found"
+    );
+    for branch in [Some("branch-b".to_owned()), None] {
+        assert!(
+            matches!(
+                list_topology_revisions(&ctx, scoped.clone(), branch.clone(), None).await,
+                Err(BridgeError::PermissionDenied(_))
+            ),
+            "scoped auditor must not list {branch:?} history"
+        );
+        assert!(
+            matches!(
+                load_topology_revision(&ctx, scoped.clone(), branch, 1).await,
+                Err(BridgeError::PermissionDenied(_))
+            ),
+            "scoped auditor must not load another branch's revision graph"
+        );
+    }
+
+    // Global auditor still reads the unnamed history.
+    let global = slice8_preset_token(&bridge, "role-auditor", "global-auditor").await;
+    assert!(
+        list_topology_revisions(&ctx, global.clone(), None, None)
+            .await
+            .is_ok()
+    );
+    assert!(load_topology_revision(&ctx, global, None, 1).await.is_ok());
 }
 
 #[tokio::test]
@@ -854,8 +1162,13 @@ async fn slice8_apply_success_and_revision_doors() {
     .unwrap();
     assert_eq!(first.revision, 1);
 
-    // The committed diagram loads back through the read door.
-    let loaded = load_topology(&ctx, auditor.clone(), None)
+    // The committed diagram loads back through the read door (the
+    // writer reads via view-follows-manage; audit:view alone cannot).
+    assert!(matches!(
+        load_topology(&ctx, auditor.clone(), None).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    let loaded = load_topology(&ctx, writer.clone(), None)
         .await
         .unwrap()
         .expect("applied diagram is loadable");
