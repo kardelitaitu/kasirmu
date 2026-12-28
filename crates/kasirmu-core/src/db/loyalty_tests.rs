@@ -2213,3 +2213,34 @@ fn get_or_create_refuses_an_erased_customer() {
         .unwrap();
     assert_eq!(accounts, 1, "erased get-or-create minted an account");
 }
+
+/// Erasure forfeits the balance, so redeeming for an erased customer must
+/// refuse outright — including the idempotent replay of a pre-erasure
+/// redemption, which otherwise hands the discount value back out as if
+/// the forfeited points were still spendable.
+#[test]
+fn redeem_points_refuses_an_erased_customer() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+    seed_sale_for_customer(&conn, "sale-2", Some("cust-1"), 1000);
+    let s = store(&conn);
+    s.earn_points("cust-1", "sale-1", 1000).unwrap();
+    s.redeem_points("cust-1", 50, "sale-1").unwrap();
+    s.erase_customer("cust-1").unwrap();
+    for sale in ["sale-1", "sale-2"] {
+        let err = s.redeem_points("cust-1", 50, sale).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "customer_id"),
+            "redeem for erased customer on {sale} is a typed refusal: {err:?}"
+        );
+    }
+    let redeems: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loyalty_transactions WHERE txn_type = 'redeem'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(redeems, 1, "erased redeem wrote a second redemption");
+}

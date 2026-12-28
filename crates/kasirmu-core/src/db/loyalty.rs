@@ -144,11 +144,14 @@ pub(super) fn validate_tier_config(
     Ok(())
 }
 
-/// Refuse a blank, missing, or erased customer for a loyalty door that
-/// would create or credit an account: erasure forfeits the balance, so
-/// minting a fresh account (or points) on the tombstone resurrects
-/// exactly what erasure took.
-fn require_unerased(conn: &Connection, customer_id: &str, action: &str) -> Result<(), CoreError> {
+/// Refuse a blank, missing, or erased customer for a door that would
+/// create, credit, spend, or indebt an account: erasure forfeits the
+/// balance, so new value on the tombstone resurrects what erasure took.
+pub(crate) fn require_unerased(
+    conn: &Connection,
+    customer_id: &str,
+    action: &str,
+) -> Result<(), CoreError> {
     let erased: Option<bool> = conn
         .query_row(
             "SELECT erased_at IS NOT NULL FROM customers WHERE id = ?1",
@@ -461,6 +464,9 @@ impl Store<'_> {
                 id: customer_id.to_owned(),
             });
         };
+        // Erasure forfeited the balance: no fresh redemption, and no
+        // idempotent replay handing the discount value back out.
+        require_unerased(self.conn, customer_id, "redeem loyalty points")?;
 
         if points <= 0 {
             return Err(CoreError::Validation {

@@ -1083,3 +1083,25 @@ fn receivable_payment_fold_refuses_overflow() {
         "overflow fold must be a field-named Validation, got {err:?}"
     );
 }
+
+/// An erased customer is a tombstone kept for the ledger, not a person
+/// who can owe new money: raising a receivable for one (directly, or via
+/// a credit checkout whose settlement raises it in the sale transaction)
+/// books uncollectable debt against nobody and resurrects the erased
+/// relationship in the AR book.
+#[test]
+fn create_receivable_refuses_an_erased_customer() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1");
+    let s = store(&conn);
+    s.erase_customer("cust-1").unwrap();
+    let err = s.create_receivable(&nr("cust-1", 1000, None)).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "customer_id"),
+        "receivable for erased customer is a typed refusal: {err:?}"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM receivables", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "erased receivable was booked");
+}
