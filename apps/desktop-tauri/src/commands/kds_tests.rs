@@ -663,3 +663,85 @@ async fn a_duplicate_bearing_cached_ticket_is_re_read_not_reused() {
         );
     }
 }
+
+/// The setup_lan snapshot rebuild refuses a rebuild carrying a
+/// malformed ticket/line/station identity and keeps the previous
+/// snapshot, but this local-transition refresh is the other writer of
+/// the same cache: it assembled tickets straight from the store DB
+/// (queue rows, per-order lines, resolved station device ids) and
+/// published them unchecked. A blank ticket id names nothing a peer
+/// bump/recall can exact-match (and a recall for "" would land on it),
+/// a blank line id is unaddressable the same way, and a blank station
+/// entry makes the ticket look routed while matching no scoped peer.
+/// None of these is a trustworthy refresh: refuse it whole, exactly
+/// like a partial read, and keep the previous snapshot.
+#[tokio::test]
+async fn a_malformed_identity_refuses_the_queue_cache_refresh() {
+    for poison in ["blank-ticket", "blank-line", "blank-station"] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        // Sentinel previous snapshot: known stamp, lines and routing.
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            assert_eq!(guard.tickets[0].line_items.len(), 2);
+            guard.generated_at = "sentinel".into();
+            guard.tickets[0].stations = vec!["grill-1".into()];
+        }
+        // Poison one identity source in the store DB; every read the
+        // refresh makes still succeeds.
+        {
+            let conn = state.db_manager.open_store(KDS_STORE).unwrap();
+            let db = conn.lock().unwrap();
+            let sql = match poison {
+                "blank-ticket" => format!(
+                    r#"INSERT INTO sales (id, total_minor, currency, line_count, status)
+                           VALUES ('sale-kds-poison', 1000, 'IDR', 1, 'completed');
+                       INSERT INTO kds_orders (id, sale_id, store_id, target_instance_id, status,
+                                               items_summary, item_count, display_number, kitchen_zone,
+                                               priority, ticket_prefix, received_at)
+                       VALUES ('  ', 'sale-kds-poison', 'default', '{own}', 'pending',
+                               'Poison x1', 1, 99, 'grill', 0, '', '2026-12-28T10:02:00.000Z');
+                       INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, course,
+                                                   line_position, item_status)
+                       VALUES ('kds-lp', '  ', 'POISON', 'Poison', 1, 'main', 0, 'pending');"#,
+                    own = KDS_INSTANCE,
+                ),
+                "blank-line" => {
+                    r#"INSERT INTO kds_line_items (id, kds_order_id, sku, display_name, qty, course,
+                                                   line_position, item_status)
+                       VALUES ('', 'kds-a', 'POISON', 'Poison', 1, 'main', 2, 'pending');"#
+                        .to_string()
+                }
+                _ => r#"INSERT OR IGNORE INTO terminals (id, name, device_id, is_active)
+                           VALUES ('terminal-1', 'POS', 'dev-terminal-1', 1);
+                       INSERT INTO kds_devices (id, name, restaurant_pos_id, station_ids, is_active)
+                       VALUES (' ', 'Blank Station', 'terminal-1', '[]', 1);"#
+                    .to_string(),
+            };
+            db.execute_batch(&sql).unwrap();
+        }
+        {
+            let ctx = state.bridge_ctx();
+            // Dirty kds-a so its lines/stations are re-read, not reused.
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, Some("kds-a")).await;
+        }
+        let guard = cache.read().unwrap();
+        assert_eq!(
+            guard.generated_at, "sentinel",
+            "{poison}: a malformed-identity refresh must not replace the snapshot"
+        );
+        assert_eq!(guard.tickets.len(), 1, "{poison}: {guard:?}");
+        assert_eq!(guard.tickets[0].order.id, "kds-a", "{poison}");
+        assert_eq!(guard.tickets[0].line_items.len(), 2, "{poison}");
+        assert_eq!(
+            guard.tickets[0].stations,
+            vec!["grill-1".to_string()],
+            "{poison}: routing must not degrade to the malformed station"
+        );
+    }
+}

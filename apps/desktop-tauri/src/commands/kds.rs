@@ -177,6 +177,26 @@ async fn refresh_kds_queue_cache(
             stations,
         });
     }
+    // A malformed ticket/line/station identity refuses the whole
+    // refresh, as in the setup_lan rebuild: ids are producer-minted
+    // and matched verbatim downstream, so a blank or padded spelling
+    // names nothing a peer bump/recall or scoped subscription can
+    // exact-match. Publishing it would strand the ticket instead of
+    // keeping the last trustworthy snapshot.
+    if tickets.iter().any(|ticket| {
+        foundation::identity::classify_identity(&ticket.order.id).is_err()
+            || ticket
+                .line_items
+                .iter()
+                .any(|item| foundation::identity::classify_identity(&item.id).is_err())
+            || ticket
+                .stations
+                .iter()
+                .any(|station| foundation::identity::classify_identity(station).is_err())
+    }) {
+        tracing::warn!("kds-sync cache refresh: malformed identity; keeping previous snapshot");
+        return;
+    }
     let snapshot = KdsQueueSnapshot {
         generated_at: chrono::Utc::now().to_rfc3339(),
         tickets,
