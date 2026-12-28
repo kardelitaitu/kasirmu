@@ -199,7 +199,18 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # sit in crates/kasirmu-api, a tree the census already walks, so
 # membership is unchanged -- population size, not scope -- and the floor
 # stays put.
-ARM_BASELINE = 167  # measured 2026-12-27 -- see the census history above
+# +3 measured 2026-12-28 (PR #169): per-file census at the 167 pin
+# (origin/main) vs HEAD attributes the whole delta to committed PG
+# test code -- migrate_sqlite_to_pg_tests.rs 6 -> 8 (ebff81edf, the
+# run_with_args copy/verify/rerun and verification-refusal cases) and
+# routes/sales_tenant_tests.rs 0 -> 1 (51a5ee942, the pg_ctx helper
+# behind the PG sale-door tenant-scoping case). Every arm is the loud
+# eprintln! skip shape this census counts (return/None without
+# pg-tests, panic! with it), the silent channel still measures 0, and
+# both files sit in trees the census already walks
+# (apps/cloud-server, crates/kasirmu-api), so membership is unchanged
+# -- population size, not scope -- and the floor stays put.
+ARM_BASELINE = 170  # measured 2026-12-28 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
