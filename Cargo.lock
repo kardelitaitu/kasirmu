@@ -3608,6 +3608,7 @@ dependencies = [
  "kasirmu-test-support",
  "lettre",
  "modules-currency",
+ "modules-inventory",
  "modules-sales",
  "modules-staff",
  "modules-tax",

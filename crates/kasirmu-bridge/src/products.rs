@@ -47,69 +47,9 @@ pub use dto::{
 pub fn run_list_products(conn: &Connection) -> Result<Vec<ProductDto>, BridgeError> {
     let store = Store::new(conn);
     let products = store.list_products()?;
-    map_products_to_dtos(&store, products)
-}
-
-/// Shared mapping from a vec of ProductWithDetails to ProductDto vec.
-fn map_products_to_dtos(
-    store: &Store<'_>,
-    products: Vec<kasirmu_core::db::ProductWithDetails>,
-) -> Result<Vec<ProductDto>, BridgeError> {
-    // PROD-12: batch-load tax assignments in ONE query instead of one
-    // `get_product_tax_rates` call per product (N+1 catalog-load pattern).
-    let skus: Vec<String> = products
-        .iter()
-        .map(|pwd| pwd.product.sku.to_string())
-        .collect();
-    let tax_rates_by_sku = store.get_product_tax_rates_batch(&skus)?;
-    let dtos: Vec<ProductDto> = products
-        .into_iter()
-        .map(|pwd| {
-            let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
-                .unwrap_or("USD")
-                .to_owned();
-            let sku = pwd.product.sku.to_string();
-            let tax_rate_ids = tax_rates_by_sku.get(&sku).cloned().unwrap_or_default();
-            let in_stock = pwd.is_in_stock();
-            ProductDto {
-                id: pwd.product.id.clone(),
-                sku,
-                name: pwd.product.name,
-                category: pwd.category_name,
-                price: MoneyDto {
-                    minor_units: pwd.product.price.minor_units,
-                    currency: cur_str,
-                },
-                barcode: pwd.product.barcode.as_ref().map(|b| b.to_string()),
-                in_stock,
-                stock_qty: pwd.stock_qty,
-                created_at: pwd.product.created_at,
-                price_updated_at: pwd.product.price_updated_at,
-                product_type: pwd.product.product_type.as_str().to_owned(),
-                tax_rate_ids,
-                cost_minor: pwd.product.cost_minor,
-                brand: pwd.product.brand.clone(),
-                rack_location: pwd.product.rack_location.clone(),
-                notes: pwd.product.notes.clone(),
-                unit: pwd.product.unit.clone(),
-                is_active: pwd.product.is_active,
-                default_supplier_id: pwd.product.default_supplier_id.clone(),
-                popularity_score: pwd.popularity_score,
-                image_hash: pwd.product.image_hash.clone(),
-                images: Some(
-                    pwd.images
-                        .iter()
-                        .map(|img| ProductImageDto {
-                            slot: img.slot,
-                            hash: img.hash.clone(),
-                            position: img.position,
-                        })
-                        .collect(),
-                ),
-            }
-        })
-        .collect();
-    Ok(dtos)
+    Ok(modules_inventory::product_dto::map_products_to_dtos(
+        &store, products,
+    )?)
 }
 
 /// Business logic for barcode lookup over a locked store connection.
@@ -123,7 +63,7 @@ pub fn run_lookup_by_barcode(
 ) -> Result<Option<ProductDto>, BridgeError> {
     let store = Store::new(conn);
     let pwd = store.lookup_product_with_details_by_barcode(barcode)?;
-    map_pwd_to_dto(&store, pwd)
+    Ok(modules_inventory::product_dto::map_pwd_to_dto(&store, pwd)?)
 }
 
 /// Business logic for SKU lookup over a locked store connection.
@@ -137,60 +77,7 @@ pub fn run_lookup_product_by_sku(
 ) -> Result<Option<ProductDto>, BridgeError> {
     let store = Store::new(conn);
     let pwd = store.get_product(sku)?;
-    map_pwd_to_dto(&store, pwd)
-}
-
-/// Shared mapping from `ProductWithDetails` to `ProductDto`.
-fn map_pwd_to_dto(
-    store: &Store<'_>,
-    pwd: Option<kasirmu_core::db::ProductWithDetails>,
-) -> Result<Option<ProductDto>, BridgeError> {
-    let tax_rate_ids = match pwd {
-        Some(ref p) => store.get_product_tax_rates(p.product.sku.as_str())?,
-        None => vec![],
-    };
-    Ok(pwd.map(|pwd| {
-        let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
-            .unwrap_or("USD")
-            .to_owned();
-        let in_stock = pwd.is_in_stock();
-        ProductDto {
-            id: pwd.product.id.clone(),
-            sku: pwd.product.sku.to_string(),
-            name: pwd.product.name,
-            category: pwd.category_name,
-            price: MoneyDto {
-                minor_units: pwd.product.price.minor_units,
-                currency: cur_str,
-            },
-            barcode: pwd.product.barcode.as_ref().map(|b| b.to_string()),
-            in_stock,
-            stock_qty: pwd.stock_qty,
-            tax_rate_ids,
-            product_type: pwd.product.product_type.as_str().to_owned(),
-            created_at: pwd.product.created_at,
-            price_updated_at: pwd.product.price_updated_at,
-            cost_minor: pwd.product.cost_minor,
-            brand: pwd.product.brand.clone(),
-            rack_location: pwd.product.rack_location.clone(),
-            notes: pwd.product.notes.clone(),
-            unit: pwd.product.unit.clone(),
-            is_active: pwd.product.is_active,
-            default_supplier_id: pwd.product.default_supplier_id.clone(),
-            popularity_score: pwd.popularity_score,
-            image_hash: pwd.product.image_hash.clone(),
-            images: Some(
-                pwd.images
-                    .iter()
-                    .map(|img| ProductImageDto {
-                        slot: img.slot,
-                        hash: img.hash.clone(),
-                        position: img.position,
-                    })
-                    .collect(),
-            ),
-        }
-    }))
+    Ok(modules_inventory::product_dto::map_pwd_to_dto(&store, pwd)?)
 }
 
 /// Business logic for the batch serial-tracking lookup over a caller-built
@@ -272,7 +159,9 @@ pub async fn list_warehouse_products_at_location(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
     let products = store.list_warehouse_products_at_location(location_id)?;
-    map_products_to_dtos(&store, products)
+    Ok(modules_inventory::product_dto::map_products_to_dtos(
+        &store, products,
+    )?)
 }
 
 /// Look up a product by barcode for the store resolved from a session

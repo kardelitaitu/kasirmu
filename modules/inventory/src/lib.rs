@@ -44,6 +44,7 @@ next: none | perf: N/A
 pub mod error;
 pub mod handlers;
 pub mod models;
+pub mod product_dto;
 pub mod repository;
 pub mod service;
 

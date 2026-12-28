@@ -1,0 +1,118 @@
+//! Product DTO mapping: `ProductWithDetails` rows to the wire
+//! [`ProductDto`] shape, with tax-rate assignments resolved.
+//!
+//! Extracted from `kasirmu_bridge::products` and its tablet-native
+//! duplicate in `apps/mobile-tauri/src/commands/products.rs`
+//! (bridge/mobile ceiling bank, 2026-12-28): both shells carried the same
+//! two mappers field-for-field, differing only in the error type
+//! they wrapped the tax-rate read in. The mapping is inventory
+//! domain logic, so it lives in the inventory module; the bridge
+//! and the tablet shell keep their session-scoped doors and call
+//! these bodies, converting the untouched
+//! [`CoreError`](kasirmu_core::CoreError) through their existing
+//! `From` impls (`BridgeError::Core` / `AppError::Core`), so the
+//! wire error never moves.
+//!
+//! The DTO types themselves stay in `foundation::products_dto`
+//! (specta derives live there); this module only maps onto them.
+
+use foundation::products_dto::{MoneyDto, ProductDto, ProductImageDto};
+use kasirmu_core::CoreError;
+use kasirmu_core::db::{ProductWithDetails, Store};
+
+/// Map a vec of `ProductWithDetails` to a `ProductDto` vec,
+/// batch-loading tax assignments in ONE query instead of one
+/// `get_product_tax_rates` call per product (N+1 catalog-load
+/// pattern, PROD-12).
+///
+/// # Errors
+///
+/// Returns the store's [`CoreError`] when the tax-assignment batch
+/// read fails; a failed read must not degrade into empty
+/// `tax_rate_ids`, or checkout would price the items untaxed.
+pub fn map_products_to_dtos(
+    store: &Store<'_>,
+    products: Vec<ProductWithDetails>,
+) -> Result<Vec<ProductDto>, CoreError> {
+    let skus: Vec<String> = products
+        .iter()
+        .map(|pwd| pwd.product.sku.to_string())
+        .collect();
+    let tax_rates_by_sku = store.get_product_tax_rates_batch(&skus)?;
+    let dtos: Vec<ProductDto> = products
+        .into_iter()
+        .map(|pwd| {
+            let sku = pwd.product.sku.to_string();
+            let tax_rate_ids = tax_rates_by_sku.get(&sku).cloned().unwrap_or_default();
+            product_dto(pwd, tax_rate_ids)
+        })
+        .collect();
+    Ok(dtos)
+}
+
+/// Map one optional `ProductWithDetails` to an optional
+/// `ProductDto`, resolving its tax-rate assignments.
+///
+/// # Errors
+///
+/// Returns the store's [`CoreError`] when the tax-assignment read
+/// fails (see [`map_products_to_dtos`]).
+pub fn map_pwd_to_dto(
+    store: &Store<'_>,
+    pwd: Option<ProductWithDetails>,
+) -> Result<Option<ProductDto>, CoreError> {
+    let tax_rate_ids = match pwd {
+        Some(ref p) => store.get_product_tax_rates(p.product.sku.as_str())?,
+        None => vec![],
+    };
+    Ok(pwd.map(|pwd| product_dto(pwd, tax_rate_ids)))
+}
+
+/// Build the wire DTO for one product with pre-resolved tax-rate
+/// assignment ids.
+fn product_dto(pwd: ProductWithDetails, tax_rate_ids: Vec<String>) -> ProductDto {
+    let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
+        .unwrap_or("USD")
+        .to_owned();
+    let in_stock = pwd.is_in_stock();
+    ProductDto {
+        id: pwd.product.id.clone(),
+        sku: pwd.product.sku.to_string(),
+        name: pwd.product.name,
+        category: pwd.category_name,
+        price: MoneyDto {
+            minor_units: pwd.product.price.minor_units,
+            currency: cur_str,
+        },
+        barcode: pwd.product.barcode.as_ref().map(|b| b.to_string()),
+        in_stock,
+        stock_qty: pwd.stock_qty,
+        created_at: pwd.product.created_at,
+        price_updated_at: pwd.product.price_updated_at,
+        product_type: pwd.product.product_type.as_str().to_owned(),
+        tax_rate_ids,
+        cost_minor: pwd.product.cost_minor,
+        brand: pwd.product.brand.clone(),
+        rack_location: pwd.product.rack_location.clone(),
+        notes: pwd.product.notes.clone(),
+        unit: pwd.product.unit.clone(),
+        is_active: pwd.product.is_active,
+        default_supplier_id: pwd.product.default_supplier_id.clone(),
+        popularity_score: pwd.popularity_score,
+        image_hash: pwd.product.image_hash.clone(),
+        images: Some(
+            pwd.images
+                .iter()
+                .map(|img| ProductImageDto {
+                    slot: img.slot,
+                    hash: img.hash.clone(),
+                    position: img.position,
+                })
+                .collect(),
+        ),
+    }
+}
+
+#[cfg(test)]
+#[path = "product_dto_tests.rs"]
+mod tests;

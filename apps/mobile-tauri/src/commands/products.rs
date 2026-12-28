@@ -24,28 +24,16 @@ use crate::state::AppState;
 // module and are re-exported here, same as the desktop shell. `ProductDto`
 // arrives with the three spec-0046b image fields the fork had dropped
 // (`id`, `image_hash`, `images`) — the shared UI reads all three, and
-// without `id` its image commands had no product id to pass. Both mapper
-// sites below now populate them. Command bodies stay tablet-native.
+// without `id` its image commands had no product id to pass. The
+// `ProductWithDetails` -> `ProductDto` mapping itself lives in
+// `modules_inventory::product_dto`, shared with the bridge; the read
+// bodies below delegate to it. Command bodies stay tablet-native.
 pub use kasirmu_bridge::products::{
     AdjustStockArgs, CreateProductArgs, CreateProductResult, CreateProductScopedArgs,
     DeleteProductArgs, DeleteProductScopedArgs, MoneyDto, ProductDto, RecipeIngredientInputDto,
     RecipeItemDto, SerialTrackRow, SetRecipeScopedArgs, UpdateProductArgs, UpdateProductResult,
     UpdateProductScopedArgs,
 };
-
-/// Project the store's image assignments into the wire DTO shape (spec 0046b).
-fn image_dtos(
-    images: &[kasirmu_core::db::products::ProductImage],
-) -> Vec<kasirmu_bridge::products::ProductImageDto> {
-    images
-        .iter()
-        .map(|img| kasirmu_bridge::products::ProductImageDto {
-            slot: img.slot,
-            hash: img.hash.clone(),
-            position: img.position,
-        })
-        .collect()
-}
 
 // ── Adjust stock ────────────────────────────────────────────────────
 
@@ -131,66 +119,18 @@ pub(crate) fn page_window(total: usize, limit: Option<u64>, offset: Option<u64>)
 fn run_list_products(conn: &rusqlite::Connection) -> Result<Vec<ProductDto>, AppError> {
     let store = Store::new(conn);
     let products = store.list_products()?;
-    map_products_to_dtos(&store, products)
+    Ok(modules_inventory::product_dto::map_products_to_dtos(
+        &store, products,
+    )?)
 }
 
 /// Business logic for listing warehouse-tracked products only.
 fn run_list_warehouse_products(conn: &rusqlite::Connection) -> Result<Vec<ProductDto>, AppError> {
     let store = Store::new(conn);
     let products = store.list_warehouse_products()?;
-    map_products_to_dtos(&store, products)
-}
-
-/// Shared mapping from a vec of ProductWithDetails to ProductDto vec.
-fn map_products_to_dtos(
-    store: &Store<'_>,
-    products: Vec<kasirmu_core::db::ProductWithDetails>,
-) -> Result<Vec<ProductDto>, AppError> {
-    // PROD-12/O-H14: batch-load tax rates for all products in one query,
-    // replacing the N+1 per-product lookup (get_product_tax_rates_batch).
-    let skus: Vec<String> = products.iter().map(|p| p.product.sku.to_string()).collect();
-    let tax_rates = store.get_product_tax_rates_batch(&skus)?;
-
-    let dtos: Vec<ProductDto> = products
-        .into_iter()
-        .map(|pwd| {
-            let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
-                .unwrap_or("USD")
-                .to_owned();
-            let in_stock = pwd.is_in_stock();
-            ProductDto {
-                id: pwd.product.id.clone(),
-                sku: pwd.product.sku.to_string(),
-                name: pwd.product.name,
-                category: pwd.category_name,
-                price: MoneyDto {
-                    minor_units: pwd.product.price.minor_units,
-                    currency: cur_str,
-                },
-                barcode: pwd.product.barcode.as_ref().map(|b| b.to_string()),
-                in_stock,
-                stock_qty: pwd.stock_qty,
-                created_at: pwd.product.created_at,
-                price_updated_at: pwd.product.price_updated_at,
-                product_type: pwd.product.product_type.as_str().to_owned(),
-                tax_rate_ids: tax_rates
-                    .get(pwd.product.sku.as_str())
-                    .cloned()
-                    .unwrap_or_default(),
-                cost_minor: pwd.product.cost_minor,
-                brand: pwd.product.brand.clone(),
-                rack_location: pwd.product.rack_location.clone(),
-                notes: pwd.product.notes.clone(),
-                unit: pwd.product.unit.clone(),
-                is_active: pwd.product.is_active,
-                default_supplier_id: pwd.product.default_supplier_id.clone(),
-                popularity_score: pwd.popularity_score,
-                image_hash: pwd.product.image_hash.clone(),
-                images: Some(image_dtos(&pwd.images)),
-            }
-        })
-        .collect();
-    Ok(dtos)
+    Ok(modules_inventory::product_dto::map_products_to_dtos(
+        &store, products,
+    )?)
 }
 
 // ── Lookup by barcode ────────────────────────────────────────────────
@@ -202,7 +142,7 @@ fn run_lookup_by_barcode(
 ) -> Result<Option<ProductDto>, AppError> {
     let store = Store::new(conn);
     let pwd = store.lookup_product_with_details_by_barcode(barcode)?;
-    map_pwd_to_dto(&store, pwd)
+    Ok(modules_inventory::product_dto::map_pwd_to_dto(&store, pwd)?)
 }
 
 /// Business logic for SKU lookup (extracted for testing).
@@ -212,51 +152,7 @@ fn run_lookup_product_by_sku(
 ) -> Result<Option<ProductDto>, AppError> {
     let store = Store::new(conn);
     let pwd = store.get_product(sku)?;
-    map_pwd_to_dto(&store, pwd)
-}
-
-/// Shared mapping from `ProductWithDetails` to `ProductDto`.
-fn map_pwd_to_dto(
-    store: &Store<'_>,
-    pwd: Option<kasirmu_core::db::ProductWithDetails>,
-) -> Result<Option<ProductDto>, AppError> {
-    let tax_rate_ids = match pwd {
-        Some(ref p) => store.get_product_tax_rates(p.product.sku.as_str())?,
-        None => vec![],
-    };
-    Ok(pwd.map(|pwd| {
-        let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
-            .unwrap_or("USD")
-            .to_owned();
-        let in_stock = pwd.is_in_stock();
-        ProductDto {
-            id: pwd.product.id.clone(),
-            sku: pwd.product.sku.to_string(),
-            name: pwd.product.name,
-            category: pwd.category_name,
-            price: MoneyDto {
-                minor_units: pwd.product.price.minor_units,
-                currency: cur_str,
-            },
-            barcode: pwd.product.barcode.as_ref().map(|b| b.to_string()),
-            in_stock,
-            stock_qty: pwd.stock_qty,
-            tax_rate_ids,
-            product_type: pwd.product.product_type.as_str().to_owned(),
-            created_at: pwd.product.created_at,
-            price_updated_at: pwd.product.price_updated_at,
-            cost_minor: pwd.product.cost_minor,
-            brand: pwd.product.brand.clone(),
-            rack_location: pwd.product.rack_location.clone(),
-            notes: pwd.product.notes.clone(),
-            unit: pwd.product.unit.clone(),
-            is_active: pwd.product.is_active,
-            default_supplier_id: pwd.product.default_supplier_id.clone(),
-            popularity_score: pwd.popularity_score,
-            image_hash: pwd.product.image_hash.clone(),
-            images: Some(image_dtos(&pwd.images)),
-        }
-    }))
+    Ok(modules_inventory::product_dto::map_pwd_to_dto(&store, pwd)?)
 }
 
 // ── Create product ──────────────────────────────────────────────────
