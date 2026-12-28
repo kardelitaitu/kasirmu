@@ -1237,7 +1237,7 @@ are not.** `set_sync_api_key` is called from command lanes both shells reach
 the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key` with an `unwrap_or(false)` fallback), from terminal auth
 (`crates/kasirmu-core/src/sync_auth.rs:476`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
-pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:377`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :377; the anchor word on that line belongs to the previous clause -->
+pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:415`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :415; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:463`. Those three keys have a walkable ladder.
 `set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:702`) and
 `set_lan_server_psk` (`platform/core/src/settings/typed.rs:839`) have **no production
@@ -1247,7 +1247,7 @@ caller at all** — the only hits are their own definitions, the never-invoked
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
 is `platform/core/src/settings/typed.rs:705` <!-- dead-ref: ok: verified 2026-12-26; :705 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
 `platform/core/src/settings/typed.rs:850`, inside setters nobody invokes, while both
-keys are refused by the generic funnel as manager-owned. For those two rows this step
+keys are refused by the generic funnel as manager-owned. Debug builds never derive the sync URL from the attested production origin; the loopback auto-provision owns the unconfigured state. If an operator saves sync settings while bootstrap probing/pairing is in flight, the operator configuration wins and bootstrap writes nothing. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
 after anything in this section — it is the only evidence either way.
@@ -1545,7 +1545,9 @@ first one.
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
    `<base>/com.ozpos.app/oz-pos.db` into the new location on first boot (desktop `state.rs:1067-1073`), so an old
-   install's data follows the identifier change by copy.
+   install's data follows the identifier change by copy. A non-absolute app-data resolution is refused outright; the database is never opened relative to the launch working directory. The same refusal applies to the media cache root: product-image/avatar doors refuse instead of reading, writing, or evicting under a launch-CWD-relative directory.
+
+An unregistered terminal's hardware profile is keyed by the literal `unknown` identity. A bound terminal id that is blank, control-carrying, or path-shaped registers no hardware profile at startup (warning logged, id not logged) rather than falling back to the unregistered profile — check the terminal registration row if a printer does not register. At desktop startup a blank or control-carrying `COMPUTERNAME` does not shadow `HOSTNAME`, and padded values are trimmed before the terminal lookup.
 3. **Free the disk** — see the 3× note above.
 4. **Take an independent copy anyway.** The app's own snapshot is taken at boot, which is
    already *inside* the upgrade; an off-machine copy is the only thing that survives a failure

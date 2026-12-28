@@ -240,7 +240,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`get_brand_settings`** [D+T] — Load all brand settings at once.
 - **`get_brand_settings_scoped`** [D+T] — Load all brand settings resolved from a session token. ADR #7.
 - **`pick_logo_file_scoped`** [D] — Open a native file picker filtered to image files and return the picked path (SETTINGS_EDIT).
-- **`set_brand_logo_path_scoped`** [D+T] — Set the brand logo path (scoped — two-phase db access).
+- **`set_brand_logo_path_scoped`** [D+T] — Set the brand logo path (scoped — two-phase db access). A non-absolute app-data resolution is refused rather than widening logo containment to the launch working directory.
 - **`set_brand_primary_colour_scoped`** [D+T] — Scoped variant of `set_brand_primary_colour` (ADR #7).
 - **`set_brand_store_name_scoped`** [D+T] — Scoped variant of `set_brand_store_name` (ADR #7).
 

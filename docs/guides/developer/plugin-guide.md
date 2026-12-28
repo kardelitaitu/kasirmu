@@ -167,7 +167,7 @@ plugins/
 
 Plugins are loaded from the `plugins/` directory at startup:
 
-1. kasir.mu scans `plugins/` (relative to the app data directory)
+1. kasir.mu scans `plugins/` (relative to the app data directory). If the app data directory cannot be resolved to an absolute path, no plugins are loaded or watched and checkout validation refuses (degraded manager) — plugin code is never loaded relative to the launch working directory.
 2. Each subdirectory with a `plugin.toml` is loaded; manifest schema violations
    fail loudly instead of silently skipping
 3. Each plugin's Lua scripts load into **its own isolated environment** — plugin

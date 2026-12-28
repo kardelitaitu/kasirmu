@@ -105,6 +105,8 @@ must be stated, never rendered as an empty success.** `RoleAuthoringPanel` and
 could clear `loading`, so the panel showed a skeleton forever and Save did nothing.
 Both now surface `sessionError` (or `workspace-session-token-error`) as an alert.
 
+**Superseding note (2026-12-28):** at startup, if locations exist but none is primary, exactly one is promoted: a merchant location over the untouched install placeholder, then the canonical `default`, then the location owning the most workspaces (oldest first). An existing primary is never displaced. The default-tenant subscription reconcile does not copy the legacy cleartext API key; the live key remains sealed in settings only.
+
 ## 3. Consequences
 
 - **The reported symptom is gone and unrepeatable on a new install.** A provisioned
