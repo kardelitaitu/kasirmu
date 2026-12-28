@@ -266,26 +266,33 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
         let state = hardware_app_handle.state::<AppState>();
         let registry = state.registry.clone();
         let base_dir = crate::state::hardware_profile_base_dir(&state.db_path);
-        let terminal_id = state
-            .terminal_id
-            .lock()
-            .await
-            .clone()
-            .unwrap_or_else(|| "unknown".to_string());
+        let terminal_id =
+            crate::state::hardware_profile_terminal_id(state.terminal_id.lock().await.clone());
         let (profile, terminals) = {
             let conn = state.db.lock().await;
             let store = kasirmu_core::db::Store::new(&conn);
             (
-                match &base_dir {
-                    Some(base_dir) => {
-                        platform_startup::hardware::load_profile(&conn, &terminal_id, base_dir)
+                match (&base_dir, &terminal_id) {
+                    (Some(base_dir), Some(terminal_id)) => {
+                        platform_startup::hardware::load_profile(&conn, terminal_id, base_dir)
                     }
-                    None => {
+                    (None, _) => {
                         tracing::warn!(
                             db_path = %state.db_path.display(),
                             "database path has no absolute directory; registering no \
                              hardware profile rather than reading one relative to \
                              the launch directory"
+                        );
+                        None
+                    }
+                    (Some(_), None) => {
+                        // The refused id itself is not logged: it is
+                        // blank, control-carrying, or path-shaped by
+                        // construction, so it has no safe spelling.
+                        tracing::warn!(
+                            "bound terminal id is blank, garbled, or path-shaped; \
+                             registering no hardware profile rather than keying \
+                             by an identity that names no terminal"
                         );
                         None
                     }
@@ -307,7 +314,7 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
             }
             None => {
                 tracing::info!(
-                    terminal_id = %terminal_id,
+                    terminal_id = terminal_id.as_deref().unwrap_or("<refused>"),
                     "no hardware profile saved yet; nothing to register"
                 );
                 kasirmu_hal::BootstrapReport::default()

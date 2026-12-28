@@ -649,6 +649,46 @@ pub(crate) fn hardware_profile_base_dir(db_path: &std::path::Path) -> Option<std
     }
 }
 
+/// Decide which terminal identity the hardware-profile lookup keys by.
+/// `None` from this fn means register no profile at all.
+///
+/// Lives here beside `hardware_profile_base_dir`, not in `app_setup`,
+/// because `app_setup` is `#[cfg(not(test))]` on mobile — a decision
+/// kept there is one no test can reach. Desktop twin: f8a00dfc5.
+///
+/// No bound terminal (`None` in) is the normal single-terminal
+/// install, and it keys by the literal `"unknown"`: that is the
+/// identity the bridge hardware doors save and read under for an
+/// unregistered terminal, so the profile the operator configured is
+/// the one bootstrap registers. Inventing a unique id here, or
+/// refusing, would orphan that profile and leave the printer
+/// unregistered; the `"unknown"` row/file lives in this install's own
+/// database and app-data directory, so it is not shared with other
+/// terminals.
+///
+/// A present id is used verbatim — padding included, matching the
+/// spelling the settings doors keyed by — unless it names nothing or
+/// is garbled (blank or control-carrying, per the foundation identity
+/// seam's whitespace-allowing classifier) or is path-shaped:
+/// `load_profile` interpolates the id into
+/// `terminal_profiles/<id>.json` unsanitised, so a separator would
+/// escape the profile directory. Those refuse rather than fall back
+/// to `"unknown"`, which would register the unregistered profile's
+/// printer on a terminal claiming an identity of its own. Minted
+/// terminal ids are UUIDs, so a refused shape means a corrupt or
+/// replicated row, never a legitimate registration.
+pub(crate) fn hardware_profile_terminal_id(terminal_id: Option<String>) -> Option<String> {
+    let Some(terminal_id) = terminal_id else {
+        return Some("unknown".to_string());
+    };
+    if foundation::identity::classify_identity_allowing_whitespace(&terminal_id).is_err()
+        || terminal_id.contains(['/', '\\'])
+    {
+        return None;
+    }
+    Some(terminal_id)
+}
+
 /// The path-resolution body, split from the `AppHandle` lookup so the
 /// legacy migration and dir hardening are testable against scratch dirs.
 fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
