@@ -324,7 +324,7 @@ async fn enabled_features_reads_the_feature_registry() {
     let tb = TestBridge::new().with_conn(conn);
     // A fresh store has no enabled features; the read must answer, not fail.
     let result = get_enabled_features(&tb.ctx()).await.unwrap();
-    assert!(result.features.is_empty());
+    assert_eq!(result.features, [] as [std::string::String; 0]);
 }
 
 // ── Pilot Merchant Provisioning Simulation (Day 2 · ADR #56 §2 / docs/operations/pilot-merchant-onboarding.md) ──
@@ -365,8 +365,8 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
     let result = provision_device(&tb.ctx(), None, args).await.unwrap();
     assert_eq!(result.terminal_id, terminal_id);
     let location_id = result.location_id;
-    assert!(!location_id.is_empty());
-    assert!(!result.owner_user_id.is_empty());
+    assert_ne!(location_id, "");
+    assert_ne!(result.owner_user_id, "");
 
     // Verify first-run state is now provisioned
     let state = get_first_run_state(&tb.ctx(), terminal_id).await.unwrap();
@@ -559,7 +559,7 @@ async fn pilot_merchant_first_run_provisioning_simulation_end_to_end() {
         tenders_unavailable_note: None,
     };
     let raw_chit = kasirmu_hal::drivers::receipt::format_sales_receipt(&test_receipt, &receipt_cfg);
-    assert!(!raw_chit.is_empty());
+    assert_ne!(raw_chit, [] as [u8; 0]);
     let chit_text = String::from_utf8_lossy(&raw_chit);
     assert!(chit_text.contains("Warung Kopi Nusantara"));
     assert!(chit_text.contains("PILOT-REC-001"));
@@ -1062,7 +1062,7 @@ async fn term15_preset_features_known_and_unknown() {
     let retail = get_preset_features(&ctx, "simple-retail".into())
         .await
         .unwrap();
-    assert!(!retail.features.is_empty());
+    assert_ne!(retail.features, [] as [std::string::String; 0]);
     assert!(
         retail.features.iter().any(|f| f == "cash-payment"),
         "simple-retail must enable cash payment: {:?}",
@@ -1264,7 +1264,7 @@ fn term15_setup_wire_defaults_and_tags() {
             "preset":"simple-retail","location_kind":"retail","mode":"local"}"#,
     )
     .unwrap();
-    assert!(args.features.is_empty());
+    assert_eq!(args.features, [] as [std::string::String; 0]);
     assert!(args.tenant_id.is_none());
     assert!(args.device_credential_id.is_none());
     assert!(args.tax_preset.is_none());

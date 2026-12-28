@@ -57,44 +57,9 @@ type EnterpriseTrialResponse struct {
 // the activation handler mints a 30-day Enterprise trial license.
 func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		// Cap request body at 16KB to prevent OOM via oversized JSON payloads (M4 audit).
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 16*1024)
-
-		// Parse request body
-		var req EnterpriseTrialRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-
-		// Normalize email + approval code (codes are stored uppercase).
-		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
-		req.ApprovalCode = strings.ToUpper(strings.TrimSpace(req.ApprovalCode))
-
-		// Validate required fields
-		if req.ApprovalCode == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "approval_code is required",
-			})
-		}
-		if req.Email == "" {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "email is required",
-			})
-		}
-
-		// A malformed email must refuse here, not 500 at tenant save
-		// after the approval code has been checked.
-		if addr, err := netmail.ParseAddress(req.Email); err != nil || addr.Address != req.Email {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "invalid email address",
-			})
-		}
-
-		// Validate approval code format
-		if len(req.ApprovalCode) < 8 {
-			return e.JSON(http.StatusBadRequest, map[string]any{
-				"error": "invalid approval_code format",
-			})
+		req, handled, err := parseEnterpriseTrialRequest(e)
+		if handled {
+			return err
 		}
 
 		// ── Rate limit: shared persisted per-IP token bucket (5/hr) ──
@@ -132,36 +97,9 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		// ── Find or create tenant by email ──────────────────────
-		tenant, err := app.FindFirstRecordByData("tenants", "email", req.Email)
-		if err != nil {
-			// Tenant not found — create one
-			tenantColl, collErr := app.FindCollectionByNameOrId("tenants")
-			if collErr != nil {
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "server misconfiguration: tenants collection not found",
-				})
-			}
-			tenant = core.NewRecord(tenantColl)
-			tenant.Set("email", req.Email)
-			tenant.Set("phone", "-")
-			issuedAPIKey := generateAPIKey()
-			apiKeyHash, apiKeyLookup, hashErr := hashAPIKey(issuedAPIKey)
-			if hashErr != nil {
-				log.Printf("enterprise-trial: failed to hash api_key: %v", hashErr)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "failed to create tenant",
-				})
-			}
-			tenant.Set("api_key", apiKeyHash)
-			tenant.Set("api_key_lookup", apiKeyLookup)
-			tenant.Set("status", "active")
-			if saveErr := app.Save(tenant); saveErr != nil {
-				log.Printf("enterprise-trial: failed to save tenant: %v", saveErr)
-				return e.JSON(http.StatusInternalServerError, map[string]any{
-					"error": "failed to create tenant",
-				})
-			}
+		tenant, handled, err := findOrCreateEnterpriseTenant(app, e, req.Email)
+		if handled {
+			return err
 		}
 
 		// A suspended/revoked tenant cannot activate the minted key;
@@ -232,6 +170,88 @@ func handleEnterpriseTrial(app core.App) func(e *core.RequestEvent) error {
 			ExpiresAt:  time.Now().UTC().AddDate(0, 0, 30).Format(time.RFC3339),
 		})
 	}
+}
+
+// parseEnterpriseTrialRequest decodes and validates the enterprise
+// trial body. When handled is true the refusal response has already
+// been written and err is that write's result.
+func parseEnterpriseTrialRequest(e *core.RequestEvent) (req EnterpriseTrialRequest, handled bool, err error) {
+	// Cap request body at 16KB to prevent OOM via oversized JSON payloads (M4 audit).
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, 16*1024)
+
+	// Parse request body
+	if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+
+	// Normalize email + approval code (codes are stored uppercase).
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	req.ApprovalCode = strings.ToUpper(strings.TrimSpace(req.ApprovalCode))
+
+	// Validate required fields
+	if req.ApprovalCode == "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "approval_code is required",
+		})
+	}
+	if req.Email == "" {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "email is required",
+		})
+	}
+
+	// A malformed email must refuse here, not 500 at tenant save
+	// after the approval code has been checked.
+	if addr, err := netmail.ParseAddress(req.Email); err != nil || addr.Address != req.Email {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "invalid email address",
+		})
+	}
+
+	// Validate approval code format
+	if len(req.ApprovalCode) < 8 {
+		return req, true, e.JSON(http.StatusBadRequest, map[string]any{
+			"error": "invalid approval_code format",
+		})
+	}
+	return req, false, nil
+}
+
+// findOrCreateEnterpriseTenant finds the tenant by email or creates
+// it. When handled is true the refusal response has already been
+// written and err is that write's result.
+func findOrCreateEnterpriseTenant(app core.App, e *core.RequestEvent, email string) (tenant *core.Record, handled bool, err error) {
+	tenant, err = app.FindFirstRecordByData("tenants", "email", email)
+	if err != nil {
+		// Tenant not found — create one
+		tenantColl, collErr := app.FindCollectionByNameOrId("tenants")
+		if collErr != nil {
+			return nil, true, e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "server misconfiguration: tenants collection not found",
+			})
+		}
+		tenant = core.NewRecord(tenantColl)
+		tenant.Set("email", email)
+		tenant.Set("phone", "-")
+		issuedAPIKey := generateAPIKey()
+		apiKeyHash, apiKeyLookup, hashErr := hashAPIKey(issuedAPIKey)
+		if hashErr != nil {
+			log.Printf("enterprise-trial: failed to hash api_key: %v", hashErr)
+			return nil, true, e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to create tenant",
+			})
+		}
+		tenant.Set("api_key", apiKeyHash)
+		tenant.Set("api_key_lookup", apiKeyLookup)
+		tenant.Set("status", "active")
+		if saveErr := app.Save(tenant); saveErr != nil {
+			log.Printf("enterprise-trial: failed to save tenant: %v", saveErr)
+			return nil, true, e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "failed to create tenant",
+			})
+		}
+	}
+	return tenant, false, nil
 }
 
 // generateEnterpriseTrialKey creates a license key in the format

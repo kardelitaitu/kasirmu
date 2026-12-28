@@ -63,8 +63,13 @@ jobs:
   # exception: a timeout must never kill a deploy mid-flight.
   #
   # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
-  # ruleset requires every Dev CI job below (except the Northflank deploy,
-  # which runs only on main) as a status check before a PR can merge.
+  # ruleset requires 20 Dev CI contexts as status checks before a PR can
+  # merge. The exceptions are the Northflank deploy (runs only on main)
+  # and the cli-build matrix legs: by owner ruling of 2026-12-28 the
+  # matrix is advisory only (the macos-latest leg repeatedly died in
+  # the runner queue on PR #174 while ubuntu/windows passed), the
+  # ruleset requires 20 contexts with no CLI context, and no
+  # aggregator job grades the matrix.
   # Workflow-level `paths:` would strand PRs (the check never reports), and
   # job-level skipping as used here is the safe form — a required check that
   # reports "skipped" still satisfies the merge gate, so this design holds.
@@ -503,34 +508,6 @@ jobs:
       - name: Black-box CLI suite
         run: cargo test -p kasirmu-cli --test cli_black_box --locked
 
-  # ── 2a-gate. CLI Build aggregator ────────────────────────────────────
-  # The cli-build matrix reports three contexts (ubuntu/macos/windows);
-  # the branch ruleset requires this single aggregator context instead,
-  # mirroring cargo-nextest-gate, so matrix OS changes never strand a
-  # required check. Added 2026-12-25: cli-build was the only non-deploy
-  # job absent from the ruleset, so a red CLI build could merge.
-  cli-build-gate:
-    name: CLI Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [changes, cli-build]
-    if: always()
-    steps:
-      - name: Grade the matrix
-        run: |
-          result='${{ needs.cli-build.result }}'
-          echo "cli-build matrix -> $result"
-          case "$result" in
-            success|skipped)
-              echo "::notice::cli build matrix: $result"
-              exit 0
-              ;;
-            *)
-              echo "::error::cli build matrix did not pass (${result})"
-              exit 1
-              ;;
-          esac
-
   # ── 2b. Cargo Clippy: the lint gate that ran nowhere (C25) ───────────
   #
   # WHY THIS JOB EXISTS. clippy appeared in NO workflow -- 0 hits across
@@ -714,6 +691,9 @@ jobs:
     name: Coverage Floors
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write # DeepSource coverage OIDC (report-only step below)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     services:
@@ -843,6 +823,16 @@ jobs:
           path: coverage-probe.json
           retention-days: 14
           if-no-files-found: error
+      # Report-only: LCOV reuses the profdata from the run above (no
+      # second suite run) and uploads to DeepSource test-coverage.
+      # continue-on-error: reporting must never redden this required job.
+      - name: DeepSource coverage (Rust, report-only)
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cargo llvm-cov report --lcov --output-path coverage-rust.lcov
+          bash scripts/ci/report-deepsource-coverage.sh rust coverage-rust.lcov
       - name: Grade against the floors
         run: python3 scripts/verify/verify-coverage-floors.py
 
@@ -1110,6 +1100,9 @@ jobs:
     name: UI Tests (Vitest)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write # DeepSource coverage OIDC (report-only step below)
     needs: changes
     if: needs.changes.outputs.ui == 'true'
     steps:
@@ -1185,6 +1178,11 @@ jobs:
             coverage/ui/lcov.info
           retention-days: 14
           if-no-files-found: error
+      - name: DeepSource coverage (JavaScript, report-only)
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/report-deepsource-coverage.sh javascript coverage/ui/lcov.info
       - name: UI coverage floors
         run: python3 scripts/verify/verify-ui-coverage-floors.py
       - name: UI coverage floors self-test
@@ -2550,6 +2548,9 @@ jobs:
     name: Go Gate (license-server)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # DeepSource coverage OIDC (report-only step below)
     needs: changes
     if: needs.changes.outputs.go == 'true'
     steps:
@@ -2564,7 +2565,12 @@ jobs:
       - name: Go vet
         run: go -C apps/license-server vet ./...
       - name: Go test (short)
-        run: go -C apps/license-server test -short ./...
+        run: go -C apps/license-server test -short -coverprofile=cover.out ./...
+      - name: DeepSource coverage (Go, report-only)
+        continue-on-error: true
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash scripts/ci/report-deepsource-coverage.sh go apps/license-server/cover.out
 
   # ── 7c. IPC parity: the checker and its liveness proof ────────────────
   #
@@ -2737,6 +2743,15 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny
+      # Every leg after this one carries if: !cancelled() so one leg's
+      # findings cannot skip the rest: on 2026-12-28 cargo-deny failed
+      # (modules-topology missing from deny.toml clarify list), npm/
+      # govulncheck/Trivy all skipped, and the always() SARIF upload +
+      # count gate then failed on reports no scan had produced -- the
+      # real finding buried under missing-file errors, and the other
+      # legs' findings undiscovered until the next run. Legs still fail
+      # in place (no continue-on-error); the job is already red, later
+      # legs only add their own verdicts. scanning_problems pins this.
       - name: cargo-deny check (blocking)
         run: |
           set -o pipefail
@@ -2746,22 +2761,28 @@ jobs:
             exit 1
           }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
         with:
           node-version: '26'
       # Same Python floor as static-gates: the audit-allowlist checker is a
       # gate script (>= 3.12), and this job ran it on the runner image's
       # unpinned python3.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           python-version: '3.12'
       - name: Audit allowlist self-test
+        if: ${{ !cancelled() }}
         run: python3 scripts/security/check-audit-allowlist.py --self-test
       - name: npm audit website + ui (blocking)
+        if: ${{ !cancelled() }}
         run: python3 scripts/security/check-audit-allowlist.py npm website ui
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           go-version-file: apps/license-server/go.mod
       - name: govulncheck license-server (blocking)
+        if: ${{ !cancelled() }}
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           python3 scripts/security/check-audit-allowlist.py govulncheck --bin "$(go env GOPATH)/bin/govulncheck"
@@ -2772,10 +2793,13 @@ jobs:
       # continue-on-error ONLY so both SARIFs upload; the count gate
       # after them is the failure (checker-pinned exception).
       - name: Build cloud image for Trivy
+        if: ${{ !cancelled() }}
         run: docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:scan .
       - name: Build license image for Trivy
+        if: ${{ !cancelled() }}
         run: docker build -f apps/license-server/Dockerfile -t oz-pos-license:scan apps/license-server
       - name: Trivy scan cloud image (blocking)
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         continue-on-error: true
         with:
@@ -2787,6 +2811,7 @@ jobs:
           trivyignores: .trivyignore
           output: trivy-cloud.sarif
       - name: Trivy scan license image (blocking)
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         continue-on-error: true
         with:
@@ -2799,13 +2824,13 @@ jobs:
           output: trivy-license.sarif
       - name: Upload Trivy SARIF (cloud)
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-cloud.sarif
           category: trivy-cloud
       - name: Upload Trivy SARIF (license)
         if: always()
-        uses: github/codeql-action/upload-sarif@cdf488f595d80d6e07e03d4674febd5ab45fa938 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           sarif_file: trivy-license.sarif
           category: trivy-license
@@ -2816,7 +2841,7 @@ jobs:
           FAILED=0
           for f in trivy-cloud.sarif trivy-license.sarif; do
             if [ ! -f "$f" ]; then
-              echo "::error::Missing SARIF file $f -- scan produced no report"
+              echo "::error::Missing SARIF file $f -- Trivy scan did not complete (see build/scan steps above); this is a scan failure, not a clean result"
               FAILED=1
               continue
             fi
@@ -2958,9 +2983,12 @@ jobs:
     #     It stays off `needs` so a docs-truthfulness mismatch cannot hold a
     #     production deploy hostage.
     #
-    # Corrected 2026-12-25: `main` is protected by the "only from merge" ruleset;
-    # its 21 required contexts include CI Docs Drift and Release Readiness, so a
-    # red either blocks merge. Neither is in `needs`, so neither blocks deploy.
+    # Corrected 2026-12-25, count updated 2026-12-28: `main` is protected by
+    # the "only from merge" ruleset; its 20 required contexts include CI Docs
+    # Drift and Release Readiness, so a red either blocks merge. Neither is
+    # in `needs`, so neither blocks deploy. (The cli-build matrix is
+    # advisory by owner ruling on 2026-12-28 after repeated macOS
+    # runner-queue abandonments; no aggregator grades it.)
     #
     # Push trigger on main runs Dev CI and automatically deploys to Northflank
     # when NORTHFLANK_API_TOKEN is configured.

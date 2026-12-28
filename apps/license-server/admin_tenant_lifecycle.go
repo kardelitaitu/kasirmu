@@ -863,12 +863,12 @@ func handleAdminDeleteTenant(app core.App) func(e *core.RequestEvent) error {
 			// Identity links naming the erased email at the provider
 			// but never linked to this tenant (or linked elsewhere)
 			// are still the erased person's identity rows.
-			if n, err := deleteErasureRows(txApp, identityCollection,
-				"email_at_provider = {:email}", map[string]any{"email": email}); err != nil {
+			n, err := deleteErasureRows(txApp, identityCollection,
+				"email_at_provider = {:email}", map[string]any{"email": email})
+			if err != nil {
 				return err
-			} else {
-				counts.identities += n
 			}
+			counts.identities += n
 
 			// Subscriptions before their trial-email log rows (the log keys
 			// on the subscription id as plain text, so the ids are captured

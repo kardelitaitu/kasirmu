@@ -310,17 +310,17 @@ fn unlinked_location_answers_an_empty_list() {
     let store_db = migrations::fresh_db();
     let store = store(&store_db);
     seed_location(&store, "loc-solo", None);
-    assert!(
+    assert_eq!(
         store
             .local_payment_methods_for_location("loc-solo")
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
-    assert!(
+    assert_eq!(
         store
             .local_payment_methods_for_location("no-such-location")
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 }
 

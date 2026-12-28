@@ -31,7 +31,7 @@
 // past-tense list, an `AS OF <sha>` stamp within two lines or anywhere in the comment
 // block above the citation, and its own `comment-citation: allow` pragma (the
 // `dead-ref: ok:` idiom). Cost: under a second for the whole repo, no service, no net.
-
+// skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -531,12 +531,16 @@ function selfTest() {
 // Lowered 113 -> 111 on 2026-12-27: the check-cite-lines.py shorthand
 // examples now carry a comment-citation: allow pragma (illustrative
 // shapes, not live pins), so two rows left the unresolvable set.
-// Lowered 111 -> 108 on 2026-12-29: both promotions test twins' vendored
-// Tauri citations and the plan-citation verifier's illustrative examples now
-// carry comment-citation: allow pragmas, and the seed demo's vendored
-// rusqlite pragma moved beside the citation it names, so the set fell from
-// 113 to 108.
-const UNRESOLVED_BASELINE = 108;
+// Lowered 111 -> 108 on 2026-12-27: three citations qualified to real
+// paths (bridge edc, platform manager, bridge locations_tests) during
+// the PR #167 repair, so three rows left the unresolvable set.
+// Lowered 108 -> 107 on 2026-12-28: the PR #170 static-gates repair
+// qualified the resolvable citations and pragma'd the vendored ones, so
+// the set measured 107 at that commit.
+// Lowered 107 -> 100 on 2026-12-28: the origin/main reconciliation merge
+// measured 100 unresolvable on the merged tree (both sides' citation
+// qualifications combined), so the ratchet banks the improvement.
+const UNRESOLVED_BASELINE = 100;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

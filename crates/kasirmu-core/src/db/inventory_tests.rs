@@ -518,7 +518,7 @@ fn get_workspace_locations_empty_for_unbound_workspace() {
     .unwrap();
 
     let locs = s.get_workspace_inventory_locations("ws-empty").unwrap();
-    assert!(locs.is_empty());
+    assert_eq!(locs, []);
 }
 
 #[test]
@@ -540,7 +540,7 @@ fn list_inventory_shifts_empty_returns_empty() {
     let conn = fresh();
     let s = store(&conn);
     let shifts = s.list_inventory_shifts().unwrap();
-    assert!(shifts.is_empty());
+    assert_eq!(shifts, []);
 }
 #[test]
 fn test_inventory_transaction_lifecycle() {
@@ -590,7 +590,7 @@ fn test_inventory_transaction_lifecycle() {
             &lines,
         )
         .unwrap();
-    assert!(!tx_id.is_empty());
+    assert_ne!(tx_id, "");
 
     // Verify it appears in list
     let txns = s.list_inventory_transactions().unwrap();
@@ -619,7 +619,7 @@ fn list_inventory_transactions_empty() {
     let conn = fresh();
     let s = store(&conn);
     let txns = s.list_inventory_transactions().unwrap();
-    assert!(txns.is_empty());
+    assert_eq!(txns, []);
 }
 
 /// An unknown stored `type` must FAIL the read, not be relabelled.
@@ -1305,7 +1305,7 @@ fn get_thresholds_for_location_with_none_returns_empty() {
         .create_inventory_location("Empty Loc", "store", "")
         .unwrap();
     let list = s.get_stock_thresholds(Some(&loc_id)).unwrap();
-    assert!(list.is_empty());
+    assert_eq!(list, []);
 }
 
 #[test]
@@ -1840,7 +1840,7 @@ fn set_stock_threshold_refuses_a_negative_threshold() {
     }
 
     // Nothing was written, global or per-location.
-    assert!(s.get_stock_thresholds(None).unwrap().is_empty());
+    assert_eq!(s.get_stock_thresholds(None).unwrap(), []);
 }
 
 #[test]

@@ -83,8 +83,8 @@ fn open_kasirpkg_empty_zip_with_manifest() {
     let bytes = build_kasirpkg(&[("manifest.json", manifest)]);
     let archive = KasirpkArchive::from_bytes(&bytes, "empty.kasirpkg").unwrap();
     assert!(archive.manifest().is_some());
-    assert!(archive.scripts().is_empty());
-    assert!(archive.migrations().is_empty());
+    assert_eq!(archive.scripts(), [] as [&str; 0]);
+    assert_eq!(archive.migrations(), [] as [&str; 0]);
     assert!(!archive.has_scripts());
     assert!(!archive.has_migrations());
     assert_eq!(archive.len(), 1);
@@ -433,8 +433,8 @@ fn other_entry_types() {
 
     let archive = KasirpkArchive::from_bytes(&bytes, "other.kasirpkg").unwrap();
     // Scripts and migrations should be empty
-    assert!(archive.scripts().is_empty());
-    assert!(archive.migrations().is_empty());
+    assert_eq!(archive.scripts(), [] as [&str; 0]);
+    assert_eq!(archive.migrations(), [] as [&str; 0]);
     // But entries count includes manifest + other files
     assert_eq!(archive.len(), 4);
 }

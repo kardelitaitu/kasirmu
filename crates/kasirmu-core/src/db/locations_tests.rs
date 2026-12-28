@@ -1184,7 +1184,7 @@ fn creating_a_location_enqueues_location_created_and_backfills_the_primary() {
     let (store, primary_id) = setup(&store_db);
     // The seeded primary was written directly (provisioning/migration seat),
     // so the queue starts empty — the existing-install shape.
-    assert!(pending_location_rows(&store_db).is_empty());
+    assert_eq!(pending_location_rows(&store_db), []);
 
     store
         .create_location_profile(&sync_profile("branch-2", "Branch 2"))
@@ -1457,7 +1457,7 @@ fn upsert_never_demotes_the_local_primary_and_ignores_stale_updates() {
         store.get_location_profile(&id).unwrap().unwrap().name,
         "Renamed Remotely"
     );
-    assert!(pending_location_rows(&store_db).is_empty());
+    assert_eq!(pending_location_rows(&store_db), []);
 }
 
 #[test]

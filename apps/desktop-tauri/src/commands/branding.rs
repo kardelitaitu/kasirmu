@@ -72,6 +72,7 @@ async fn pick_logo_file(app_handle: tauri::AppHandle) -> Result<Option<String>, 
     // `rx.await` ERRORS only when the sender is dropped without sending, which
     // means the picker callback never ran. The plugin dispatches it with
     // `let _ = handle.run_on_main_thread(...)`
+    // comment-citation: allow: vendored tauri-plugin-dialog source, resolved in the cargo registry, not this tree
     // (tauri-plugin-dialog-2.7.1/src/desktop.rs:148), discarding the Result, so a
     // failed dispatch drops the callback silently -- and the previous
     // `.unwrap_or(None)` reported that to the user as a cancelled dialog. The two

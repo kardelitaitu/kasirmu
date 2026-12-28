@@ -156,7 +156,7 @@ fn set_category_tax_rates_args_deserialize() {
 fn set_category_tax_rates_args_deserialize_empty() {
     let json = r##"{"category_id":"cat2","tax_rate_ids":[]}"##;
     let args: SetCategoryTaxRatesArgs = serde_json::from_str(json).unwrap();
-    assert!(args.tax_rate_ids.is_empty());
+    assert_eq!(args.tax_rate_ids, Vec::<String>::new());
 }
 
 #[test]
@@ -189,7 +189,10 @@ fn category_tax_rate_row_serialize() {
     };
     let json = serde_json::to_value(&row).unwrap();
     assert_eq!(json["category_id"], "cat2");
-    assert!(json["tax_rate_ids"].as_array().unwrap().is_empty());
+    assert_eq!(
+        json["tax_rate_ids"].as_array().unwrap(),
+        &Vec::<serde_json::Value>::new()
+    );
 }
 
 // -- scoped tax authoring + DTO join (B1, Option B side-channel) ------

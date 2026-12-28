@@ -769,7 +769,7 @@ impl Store<'_> {
             // SQLITE_CONSTRAINT_UNIQUE only: a CHECK/FK/trigger failure
             // is Db, not a username conflict (the inventory mapping
             // applies the same rule to its own UNIQUE column).
-            rusqlite::Error::SqliteFailure(ref err, _) if err.extended_code == 2067 => {
+            rusqlite::Error::SqliteFailure(ref err, _) if err.extended_code.get() == 2067 => {
                 CoreError::Conflict {
                     entity: "user",
                     field: "username",
