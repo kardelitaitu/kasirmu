@@ -3780,6 +3780,7 @@ name = "kasirmu-hal"
 version = "0.0.44"
 dependencies = [
  "async-trait",
+ "foundation",
  "hex",
  "jni 0.22.4",
  "kasirmu-core",

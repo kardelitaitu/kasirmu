@@ -488,6 +488,37 @@ async fn whitespace_ids_are_refused_without_consuming_the_script() {
     assert_eq!(t.attempts(), 0, "refused calls consume no scripted step");
 }
 
+/// A minted transaction id is never padded and never carries a control
+/// character: capture/refund/void/inquiry/receipt must refuse such a
+/// spelling rather than approve money movement against a transaction
+/// that cannot exist under that name, without consuming a scripted step.
+#[tokio::test]
+async fn padded_or_control_ids_are_refused_without_consuming_the_script() {
+    let t = LoopbackEdcTerminal::new();
+    for bad in [
+        " LOOPBACK-0001",
+        "LOOPBACK-0001 ",
+        "LOOPBACK 0001",
+        "LOOPBACK-\u{7}0001",
+    ] {
+        for result in [
+            t.capture(bad).await.map(|_| ()),
+            t.refund(bad, None).await.map(|_| ()),
+            t.void(bad).await.map(|_| ()),
+            t.inquiry(bad).await.map(|_| ()),
+            t.print_receipt(bad).await.map(|_| ()),
+        ] {
+            assert!(
+                matches!(result, Err(HalError::Unsupported(_))),
+                "{bad:?} must be refused, got {result:?}"
+            );
+        }
+    }
+    assert_eq!(t.attempts(), 0, "refused calls consume no scripted step");
+    // The exact minted spelling still works.
+    assert!(t.capture("LOOPBACK-0001").await.expect("captures").success);
+}
+
 /// A non-positive amount is a caller bug; approving it teaches callers
 /// the terminal accepts charges it must refuse. Refusal must not
 /// consume the scripted behaviour meant for the real attempt.

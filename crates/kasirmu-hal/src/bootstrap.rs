@@ -20,6 +20,7 @@ next: implement HID POS reads in drivers/scale.rs, then add vid/pid to TerminalP
 use std::fmt;
 use std::sync::Arc;
 
+use foundation::identity::trimmed_identity_strict_control;
 use serde::{Deserialize, Serialize};
 
 use crate::drivers::drawer::PrinterKickCashDrawer;
@@ -105,28 +106,32 @@ impl Connection {
         match self {
             Self::Usb => Some(Self::Usb),
             Self::Serial { port, baud } => Some(Self::Serial {
-                port: normalized_id(port)?.to_owned(),
+                port: normalized_id(port)?,
                 baud: effective_baud(*baud),
             }),
             Self::Bluetooth { port } => Some(Self::Bluetooth {
-                port: normalized_id(port)?.to_owned(),
+                port: normalized_id(port)?,
             }),
             Self::Network { addr } => Some(Self::Network {
-                addr: normalized_id(addr)?.to_owned(),
+                addr: normalized_id(addr)?,
             }),
         }
     }
 }
 
-/// A registry id (or port/address) with surrounding whitespace removed,
-/// or `None` when nothing but whitespace was recorded.
+/// A registry id (or port/address) normalised through the identity
+/// seam, or `None` when it names nothing usable.
 ///
-/// An id bound under `""` or `"  "` can never satisfy the receipt
-/// path's `printer("default")` lookup, and `" default "` misses it too,
-/// so blank means unconfigured (skip) and padding is not identity.
-fn normalized_id(id: &str) -> Option<&str> {
-    let trimmed = id.trim();
-    (!trimmed.is_empty()).then_some(trimmed)
+/// These values come from an operator's saved profile, so the tolerant
+/// discipline applies: padding is paste noise and is trimmed, and a
+/// blank value is unconfigured (skip) — an id bound under `""` or
+/// `"  "` can never satisfy the receipt path's `printer("default")`
+/// lookup, and `" default "` misses it too. A control character is
+/// different: garbled material, not paste noise, so the strict-control
+/// variant refuses it as absent rather than binding a device under a
+/// key no lookup can name.
+fn normalized_id(id: &str) -> Option<String> {
+    trimmed_identity_strict_control(Some(id.to_owned()))
 }
 
 /// The baud a registration actually uses: zero means the profile did
@@ -144,8 +149,8 @@ fn effective_baud(baud: u32) -> u32 {
 /// registry helpers used to substitute.
 fn serial_registration(id: &str, port: &str, baud: u32) -> Option<(String, String, u32)> {
     Some((
-        normalized_id(id)?.to_owned(),
-        normalized_id(port)?.to_owned(),
+        normalized_id(id)?,
+        normalized_id(port)?,
         effective_baud(baud),
     ))
 }
@@ -159,7 +164,7 @@ fn serial_registration(id: &str, port: &str, baud: u32) -> Option<(String, Strin
 fn normalized_terminal_connection(connection: &TerminalConnection) -> Option<TerminalConnection> {
     match connection {
         TerminalConnection::Wired { port, baud } => Some(TerminalConnection::Wired {
-            port: normalized_id(port)?.to_owned(),
+            port: normalized_id(port)?,
             baud: if *baud == 0 {
                 crate::drivers::edc::wired::DEFAULT_BAUD
             } else {
@@ -167,7 +172,7 @@ fn normalized_terminal_connection(connection: &TerminalConnection) -> Option<Ter
             },
         }),
         TerminalConnection::Wireless { target } => {
-            let address = normalized_id(target.address())?.to_owned();
+            let address = normalized_id(target.address())?;
             let target = match target {
                 WirelessTarget::Bluetooth(_) => WirelessTarget::Bluetooth(address),
                 WirelessTarget::Network(_) => WirelessTarget::Network(address),
@@ -175,7 +180,7 @@ fn normalized_terminal_connection(connection: &TerminalConnection) -> Option<Ter
             Some(TerminalConnection::Wireless { target })
         }
         TerminalConnection::Loopback { address } => Some(TerminalConnection::Loopback {
-            address: normalized_id(address)?.to_owned(),
+            address: normalized_id(address)?,
         }),
     }
 }
@@ -419,7 +424,7 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
                 match usb_printers.as_mut().and_then(|it| it.next()) {
                     Some(found) => {
                         let driver = Arc::new(found);
-                        registry.register_printer(id, driver.clone()).await;
+                        registry.register_printer(&id, driver.clone()).await;
                         registry
                             .register_cash_drawer(
                                 &format!("drawer:kick:{id}"),
@@ -434,7 +439,7 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
             }
             Connection::Serial { port, baud } => {
                 registry
-                    .register_serial_printer(id, port, *baud, printer.info.clone())
+                    .register_serial_printer(&id, port, *baud, printer.info.clone())
                     .await;
                 report.push_registered(key);
             }
@@ -442,21 +447,21 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
                 #[cfg(not(target_os = "android"))]
                 {
                     registry
-                        .register_bluetooth_printer(id, port, DEFAULT_BAUD, printer.info.clone())
+                        .register_bluetooth_printer(&id, port, DEFAULT_BAUD, printer.info.clone())
                         .await;
                     report.push_registered(key);
                 }
                 #[cfg(target_os = "android")]
                 {
                     registry
-                        .register_bt_android_printer(id, port, printer.info.clone())
+                        .register_bt_android_printer(&id, port, printer.info.clone())
                         .await;
                     report.push_registered(key);
                 }
             }
             Connection::Network { addr } => {
                 registry
-                    .register_tcp_printer(id, addr, printer.info.clone())
+                    .register_tcp_printer(&id, addr, printer.info.clone())
                     .await;
                 report.push_registered(key);
             }
@@ -504,13 +509,13 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
         match &connection {
             TerminalConnection::Wired { port, baud } => {
                 registry
-                    .register_wired_terminal(id, port, *baud, terminal.info.clone())
+                    .register_wired_terminal(&id, port, *baud, terminal.info.clone())
                     .await;
                 report.push_registered(key);
             }
             TerminalConnection::Wireless { target } => {
                 registry
-                    .register_wireless_terminal(id, target.clone(), terminal.info.clone())
+                    .register_wireless_terminal(&id, target.clone(), terminal.info.clone())
                     .await;
                 report.push_registered(key);
             }
@@ -518,7 +523,7 @@ pub async fn apply_config(registry: &DriverRegistry, config: &HardwareConfig) ->
                 let sim = Arc::new(crate::drivers::edc::LoopbackEdcTerminal::from_address(
                     address,
                 ));
-                registry.register_loopback_terminal_with(id, sim).await;
+                registry.register_loopback_terminal_with(&id, sim).await;
                 report.push_registered(key);
             }
         }
@@ -560,9 +565,9 @@ pub fn claimed_ports(config: &HardwareConfig) -> Vec<String> {
     // unconfigured device must not appear as a claim.
     let mut claim = |port: &str| {
         if let Some(port) = normalized_id(port)
-            && !claimed.iter().any(|c| c.eq_ignore_ascii_case(port))
+            && !claimed.iter().any(|c| c.eq_ignore_ascii_case(&port))
         {
-            claimed.push(port.to_owned());
+            claimed.push(port);
         }
     };
 
