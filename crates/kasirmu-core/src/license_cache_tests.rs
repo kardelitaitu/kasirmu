@@ -1064,3 +1064,102 @@ fn offline_rsa_license_renewal_and_token_verification_against_cloud_spec() {
         "CRL revocation must immediately refuse token verification: {revoked_err:?}"
     );
 }
+
+/// A signed CRL is replayable: its signature stays valid forever, so
+/// freshness has to come from `issued_at` monotonicity at the cache.
+/// Replaying an older (pre-revocation) CRL — stale CDN, rolled-back
+/// server, network attacker re-serving a captured response — must not
+/// overwrite a newer cached CRL and un-revoke the tenant/device. The
+/// comparison is by instant, not string: `13:00+07:00` sorts after
+/// `07:00Z` lexically but is the earlier instant (06:00Z). A genuinely
+/// newer CRL still replaces the cache, so a server-side un-revocation
+/// is not frozen out.
+#[test]
+fn replayed_older_crl_does_not_unrevoke_cached_newer_crl() {
+    use crate::migrations;
+    use crate::settings::{Settings, keys};
+
+    let conn = migrations::fresh_db();
+    seed_subscription_row(&conn, "active", Some("2027-01-01T00:00:00Z"));
+
+    let newer = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-22T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-replay".into()],
+        revoked_devices: vec!["device-replay".into()],
+    };
+    assert!(
+        apply_crl_to_cache(
+            &conn,
+            &newer,
+            Some("tenant-replay"),
+            None,
+            Some("device-replay")
+        )
+        .unwrap(),
+        "newer CRL revokes the current tenant"
+    );
+    // Sentinel: a refused replay must not restamp the poll clock either,
+    // or each replay would push the next genuine poll a TTL further out.
+    Settings::set(&conn, keys::CRL_CHECKED_AT, "sentinel-checked-at").unwrap();
+
+    let replayed_older = CrlPayload {
+        issuer: "kasir.mu".into(),
+        // 06:00Z — one hour BEFORE the cached CRL, despite sorting after it.
+        issued_at: "2026-09-22T13:00:00+07:00".into(),
+        entries: vec![],
+        revoked_tenants: vec![],
+        revoked_devices: vec![],
+    };
+    assert!(
+        apply_crl_to_cache(
+            &conn,
+            &replayed_older,
+            Some("tenant-replay"),
+            None,
+            Some("device-replay"),
+        )
+        .unwrap(),
+        "replayed older CRL must report the cached (newer) revocation verdict"
+    );
+    assert!(
+        is_revoked_in_cached_crl(&conn, None, Some("tenant-replay"), None).unwrap(),
+        "cached CRL must still revoke the tenant after a replay"
+    );
+    assert!(
+        is_revoked_in_cached_crl(&conn, None, None, Some("device-replay")).unwrap(),
+        "cached CRL must still revoke the device after a replay"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some("sentinel-checked-at"),
+        "a refused replay must not restamp crl.checked_at"
+    );
+
+    // Monotonic, not frozen: a genuinely newer CRL replaces the cache.
+    let newest = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-23T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec![],
+        revoked_devices: vec![],
+    };
+    assert!(
+        !apply_crl_to_cache(
+            &conn,
+            &newest,
+            Some("tenant-replay"),
+            None,
+            Some("device-replay")
+        )
+        .unwrap(),
+        "newer CRL without the tenant un-revokes through the cache"
+    );
+    assert!(
+        !is_revoked_in_cached_crl(&conn, None, Some("tenant-replay"), None).unwrap(),
+        "newest CRL must replace the cached one"
+    );
+}
