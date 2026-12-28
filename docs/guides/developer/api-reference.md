@@ -603,7 +603,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`add_line_scoped`** [D+T] — Add a line to an active cart in the store resolved from a session token. ADR #7.
 - **`complete_sale_scoped`** [D+T] — Complete a sale within the store resolved from a session token.
 - **`complete_sale_with_resolved_shortfalls_scoped`** [D+T] — Complete a sale with cashier-resolved shortfalls (split fulfillment).
-- **`compute_cart_tax_scoped`** [D+T] — Compute cart tax for the store resolved from a session token. ADR #7.
+- **`compute_cart_tax_scoped`** [D+T] — Compute cart tax for the store resolved from a session token. ADR #7. Pricing refuses a stored rate outside `0..=1_000_000` bps (`MAX_TAX_RATE_BPS`, the authoring ceiling) with `Validation` on `rate_bps` — never clamps — so a legacy or imported row the schema CHECK (`>= 0`, no ceiling) admitted cannot shrink or inflate the collectible total. A rate row scoped to a blank legal-entity or location id matches no resolver tier (NULL means tenant-global; blank is corrupt) and the walk falls back to the tenant-global rate.
 - **`delete_held_cart_scoped`** [D+T] — Delete a held cart in the store resolved from a session token. ADR #7.
 - **`get_cart_deduction_location_scoped`** [D+T] — Read the deduction-location info for a cart in the store resolved from a session token. ADR #7; the ambient unscoped name is retired (see [Names this page deliberately does not list](#names-this-page-deliberately-does-not-list)).
 - **`get_held_cart_scoped`** [D+T] — Get a held cart from the store resolved from a session token. ADR #7.
