@@ -911,3 +911,52 @@ fn hardware_profile_base_dir_parentless_db_path_registers_no_profile() {
         );
     }
 }
+
+#[test]
+fn data_dir_absolute_db_path_uses_its_directory() {
+    // The normal shape: resolve_db_path joins kasir.db onto the
+    // absolute app data dir, and plugins/ plus store-<id>.sqlite
+    // files live beside it.
+    let dir = std::env::temp_dir().join("kasirmu-mobile-data-dir");
+    assert!(dir.is_absolute());
+    assert_eq!(super::data_dir(&dir.join("kasir.db")).unwrap(), dir);
+}
+
+#[test]
+fn data_dir_relative_db_path_is_refused() {
+    // A relative parent would make AppState::new load plugins from
+    // ./plugins and StoreDatabaseManager create and read
+    // store-<id>.sqlite relative to the launch directory: a planted
+    // plugin there would run merchant-rule Lua in-process, a planted
+    // store file would be opened as that store's data, and a
+    // different launch directory would split the store across files.
+    // Bare "kasir.db" has parent "", "./kasir.db" has parent "." --
+    // both are the same hazard as an explicit "." fallback.
+    for db_path in [
+        "kasir.db",
+        "./kasir.db",
+        "data/kasir.db",
+        "../kasir.db",
+        ":memory:",
+    ] {
+        match super::data_dir(std::path::Path::new(db_path)) {
+            Err(AppError::Internal(message)) => assert!(
+                message.contains("no absolute directory"),
+                "refusal for {db_path:?} must name the cause, got: {message}"
+            ),
+            other => panic!("relative db path {db_path:?} must be refused, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn data_dir_parentless_db_path_is_refused() {
+    // No parent at all used to fall back to ".", loading plugins and
+    // placing store databases in the launch directory. Refuse instead.
+    for db_path in ["", "/"] {
+        assert!(
+            super::data_dir(std::path::Path::new(db_path)).is_err(),
+            "parentless db path {db_path:?} must not yield a data dir"
+        );
+    }
+}

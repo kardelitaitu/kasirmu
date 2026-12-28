@@ -190,20 +190,52 @@ pub struct AppState {
     pub sync_daemon: SyncDaemon,
 }
 
+/// Directory plugins and the store-scoped databases live in: the
+/// global database's own directory, and only when that is absolute.
+///
+/// `AppState::new` loads merchant-rule plugins from
+/// `<data_dir>/plugins/` (Lua executed in-process) and hands the
+/// same directory to `StoreDatabaseManager`, which creates
+/// `store-<id>.sqlite` files under it lazily with no absoluteness
+/// check of its own. A relative parent — a bare `kasir.db` whose
+/// parent is `""`, `./kasir.db`, or the old `"."` fallback for a
+/// parentless path — would load plugins and create/read those store
+/// databases relative to whatever directory the process was
+/// launched from: a planted plugin there would run, a planted
+/// `store-<id>.sqlite` would be opened as that store's data, and a
+/// different launch directory would silently split the store across
+/// two files. The database path is built from the app data dir, so
+/// a non-absolute parent means resolution already went wrong;
+/// refusing to boot beats guessing a directory. Checked before
+/// anything is created or opened, so the global database itself is
+/// never opened relative to the launch directory either. Desktop
+/// twin: `store_db_dir` (37a67b956); the hardware-profile twin
+/// (`hardware_profile_base_dir`) fails closed to no profile instead,
+/// because a missing printer profile must not brick the till.
+fn data_dir(db_path: &std::path::Path) -> Result<PathBuf, AppError> {
+    match db_path.parent() {
+        Some(parent) if parent.is_absolute() => Ok(parent.to_path_buf()),
+        _ => Err(AppError::Internal(format!(
+            "database path {db_path:?} has no absolute directory; \
+             refusing to load plugins or place store databases \
+             relative to the launch directory"
+        ))),
+    }
+}
+
 impl AppState {
     /// Open the DB at `<app_data_dir>/kasir.db`, run migrations, and
     /// create the empty driver registry.
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {
         let db_path = resolve_db_path(app)?;
+        // Refuse a non-absolute data dir before anything is opened:
+        // it feeds plugin load and the store-database manager below.
+        let data_dir = data_dir(&db_path)?;
         let conn = open_store_db(&db_path)?;
         // Read settings-backed fields before `conn` moves into the mutex.
         let session_ttl_seconds = read_session_ttl_seconds(&conn);
         let terminal_id = Arc::new(Mutex::new(read_terminal_id(&conn)));
 
-        let data_dir = db_path
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
         // Load plugins from <data_dir>/plugins/; a failed load is a
         // degraded manager (validation fails closed), never None.
         let plugins = Mutex::new(Some(PluginManager::load_or_degraded(
