@@ -301,10 +301,9 @@ object QrisNotificationParser {
         val candidates = found.sortedWith(
             compareBy({ it.span.first }, { it.span.last }))
 
-        val lower = text.lowercase()
         var amount: Long? = null
         for ((index, candidate) in candidates.withIndex()) {
-            if (isNonPaymentFigure(lower, candidates, index)) continue
+            if (isNonPaymentFigure(text, candidates, index)) continue
             if (candidate.signed) {
                 // Money leaving must never read as a payment received.
                 return null
@@ -367,17 +366,23 @@ object QrisNotificationParser {
      * figure. A label after the figure counts only when it immediately
      * follows and is not merely introducing the next figure. The payment
      * phrase `saldo masuk` is not a balance label.
+     *
+     * Segments are sliced from the original [text] at the candidate
+     * spans and only then lowercased: lowercasing the whole text
+     * first shifts indices wherever a character lowercases to a
+     * different length (U+0130 becomes two characters), which hid
+     * the label from the figure it belonged to.
      */
     private fun isNonPaymentFigure(
-        lower: String,
+        text: String,
         candidates: List<AmountCandidate>,
         index: Int
     ): Boolean {
         val span = candidates[index].span
         val segStart = if (index == 0) 0 else candidates[index - 1].span.last + 1
-        val segEnd = candidates.getOrNull(index + 1)?.span?.first ?: lower.length
-        val before = lower.substring(segStart, span.first)
-        val after = lower.substring(span.last + 1, segEnd)
+        val segEnd = candidates.getOrNull(index + 1)?.span?.first ?: text.length
+        val before = text.substring(segStart, span.first).lowercase()
+        val after = text.substring(span.last + 1, segEnd).lowercase()
 
         val clause = before.split('.', ',', ';', '|', '\n').last()
             .replace("saldo masuk", " ")

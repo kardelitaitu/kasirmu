@@ -733,6 +733,29 @@ class QrisNotificationParserTest {
             "QRIS masuk Rp 50.000\n15/09 dari BUDI"))
     }
 
+    // U+0130 (Latin capital I with dot above) lowercases to two
+    // characters, so lowercasing the whole text shifts every later
+    // index. The amount spans are computed on the original text, but
+    // the balance/fee label check indexed into the lowercased copy:
+    // enough U+0130 before a figure hid its "saldo" label, and a
+    // balance-only figure read as a payment received -- an amount
+    // that could auto-confirm a sale nobody paid. The same shift
+    // could also make a real payment beside its balance figure
+    // refuse as ambiguous. Labels must be read from the original
+    // text at the original spans.
+    @Test
+    fun lengthChangingLowercaseDoesNotHideBalanceLabel() {
+        val prefix = "\u0130".repeat(30)
+        assertNull(QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "$prefix QRIS diterima. Saldo Rp 50.000",
+            postTime = 1726400000000L
+        ))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "$prefix QRIS diterima Rp 50.000. Saldo Rp 1.000.000"))
+    }
+
     @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
