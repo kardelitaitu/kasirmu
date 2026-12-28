@@ -14199,3 +14199,35 @@ and looks tested. It now demands both URLs and proves each endpoint accepts a co
 With either variable unset it exits 2 with the reason (`OZ_TEST_REDIS_URL is unset -- a
 service-gated lane would measure as dark`) instead of quietly reporting a floor that describes half
 the suite.
+
+## Round 244 — two environment facts before the next ratchet (2026-12-28)
+
+### The Redis lane is in CI too, so the cloud raise is safe
+
+`dev-ci.yml`'s coverage job (and the PG lane's twin) already ship a `redis:7-alpine` service and
+export `OZ_TEST_REDIS_URL: redis://localhost:6379`, with a comment that says exactly what round 242
+re-learned locally: *without both, the tests skip and `redis_backend.rs` sits dark*. So the
+redis-enabled pair measures the same code CI measures; raising `kasirmu-cloud` on it cannot put the
+CI floor above what CI itself sees. The round-240 floors were, if anything, conservative for that
+crate.
+
+### Three ignored tests in `platform-sync` are winnable, but not for free
+
+`grep '#[ignore'` finds 42 skipped tests. Most are platform-gated (Keychain / `org.freedesktop.secrets`
+/ pending dispatch), but three in `platform/sync/tests/pg_integration.rs` say only *"requires a
+disposable PostgreSQL instance"* -- and this machine has one. With a `ozsync` role and database
+created in the test container, all three pass in **0.20 s**:
+
+```
+PG_SYNC_TEST_URL=postgresql://ozsync:ozsync@127.0.0.1:15432/ozsync \
+cargo test -p platform-sync --features pg --test pg_integration -- --ignored
+test result: ok. 3 passed; 0 failed
+```
+
+They cover the retention/anchor logic in `PgTransport` -- the weakest remaining crate
+(`platform-sync` 93.4%). They were left `#[ignore]`d because the DSN is hardcoded to a local
+`ozsync` database that CI does not have, so un-ignoring them today would turn three skips into three
+CI failures. The safe path is the one every other service-gated module uses -- gate on
+`PG_SYNC_TEST_URL` and return early when unset -- **plus** a CI service change so the floor and the CI
+measurement stay the same number. That CI change is not this department's to make alone, so the
+three tests are recorded here with their proof rather than switched on.
