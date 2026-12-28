@@ -12,6 +12,26 @@ use crate::state::AppState;
 use kasirmu_security::mask::mask_token;
 use tauri::Manager;
 
+/// Decide whether the image-push scheduler may start, and with which
+/// cache directory. `None` means do not start it: the scheduler reads
+/// `<cache_dir>/images/<hash>.webp`, so a relative fallback would read
+/// from whatever directory the process was launched in.
+fn resolve_image_push_cache_dir<E: std::fmt::Display>(
+    resolved: Result<std::path::PathBuf, E>,
+) -> Option<std::path::PathBuf> {
+    match resolved {
+        Ok(dir) if dir.is_absolute() => Some(dir),
+        Ok(dir) => {
+            tracing::warn!(cache_dir = %dir.display(), "image push: app cache dir is not absolute; scheduler disabled");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "image push: no app cache dir; scheduler disabled");
+            None
+        }
+    }
+}
+
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
     let prune_db = app.state::<AppState>().db.clone();
@@ -28,12 +48,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         let push_db = app.state::<AppState>().db.clone();
         let push_app_handle = app.handle().clone();
         platform_startup::spawn_daemon("image push", async move {
-            let cache_dir = push_app_handle.path().app_cache_dir().unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "image push: no app cache dir");
-                std::path::PathBuf::from(".")
-            });
-            let scheduler = crate::image_push::ImagePushScheduler::new(push_db, cache_dir);
-            scheduler.run().await;
+            if let Some(cache_dir) =
+                resolve_image_push_cache_dir(push_app_handle.path().app_cache_dir())
+            {
+                crate::image_push::ImagePushScheduler::new(push_db, cache_dir)
+                    .run()
+                    .await;
+            }
         });
     }
 
@@ -494,3 +515,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "setup_daemons_tests.rs"]
+mod setup_daemons_tests;
