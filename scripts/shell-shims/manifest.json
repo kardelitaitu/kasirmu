@@ -46,6 +46,7 @@
     },
     {
       "module": "inventory",
+      "test_modules": {"desktop": "inventory_tests"},
       "doc": ["Inventory Tauri commands.", "Bodies live in kasirmu_bridge::inventory; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [

@@ -14971,3 +14971,74 @@ cannot silently regress.
 4. The pair rule is doing real work: run A's `kasirmu-core` 91.4 was jitter, and the
    lower-of-two rule turned it into 91.2 without anyone having to adjudicate.
 Open objectives: keep improving test coverage.
+
+## Round 258 — the inventory shims, and the crate the new objective names (2026-12-28, backend)
+
+New objective, same department: **raise coverage on `kasirmu-app`**, one commit per
+three or four new tests. The first target is the generated-shim blind spot the
+round-255/256 work left half-open: `apps/desktop-tauri/src/commands/inventory.rs`
+measured **0 / 356 lines** with twenty-four `#[tauri::command]` doors and no test
+file, while `kasirmu_bridge::inventory` behind it is thoroughly covered by its own
+2,206-line suite.
+
+### The slice
+
+New `apps/desktop-tauri/src/commands/inventory_tests.rs` (451 lines) joins the
+reports/terminals harness (provisioned global db, one provisioned store db, a minted
+session) and drives all twenty-four doors in four cases grouped by the flow they
+belong to:
+
+1. **locations and workspace bindings** — create → list → update → bind to
+   `default-store-pos` → read the binding back → `get_workspace_locations_scoped` →
+   invalidate the resolver cache → deactivate (twice: the second must refuse);
+2. **the shift lifecycle** — start → the new shift is the active one → it appears in
+   the history → end → nothing is active → ending twice refuses;
+3. **the transaction log** — create a `manual-adjustment` → listed in the log →
+   included in the shift window → detail returns transaction plus its one line → an
+   unknown id answers `None` rather than refusing;
+4. **thresholds, alerts and the sale doors** — set/get/delete a threshold, read low
+   stock and active alerts, an unknown acknowledgement refuses, then a seeded pending
+   sale is finalized and a second seeded one is voided, with the void asserted by the
+   stock it restored (`3 → 5`).
+
+Wiring is generator-owned, as in round 255:
+`"test_modules": {"desktop": "inventory_tests"}` in the `inventory` domain of
+`scripts/shell-shims/manifest.json`, then `python3.12 scripts/dev/gen-shell-shims.py`.
+The whole regeneration diff was the four-line `#[cfg(test)]` block at the end of
+`inventory.rs` — which also proves the checked-in generated tree was drift-free.
+
+### What the first red run taught
+
+- **The store db needs its own roles.** `seed_provisioned_baseline` seeds locations,
+  workspaces and the subscription, but the `users.role_id` foreign key needs
+  `Store::seed_default_roles()` on the *store* connection too — the first run died on
+  `FOREIGN KEY constraint failed` (extended code 787) at the fixture.
+- **`finalize_sale` is an idempotent no-op; `void_pending_sale` is not.** A retry of
+  finalize, and an unknown sale id, both answer `Ok` and change nothing; void refuses
+  by name (`NotFound`) for anything that is not pending. The first draft asserted the
+  opposite for finalize and was corrected against the bridge suite's own pin.
+- **`InventoryTransaction.id` is a newtype**, not a `String` — compare
+  `id.to_string()` against the door's returned id.
+
+### Measured
+
+| | before (pair run A) | after |
+|---|---|---|
+| `inventory.rs` lines covered | 0 / 356 (0.0%) | **322 / 356 (90.4%)** |
+| truly dark lines | 229 | **54** |
+
+322 lines flipped. Every one of the 54 remaining dark lines is a declaration line —
+the 48 `#[tauri::command]`/`#[specta::specta]` attribute lines, the dead
+`require_inventory_permission` helper kept for the bridge gate, and parameter/brace
+lines — so the module now measures 100% of the code that can execute.
+
+### Lessons
+
+1. A generated domain that is not in `test_modules` is a whole-module hole with a
+   confident comment on top; upgrading it is one manifest line plus a test file.
+2. Two flows in one fixture file are cheaper than two fixtures: the four cases share
+   one provisioned store and differ only in the rows each seeds.
+3. When a door's semantics are "documented as-is" in the bridge suite (idempotent
+   finalize, named void refusal), assert that pin at the shell too — the shim is the
+   only place a caller sees it.
+Open objectives: keep improving test coverage.
