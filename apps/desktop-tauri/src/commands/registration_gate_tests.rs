@@ -1667,39 +1667,9 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "caller's own avatar only",
     ),
     (
-        "promotions::list_promotions_scoped",
-        "session-justified",
-        "POS promotion read in session store",
-    ),
-    (
-        "promotions::get_promotion_scoped",
-        "session-justified",
-        "POS promotion read in session store",
-    ),
-    (
-        "promotions::get_sale_promotions_scoped",
-        "session-justified",
-        "sale-time promotion evaluation read",
-    ),
-    (
         "shifts::get_active_shift_scoped",
         "session-justified",
         "caller's own active shift only",
-    ),
-    (
-        "tables::list_tables_scoped",
-        "session-justified",
-        "floor-plan read for POS",
-    ),
-    (
-        "tables::get_table_scoped",
-        "session-justified",
-        "floor-plan read for POS",
-    ),
-    (
-        "tables::list_sections_scoped",
-        "session-justified",
-        "section names for POS floor plan",
     ),
     (
         "workspaces::list_workspaces",

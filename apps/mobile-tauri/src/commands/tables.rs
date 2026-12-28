@@ -26,7 +26,15 @@ pub async fn list_tables_scoped(
     section: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<Table>, AppError> {
-    let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
+            .await?;
+    }
+    let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
@@ -44,7 +52,15 @@ pub async fn get_table_scoped(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<Option<Table>, AppError> {
-    let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
+            .await?;
+    }
+    let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
@@ -299,7 +315,15 @@ pub async fn list_sections_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, AppError> {
-    let (_session, conn_arc) = state.resolve_scope(&session_token)?;
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
+            .await?;
+    }
+    let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);

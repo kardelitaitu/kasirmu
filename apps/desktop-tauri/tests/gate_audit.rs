@@ -366,14 +366,19 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         ],
     ),
     ("products_images", 3, &["PRODUCTS_READ", "PRODUCTS_UPDATE"]),
+    // 4 -> 9 (2026-12-28, slice A): list/get gate on
+    // SALES_PROCESS|PROMOTIONS_EDIT (two calls each) and the per-sale
+    // read on SALES_VIEW, in the bridge; the shell shim gates nothing.
     (
         "promotions",
-        4,
+        9,
         &[
             "PROMOTIONS_APPLY",
             "PROMOTIONS_CREATE",
             "PROMOTIONS_DELETE",
             "PROMOTIONS_EDIT",
+            "SALES_PROCESS",
+            "SALES_VIEW",
         ],
     ),
     ("purchasing", 10, &["PURCHASING_MANAGE", "PURCHASING_VIEW"]),
@@ -490,9 +495,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // `list_tables_scoped` call with a real `TABLES_EDIT` gate
         // (DESKTOP-TABLE-LEASE-UNGATED-01), so the module grew two calls, and
         // the constant list already named TABLES_EDIT.
+        // 8 -> 14 (2026-12-28, slice A): the three floor-plan reads
+        // gate on SALES_PROCESS|SALES_VIEW in the bridge (two calls
+        // each); the shell shim gates nothing.
         "tables",
-        8,
+        14,
         &[
+            "SALES_PROCESS",
+            "SALES_VIEW",
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
             "TABLES_CREATE",
@@ -725,9 +735,14 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
         // pass): 0c6b98242 collapsed the two lease doors' TABLES_EDIT calls
         // into the shared lease_terminal_id helper both doors still call,
         // so one gate call serves both; key set unchanged, no door ungated.
+        // 7 -> 13 (2026-12-28, slice A): the tablet's inline
+        // floor-plan reads gate on SALES_PROCESS|SALES_VIEW (two
+        // calls each), matching the bridge doors.
         "tables",
-        7,
+        13,
         &[
+            "SALES_PROCESS",
+            "SALES_VIEW",
             "TABLES_ASSIGN",
             "TABLES_CLOSE",
             "TABLES_CREATE",

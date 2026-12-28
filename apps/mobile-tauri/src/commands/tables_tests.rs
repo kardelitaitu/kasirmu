@@ -39,7 +39,13 @@ use kasirmu_test_support::tempdir;
 /// `role-staff`.
 fn seed_identity(conn: &rusqlite::Connection) {
     Store::new(conn).seed_default_roles().unwrap();
-    for (id, role) in [("user-owner", "role-owner"), ("user-cashier", "role-staff")] {
+    for (id, role) in [
+        ("user-owner", "role-owner"),
+        ("user-cashier", "role-staff"),
+        ("user-auditor", "role-auditor"),
+        ("user-manager", "role-manager"),
+        ("user-zero", "role-custom"),
+    ] {
         conn.execute(
             "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active,
                                 created_at, updated_at)
@@ -64,10 +70,12 @@ fn tables_app(
     state.db_manager =
         StoreDatabaseManager::new(temp.path().to_path_buf(), kasirmu_core::migrations::ALL);
     for (token, user_id) in sessions {
-        let role = if *user_id == "user-owner" {
-            "role-owner"
-        } else {
-            "role-staff"
+        let role = match *user_id {
+            "user-owner" => "role-owner",
+            "user-auditor" => "role-auditor",
+            "user-manager" => "role-manager",
+            "user-zero" => "role-custom",
+            _ => "role-staff",
         };
         state.session_store.write().unwrap().insert(
             (*token).into(),
@@ -280,4 +288,60 @@ async fn lease_doors_refuse_inexact_identities() {
     release_table_lease_scoped("owner-token".into(), "sale-42".into(), app.state())
         .await
         .expect("exact lease identity must release");
+}
+
+/// Slice A parity: the tablet's inline floor-plan reads carry the same
+/// sales:process|sales:view gate as the bridge doors the desktop shim
+/// forwards to. A zero-permission session is denied at all three;
+/// Staff, Auditor (sales:view) and Manager pass.
+#[tokio::test]
+async fn table_reads_gate_on_sales_process_or_sales_view_parity() {
+    let (app, _temp) = tables_app(&[
+        ("owner-token", "user-owner"),
+        ("cashier-token", "user-cashier"),
+        ("auditor-token", "user-auditor"),
+        ("manager-token", "user-manager"),
+        ("zero-token", "user-zero"),
+    ]);
+    let created = create_table_scoped("owner-token".into(), table("t-gated"), app.state())
+        .await
+        .expect("create_table_scoped must succeed for an owner");
+
+    assert!(matches!(
+        list_tables_scoped("zero-token".into(), None, app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_table_scoped("zero-token".into(), created.id.clone(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_sections_scoped("zero-token".into(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+
+    for token in ["cashier-token", "auditor-token", "manager-token"] {
+        assert_eq!(
+            list_tables_scoped(token.into(), None, app.state())
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "{token}"
+        );
+        assert!(
+            get_table_scoped(token.into(), created.id.clone(), app.state())
+                .await
+                .unwrap()
+                .is_some(),
+            "{token}"
+        );
+        assert_eq!(
+            list_sections_scoped(token.into(), app.state())
+                .await
+                .unwrap(),
+            ["Main"],
+            "{token}"
+        );
+    }
 }

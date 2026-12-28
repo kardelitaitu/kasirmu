@@ -3,12 +3,14 @@
 //! Wave F: extracted byte-for-byte from
 //! `apps/desktop-tauri/src/commands/tables.rs`. Only the mechanical
 //! `state.*` → `ctx.*` receiver swaps and `AppError::` → `BridgeError::`
-//! renames were applied; the ungated reads (no session gate by design),
-//! gate kinds on writes, lock order and count, and all error strings are
-//! unchanged.
+//! renames were applied; gate kinds on writes, lock order and count,
+//! and all error strings are unchanged. The three floor-plan reads
+//! gate on `sales:process` or `sales:view` (slice A) — a valid
+//! session alone no longer reads the floor plan.
 
 use kasirmu_core::Table;
 use kasirmu_core::db::Store;
+use kasirmu_core::permissions;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -19,7 +21,15 @@ pub async fn list_tables_scoped(
     session_token: &str,
     section: Option<String>,
 ) -> Result<Vec<Table>, BridgeError> {
-    // ungated-ok: read by design (module header) - floor-plan data, not tenant secrets
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::SALES_VIEW)
+            .await?;
+    }
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -36,7 +46,15 @@ pub async fn get_table_scoped(
     session_token: &str,
     id: &str,
 ) -> Result<Option<Table>, BridgeError> {
-    // ungated-ok: read by design (module header)
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::SALES_VIEW)
+            .await?;
+    }
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()
@@ -52,7 +70,15 @@ pub async fn list_sections_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<Vec<String>, BridgeError> {
-    // ungated-ok: read by design (module header) - section names only
+    let session = ctx.resolve_session(session_token)?;
+    if ctx
+        .require_session_permission(&session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        ctx.require_session_permission(&session, permissions::SALES_VIEW)
+            .await?;
+    }
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()

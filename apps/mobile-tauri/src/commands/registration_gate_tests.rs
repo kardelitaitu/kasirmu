@@ -1652,7 +1652,7 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     ),
     (
         "session_only_read",
-        "deliberate session-only read/write-signal: floor plan, promotion rules the POS must apply, queue status counts, currency/feature/version reference; writes in this class are device-local signals. The BRIDGE-7 hardware, scale and EDC-status doors left this class on 2026-12-28 when they grew named permission gates in the bridge (hardware batch slices A/B), so no register-hardware door remains session-only here",
+        "deliberate session-only read/write-signal: queue status counts, currency/feature/version reference, own product-search signal; writes in this class are device-local signals. The BRIDGE-7 hardware, scale and EDC-status doors left this class on 2026-12-28 when they grew named permission gates in the bridge (hardware batch slices A/B), and the promotion/floor-plan reads left it the same day (slice A: sales:process|promotions:edit, sales:view, sales:process|sales:view), so no register, promotion or floor-plan door remains session-only here",
         &[
             "currencies::list_currencies_scoped",
             "features::list_all_features_scoped",
@@ -1660,12 +1660,6 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
             "offline::pending_offline_count_scoped",
             "offline::offline_queue_status_summary_scoped",
             "products::record_product_search_scoped",
-            "promotions::get_promotion_scoped",
-            "promotions::get_sale_promotions_scoped",
-            "promotions::list_promotions_scoped",
-            "tables::get_table_scoped",
-            "tables::list_sections_scoped",
-            "tables::list_tables_scoped",
         ],
     ),
 ];
