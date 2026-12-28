@@ -1567,3 +1567,19 @@ async fn s28e_with_keyring_cancellation_lets_the_worker_finish_quietly() {
     .expect("a later keyring call still runs after a cancellation");
     assert!(!status.has_key);
 }
+
+/// Blank is unconfigured for the rotation status too: a
+/// whitespace-only stored secret is no key, however it got there —
+/// reporting `has_key` would tell the operator encryption is armed
+/// over blank material. A padded real secret still counts.
+#[test]
+fn blank_stored_secret_reads_as_no_key() {
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    keyring.set_secret(ENCRYPTION_KEY_NAME, "   ").unwrap();
+    assert!(
+        !key_rotation_status(&keyring).unwrap().has_key,
+        "whitespace-only secret is unconfigured"
+    );
+    keyring.set_secret(ENCRYPTION_KEY_NAME, " pad ").unwrap();
+    assert!(key_rotation_status(&keyring).unwrap().has_key);
+}
