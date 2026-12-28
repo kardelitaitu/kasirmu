@@ -18,6 +18,10 @@ the IPC wire shapes stay in `kasirmu-bridge`
 `BridgeError` arms from this crate's `TopologyError`. Nothing in this
 crate resolves a session or checks a permission — callers gate first.
 
+## Identity contract
+
+Present node, wire, endpoint, and branch-profile identities must be non-empty without whitespace or control characters. Malformed or non-string spellings refuse as `invalid-identity` before duplicate, endpoint, or semantic checks. Missing legacy ids retain prior behaviour, and an empty branch profile retains `branch-location-missing-identity`.
+
 ## Module Info
 
 | Field        | Value              |

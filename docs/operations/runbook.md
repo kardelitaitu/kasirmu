@@ -1247,7 +1247,7 @@ caller at all** — the only hits are their own definitions, the never-invoked
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
 is `platform/core/src/settings/typed.rs:705` <!-- dead-ref: ok: verified 2026-12-26; :705 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
 `platform/core/src/settings/typed.rs:850`, inside setters nobody invokes, while both
-keys are refused by the generic funnel as manager-owned. Debug builds never derive the sync URL from the attested production origin; the loopback auto-provision owns the unconfigured state. If an operator saves sync settings while bootstrap probing/pairing is in flight, the operator configuration wins and bootstrap writes nothing. For those two rows this step
+keys are refused by the generic funnel as manager-owned. Debug builds never derive the sync URL from the attested production origin; the loopback auto-provision owns the unconfigured state. If an operator saves sync settings while bootstrap probing/pairing is in flight, the operator configuration wins and bootstrap writes nothing. Credential/body-bearing sync and desktop-link clients ignore environment/system proxies, do not follow redirects, treat 3xx as refusal, and fail closed if the hardened client cannot be built; configure the final origin directly. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
 after anything in this section — it is the only evidence either way.

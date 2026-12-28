@@ -61,7 +61,7 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 - **Currency:** Locked to `IDR` (minor units = 0 exponent, Rupiah formatting).
 
 ### Step 3: Indonesian Tax & Service Charge Presets
-Select the matching merchant category preset. **The provisionable presets are only three** — `ppn11`, `ppn11_service5` and `tax_free` (`crates/kasirmu-bridge/src/setup.rs:185`):
+Preset, tax-preset, and feature slugs are exact-match: padded or control-bearing spellings refuse rather than silently degrading, while unknown exact slugs retain existing behaviour. Select the matching merchant category preset. **The provisionable presets are only three** — `ppn11`, `ppn11_service5` and `tax_free` (`crates/kasirmu-bridge/src/setup.rs:185`):
 - **Retail Store / default (PPN):** `ppn11` — **PPN 11%**, seeded as `tax_rates` row `tax-ppn-11` ("PPN 11%", `rate_bps=1100`) (`crates/kasirmu-cli/src/seed_demo/retail.rs:90-93`). Price-inclusive vs exclusive is a per-rate flag.
 - **F&B with service charge:** `ppn11_service5` — the same PPN 11% plus the seeded **Service 5%** row (`tax-service-5`, `rate_bps=500`).
 - **Tax-free:** `tax_free`.
