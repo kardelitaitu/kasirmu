@@ -3523,6 +3523,28 @@
         ]
       },
       "self_test": "python3 scripts/verify/verify-hook-gates.py --self-test"
+    },
+    {
+      "id": "qris-parser-parity",
+      "label": "QRIS parser parity (rust/kotlin notification lists)",
+      "status": "required",
+      "budget_note": "net-new: no existing gate grades the Rust and Kotlin QRIS notification parsers against each other; measured 2026-12-28 the Rust reject list held 16 phrases against the Kotlin 81, so outgoing/non-settled/promo texts parsed as incoming payments on the Rust side only and could auto-confirm a pending sale.",
+      "_note": "Added 2026-12-28. verify-qris-parser-parity.py reads crates/qris-core/src/notification.rs and apps/mobile-tauri/gen/android/app/src/main/java/mu/kasir/mobile/QrisNotificationParser.kt and grades the literal lists both carry (REJECT_KEYWORDS 81, PAYMENT_KEYWORDS 11, NON_PAYMENT_LABELS 8, 22 packages across 10 allowlists at landing) phrase for phrase, refusing duplicates, empty/padded/uppercase dead entries, near-empty lists and non-literal list bodies. The parsers are not behaviourally identical by design (the Kotlin listener is stricter on package case and abbreviated amounts); this gate grades only the shared literal lists, which both files document as keep-in-step.",
+      "runners": {
+        "check.sh": [
+          "qris parser parity",
+          "qris parser parity self-test"
+        ]
+      },
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "QRIS parser parity",
+          "QRIS parser parity self-test"
+        ]
+      },
+      "self_test": "python3 scripts/verify/verify-qris-parser-parity.py --self-test"
     }
   ],
   "classified_check_sh_steps": {

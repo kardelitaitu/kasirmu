@@ -2050,6 +2050,12 @@ step "release workflow self-test" "$PYTHON scripts/verify/verify-release-workflo
 # polices formatting call sites, not the exponent value.
 step "money exponent parity" "$PYTHON scripts/verify/verify-money-exponent-parity.py" "$PYTHON" scripts/verify/verify-money-exponent-parity.py
 step "money exponent parity self-test" "$PYTHON scripts/verify/verify-money-exponent-parity.py --self-test" "$PYTHON" scripts/verify/verify-money-exponent-parity.py --self-test
+# The Rust and Kotlin QRIS notification parsers carry the same literal
+# lists (package allowlist, payment/reject keywords, non-payment labels);
+# measured 2026-12-28 the Rust reject list held 16 phrases against the
+# Kotlin 81, so non-incoming texts parsed as payments on one side only.
+step "qris parser parity" "$PYTHON scripts/verify/verify-qris-parser-parity.py" "$PYTHON" scripts/verify/verify-qris-parser-parity.py
+step "qris parser parity self-test" "$PYTHON scripts/verify/verify-qris-parser-parity.py --self-test" "$PYTHON" scripts/verify/verify-qris-parser-parity.py --self-test
 
 # ── Docker build smoke test (optional: --docker-dry-run) ──────────────────
 if [ "${1:-}" = "--docker-dry-run" ]; then

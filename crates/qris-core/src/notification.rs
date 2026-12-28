@@ -79,7 +79,9 @@ const PAYMENT_KEYWORDS: &[&str] = &[
 ///
 /// Twin of the Kotlin parser's list
 /// (`apps/mobile-tauri/gen/android/.../QrisNotificationParser.kt`):
-/// keep the two in step. Every group below carries a payment keyword
+/// keep the two in step -- graded phrase for phrase by
+/// `scripts/verify/verify-qris-parser-parity.py`. Every group below
+/// carries a payment keyword
 /// ("berhasil"/"qris"/"pembayaran") and an amount, so without the
 /// reject phrase money paid out -- or never arrived -- reads as money
 /// arriving and can auto-confirm a pending sale. Refusing is

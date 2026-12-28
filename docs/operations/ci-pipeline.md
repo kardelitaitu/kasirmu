@@ -143,7 +143,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 <!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
 
-189 gates in `scripts/gates.json`: 161 required, 12 advisory, 16 retired. 156 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
+190 gates in `scripts/gates.json`: 162 required, 12 advisory, 16 retired. 157 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
 
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
@@ -336,6 +336,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `rust-compile` — Rust compile (cargo check) | `cargo-check` (dev-ci.yml) | Required | — |
 | `website-astro-check` — Website astro check | `website` (dev-ci.yml) | Required | — |
 | `hook-gates` — hook gate lists parity | `static-gates` (dev-ci.yml) | Required | `check.sh` (hook gates; hook gates self-test) |
+| `qris-parser-parity` — QRIS parser parity (rust/kotlin notification lists) | `static-gates` (dev-ci.yml) | Required | `check.sh` (qris parser parity; qris parser parity self-test) |
 
 <!-- END GENERATED gate matrix -->
 

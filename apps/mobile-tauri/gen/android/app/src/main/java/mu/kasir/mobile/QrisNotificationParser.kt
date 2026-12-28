@@ -96,6 +96,9 @@ object QrisNotificationParser {
     )
 
     // Keywords indicating outward debits, bill payments, or security OTPs.
+    // Twin of the Rust parser's list (crates/qris-core/src/notification.rs):
+    // keep the two in step -- graded phrase for phrase by
+    // scripts/verify/verify-qris-parser-parity.py.
     private val REJECT_KEYWORDS = listOf(
         "transfer keluar", "pembelian", "beli pulsa", "pulsa", "tagihan",
         "anda telah membayar", "kamu telah bayar", "saldo terpotong",
