@@ -218,6 +218,30 @@ fn require_store_access(
     Ok(())
 }
 
+/// Load the tenant subscription: clock-rollback validated and signature
+/// verified before its tier is honoured. Absent row: Free, or refuse if
+/// `required` (quota/remediation doors must not invent a subscription).
+fn load_subscription(
+    global_db: &rusqlite::Connection,
+    required: bool,
+) -> Result<TenantSubscription, BridgeError> {
+    TenantSubscription::validate_clock_rollback(global_db)?;
+    let sub = match TenantSubscription::load(global_db, "default")? {
+        Some(sub) => sub,
+        None if required => {
+            return Err(BridgeError::Internal(
+                "default tenant subscription not found".into(),
+            ));
+        }
+        None => {
+            tracing::warn!("no subscription found for tenant 'default', defaulting to Free tier");
+            TenantSubscription::bootstrap_free()
+        }
+    };
+    sub.verify_signature()?;
+    Ok(sub)
+}
+
 /// List workspace instances for the pre-session workspace picker.
 ///
 /// The caller presents the picker ticket minted by `staff_login`; the REAL
@@ -241,7 +265,7 @@ pub async fn list_workspaces(
     //    DB. The ticket binds the user; the role is derived from the DB,
     //    never the claim. The assignment (ADR #35 D5 / spec 0048) is what
     //    constrains a scoped user's picker below.
-    let (real_role_id, real_user_id, assignment) = {
+    let (real_role_id, real_user_id, assignment, sub) = {
         let db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
         let store = Store::new(&db);
         let user = store.get_user(&user_id)?.ok_or_else(|| {
@@ -257,7 +281,10 @@ pub async fn list_workspaces(
             .ok_or_else(|| BridgeError::Internal(format!("role {} not found", user.role_id)))?;
         require_store_access(&db, &user.id, &store_id)?;
         let assignment = store.assignment_for_user(&user.id)?;
-        (role.id, user.id, assignment)
+        // ADR #5 parity: picker must not enumerate tier-disallowed types
+        // (e.g. kds on Free) that create_session would refuse to enter.
+        let sub = load_subscription(&db, false)?;
+        (role.id, user.id, assignment, sub)
     };
 
     // 3. List instances in the requested store using the REAL role + user.
@@ -270,7 +297,12 @@ pub async fn list_workspaces(
             .lock()
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db);
-        let rows = store.list_workspaces(&real_role_id, Some(&real_user_id), &store_id)?;
+        let rows = store.list_workspaces_with_entitlement(
+            &real_role_id,
+            Some(&real_user_id),
+            &store_id,
+            &sub,
+        )?;
         let empty = rows.is_empty();
         (rows, empty)
     };
@@ -281,16 +313,21 @@ pub async fn list_workspaces(
             let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> =
                 ctx.lock_global().await;
             let global_store = Store::new(&global_db);
-            let mut global_rows =
-                global_store.list_workspaces(&real_role_id, Some(&real_user_id), &store_id)?;
+            let mut global_rows = global_store.list_workspaces_with_entitlement(
+                &real_role_id,
+                Some(&real_user_id),
+                &store_id,
+                &sub,
+            )?;
             if global_rows.is_empty()
                 && store_id == "default"
                 && let Ok(Some(primary)) = global_store.get_primary_location()
             {
-                global_rows = global_store.list_workspaces(
+                global_rows = global_store.list_workspaces_with_entitlement(
                     &real_role_id,
                     Some(&real_user_id),
                     &primary.id,
+                    &sub,
                 )?;
             }
             global_rows
@@ -402,16 +439,7 @@ pub async fn list_workspaces_scoped(
     // statically excludes it (C3.2).
     let (sub, assignment) = {
         let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
-        TenantSubscription::validate_clock_rollback(&global_db)?;
-        let sub = TenantSubscription::load(&global_db, "default")?.unwrap_or_else(|| {
-            tracing::warn!("no subscription found for tenant 'default', defaulting to Free tier");
-            TenantSubscription::bootstrap_free()
-        });
-        // Verify the RSA signature before honoring the row's tier/allowed-
-        // types — a tampered row (forged tier, invalid signature) must fail
-        // closed, matching create_session (round 6) and the other 13
-        // subscription-trusting call sites.
-        sub.verify_signature()?;
+        let sub = load_subscription(&global_db, false)?;
         let assignment = Store::new(&global_db).assignment_for_user(&session.user_id)?;
         (sub, assignment)
     };
@@ -455,7 +483,10 @@ pub async fn get_workspace_instance_scoped(
     // two rules the listing siblings apply — fetching by id alone read
     // out-of-scope types and cross-store rows living in the session file.
     let session = ctx.resolve_session(session_token)?;
-    let assignment = Store::new(&*ctx.lock_global().await).assignment_for_user(&session.user_id)?;
+    let global = ctx.lock_global().await;
+    let sub = load_subscription(&global, false)?;
+    let assignment = Store::new(&global).assignment_for_user(&session.user_id)?;
+    drop(global); // skipcq: RS-E1011 -- release before opening the store db
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -465,6 +496,7 @@ pub async fn get_workspace_instance_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let dto = Store::new(&db).get_workspace_instance(&instance_id, Some(&session.user_id))?;
     if dto.store_id != session.store_id
+        || !sub.allows_workspace_type(&dto.type_key)
         || assignment.is_some_and(|a| !a.matches_scope(Some(&dto.store_id), Some(&dto.type_key)))
     {
         return Err(BridgeError::PermissionDenied(
@@ -503,13 +535,7 @@ pub async fn create_workspace_instance_scoped(
     // Also validates the system clock has not been rolled back.
     // This must happen before opening the store DB to avoid holding
     // a std::sync::MutexGuard across an .await boundary.
-    let sub = {
-        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
-        TenantSubscription::validate_clock_rollback(&global_db)?;
-        TenantSubscription::load(&global_db, "default")?
-            .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?
-    };
-    sub.verify_signature()?;
+    let sub = load_subscription(&*ctx.lock_global().await, true)?;
 
     let conn = ctx
         .db_manager
@@ -693,13 +719,7 @@ pub async fn recover_workspace_instances_scoped(
     authorize_remediation_target(ctx, &session, &target).await?;
 
     // Load subscription from the GLOBAL database.
-    let sub = {
-        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
-        TenantSubscription::validate_clock_rollback(&global_db)?;
-        TenantSubscription::load(&global_db, "default")?
-            .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?
-    };
-    sub.verify_signature()?;
+    let sub = load_subscription(&*ctx.lock_global().await, true)?;
 
     let conn = ctx
         .db_manager
@@ -745,13 +765,7 @@ pub async fn suspend_surplus_workspace_instances_scoped(
     authorize_remediation_target(ctx, &session, &target).await?;
 
     // Load subscription from the GLOBAL database.
-    let sub = {
-        let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
-        TenantSubscription::validate_clock_rollback(&global_db)?;
-        TenantSubscription::load(&global_db, "default")?
-            .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?
-    };
-    sub.verify_signature()?;
+    let sub = load_subscription(&*ctx.lock_global().await, true)?;
 
     let conn = ctx
         .db_manager
@@ -931,16 +945,7 @@ pub async fn list_workspaces_for_store_scoped(
     // second `ctx.lock_global().await` below the store open.
     let (assignment, sub, global_rows) = {
         let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
-        TenantSubscription::validate_clock_rollback(&global_db)?;
-        let sub = TenantSubscription::load(&global_db, "default")?.unwrap_or_else(|| {
-            tracing::warn!("no subscription found for tenant 'default', defaulting to Free tier");
-            TenantSubscription::bootstrap_free()
-        });
-        // Verify the RSA signature before honoring the row's tier/allowed-
-        // types — a tampered row (forged tier, invalid signature) must fail
-        // closed, matching create_session (round 6) and the other 13
-        // subscription-trusting call sites.
-        sub.verify_signature()?;
+        let sub = load_subscription(&global_db, false)?;
         require_store_access(&global_db, &session.user_id, &store_id)?;
         let assignment = Store::new(&global_db).assignment_for_user(&session.user_id)?;
         // The read-repair's source rows, fetched while the global db is already

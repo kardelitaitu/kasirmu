@@ -956,6 +956,59 @@ async fn list_workspaces_for_store_scoped_filters_by_tier_entitlement() {
 }
 
 #[tokio::test]
+async fn picker_and_get_instance_apply_tier_entitlement_like_scoped_listings() {
+    // Parity: list_workspaces_scoped / list_workspaces_for_store_scoped
+    // filter by subscription entitlement (a Free session must not enumerate
+    // kds), but the pre-session picker listed every type the role could
+    // reach and the get-by-id door returned any in-scope row. Entry was
+    // still denied later by create_session, so this leaked unentitled
+    // instance names/types and offered a pick that could only fail.
+    let tb = picker_state(|_| {});
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        Store::new(&db)
+            .create_workspace_instance("ws-a-kds", "kds", "store-a", "KDS", "", None)
+            .unwrap();
+    }
+    let secret = tb.ctx().picker_ticket_secret.clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ticket = crate::picker::sign_picker_ticket(&secret, "user-owner", now + 300);
+    let listed = list_workspaces(&tb.ctx(), ticket, "store-a".into()).await;
+    if !seeded_row_loads() {
+        assert_refused_by_the_seeded_row(&tb, listed, "free").await;
+        return;
+    }
+    let rows = listed.unwrap();
+    assert!(
+        rows.iter().any(|d| d.type_key == "store-pos"),
+        "Free tier must still list store-pos in the picker, got {rows:?}"
+    );
+    assert!(
+        rows.iter().all(|d| d.type_key != "kds"),
+        "Free tier must not list kds in the picker, got {rows:?}"
+    );
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    assert!(
+        matches!(
+            get_workspace_instance_scoped(&tb.ctx(), "owner-token", "ws-a-kds".into()).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "unentitled type must refuse through the get door"
+    );
+    assert_eq!(
+        get_workspace_instance_scoped(&tb.ctx(), "owner-token", "ws-a-1".into())
+            .await
+            .unwrap()
+            .instance_id,
+        "ws-a-1"
+    );
+}
+
+#[tokio::test]
 async fn list_workspaces_scoped_rejects_tampered_subscription_signature() {
     // Parity with create_session (round 6) and every other subscription-
     // trusting command: the tenant_subscription row's RSA signature must
