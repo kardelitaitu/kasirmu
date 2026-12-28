@@ -14248,3 +14248,41 @@ the crate are not PG-gated and were fine), and `--no-report` + `cargo llvm-cov r
 documented way to fold a second pass into one report. It has NOT been wired into the pair: the
 target directory is shared with the running pair, and a merge pass there would corrupt its profraw.
 Noted for the next recipe revision, with the same CI caveat as above.
+
+## Round 246 — the Redis pair lands, and five crate floors move (2026-12-28)
+
+The pair launched in round 242 (with `OZ_TEST_REDIS_URL` exported) completed both runs:
+
+| run | tests | failures | workspace |
+|---|---|---|---|
+| A | 17,566 run, 17,566 passed, 17 skipped | 0 | 86.3% (124,312 / 144,084 lines) |
+| B | 17,566 run, 17,566 passed, 17 skipped | 0 | 86.2% (124,246 / 144,084 lines) |
+
+Identical denominator again (144,084 lines), with the usual one-crate jitter -- this time
+`kasirmu-core` at 93.1% / 92.9%. The pair proposal therefore takes 92.9 - 2.0 for that crate, not the
+93.1 a single run would have claimed.
+
+### Five floors raised
+
+| crate | floor | measured (A / B) |
+|---|---|---|
+| kasirmu-cloud | 89.4 -> 90.3 | 92.4% / 92.4% |
+| kasirmu-core | 90.4 -> 90.8 | 93.1% / 92.9% |
+| modules-inventory | 96.0 -> 96.4 | 98.4% / 98.4% |
+| modules-sales | 93.0 -> 95.3 | 97.3% / 97.3% |
+| modules-staff | 91.6 -> 96.8 | 98.9% / 98.9% |
+
+`kasirmu-cloud` is the round's real prize: it was the weakest crate in the campaign and it moved
+because a Redis was started, not because a test was written. The other four rose on other lanes'
+tests landing between rounds.
+
+After the write: both reports gate OK, `--suggest --also` answers `nothing to raise`, `--self-test`
+and the ten-rung shell ladder stay green.
+
+### A trap worth recording
+
+Adding a `platform-sync` test at the end of `queue_tests.rs` by splicing at `rfind('}')` cut the last
+test function's closing brace and nested the new test INSIDE it. cargo compiled the file without
+complaint and the filter ran `0 tests` -- the tell that the test was not at module level. Reverted
+rather than patched; the test (a legacy `stock.movement` envelope case) is worth redoing at EOF with
+an append, never a splice.
