@@ -318,7 +318,7 @@ Key requirements:
 - Manifests are validated: kebab-case plugin IDs, strict SemVer, recognised
   permissions only, unique IDs, and script paths confined to the plugin
   directory (no `..`, absolute paths, or symlink escapes)
-- `.kasirpkg` archives are parsed with path-traversal and zip-bomb protections
+- `.kasirpkg` archives are parsed with path-traversal and zip-bomb protections, and entry identity is unambiguous or the archive is refused at open: a second entry repeating an earlier normalised name, any second `manifest.json` at any depth, full paths colliding under case folding, a case-variant manifest lookalike (`Manifest.json`, refused even alone), `.lua`/`.sql` basenames differing only by case across directories (flattening would overwrite on a case-insensitive filesystem), decomposed (NFD) entry names — recompose to NFC, as macOS tooling often emits NFD — and file/directory ancestor pairs (`scripts` beside `scripts/a.lua`, checked case-folded). Exact duplicate central-directory entries still collapse last-wins in the zip reader, exact duplicate flattened basenames keep first-wins, and a mere string prefix (`scripts.lua`) stays legal
 
 ## Creating a Plugin
 
