@@ -537,18 +537,20 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
         }
 
         // 4. FULL re-authentication — no credential carryover.
-        // Deactivated = missing (staff_login posture): else a live token
-        // plus PIN mints a fresh session past account revalidation.
-        let user = store
-            .get_user(&user_id)?
-            .filter(|user| user.is_active)
-            .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
+        // Dead = missing (staff_login posture): deactivated OR trashed
+        // (deleted_at set, is_active never cleared) must not trade a
+        // pre-death token plus PIN for a fresh session past account
+        // revalidation — the verify_pin live-roster predicate.
+        let (username, pin_hash, role_id): (String, String, String) = rusqlite::OptionalExtension::optional(db.query_row(
+            "SELECT username, pin_hash, role_id FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
+            rusqlite::params![user_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ))?.ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
         // Record through the shared per-account limiter before
         // comparing, exactly as verify_pin does: this re-authentication
         // is a PIN-guessing door for whoever holds the live token, and
         // it previously compared with no limiter at all.
-        record_session_pin_attempt(&store, &user.username)?;
-        let valid = verifier.verify(pin, &user.pin_hash)?;
+        record_session_pin_attempt(&store, &username)?;
+        let valid = verifier.verify(pin, &pin_hash)?;
         if !valid {
             tracing::warn!(
                 user_id = %user_id,
@@ -558,14 +560,14 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
             return Err(BridgeError::Invalid("invalid PIN".into()));
         }
         // PIN correct — clear the shared limiter for this account.
-        store.clear_login_attempts(&user.username)?;
+        store.clear_login_attempts(&username)?;
 
         // 5. Defense-in-depth: re-run tenant integrity on the active DB.
         store
             .check_tenant_integrity()
             .map_err(|e| BridgeError::Internal(format!("tenant integrity check: {e}")))?;
 
-        (org_name, user.role_id)
+        (org_name, role_id)
     };
 
     // The mint timestamp is read BEFORE the old token dies: a clock

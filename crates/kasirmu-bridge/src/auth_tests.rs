@@ -3898,6 +3898,60 @@ async fn s19a_switch_organization_missing_user_keeps_old_token() {
     );
 }
 
+#[tokio::test]
+async fn switch_organization_refuses_a_dead_account_inside_the_revalidation_window() {
+    // resolve_session only re-reads the account row once per window
+    // (and skips the first resolve), so this re-authentication door
+    // must re-check the live roster itself, exactly as verify_pin
+    // does: deactivated is missing, and trashed is the same fact
+    // even if is_active was never cleared. A dead account must not
+    // trade its pre-death token plus PIN for a FRESH session. The
+    // refusal precedes the limiter (no PIN is compared, so there
+    // is no guess to count) and leaves the old token live, like
+    // every other refused switch.
+    for (case, kill) in [
+        (
+            "deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = ?1",
+        ),
+        (
+            "trashed-but-active",
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = ?1",
+        ),
+    ] {
+        let conn = crate::testing::temp_conn();
+        seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+        let (app, uid) = l194_app_with(conn, None);
+        s19a_insert_session(&app, "switch-tok", &uid, None);
+        {
+            let db = app.ctx().lock_global().await;
+            db.execute(kill, [&uid]).unwrap();
+        }
+
+        let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "1234")
+            .await
+            .expect_err("a dead account must not switch organization");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg == "user not found"),
+            "{case}: dead = missing, got {err:?}"
+        );
+        assert!(
+            app.sessions().read().unwrap().contains_key("switch-tok"),
+            "{case}: a refused switch leaves the old token live"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            1,
+            "{case}: no replacement session was minted"
+        );
+        let db = app.ctx().lock_global().await;
+        let attempts: i64 = db
+            .query_row("SELECT COUNT(*) FROM login_attempts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attempts, 0, "{case}: the refusal precedes the limiter");
+    }
+}
+
 #[test]
 fn s19a_device_registry_recovers_from_malformed_and_missing_rows() {
     let conn = crate::testing::temp_conn();
