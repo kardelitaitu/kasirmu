@@ -244,7 +244,7 @@ bash scripts/check.sh   # several minutes on a clean tree; faster on a focused s
 
 For the full sub-step list and what each gate catches, see `.agents/skills/onboarding-guide/SKILL.md#first-time-setup` (canonical verbose source). Use the one-liner before opening a PR to catch 90% of issues locally before CI.
 
-If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/dev/lint-i18n.sh` once — it fails-closed on Fluent key duplicates + byte-identical `.id.ftl` files.
+If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/dev/lint-i18n.sh` once — it fails-closed on Fluent key duplicates, byte-identical `.id.ftl` files, bare `{placeholder}`s in message values (mentions in `#` comment lines are exempt), and `<Localized>` vars/attrs mismatches (longer tag names such as `<LocalizedErrorBoundary>` are not message sites).
 
 ## Project structure (at a glance)
 
