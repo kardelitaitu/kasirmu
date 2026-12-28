@@ -1327,3 +1327,53 @@ async fn a_charge_with_blank_transaction_id_but_echoed_order_still_issues() {
         Some("QRIS-qr-blank-tx-charge")
     );
 }
+
+#[tokio::test]
+async fn qris_refund_empty_order_id_does_not_bypass_linkage() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Same empty-order bypass as the duplicate resolver, on both refund
+    // doors: (a) a 200 refund body with empty order_id and a foreign
+    // transaction id reported Confirmed success for a refund it does
+    // not identify; (b) an original-transaction lookup naming neither
+    // id let the ceiling/state guard run against another transaction
+    // and still submit the refund.
+    let err = qris_refund_response_case(
+        r#"{"transaction_id":"tx-foreign","order_id":"","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+    )
+    .await
+    .expect_err("unlinked refund response must refuse");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "response: got {err:?}"
+    );
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-refund-unlinked/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-foreign","order_id":"","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-refund-unlinked/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-refund-unlinked","order_id":"order-refund-unlinked","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let amount = Money {
+        minor_units: 10_000,
+        currency: Currency(*b"IDR"),
+    };
+    let err = processor
+        .refund("order-refund-unlinked", Some(amount), None)
+        .await
+        .expect_err("unlinked original lookup must refuse before submitting");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "lookup: got {err:?}"
+    );
+}

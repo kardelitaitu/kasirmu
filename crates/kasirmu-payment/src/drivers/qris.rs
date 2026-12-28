@@ -1024,10 +1024,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
         // Fetch the original before submitting: QRIS was the only
         // driver whose refund ceiling was purely gateway-guarded.
         let original = self.fetch_status(transaction_id).await?;
-        if !original.order_id.is_empty()
-            && original.order_id != transaction_id
-            && original.transaction_id != transaction_id
-        {
+        // Linkage by an echoed id, as in capture: an empty order_id
+        // must not let the ceiling/state guard run against a lookup
+        // body naming neither requested id.
+        if original.order_id != transaction_id && original.transaction_id != transaction_id {
             return Err(PaymentError::InvalidResponse(format!(
                 "refund lookup returned order {:?} for {transaction_id}",
                 original.order_id
@@ -1133,12 +1133,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
         }
         // The caller may name the transaction by order id or by
         // Midtrans transaction id; linkage is proven when either
-        // echoed id matches. When the response names an order that
-        // is neither, it is another transaction's refund.
-        if !refund.order_id.is_empty()
-            && refund.order_id != transaction_id
-            && refund.transaction_id != transaction_id
-        {
+        // echoed id matches. An empty order_id naming neither is
+        // not linkage: it used to bypass this check and book a
+        // foreign transaction id as a Confirmed refund.
+        if refund.order_id != transaction_id && refund.transaction_id != transaction_id {
             return Err(PaymentError::InvalidResponse(format!(
                 "refund response is for order {:?}, not {transaction_id}",
                 refund.order_id
