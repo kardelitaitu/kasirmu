@@ -364,7 +364,7 @@ pub const DEBT_CEILING: usize = 88;
 /// mean raising a ceiling for a class that shrank — the opposite of what this ratchet is for.
 ///
 /// **`health::export_diagnostics` is a FALSE POSITIVE in this class, verified 2026-10-08.**
-/// The bridge function it delegates to IS genuinely gated: `crates/kasirmu-bridge/src/diagnostics.rs:160`
+/// The bridge function it delegates to IS genuinely gated: `crates/kasirmu-bridge/src/diagnostics.rs:296`
 /// resolves the session and then calls `require_session_permission(&session, permissions::SETTINGS_READ)`.
 /// The sweep still files it as class 2, and the reason is structural rather than an oversight.
 /// `run_sweep`'s bridge rule asks whether the SHIM'S MODULE stem is a gated stem, and the stem

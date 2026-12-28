@@ -590,7 +590,7 @@ async fn export_eod_report_scoped_requires_reports_export() {
 /// then sum or count what comes back: the dashboard tile
 /// (ui/src/features/sales/widgets/DailyTotalWidget.tsx), the tablet EOD
 /// builder both unscoped (commands/history.rs:205) and scoped (:413), and
-/// the desktop bridge path (crates/kasirmu-bridge/src/history.rs:199) which
+/// the desktop bridge path (crates/kasirmu-bridge/src/history.rs:203) which
 /// feeds the same daily rows into total_sales and total_revenue at :284 and
 /// :330-331. `void_sale` (crates/kasirmu-core/src/db/sales_lifecycle.rs:890-894)
 /// sets status to voided and never touches total_minor, so the money of a
