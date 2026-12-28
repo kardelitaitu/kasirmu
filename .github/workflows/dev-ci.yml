@@ -2742,6 +2742,15 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-deny
+      # Every leg after this one carries if: !cancelled() so one leg's
+      # findings cannot skip the rest: on 2026-12-28 cargo-deny failed
+      # (modules-topology missing from deny.toml clarify list), npm/
+      # govulncheck/Trivy all skipped, and the always() SARIF upload +
+      # count gate then failed on reports no scan had produced -- the
+      # real finding buried under missing-file errors, and the other
+      # legs' findings undiscovered until the next run. Legs still fail
+      # in place (no continue-on-error); the job is already red, later
+      # legs only add their own verdicts. scanning_problems pins this.
       - name: cargo-deny check (blocking)
         run: |
           set -o pipefail
@@ -2751,22 +2760,28 @@ jobs:
             exit 1
           }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
         with:
           node-version: '26'
       # Same Python floor as static-gates: the audit-allowlist checker is a
       # gate script (>= 3.12), and this job ran it on the runner image's
       # unpinned python3.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           python-version: '3.12'
       - name: Audit allowlist self-test
+        if: ${{ !cancelled() }}
         run: python3 scripts/security/check-audit-allowlist.py --self-test
       - name: npm audit website + ui (blocking)
+        if: ${{ !cancelled() }}
         run: python3 scripts/security/check-audit-allowlist.py npm website ui
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           go-version-file: apps/license-server/go.mod
       - name: govulncheck license-server (blocking)
+        if: ${{ !cancelled() }}
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           python3 scripts/security/check-audit-allowlist.py govulncheck --bin "$(go env GOPATH)/bin/govulncheck"
@@ -2777,10 +2792,13 @@ jobs:
       # continue-on-error ONLY so both SARIFs upload; the count gate
       # after them is the failure (checker-pinned exception).
       - name: Build cloud image for Trivy
+        if: ${{ !cancelled() }}
         run: docker build -f ops/docker/Dockerfile.server -t oz-pos-cloud:scan .
       - name: Build license image for Trivy
+        if: ${{ !cancelled() }}
         run: docker build -f apps/license-server/Dockerfile -t oz-pos-license:scan apps/license-server
       - name: Trivy scan cloud image (blocking)
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         continue-on-error: true
         with:
@@ -2792,6 +2810,7 @@ jobs:
           trivyignores: .trivyignore
           output: trivy-cloud.sarif
       - name: Trivy scan license image (blocking)
+        if: ${{ !cancelled() }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         continue-on-error: true
         with:
@@ -2821,7 +2840,7 @@ jobs:
           FAILED=0
           for f in trivy-cloud.sarif trivy-license.sarif; do
             if [ ! -f "$f" ]; then
-              echo "::error::Missing SARIF file $f -- scan produced no report"
+              echo "::error::Missing SARIF file $f -- Trivy scan did not complete (see build/scan steps above); this is a scan failure, not a clean result"
               FAILED=1
               continue
             fi

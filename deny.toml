@@ -274,6 +274,11 @@ version = "*"
 expression = "LicenseRef-kasirmu-Proprietary"
 license-files = [{ path = "../../LICENSE", hash = 0x8dcfb81a }]
 [[licenses.clarify]]
+name = "modules-topology"
+version = "*"
+expression = "LicenseRef-kasirmu-Proprietary"
+license-files = [{ path = "../../LICENSE", hash = 0x8dcfb81a }]
+[[licenses.clarify]]
 name = "qris-core"
 version = "*"
 expression = "LicenseRef-kasirmu-Proprietary"
