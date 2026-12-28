@@ -510,7 +510,8 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
     }
 
     // If a terminal has a tenant_subscription row under a server-assigned ID but
-    // is missing the 'default' key expected by client quota readers, copy it.
+    // is missing the 'default' key expected by client quota readers, copy it --
+    // minus the legacy cleartext api_key, which lives sealed in settings only.
     let has_default: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
@@ -521,7 +522,7 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
     if !has_default
         && let Ok(written) = conn.execute(
             "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
-             SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
+             SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, ''
              FROM tenant_subscription
              ORDER BY updated_at DESC
              LIMIT 1",

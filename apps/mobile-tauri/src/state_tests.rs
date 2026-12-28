@@ -514,6 +514,52 @@ fn open_store_db_reconciles_default_subscription_from_tenant_row() {
 }
 
 #[test]
+fn open_store_db_reconcile_does_not_copy_the_cleartext_api_key() {
+    // Twin of the desktop reconcile: the live licence key is sealed in
+    // the `license.api_key` settings row only, and `tenant_subscription`
+    // carries quota facts -- activation deliberately leaves its `api_key`
+    // column at the empty default rather than writing a second,
+    // cleartext copy for no reader. A legacy server-keyed row may still
+    // carry that cleartext key, so the boot reconcile must not
+    // propagate it into the freshly copied 'default' row, while the
+    // signed entitlement material quota readers verify (signature +
+    // signed_payload) must still come across.
+    let dir = scratch_dir("open-sub-reconcile-api-key");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        conn.execute_batch(
+            "DELETE FROM tenant_subscription;
+             INSERT INTO tenant_subscription
+                 (tenant_id, tier_key, status, max_locations,
+                  max_pos_instances, allowed_types_json, signature,
+                  signed_payload, api_key)
+             VALUES ('tenant-server', 'pro', 'active', 5, 5, '[]',
+                     'sig-server', 'payload-server', 'legacy-cleartext-key');",
+        )
+        .unwrap();
+    }
+    let conn = super::open_store_db(&db_path).unwrap();
+    let (tier, signature, signed_payload, api_key): (String, String, String, String) = conn
+        .query_row(
+            "SELECT tier_key, signature, signed_payload, api_key \
+             FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("'default' row reconciled from the tenant row");
+    assert_eq!(tier, "pro");
+    assert_eq!(signature, "sig-server");
+    assert_eq!(signed_payload, "payload-server");
+    assert!(
+        api_key.is_empty(),
+        "reconcile must not duplicate the cleartext api_key into 'default'"
+    );
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn open_store_db_restores_bootstrap_subscription_for_local_terminal() {
     let dir = scratch_dir("open-bootstrap");
     let db_path = dir.join("kasir.db");
