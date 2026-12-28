@@ -133,12 +133,23 @@ mod test_seams {
 #[cfg(test)]
 use test_seams::*;
 
-fn app_data_dir(state: &AppState) -> std::path::PathBuf {
-    state
-        .db_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .to_path_buf()
+/// The hardware-profile base directory: the database path's parent,
+/// but only when absolute. The bridge reads/writes
+/// `terminal_profiles/<id>.json` under it (one-time seed into the
+/// authoritative DB row, JSON fallback on save), so a relative parent
+/// -- a bare `kasir.db`, `./kasir.db`, or a `"."` fallback -- would
+/// act on a planted profile relative to the launch CWD. Reuses the
+/// bootstrap guard (`hardware_profile_base_dir`) so one rule governs
+/// both doors; refusing beats guessing a directory, and production
+/// `db_path` is guarded absolute at boot, so this only fires when
+/// resolution already went wrong.
+fn hardware_base_dir(db_path: &std::path::Path) -> Result<std::path::PathBuf, AppError> {
+    crate::state::hardware_profile_base_dir(db_path).ok_or_else(|| {
+        AppError::Internal(format!(
+            "database path {db_path:?} has no absolute directory; refusing to \
+             read or write hardware profiles relative to the launch directory"
+        ))
+    })
 }
 
 // ── Receipt / store / credit settings ───────────────────────────
@@ -263,7 +274,7 @@ pub async fn get_hardware_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<HardwareSettingsDto, AppError> {
-    let base_dir = app_data_dir(&state);
+    let base_dir = hardware_base_dir(&state.db_path)?;
     let ctx = state.bridge_ctx();
     kasirmu_bridge::settings::get_hardware_settings_scoped(&ctx, &session_token, &base_dir)
         .await
@@ -282,7 +293,7 @@ pub async fn set_hardware_settings_scoped(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let ctx = state.bridge_ctx();
-    let base_dir = app_data_dir(&state);
+    let base_dir = hardware_base_dir(&state.db_path)?;
     kasirmu_bridge::settings::set_hardware_settings_scoped(
         &ctx,
         &session_token,
