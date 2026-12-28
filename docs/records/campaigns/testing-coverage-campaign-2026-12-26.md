@@ -15419,7 +15419,7 @@ calls them carries `#[allow(deprecated)]`.
 
 apps/mobile-tauri/src/commands/inventory.rs measured **0 / 356 lines**. It is the same
 GENERATED module as the desktop twin (scripts/dev/gen-shell-shims.py from
-scripts/shell-shims/manifest.json), and the desktop one gained a 451-line suite in round
+scripts/shell-shims/manifest.json), and the desktop one gained a 486-line suite in round
 258 — but the manifest `test_modules` entry for the inventory domain named only
 `desktop`, so the tablet copy was emitted with no `#[cfg(test)]` block at all. Two
 shells, one generator, one covered and one invisible.
@@ -15463,7 +15463,7 @@ apps/mobile-tauri/src/commands/pos.rs measured **59 / 219 lines (26.9 %)**. It i
 twenty-one #[tauri::command] shims over `kasirmu_bridge::pos` plus exactly one piece of
 shell logic — the sync-daemon nudge after a SUCCESSFUL completion (`if result.is_ok()`),
 which makes a refused completion and a committed one two arms of the same shim. The
-existing pos_tests.rs is 767 lines of pure DTO and serde cases: it had never entered a
+existing pos_tests.rs is 467 lines of pure DTO and serde cases: it had never entered a
 single command body.
 
 Round 263 covered the desktop twin with four cases; this round PORTS that suite to
