@@ -1615,6 +1615,15 @@ step "selftest sweep self-test" "$PYTHON scripts/verify/verify-selftest-sweep.py
 # redden every unrelated commit. The harness's checksh_invokes_self_test()
 # holds THIS line to itself -- drop or reword it and the self-test reddens.
 step "sabotage mutator self-test" "$PYTHON scripts/sabotage-selftests.py --self-test" "$PYTHON" scripts/sabotage-selftests.py --self-test
+# The sabotage census's round-90 mirror: a census-shaped script a workflow
+# invokes must also be runner-visible, or this harness's wiring scan cannot
+# see it. check-audit-allowlist.py ran only in dev-ci's dependency-audit job
+# and stats.py only in stats.yml (measured 2026-12-28, both reddening the
+# census self-test); their self-tests are cheap and fixture-only, so they
+# run here beside the census that grades their wiring.
+# Gate: scripts/gates.json -> "audit" (allowlist self-test label).
+step "audit allowlist self-test" "$PYTHON scripts/security/check-audit-allowlist.py --self-test" "$PYTHON" scripts/security/check-audit-allowlist.py --self-test
+step "stats generator self-test" "$PYTHON scripts/dev/stats.py --self-test" "$PYTHON" scripts/dev/stats.py --self-test
 
 step "runner commands" "$PYTHON scripts/verify/verify-runner-commands.py" "$PYTHON" scripts/verify/verify-runner-commands.py
 step "runner commands self-test" "$PYTHON scripts/verify/verify-runner-commands.py --self-test" "$PYTHON" scripts/verify/verify-runner-commands.py --self-test

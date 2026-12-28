@@ -1496,7 +1496,8 @@
       "status": "required",
       "runners": {
         "check.sh": [
-          "supply chain advisories"
+          "supply chain advisories",
+          "audit allowlist self-test"
         ]
       },
       "_note": "RE-FILED, not restored: the runner named here is the local scripts/check.sh leg 'supply chain advisories (advisory)', which runs 'cargo deny check' against deny.toml and NEVER fails the run. Deliberately NO 'ci' block — no live workflow runs it (`grep -nE 'cargo deny|cargo audit|osv' .github/workflows/dev-ci.yml .github/workflows/release.yml` exits 1), so naming a job here would be a claim this checker is entitled to catch. Two of its outcomes are SKIPs — cargo-deny not installed, and the advisory database unreachable — and its fourth outcome is a non-blocking WARN, so a green check.sh is NOT proof the supply chain was checked; neither is a green PR, since .githooks/pre-push runs scripts/run-pre-push.py and never calls check.sh. Rust only: `npm ci --no-audit` in check.sh deliberately SUPPRESSES the npm side, and cargo-audit itself still runs nowhere — this row covers cargo-deny. Was 'retired / Dependency audit', ci.yml#audit only, and required-on-push before that. UPDATE 2026-12-25: dev-ci.yml#dependency-audit now runs cargo-deny, npm audit (website+ui, high+) and govulncheck (license-server) advisory on PRs touching rust/ui/website/go; Dependabot covers cargo/npm/gomod/docker weekly. Promotion to required: two consecutive weeks zero high/critical on main, Dependabot flowing, remainder allowlisted with dated reasons; then drop continue-on-error + ruleset + status flip in one commit. UPDATE 2026-12-26 (Wave 2): legs went BLOCKING. Promotion criteria were not met (job landed 2026-12-25, high/critical findings exist), so pre-existing findings are dated in scripts/security/audit-allowlist.json (expiry 2027-01-25) and .trivyignore exp: entries; anything new or expired fails the job. Job is still not a required ruleset context and keeps its name; status flipped advisory -> required in this manifest (job-level blocking); adding it to the branch ruleset as a required context still waits for the two-clean-weeks criteria and an empty allowlist.",
@@ -3525,6 +3526,7 @@
     }
   ],
   "classified_check_sh_steps": {
+    "stats generator self-test": "tooling self-test, not a gate -- scripts/dev/stats.py only generates the lines-of-code badge stats.yml publishes (check-gate-runners TOOLING_SCRIPTS, 2026-12-28); the check.sh step exists so the sabotage census round-90 mirror can see a workflow-invoked self-tested script in a runner",
     "npm ci": "install, not a gate -- the ui dependency install (node_modules conditional); manifest note 2026-09-29",
     "website npm ci": "install, not a gate -- the website dependency install",
     "test application shells": "test-runner invocation (cargo test), not a gate; manifest note 2026-09-29",

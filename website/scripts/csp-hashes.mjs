@@ -34,7 +34,8 @@
  *        node scripts/csp-hashes.mjs --check-dist [distDir]  (dist mode == marker gate)
  */
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { invokedAsMain } from '../../scripts/lib/entry-point.mjs';
 import { cspPromote, parseCspMode, resolveCspPromote } from './csp-mode.mjs';
@@ -293,8 +294,17 @@ function selfTest() {
   check('dist gate: matching modes pass both ways', distModeProblems(pro, true).length === 0 && distModeProblems(def, false).length === 0);
   check('dist gate: bogus/stale hash set reddens', distModeProblems(pro, true, ["'sha256-b='"]).length > 0 && distModeProblems(def, false, ["'sha256-b='"]).length > 0);
   check('dist gate: exact hash set passes', distModeProblems(pro, true, ["'sha256-a='"]).length === 0);
-  check('dist gate: dev/ present reddens, absent passes',
-    distDevProblems(join(process.cwd(), 'public')).length === 1 && distDevProblems(join(process.cwd(), 'scripts')).length === 0);
+  // Temp-dir fixture, not the live tree: public/dev is gitignored and only
+  // exists where prototypes were synced, so reading cwd made this case fail
+  // on a fresh checkout and pass on a synced one -- the opposite of a gate.
+  const devFixture = mkdtempSync(join(tmpdir(), 'csp-hashes-dev-'));
+  try {
+    check('dist gate: dev/ present reddens, absent passes',
+      distDevProblems(devFixture).length === 0
+      && (mkdirSync(join(devFixture, 'dev')), distDevProblems(devFixture).length === 1));
+  } finally {
+    rmSync(devFixture, { recursive: true, force: true });
+  }
   const failed = cases.filter(([, ok]) => !ok);
   for (const [name, ok] of cases) console.log(`${ok ? 'ok' : 'FAIL'} ${name}`);
   console.log(`csp-hashes self-test: ${cases.length - failed.length}/${cases.length} passed`);

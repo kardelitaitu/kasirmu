@@ -226,7 +226,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `security-pr` — Security PR baseline | — | Retired | — |
 | `lighthouse` — Lighthouse a11y | — | Retired | — |
 | `coverage` — Coverage | — | Retired | — |
-| `audit` — Dependency audit (cargo-deny + npm audit + govulncheck + Trivy, blocking legs) | `dependency-audit` (dev-ci.yml) | Required | `check.sh` (supply chain advisories) |
+| `audit` — Dependency audit (cargo-deny + npm audit + govulncheck + Trivy, blocking legs) | `dependency-audit` (dev-ci.yml) | Required | `check.sh` (supply chain advisories; audit allowlist self-test) |
 | `fuzz` — Fuzz | — | Retired | — |
 | `fuzz-typecheck` — Fuzz targets typecheck | `fuzz-typecheck` (dev-ci.yml) | Required | `check.sh` (fuzz typecheck) |
 | `unsafe-safety` — Unsafe constructs carry a SAFETY comment | `static-gates` (dev-ci.yml) | Required | `check.sh` (unsafe safety comments; unsafe safety comments (tree)) |
