@@ -6,6 +6,7 @@ findings: clean CRUD + HMAC binding signature for tamper detection; terminal_sec
 next: none | perf: N/A
 */
 
+use foundation::identity::trimmed_identity_strict_control;
 use rusqlite::{OptionalExtension, params};
 
 use crate::Terminal;
@@ -274,21 +275,29 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Validation`] if the name or `device_id` is
-    /// empty; [`CoreError::SubscriptionLimitExceeded`] if an armed register
-    /// quota cap is exceeded; and [`CoreError::Db`] on database failure.
+    /// Returns [`CoreError::Validation`] if id, name or `device_id` is
+    /// blank, padded or control-bearing; [`CoreError::SubscriptionLimitExceeded`]
+    /// if an armed register quota cap is exceeded; [`CoreError::Db`] on failure.
     pub fn create_terminal(&self, terminal: &Terminal) -> Result<(), CoreError> {
-        if terminal.name.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "name",
-                message: "terminal name must not be empty".into(),
-            });
-        }
-        if terminal.device_id.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "device_id",
-                message: "terminal device_id must not be empty".into(),
-            });
+        // Exact only: a padded device_id would persist beside the real
+        // one (UNIQUE sees two spellings; boot/binding lookups trim the
+        // candidate and exact-match, so the padded row is a phantom and
+        // the duplicate-device guard is bypassed), and a control spelling
+        // is garbled material no mint door produces. The seam's strict-
+        // control trim must round-trip; interior spaces (display name,
+        // hostname-style device id) are part of the value and kept, so
+        // every identity the mint doors produce can be stored exactly.
+        for (field, value) in [
+            ("id", &terminal.id),
+            ("name", &terminal.name),
+            ("device_id", &terminal.device_id),
+        ] {
+            if trimmed_identity_strict_control(Some(value.clone())).is_none_or(|t| t != *value) {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!("terminal {field} must be exact, not blank/padded/control"),
+                });
+            }
         }
         // W7-B: the write moved into a transaction so the armed quota verdict
         // (armed by enforce_terminal_quota through the central gate) can be

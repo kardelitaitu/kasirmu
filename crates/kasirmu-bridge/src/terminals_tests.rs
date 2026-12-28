@@ -2792,3 +2792,52 @@ fn s34b_binding_hmac_accepts_any_secret_length() {
     assert!(!verify_binding(long_keyring, "term-1", "store-a", "ws-1", empty_signature).unwrap());
     assert!(!verify_binding(empty_keyring, "term-1", "store-a", "ws-1", long_signature).unwrap());
 }
+
+#[tokio::test]
+async fn register_terminal_refuses_padded_or_control_fields() {
+    // The register door keeps its H-3 shape: malformed fields answer
+    // Invalid before the session gate (blank already did), and a padded
+    // or control device_id/name never reaches the store, where it would
+    // persist as a phantom beside the exact identity.
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+    for (name, device) in [
+        ("POS-9", " dev-9 "),
+        ("POS-9", "dev\u{7}9"),
+        (" POS-9 ", "dev-9"),
+        ("POS\u{7}9", "dev-9"),
+    ] {
+        let denied =
+            register_terminal_scoped(&ctx, &register, slice5_register_args(name, device)).await;
+        assert!(
+            matches!(denied, Err(BridgeError::Invalid(_))),
+            "{name:?}/{device:?} must refuse Invalid: {denied:?}"
+        );
+    }
+    // Precedence preserved: the same refusal beats a dead token.
+    let denied = register_terminal_scoped(
+        &ctx,
+        "never-issued",
+        slice5_register_args("POS-9", " dev-9 "),
+    )
+    .await;
+    assert!(
+        matches!(denied, Err(BridgeError::Invalid(_))),
+        "padded register field must answer Invalid first: {denied:?}"
+    );
+    assert!(
+        list_terminals_scoped(&ctx, &read).await.unwrap().is_empty(),
+        "the refused registrations created nothing"
+    );
+    // Control: the exact spelling registers.
+    register_terminal_scoped(&ctx, &register, slice5_register_args("POS-9", "dev-9"))
+        .await
+        .unwrap();
+    assert_eq!(list_terminals_scoped(&ctx, &read).await.unwrap().len(), 1);
+}

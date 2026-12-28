@@ -22,7 +22,7 @@ use sha2::Sha256;
 
 use kasirmu_core::{CoreError, Store, Terminal, TerminalFeatureOverride, TerminalProfile};
 
-use foundation::validate_not_empty;
+use foundation::{identity::trimmed_identity_strict_control, validate_not_empty};
 
 use kasirmu_core::availability::UsageCounts;
 use kasirmu_core::entitlements::Entitlements;
@@ -502,9 +502,15 @@ pub async fn register_terminal_scoped(
     session_token: &str,
     args: RegisterTerminalArgs,
 ) -> Result<RegisterTerminalResult, BridgeError> {
-    validate_not_empty("name", &args.name).map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("device_id", &args.device_id)
-        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    // Malformed fields refuse Invalid before the session gate (the H-3
+    // write-door shape blank already had), preserving error mapping and
+    // gate order; `create_terminal` re-checks for direct writers, and
+    // refusing here keeps a malformed field from arming the quota gate.
+    for (field, value) in [("name", &args.name), ("device_id", &args.device_id)] {
+        trimmed_identity_strict_control(Some(value.clone()))
+            .filter(|t| t == value)
+            .ok_or_else(|| BridgeError::Invalid(format!("{field} blank/padded/control")))?;
+    }
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_REGISTER)

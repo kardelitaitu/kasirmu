@@ -749,3 +749,47 @@ fn ensure_terminal_addressable_follows_the_device_identity_when_the_id_is_taken(
         "the id-only match must not be rebound — a different device owns term-1"
     );
 }
+
+#[test]
+fn create_terminal_refuses_padded_or_control_identities() {
+    // A padded device_id persists beside the real one: device_id UNIQUE
+    // sees two spellings, while boot/binding lookups trim the candidate
+    // and exact-match, so the padded row is a phantom no device resolves
+    // to and the duplicate-device guard is bypassed. Control spellings
+    // are garbled material no mint door produces. The row id and the
+    // display name take the same refusal (name keeps interior spaces).
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_terminal(&make_terminal("term-real", "Front Register", "dev-1"))
+        .unwrap();
+    for (id, name, device, field) in [
+        ("term-pad", "Pad", " dev-1 ", "device_id"),
+        ("term-ctl", "Ctl", "dev\u{7}1", "device_id"),
+        ("term-tab", "Tab", "\tdev-2", "device_id"),
+        (" term-pad-id ", "Pad Id", "dev-3", "id"),
+        ("term-pad-name", " Front ", "dev-4", "name"),
+        ("term-ctl-name", "Front\u{7}", "dev-5", "name"),
+    ] {
+        let err = s
+            .create_terminal(&make_terminal(id, name, device))
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{id:?}/{name:?}/{device:?} must refuse as {field}: {err:?}"
+        );
+    }
+    assert_eq!(s.count_terminals().unwrap(), 1, "no phantom row persists");
+    assert_eq!(
+        s.get_terminal_by_device_id("dev-1").unwrap().unwrap().id,
+        "term-real",
+        "the exact device identity still resolves to the real row"
+    );
+    // Interior spaces are part of the value (display name, hostname-style
+    // device identity): the mint doors keep them, so the writer must too.
+    s.create_terminal(&make_terminal("term-spaced", "Back Counter", "back pc"))
+        .unwrap();
+    assert_eq!(
+        s.get_terminal_by_device_id("back pc").unwrap().unwrap().id,
+        "term-spaced"
+    );
+}
