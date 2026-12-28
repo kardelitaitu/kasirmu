@@ -81,7 +81,7 @@ Two worker threads by **default**, now overridable at runtime on every deploymen
 | Component | Value |
 |-----------|-------|
 | Backend | PostgreSQL (Northflank free addon) |
-| Connection pool | `deadpool_postgres::Pool`, `OZ_DB_POOL_SIZE` connections (code default **8** — `apps/cloud-server/src/config.rs:530`) |
+| Connection pool | `deadpool_postgres::Pool`, `OZ_DB_POOL_SIZE` connections (code default **8**, 1–1024, invalid refuses boot — `parse_db_pool_size_via` in `apps/cloud-server/src/config.rs`) |
 | Tenant isolation | `SET LOCAL oz.tenant_id` per transaction (RLS-ready) |
 | Schema | Auto-applied on first boot from `20260813_init.pg.sql` |
 | Fallback | In-memory SQLite for unported handlers only (health is PG-aware) |

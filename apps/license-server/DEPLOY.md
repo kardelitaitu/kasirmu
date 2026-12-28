@@ -489,7 +489,7 @@ can still spend it. `/license/attest` with no signing key configured
 answers a plain 500 `could not sign` rather than panicking into router
 recovery. The signed CRL pages all revoked keys/tenants/devices (5000 rows/page, no truncation cap) and never populates entry `reason` — internal key notes are not published.
 
-Admin bounds: renew days 1–3650 and expiry at most 10 years out; grant months at most 120; reason fields at most 1024 chars; addon key at most 100 and addon_id at most 64 chars; enterprise custom codes are `[A-Z0-9-]` up to 64 chars; phone is charset-checked up to 32 chars; malformed JSON answers 400. Tenant-list and stats keys are masked, stats needs-attention is capped at 20, tier override re-signs and refreshes quota, the api-key legacy scan only touches rows with an empty lookup column, a cross-tenant identity race refuses as an identity conflict, loopback redirects refuse userinfo/query/fragment with port 1–65535, contact accepts a single JSON value with Discord markdown escaped, health reports a generic `db_error` and process-start uptime, and outbound calls default a non-positive timeout to 10s. Provider-revenue snapshots stay internally consistent on partial scan failure: if the adjustments scan fails after the gross scan succeeded, monthly buckets carry the gross lifetime totals (refund lifetimes stay zero, as that scan is the one that failed).
+Admin bounds: renew days 1–3650 and expiry at most 10 years out; grant months at most 120; reason fields at most 1024 chars; addon key at most 100 and addon_id at most 64 chars; enterprise custom codes are `[A-Z0-9-]` up to 64 chars; phone is charset-checked up to 32 chars; malformed JSON answers 400. Tenant-list and stats keys are masked, stats needs-attention is capped at 20, tier override re-signs and refreshes quota, the api-key legacy scan only touches rows with an empty lookup column, a cross-tenant identity race refuses as an identity conflict, loopback redirects refuse userinfo/query/fragment with port 1–65535, contact accepts a single JSON value with Discord markdown escaped, health reports a generic `db_error` and process-start uptime, and outbound calls default a non-positive timeout to 10s. Provider-revenue snapshots stay internally consistent on partial scan failure: if the adjustments scan fails after the gross scan succeeded, monthly buckets carry the gross lifetime totals (refund lifetimes stay zero, as that scan is the one that failed). Admin stats `trialToPaidRate` is per tenant: of tenants who ever held a trial subscription (signed-payload marker via `isTrialSubscription`, not a subscriptions column), the share now holding an active non-free non-trial subscription, one decimal. Tenant-list `page`/`perPage` must be whole numbers (`2x`/overflow fall back to defaults, never parse a prefix) and `search` truncates at 254 runes. Enterprise prospect names refuse any control character, and the enterprise-code list retries unsorted (still capped at 100) on deployments whose collection has no `created` autodate, instead of answering 500.
 
 **Worker BFF egress and rate-limit attribution (cutover gate).** When customer
 auth moves behind the Cloudflare Worker, the browser's `X-Forwarded-For` is
@@ -545,8 +545,10 @@ Read from the admin surface:
   holding the admin identity, and the contact-edit path is not gated by the signup
   reservation. Nothing in the deploy flow says any of this, which is why it is here.
 
-- **`OZ_ENTERPRISE_MRR_USD`** — read once in `init()` (`admin_stats.go:867`) and, when it
-  parses and is greater than zero, replaces `TierPriceUSD["enterprise"]`, so enterprise
+- **`OZ_ENTERPRISE_MRR_USD`** — read once in `init()` (`applyEnterpriseMrrOverride`
+  in `admin_stats.go`); only a whole-value, finite, positive number replaces
+  `TierPriceUSD["enterprise"]` — a partially numeric (`12abc`), NaN, infinite,
+  zero or negative value leaves the compiled estimate in place — so enterprise
   MRR thresholds can be re-priced without a rebuild.
 
 > ⚠️ **CODE FINDING, recorded not fixed**: that override parses the value into a `float64`

@@ -39,7 +39,7 @@ default implementation (authorize + capture in one call).
 counters, one-shot decline/timeout simulation.
 
 Real adapters: Stripe (`drivers/stripe.rs`), Square (`drivers/square.rs`),
-QRIS (`drivers/qris.rs`), Paddle (`drivers/paddle.rs`). The three live gateway drivers (Stripe, Square, Midtrans QRIS) send through one hardened HTTP client: no environment/system proxy, redirects never followed, 10s connect / 30s total. If that client cannot be built, calls refuse with a network error instead of falling back to a plain client.
+QRIS (`drivers/qris.rs`), Paddle (`drivers/paddle.rs`). The three live gateway drivers (Stripe, Square, Midtrans QRIS) send through one hardened HTTP client: no environment/system proxy, redirects never followed, 10s connect / 30s total. If that client cannot be built, calls refuse with a network error instead of falling back to a plain client. Gateway responses that name no transaction are refused, never reported as success: Square (`verify_payment`) and Stripe (`verify_intent`) reject a blank payment/intent id as `PaymentError::InvalidResponse` on authorize, capture, void and receipt; QRIS capture rejects a blank transaction id and a status body whose echoed order/transaction ids both differ from the requested one, QRIS void honours the cancel body's own verdict (non-`200` is an error, not a silent unconfirmed success) and rejects a blank cancel id, and QRIS receipt rejects a blank transaction id.
 
 **This crate is the layer above the devices, and two things follow from that** — both stated
 in [`src/lib.rs`](src/lib.rs)'s module doc, neither visible from this page until 2026-12-09:

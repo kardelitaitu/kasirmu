@@ -4029,7 +4029,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host instead kasirmu licence lisensi migrate min missing msys name network never open ops ozpos password pengguna pocketbase pos private project rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
+   "keywords": "adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host instead kasirmu licence lisensi migrate min missing name network never open ops ozpos parse password pengguna pocketbase pos private project rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
    "audited": "2026-10-11"
   },
   {

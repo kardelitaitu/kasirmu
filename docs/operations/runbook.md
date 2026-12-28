@@ -503,9 +503,9 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_ALLOW_RLS_UNENFORCED` | unset | `1`/`true`/`on` waives the mandatory RLS posture (`OZ_ALLOW_INERT_RLS` is the legacy alias). Cutover window / local development only; logged at ERROR, reported on `/health` |
 | `OZ_ENFORCE_PLANS` | `1` | reject free-plan sync (403 plan_required) |
 | `OZ_CORS_ORIGINS` | optional | extra origins beyond the default allowlist |
-| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). The code default is **8** — `env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8)` at `apps/cloud-server/src/config.rs:478`. This row said `20` until 2026-10-11; 20 was documented in six places against a code default of 8. |
+| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). Unset or blank → 8 (`parse_db_pool_size_via` in `apps/cloud-server/src/config.rs`); a set value must be a whole number 1–1024 — anything else (non-numeric, 0, >1024) refuses the boot naming the variable, never silently defaults. |
 | `DATABASE_URL` | `postgres://user:pass@host:5432/db?sslmode=require` | optional — switch from SQLite to the managed PostgreSQL addon (free on Northflank). Requires `sslmode=require` (fail-fast at boot). See `docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md` §Phase 3.5 for the full cutover. The image defaults to `/data/kasir.db` (SQLite); this variable overrides the connection string. |
-| `OZ_LOG_FORMAT` | `json` or unset | log output format (plain unless `json`) |
+| `OZ_LOG_FORMAT` | `plain` | log format: unset/blank → plain; `json` or `plain` (trimmed, case-insensitive); anything else refuses the boot naming the variable |
 | `OZ_APPLY_SCHEMA` | `0` post-cutover | default applies full DDL at startup; set `0` once the schema exists and the app runs as the restricted `oz_app` role (§6.3) |
 | `OZ_REDIRECT_ONLY` / `OZ_SYNC_REDIRECT_URL` | optional | sync-redirect mode — `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL`; dev/testing only |
 | `PADDLE_ENABLED` | `false` (ID-only beta) | declared disabled mode: boot succeeds with no Paddle secret/tiers, webhook answers `503 paddle is disabled`, health reports `paddle.enabled=false`. Unset/blank/`true` = enabled; unparseable = fatal boot error |

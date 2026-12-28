@@ -22,7 +22,9 @@ OZ_DB_PATH=/data/kasir.db OZ_API_PORT=3099 kasirmu-cloud
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OZ_DB_PATH` | `kasir.db` | SQLite file. Ignored when a PostgreSQL URL is set. |
+| `OZ_DB_PATH` | `var/kasir.db` | SQLite file. Unset or blank opens the default file (never a temporary database); surrounding whitespace is trimmed. Ignored when a PostgreSQL URL is set. |
+| `OZ_DB_POOL_SIZE` | `8` | PostgreSQL pool size, 1–1024; unset/blank → 8, any other unusable value refuses the boot. Ignored for SQLite. |
+| `OZ_LOG_FORMAT` | `plain` | Log format: unset/blank → plain; `json`/`plain` trimmed and case-insensitive; anything else refuses the boot. |
 | `OZ_API_PORT` | `3099` | HTTP listen port. |
 | `OZ_ADMIN_KEY` | — | Gates `POST /api/v1/tokens`. Unset = open (dev only). Fails **closed** under `OZ_PRODUCTION=1`. |
 | `OZ_ENFORCE_PLANS` | — | `1`/`true`/`on` rejects free-plan sync with `403 plan_required`. Unset = gating **off**. |
@@ -56,6 +58,18 @@ a `CloudServerConfig`.
 - **No production `unsafe`.** The only `unsafe` is test-only `std::env::set_var`
   in `db_tests.rs`.
 - Logging stays on stdout by design: the container already collects it.
+- **A Midtrans settlement after refund/void never finalizes.** The ledger
+  terminal set is five statuses — `settlement`, `capture`, `amount_mismatch`,
+  `refund`, `void` — held identically in `mark_status`'s SQL guard and the
+  webhook's `is_terminal_ledger_status`; an out-of-order settlement
+  notification after a recorded refund/void is logged and does not enqueue
+  `finalize_sale`. `partial_refund`, `expire`, `cancel` and `pending` stay
+  non-terminal (a later signed settlement is late-paid).
+- **Stale Stripe subscription events never move the plan.** Plan-changing
+  events carry an applied-event watermark per tenant (the event `created`
+  second); an older redelivery is accepted as `stale_event` with the plan
+  unchanged, a same-second grant loses to a downgrade, and an unreadable
+  watermark fails closed with a 500 so Stripe retries.
 
 ## How to test
 
