@@ -466,6 +466,45 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun negatedSettlementNeverParsesAsPayment() {
+        // Negated/unconfirmed settlement phrasing carries the same
+        // payment keywords ("pembayaran", "qris", even "diterima"
+        // inside "tidak diterima"), and the reject list only had the
+        // "belum diterima/masuk/dibayar" spellings. A merchant push
+        // saying the money has NOT arrived, is not yet paid off, or
+        // is still awaiting confirmation therefore parsed as money
+        // arriving and could auto-confirm an unpaid sale.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 tidak diterima",
+            "Pembayaran QRIS Rp 50.000 tidak masuk ke saldo",
+            "QRIS Rp 50.000 belum terbayar",
+            "Pembayaran QRIS Rp 50.000 belum lunas",
+            "Transaksi QRIS Rp 50.000 belum sukses",
+            "Pembayaran QRIS Rp 50.000 menunggu konfirmasi",
+            "Pembayaran QRIS Rp 50.000 belum terkonfirmasi",
+            "Belum ada pembayaran QRIS Rp 50.000 yang masuk"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled payment still parses, including one whose text
+        // uses "tidak" for something other than the settlement.
+        val settled = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "Pembayaran QRIS Rp 50.000 berhasil diterima, " +
+                "tidak ada biaya admin",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
+    @Test
     fun promoOfferPushesNeverParseAsPayment() {
         // Promo/offer pushes from a real payment app carry the same
         // "qris"/"pembayaran" keywords and an Rp figure, but no money

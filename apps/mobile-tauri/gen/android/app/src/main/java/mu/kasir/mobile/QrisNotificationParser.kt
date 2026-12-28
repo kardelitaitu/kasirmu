@@ -128,6 +128,19 @@ object QrisNotificationParser {
         "refund", "pengembalian dana", "dikembalikan", "reversal",
         "chargeback", "payment failed", "transaction failed",
         "payment pending", "cancelled", "canceled",
+        // Negated/unconfirmed settlement: "tidak diterima" contains
+        // the "diterima" payment keyword, and only the "belum ..."
+        // spellings were listed above, so a push saying the money
+        // has NOT arrived, is not yet paid off, or still awaits
+        // confirmation read as money arriving. Phrases stay specific
+        // (never bare "tidak"/"belum") so a settled text using those
+        // words for something else ("tidak ada biaya admin") parses.
+        "tidak diterima", "tidak masuk", "tidak dibayar",
+        "tidak terbayar", "belum terbayar",
+        "belum lunas", "tidak lunas",
+        "belum sukses", "tidak sukses",
+        "belum terkonfirmasi", "tidak terkonfirmasi",
+        "menunggu konfirmasi", "belum ada pembayaran",
         // Promo/offer pushes from a real payment app carry the same
         // "qris"/"pembayaran" keywords and an Rp figure, but no money
         // has moved: a discount/voucher/offer amount read as received
