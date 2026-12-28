@@ -1198,6 +1198,9 @@ func resetLimiterBuckets() {
 	exchangeConsumeLimiter.mu.Lock()
 	exchangeConsumeLimiter.entries = make(map[string]*windowEntry)
 	exchangeConsumeLimiter.mu.Unlock()
+	exchangeIssueLimiter.mu.Lock()
+	exchangeIssueLimiter.entries = make(map[string]*windowEntry)
+	exchangeIssueLimiter.mu.Unlock()
 	webResumeLimiter.mu.Lock()
 	webResumeLimiter.entries = make(map[string]*windowEntry)
 	webResumeLimiter.mu.Unlock()
@@ -1278,6 +1281,9 @@ func resetRateLimiters() {
 	exchangeConsumeLimiter.mu.Lock()
 	exchangeConsumeLimiter.entries = make(map[string]*windowEntry)
 	exchangeConsumeLimiter.mu.Unlock()
+	exchangeIssueLimiter.mu.Lock()
+	exchangeIssueLimiter.entries = make(map[string]*windowEntry)
+	exchangeIssueLimiter.mu.Unlock()
 
 	// Pending OAuth/link state is insert-only (state-fixation guard), so a
 	// live state leaked by one test would refuse the next test's start
@@ -1285,6 +1291,10 @@ func resetRateLimiters() {
 	desktopLinkState.clear()
 	desktopLinkCodes.clear()
 	googleOAuthState.clear()
+	webExchangeStore.mu.Lock()
+	webExchangeStore.entries = make(map[string]*exchangeEntry)
+	webExchangeStore.max = exchangeMaxCodes
+	webExchangeStore.mu.Unlock()
 
 	webResumeLimiter.mu.Lock()
 	webResumeLimiter.entries = make(map[string]*windowEntry)

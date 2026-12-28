@@ -760,7 +760,7 @@ func purgeTenantMemoryState(tenantID, email string) int {
 		delete(limiter.entries, email)
 		limiter.mu.Unlock()
 	}
-	for _, limiter := range []*windowLimiter{webPauseLimiter, webResumeLimiter, apiRotationLimiter} {
+	for _, limiter := range []*windowLimiter{webPauseLimiter, webResumeLimiter, apiRotationLimiter, exchangeIssueLimiter} {
 		limiter.mu.Lock()
 		delete(limiter.entries, tenantID)
 		limiter.mu.Unlock()

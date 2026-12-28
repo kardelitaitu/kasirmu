@@ -172,19 +172,21 @@ func TestExchangeConsume_RateLimitsBrowserOrigin(t *testing.T) {
 func TestExchangeConsume_ServerToServerExemptFromLimiter(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
-	_, token := seedDashboardTenant(t, app, "exchange-s2s@test.com")
+	tenantID, _ := seedDashboardTenant(t, app, "exchange-s2s@test.com")
 
 	// No Origin header = the Worker proxy path, which must NOT be throttled
-	// by the per-IP backstop even beyond the browser budget.
+	// by the per-IP backstop even beyond the browser budget. Codes are
+	// minted directly in the store: this test pins the consume door's
+	// exemption, and the issue door now has its own per-tenant mint
+	// budget (TestExchangeIssue_PerTenantMintCap) that would refuse the
+	// 21st same-tenant mint before consume is ever reached.
 	for i := 0; i < exchangeConsumeMax+1; i++ {
-		rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+token, "")
-		var b struct {
-			Code string `json:"code"`
-		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		now := time.Now()
+		code, err := webExchangeStore.mint(tenantID, now, now.Add(time.Hour))
+		if err != nil {
 			t.Fatalf("mint failed: %v", err)
 		}
-		recConsume := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+b.Code+`"}`)
+		recConsume := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+code+`"}`)
 		if recConsume.Code != http.StatusOK {
 			t.Fatalf("expected 200 on server-to-server consume %d, got %d", i, recConsume.Code)
 		}
@@ -356,5 +358,157 @@ func TestExchangeStoreSweep_RemovesOnlyExpired(t *testing.T) {
 	}
 	if _, ok := s.entries["live"]; !ok {
 		t.Error("live entry must survive the sweep")
+	}
+}
+
+func TestExchangeIssue_PerTenantMintCap(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, token := seedDashboardTenant(t, app, "exchange-cap@test.com")
+	otherTenantID, _ := seedDashboardTenant(t, app, "exchange-cap-other@test.com")
+	// seedDashboardTenant issues the same fixture token for every
+	// tenant, so seeding the second tenant rebinds that token to it.
+	// Rebind the fixture token to the first tenant and give the
+	// second tenant its own session token.
+	webOtpStore.createSession(hashWebToken(token), tenantID)
+	otherToken := "exchange-cap-other-session-token"
+	webOtpStore.createSession(hashWebToken(otherToken), otherTenantID)
+
+	// Unauthenticated attempts must not burn the tenant's mint budget:
+	// the budget key is derived from the validated session, so spraying
+	// bad bearers cannot lock the legitimate tenant out.
+	for i := 0; i < 25; i++ {
+		rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer not-a-session", "")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("bad bearer attempt %d: expected 401, got %d", i, rec.Code)
+		}
+	}
+
+	// The mint budget mirrors the exchange-consume budget (20 per
+	// 15 minutes): the legitimate flow mints one code per login
+	// redirect, so 20 is generous retry headroom, and an authenticated
+	// loop cannot mint codes (and, via consume, successor sessions)
+	// without bound.
+	codes := make(map[string]bool)
+	var firstCode string
+	for i := 0; i < 20; i++ {
+		rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+token, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("mint %d within budget: expected 200, got %d: %s", i, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Code == "" {
+			t.Fatalf("mint %d: bad body %q err %v", i, rec.Body.String(), err)
+		}
+		if codes[body.Code] {
+			t.Fatalf("mint %d: duplicate code issued", i)
+		}
+		codes[body.Code] = true
+		if i == 0 {
+			firstCode = body.Code
+		}
+	}
+
+	rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+token, "")
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("mint past budget: expected 429, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// The cap is per tenant: another tenant's mint is unaffected.
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+otherToken, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("other tenant mint: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Refusal must not burn codes already minted: the first code still
+	// consumes into a session after the cap is hit.
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+firstCode+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("consume pre-cap code: expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestExchangeIssue_StoreCeilingRefusesWithoutBurningBudget(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	_, token := seedDashboardTenant(t, app, "exchange-ceiling@test.com")
+
+	// Fill the pending-code store to a one-code ceiling with a live
+	// code, mirroring the desktop-link/pairing ceilings.
+	webExchangeStore.mu.Lock()
+	webExchangeStore.max = 1
+	webExchangeStore.entries["live-code"] = &exchangeEntry{
+		tenantID:  "someone-else",
+		expiresAt: time.Now().Add(time.Minute),
+	}
+	webExchangeStore.mu.Unlock()
+	defer func() {
+		webExchangeStore.mu.Lock()
+		webExchangeStore.max = exchangeMaxCodes
+		webExchangeStore.entries = make(map[string]*exchangeEntry)
+		webExchangeStore.mu.Unlock()
+	}()
+
+	// More refusals than the whole mint budget: a full store must
+	// refuse before the per-tenant budget is spent, so retries
+	// during the 30s TTL window cannot lock the tenant out for the
+	// rest of the budget window.
+	for i := 0; i < 25; i++ {
+		rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+token, "")
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("full-store mint %d: expected 503, got %d: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+
+	webExchangeStore.mu.Lock()
+	delete(webExchangeStore.entries, "live-code")
+	webExchangeStore.mu.Unlock()
+
+	rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+token, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mint after store drains: expected 200 (budget unburned), got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestExchangeStoreMint_CeilingAndExpiredSweep(t *testing.T) {
+	// A store built without a ceiling fails closed at the production
+	// bound instead of minting without limit.
+	if got := (&exchangeStore{}).ceiling(); got != exchangeMaxCodes {
+		t.Fatalf("default ceiling: expected %d, got %d", exchangeMaxCodes, got)
+	}
+	s := &exchangeStore{entries: make(map[string]*exchangeEntry), max: 2}
+	now := time.Now()
+	first, err := s.mint("t1", now, now.Add(time.Hour))
+	if err != nil || first == "" {
+		t.Fatalf("first mint: code %q err %v", first, err)
+	}
+	second, err := s.mint("t1", now, now.Add(time.Hour))
+	if err != nil || second == "" || second == first {
+		t.Fatalf("second mint: code %q err %v", second, err)
+	}
+	if _, err := s.mint("t1", now, now.Add(time.Hour)); err != errExchangeStoreFull {
+		t.Fatalf("mint at ceiling: expected errExchangeStoreFull, got %v", err)
+	}
+	if !s.full() {
+		t.Fatal("store at ceiling must report full")
+	}
+
+	// Expired codes are swept on insert, so they never wedge the
+	// ceiling past their TTL even though the background sweep ticks
+	// slower than the TTL.
+	s.mu.Lock()
+	s.entries[first].expiresAt = now.Add(-time.Second)
+	s.mu.Unlock()
+	third, err := s.mint("t1", now, now.Add(time.Hour))
+	if err != nil || third == "" {
+		t.Fatalf("mint after expiry: code %q err %v", third, err)
+	}
+	if _, ok := s.entries[first]; ok {
+		t.Error("expired entry must be swept on insert")
+	}
+	if _, ok := s.entries[second]; !ok {
+		t.Error("live entry must survive the insert sweep")
 	}
 }

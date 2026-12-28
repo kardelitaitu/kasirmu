@@ -405,6 +405,7 @@ func allWindowLimiters() []*windowLimiter {
 		webResetRequestLimiter,
 		webResetVerifyLimiter,
 		exchangeConsumeLimiter,
+		exchangeIssueLimiter,
 		oauthStartLimiter,
 		webResumeLimiter,
 		webPauseLimiter,
