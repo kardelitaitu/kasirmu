@@ -179,6 +179,20 @@ def imported_names(text):
     return names
 
 
+TEST_SUFFIXES = (".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")
+
+
+def is_test_file(fn):
+    """A test file is never production, wherever it sits. Both passes must
+    agree on this: the function pass learned it when colocated suites beside
+    their subject were collected as production (14 test-vs-test findings),
+    and the const pass then repeated the same omission -- 57 findings in the
+    2026-12-28 quiet-tree baseline, every one a generic stub const (`bundle`,
+    `l10n`, `api`) shadowing another colocated test file, none a copy of
+    production code. One predicate, both collectors."""
+    return fn.endswith(TEST_SUFFIXES)
+
+
 def collect_prod(dirs=None):
     """name -> list of (path, body_tokens).
 
@@ -205,7 +219,7 @@ def collect_prod(dirs=None):
                 # reported as a shadow of CardTenderPanel.test.tsx — 14 findings,
                 # all test-vs-test, none of them a copy of production code. Same
                 # suffix test scripts/verify/verify-feature-registry.py:201 already uses.
-                if fn.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
+                if is_test_file(fn):
                     continue
                 path = os.path.join(root, fn)
                 text = read(path)
@@ -267,6 +281,11 @@ def collect_prod_consts(dirs=None):
                 continue
             for fn in files:
                 if not fn.endswith((".ts", ".tsx")):
+                    continue
+                # Same exclusion as collect_prod, via the shared predicate:
+                # a colocated test file's stub consts are not production
+                # constants a sibling test can shadow.
+                if is_test_file(fn):
                     continue
                 path = os.path.join(root, fn)
                 for name, entries in consts_in(read(path)).items():
@@ -624,6 +643,27 @@ def shell_ladder() -> int:
         if rc != 2 or "no test directory found" not in said:
             print("  x rung 5: a missing fixture __tests__ dir must refuse rc 2 "
                   "(rc=%r said=%r)" % (rc, said[-200:]), file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 6: a colocated test file in a production directory is not
+        # production for the CONST pass either -- its stub const matching a
+        # __tests__ const is test-vs-test, not a shadow. (The function pass
+        # already excluded these; the const pass reported 57 such findings
+        # in the 2026-12-28 baseline.) The benign function keeps the
+        # examined population non-empty.
+        root = build(tmp,
+                     test_body=("const bundle = { locales: ['en'] };\n"
+                                "function helperThing(x: number): number {"
+                                " return x + 1; }\n"))
+        with open(os.path.join(root, "ui", "src", "utils",
+                               "quickActions.test.tsx"),
+                  "w", encoding="utf-8", newline="\n") as f:
+            f.write("const bundle = { locales: ['en'] };\n")
+        rc, said = run(root)
+        if rc != 0 or "verify-test-shadow-copies: OK" not in said:
+            print("  x rung 6: a colocated test const must not be graded as "
+                  "production (rc=%r said=%r)" % (rc, said[-200:]),
+                  file=sys.stderr)
             return 1
         shell += 1
 
