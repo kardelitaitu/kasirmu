@@ -92,6 +92,13 @@ pub(crate) async fn start_and_store(
     image_dir: PathBuf,
     port: u16,
 ) -> Result<(), AppError> {
+    // Test-only bind-race injection: fail the next start on an armed
+    // port once, so rotation rollback is exercised deterministically
+    // (a real squatter would block the rollback bind as well).
+    #[cfg(test)]
+    if port != 0 && tests::take_fail_next_start(port) {
+        return Err(AppError::Internal("injected start failure".into()));
+    }
     let (configured_port, secret, api_db, api_db_path, store_id) = prepare(state).await?;
     let port = if port == 0 { configured_port } else { port };
     let sink = local_api::StoreAuditSink::new(api_db.clone(), store_id);
@@ -251,14 +258,38 @@ async fn run_rotate_secret(
             .map_err(AppError::Internal)?;
     }
 
-    {
+    let old_secret = {
         let db = state.db.lock().await;
+        let old = local_api::load_or_create_secret(&db).map_err(AppError::Internal)?;
         local_api::rotate_secret(&db).map_err(AppError::Internal)?;
-    }
+        old
+    };
 
     // Running server still holds the OLD secret in its AppState —
-    // restart it so the new key takes effect immediately.
-    restart_running(state, image_dir).await?;
+    // restart it so the new key takes effect immediately. If the
+    // restart still fails after preflight (bind race: another process
+    // grabbed the port in the stop-to-start window), restore the old
+    // secret and restart the old server: a failed rotation must not
+    // kill the working API or silently change the credential while
+    // reporting Err (same rollback shape as the port change).
+    let port = state.local_api.lock().await.as_ref().map(|h| h.port);
+    if let Err(err) = restart_running(state, image_dir.clone()).await {
+        let Some(port) = port else {
+            return Err(err);
+        };
+        let restored = async {
+            let db = state.db.lock().await;
+            kasirmu_core::Settings::set_local_api_secret(&db, &old_secret)
+                .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))?;
+            drop(db);
+            start_and_store(state, image_dir, port).await
+        }
+        .await;
+        return Err(match restored {
+            Ok(()) => err,
+            Err(rb) => AppError::Internal(format!("{err}; rollback to {port} failed: {rb}")),
+        });
+    }
     build_status(state).await
 }
 
@@ -404,7 +435,9 @@ pub async fn local_api_set_store_scoped(
 /// state, not the socket); minted tokens must be regenerated from the
 /// panel afterwards. When the restart inputs no longer resolve (e.g.
 /// the served store became unopenable), rotation is refused before the
-/// persisted secret or the running server is touched.
+/// persisted secret or the running server is touched; if the restart
+/// itself fails (bind race), the old secret is restored and the old
+/// server restarted before the error is reported.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_rotate_secret_scoped(

@@ -4,6 +4,19 @@
 
 use super::*;
 use crate::state::AppState;
+use std::sync::atomic::{AtomicU16, Ordering};
+
+/// One-shot start-failure injection for the rotation bind-race test:
+/// armed with the running server's port, consumed by the next
+/// `start_and_store` on that port (the `cfg(test)` hook there).
+/// Port-keyed so a parallel test's start can never consume it.
+static FAIL_NEXT_START_PORT: AtomicU16 = AtomicU16::new(0);
+
+pub(super) fn take_fail_next_start(port: u16) -> bool {
+    FAIL_NEXT_START_PORT
+        .compare_exchange(port, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+}
 
 #[tokio::test]
 async fn build_status_reflects_settings_and_slot() {
@@ -519,5 +532,48 @@ async fn rotate_secret_with_unopenable_served_store_keeps_server_and_old_secret(
         local_api::load_or_create_secret(&db).unwrap(),
         old_secret,
         "failed rotation must not change the persisted secret"
+    );
+}
+
+#[tokio::test]
+async fn rotate_secret_restart_failure_restores_old_secret_and_server() {
+    // Bind-race residue: preflight passes and the new secret persists,
+    // then the restart bind fails (another process grabbed the port in
+    // the stop-to-start window). Reporting Err while the credential
+    // silently changed and the API is dead is the bug: a failed
+    // rotation must restore the old secret AND restart the old server
+    // on the same port.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+
+    FAIL_NEXT_START_PORT.store(port, Ordering::SeqCst);
+    let err = run_rotate_secret(&state, image_dir.clone()).await;
+    assert!(err.is_err(), "restart failure must surface as Err");
+
+    {
+        let db = state.db.lock().await;
+        assert_eq!(
+            local_api::load_or_create_secret(&db).unwrap(),
+            old_secret,
+            "failed rotation must restore the old secret"
+        );
+    }
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must be restarted after failed rotation"
+    );
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "rolled-back server must answer on the old port"
     );
 }
