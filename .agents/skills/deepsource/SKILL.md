@@ -10,7 +10,10 @@ description: >
      (skills/deepsource/SKILL.md) at commit 335482179ca35c6059c87fdac0a4076f531e9f9d,
      MIT License, Copyright (c) 2026 DeepSource Corp. The upstream body below is
      kept verbatim; kasir.mu-specific rules live in the final section so an
-     upstream re-sync is a diff of everything above that section. -->
+     upstream re-sync is a diff of everything above that section. Two local
+     deviations above that section: the --path example names a real tree
+     path (the upstream illustrative example does not exist here and read
+     as drift), and the audit footer at the end. -->
 
 # DeepSource CLI
 
@@ -32,7 +35,7 @@ Narrow by severity, category, or path:
 ```bash
 deepsource issues --severity critical,major --output json
 deepsource issues --category security,bug-risk --output json
-deepsource issues --path src/auth --output json
+deepsource issues --path crates/kasirmu-core/src --output json
 deepsource issues --severity critical --category security --limit 20 --output json
 ```
 
@@ -107,3 +110,5 @@ Run `deepsource <command> --help` for detailed flag reference.
 - **Fixing findings:** a finding is a claim to verify against the code, not an order. Reproduce or refute it first, fix real issues under the repo TDD skill with scoped tests run before committing, and commit only your own files by pathspec in this shared checkout. Never push or merge without the owner's explicit order.
 - **Secrets findings:** never paste a suspected secret value into chat, a commit message, or a suppression comment. Name the file and line, treat the value as compromised until the owner rotates it, and only then remove it from the tree.
 - **Report with evidence:** state the scope queried (PR, commit, or default branch), counts by severity and category from the JSON output, which findings are new versus pre-existing, and what remains dashboard-only or unverified.
+
+> last audited 28-12-26 by skill-drift-guard

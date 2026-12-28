@@ -122,3 +122,27 @@ write_probe() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"No drift detected"* ]]
 }
+
+@test "paths: a bundled helper named skill-relative is NOT drift" {
+  # A vendored skill names its own script as `scripts/helper.sh`; the file
+  # exists under the skill directory, not the repo root. Resolving only
+  # from the root reported it missing (sentinel-api, 2026-12-28 baseline).
+  write_probe 'Use the bundled `scripts/helper.sh` script.'
+  mkdir -p "$PROBE_DIR/scripts"
+  printf '#!/bin/sh\n' > "$PROBE_DIR/scripts/helper.sh"
+  run bash "$PROJECT_ROOT/.agents/skills/skill-drift-guard/scripts/detect.sh" \
+      --check=paths
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"No drift detected"* ]]
+}
+
+@test "paths: a skill-relative path that exists in neither frame IS drift" {
+  # The skill-relative frame must not become a blanket excuse for
+  # `scripts/...` tokens: absent under both the root and the skill dir,
+  # the finding still fires.
+  write_probe 'Use the bundled `scripts/__missing_helper__.sh` script.'
+  run bash "$PROJECT_ROOT/.agents/skills/skill-drift-guard/scripts/detect.sh" \
+      --check=paths
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"scripts/__missing_helper__.sh"* ]]
+}
