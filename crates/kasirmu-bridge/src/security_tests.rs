@@ -1574,12 +1574,14 @@ async fn s28e_with_keyring_cancellation_lets_the_worker_finish_quietly() {
 /// over blank material. A padded real secret still counts.
 #[test]
 fn blank_stored_secret_reads_as_no_key() {
-    let keyring = kasirmu_security::InMemoryKeyring::new();
-    keyring.set_secret(ENCRYPTION_KEY_NAME, "   ").unwrap();
+    // Seeded through the scripted fake, not set_secret: blank writes are
+    // refused on every backend now, so a blank entry can only be legacy
+    // state the read door must still treat as unconfigured.
+    let blank = ScriptedKeyring::status(Ok(None), Ok(Some("   ".into())));
     assert!(
-        !key_rotation_status(&keyring).unwrap().has_key,
+        !key_rotation_status(&blank).unwrap().has_key,
         "whitespace-only secret is unconfigured"
     );
-    keyring.set_secret(ENCRYPTION_KEY_NAME, " pad ").unwrap();
-    assert!(key_rotation_status(&keyring).unwrap().has_key);
+    let padded = ScriptedKeyring::status(Ok(None), Ok(Some(" pad ".into())));
+    assert!(key_rotation_status(&padded).unwrap().has_key);
 }
