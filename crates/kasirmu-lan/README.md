@@ -38,6 +38,14 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 - KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing.
 
+- **KDS ingress is vetted whole-ticket.** The tablet refuses a placed or
+  discovery-snapshot ticket whose header `item_count < 1`, any line `qty < 1`,
+  or whose quantities overflow i64 (header-only legacy tickets with a positive
+  count pass; the header need not equal the line sum). On the desktop, a
+  line-scoped `kds.order_recalled` (`line_item_id: Some(..)`, blank included)
+  is refused with a warning rather than escalated to a whole-ticket recall —
+  there is no line-recall writer yet; `line_item_id: None` recalls the whole
+  ticket.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
 - **Two transports, selected by the first byte.** `0x01` = Noise

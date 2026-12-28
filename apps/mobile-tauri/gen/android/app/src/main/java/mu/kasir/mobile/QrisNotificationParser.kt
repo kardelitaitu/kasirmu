@@ -17,10 +17,9 @@ data class ParsedQrisPayment(
  * to extract settled QRIS payments with zero payment gateway MDR fees.
  *
  * Stricter than the Rust parser in `crates/qris-core/src/notification.rs`:
- * same package allowlist, but exact case-sensitive package matching,
- * additional reject phrasing for non-settled, negated, promo, and plain
- * outgoing forms, and abbreviated-amount refusal that the Rust parser
- * does not yet implement. This listener path is the live auto-confirm
+ * same package allowlist and reject phrasing (non-settled, negated, promo,
+ * and plain outgoing forms), but exact case-sensitive package matching and
+ * abbreviated-amount refusal that the Rust parser does not yet implement. This listener path is the live auto-confirm
  * surface, so it must not be relaxed to the Rust twin's current rules.
  */
 object QrisNotificationParser {
