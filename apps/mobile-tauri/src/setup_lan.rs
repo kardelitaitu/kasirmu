@@ -356,6 +356,21 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     let db = state.db.lock().await;
                                     let store = kasirmu_core::db::Store::new(&db);
                                     for ticket in queue.tickets {
+                                        // Same wire-quantity gate as the
+                                        // placed event above: a snapshot
+                                        // ticket reaches ingest whole, so
+                                        // impossible quantities would land
+                                        // verbatim on the kitchen queue.
+                                        if !crate::kds_ticket::discovered_quantities_plausible(
+                                            &ticket.order,
+                                            &ticket.line_items,
+                                        ) {
+                                            tracing::warn!(
+                                                order = %ticket.order.id,
+                                                "refusing a discovered KDS ticket with impossible line quantities"
+                                            );
+                                            continue;
+                                        }
                                         if let Err(e) = store.ingest_kds_order(
                                             &ticket.order,
                                             &ticket.line_items,

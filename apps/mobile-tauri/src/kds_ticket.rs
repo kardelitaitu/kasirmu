@@ -1,4 +1,5 @@
-//! Building the local ticket row from a LAN `kds.order_placed` event.
+//! Building and vetting local ticket rows from LAN KDS ingress: the
+//! `kds.order_placed` event and the discovery queue snapshot.
 //!
 //! `setup_lan.rs` is compiled only for the real app (`#[cfg(not(test))]`), so
 //! this construction lived where no test could reach it — same extraction as
@@ -10,19 +11,13 @@
 //! `item_count` (and a summary like "-5x Soup") out of the kitchen queue;
 //! the unchecked sum also panicked the LAN daemon task in debug builds.
 
-use kasirmu_core::KdsOrder;
+use kasirmu_core::{KdsLineItem, KdsOrder};
 use kasirmu_lan::KdsOrderPlaced;
 
 /// The pending ticket row for a placed event, or `None` when its line
 /// quantities cannot describe a real ticket.
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
-    let mut item_count: i64 = 0;
-    for item in &placed.items {
-        if item.qty < 1 {
-            return None;
-        }
-        item_count = item_count.checked_add(item.qty)?;
-    }
+    let item_count = line_item_count(&placed.items)?;
     Some(KdsOrder {
         id: placed.kds_order_id.clone(),
         sale_id: placed.sale_id.clone(),
@@ -53,3 +48,26 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
 #[cfg(test)]
 #[path = "kds_ticket_tests.rs"]
 mod tests;
+
+/// Whether a discovery-snapshot ticket's quantities can describe a real
+/// ticket: a positive header count and, for structured lines, each
+/// quantity at least 1 with a sum that fits `i64`. Header-only legacy
+/// tickets (no lines) keep their positive header count. The header count
+/// is not required to equal the line sum: a summary-only item update can
+/// legitimately set it independently of the stored lines.
+pub(crate) fn discovered_quantities_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
+    order.item_count >= 1 && line_item_count(lines).is_some()
+}
+
+/// Sum of line quantities, or `None` when any quantity is below 1 or the
+/// sum overflows `i64`.
+fn line_item_count(lines: &[KdsLineItem]) -> Option<i64> {
+    let mut item_count: i64 = 0;
+    for item in lines {
+        if item.qty < 1 {
+            return None;
+        }
+        item_count = item_count.checked_add(item.qty)?;
+    }
+    Some(item_count)
+}

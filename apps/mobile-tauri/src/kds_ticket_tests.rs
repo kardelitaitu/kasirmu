@@ -1,5 +1,6 @@
-use super::order_from_placed;
+use super::{discovered_quantities_plausible, order_from_placed};
 use kasirmu_core::KdsLineItem;
+use kasirmu_core::KdsOrder;
 use kasirmu_lan::KdsOrderPlaced;
 
 fn line(id: &str, qty: i64) -> KdsLineItem {
@@ -61,4 +62,59 @@ fn quantities_summing_past_i64_refuse_instead_of_wrapping() {
         order_from_placed(&placed(vec![line("l-1", i64::MAX), line("l-2", 1)])).is_none(),
         "an overflowing item_count must refuse, not wrap negative or panic"
     );
+}
+
+fn discovered(item_count: i64) -> KdsOrder {
+    KdsOrder {
+        id: "kds-1".into(),
+        sale_id: "sale-1".into(),
+        store_id: None,
+        target_instance_id: None,
+        status: "pending".into(),
+        items_summary: "Soup".into(),
+        item_count,
+        display_number: Some(7),
+        received_at: "2026-12-28T10:00:00Z".into(),
+        started_at: None,
+        ready_at: None,
+        served_at: None,
+        prep_time_seconds: 0,
+        kitchen_zone: Some("kitchen".into()),
+        notes: String::new(),
+        table_number: None,
+        priority: false,
+        ticket_prefix: String::new(),
+    }
+}
+
+#[test]
+fn discovered_tickets_with_impossible_quantities_are_refused() {
+    // The discovery snapshot is the twin of the placed event: it reaches
+    // ingest whole, so a zero/negative line, an overflowing line sum, or
+    // a non-positive header count would land verbatim on the queue.
+    assert!(discovered_quantities_plausible(
+        &discovered(5),
+        &[line("l-1", 2), line("l-2", 3)]
+    ));
+    assert!(
+        discovered_quantities_plausible(&discovered(5), &[]),
+        "header-only legacy"
+    );
+    assert!(!discovered_quantities_plausible(
+        &discovered(0),
+        &[line("l-1", 1)]
+    ));
+    assert!(!discovered_quantities_plausible(&discovered(-3), &[]));
+    assert!(!discovered_quantities_plausible(
+        &discovered(1),
+        &[line("l-1", 0)]
+    ));
+    assert!(!discovered_quantities_plausible(
+        &discovered(1),
+        &[line("l-1", 2), line("l-2", -5)]
+    ));
+    assert!(!discovered_quantities_plausible(
+        &discovered(i64::MAX),
+        &[line("l-1", i64::MAX), line("l-2", 1)]
+    ));
 }
