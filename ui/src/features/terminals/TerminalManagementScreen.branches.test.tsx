@@ -298,3 +298,45 @@ describe('TerminalManagementScreen binding selector branches', () => {
     expect(screen.getByRole('button', { name: /clear binding/i })).toBeInTheDocument();
   });
 });
+
+describe('TerminalManagementScreen table recovery states', () => {
+  it('recovers from a failed load when Retry succeeds', async () => {
+    api.list
+      .mockRejectedValueOnce(new Error('ipc down'))
+      .mockResolvedValue([terminal()]);
+    renderScreen();
+    const retry = await screen.findByRole('button', { name: /retry/i });
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+  });
+
+  it('opens the register dialog from the empty state action', async () => {
+    api.list.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() =>
+      expect(screen.getByText(/no terminals registered yet/i)).toBeInTheDocument(),
+    );
+    // Header button plus the empty-state action share the label; the empty
+    // state's is the one inside the card, and it must open the same dialog.
+    const actions = screen.getAllByRole('button', { name: /register terminal/i });
+    expect(actions.length).toBe(2);
+    await userEvent.click(actions[actions.length - 1]!);
+    await waitFor(() =>
+      expect(screen.getByText('Register New Terminal')).toBeInTheDocument(),
+    );
+  });
+
+  it('shows the terminal code badge only when the terminal carries a code', async () => {
+    api.list.mockResolvedValue([
+      terminal({ code: 'A7' } as Partial<TerminalDto>),
+      terminal({ id: 't-2', name: 'Bar', deviceId: 'dev-002' }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    expect(within(rowOf('Front Counter')).getByText('#A7')).toBeInTheDocument();
+    expect(within(rowOf('Bar')).queryByText(/^#/)).toBeNull();
+  });
+});
+
