@@ -452,10 +452,26 @@ impl CloudExporter {
         config: &BigQueryConfig,
     ) -> Result<CloudExportResult, ExportError> {
         let payload = bigquery_insert_payload(ndjson);
-        let (status, body) = http
-            .post_json(url, Some(access_token), &payload)
-            .await
-            .map_err(|e| ExportError::Internal(format!("BigQuery request failed: {e}")))?;
+        // The whole bundle travels in this one insertAll request, so
+        // a transport error after dispatch is an unknown outcome for
+        // every row: it may have landed before the connection
+        // dropped. Like the Snowflake INSERT path, that is a failed
+        // result carrying the confirmed count (zero -- no response
+        // confirmed any row), never a bare error an operator reads
+        // as "nothing was exported" and retries into duplicates.
+        let (status, body) = match http.post_json(url, Some(access_token), &payload).await {
+            Ok(response) => response,
+            Err(e) => {
+                return Ok(CloudExportResult {
+                    success: false,
+                    rows_exported: 0,
+                    message: format!(
+                        "BigQuery request failed: {e}; outcome unknown for {} rows \u{2014} check the warehouse before retrying",
+                        ndjson.len()
+                    ),
+                });
+            }
+        };
         Ok(bigquery_export_result(
             (200..300).contains(&status),
             &status_label(status),

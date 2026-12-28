@@ -1370,19 +1370,35 @@ fn bigquery_insert_sends_bearer_and_classifies_the_response() {
         result.message
     );
 
-    let http = ScriptedHttp::new(vec![Err("dns failure".to_string())]);
-    let err = block_on(CloudExporter::export_to_bigquery_with(
+    // A transport error after dispatch is an unknown outcome, not a
+    // bare error: the single insertAll request may have landed before
+    // the connection dropped, so reporting an error (read as "nothing
+    // was exported, retry the bundle") invites duplicate rows. Like
+    // the Snowflake INSERT path, it is a failed result carrying the
+    // confirmed count (zero: no response confirmed any row) and
+    // naming the unknown outcome.
+    let http = ScriptedHttp::new(vec![Err("connection reset".to_string())]);
+    let result = block_on(CloudExporter::export_to_bigquery_with(
         &http,
         url,
         "ya29.token",
         &ndjson_rows(2),
         &config,
     ))
-    .unwrap_err();
+    .unwrap();
+    assert!(!result.success, "got: {}", result.message);
+    assert_eq!(result.rows_exported, 0);
     assert!(
-        err.to_string().contains("BigQuery request failed"),
-        "got: {err}"
+        result.message.contains("BigQuery request failed"),
+        "got: {}",
+        result.message
     );
+    assert!(
+        result.message.contains("unknown"),
+        "got: {}",
+        result.message
+    );
+    assert!(result.message.contains("2 rows"), "got: {}", result.message);
 }
 
 // ── GCP token exchange over a scripted transport ─────────────────────────
