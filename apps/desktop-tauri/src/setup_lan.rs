@@ -1059,10 +1059,11 @@ fn collect_kds_tickets(
 /// store read at all — leaves the previous snapshot in place and
 /// returns `false`; a complete rebuild, including a genuinely empty
 /// queue, replaces it and returns `true`. An ambiguous rebuild is
-/// refused the same way: the same ticket id read from two stores, or
-/// one ticket carrying a line id twice, names two rows with one
-/// identity, so publishing both (or silently keeping one store's
-/// lines and routing) would misroute every peer bump/recall for it.
+/// refused the same way: the same ticket id read from two stores,
+/// one ticket carrying a line id twice, or the same line id resident
+/// on two tickets, names two rows with one identity, so publishing
+/// both (or silently keeping one store's lines and routing) would
+/// misroute every peer bump/recall for it.
 /// A malformed identity is refused too: ticket/line ids are
 /// producer-minted UUIDs and station entries are device instance
 /// ids, all matched verbatim downstream, so a blank or padded
@@ -1092,8 +1093,10 @@ fn apply_kds_snapshot_rebuild(
         }
     }
     let mut ticket_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    // Snapshot-scoped, not per ticket: a line id resident on two
+    // tickets is the same ambiguity as one carried twice.
+    let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for ticket in &tickets {
-        let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let malformed = foundation::identity::classify_identity(&ticket.order.id).is_err()
             || ticket
                 .line_items
