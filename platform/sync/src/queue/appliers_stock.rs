@@ -4,6 +4,7 @@
 //! Behaviour-preserving move only. Each applier assumes it is already inside
 //! the caller transaction and must never commit.
 
+use foundation::identity::classify_identity;
 use kasirmu_core::db::Store;
 use kasirmu_core::error::CoreError;
 use rusqlite::OptionalExtension;
@@ -156,7 +157,8 @@ pub(super) fn product_has_location_rows(
     }
 }
 
-/// Refuse a stock movement whose identity fields are empty.
+/// Refuse a stock movement whose identity fields are not clean
+/// producer-minted identities.
 ///
 /// The producer always mints `id`/`item_id`/`store_id`, so an empty one
 /// is payload drift. An empty `id` is worse than malformed:
@@ -166,6 +168,13 @@ pub(super) fn product_has_location_rows(
 /// its delta silently lost (measured 2026-12-25: the first empty-id
 /// movement applied `Ok(true)`). Permanent Validation, before any
 /// ledger row or receipt is written.
+///
+/// The classification is the strict foundation identity seam
+/// (`classify_identity`): these are minted row identities, never
+/// spaced values, so interior whitespace or a control character is
+/// the same drift as the blank and padded spellings -- it names a
+/// movement, product, or store no producer minted. The field and
+/// message are unchanged for every fault.
 pub(super) fn refuse_empty_stock_movement_identity(
     payload: &StockMovementPayload,
 ) -> Result<(), CoreError> {
@@ -178,7 +187,7 @@ pub(super) fn refuse_empty_stock_movement_identity(
         // movement this terminal never applied, so the delta lands
         // under an identity no redelivery of the real movement will
         // ever match -- applied twice, receipted both times.
-        if value.trim().is_empty() || value.trim() != value {
+        if classify_identity(value).is_err() {
             return Err(CoreError::Validation {
                 field: "payload",
                 message: format!(

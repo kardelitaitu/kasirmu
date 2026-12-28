@@ -5,6 +5,7 @@
 //! four formerly-private currency helpers are now `pub(super)` because the
 //! refund and sale/payment families call them — still no wider than `queue`.
 
+use foundation::identity::{trimmed_identity, trimmed_identity_strict_control};
 use kasirmu_core::error::CoreError;
 use kasirmu_core::settings::Settings;
 // `IngestPolicyKind` is the TRAIT that provides `admits()`; importing only the
@@ -63,20 +64,35 @@ pub(super) fn refuse_empty_sale_id(sale_id: &str) -> Result<(), CoreError> {
 /// the padded tombstone identities `product_delete_sku` and
 /// `customer_erasure_identity` already refuse. Refuse permanently,
 /// naming the field.
+///
+/// The verdicts are the foundation identity seam's trimmed forms,
+/// used as verdicts only -- an accepted value is stored verbatim,
+/// never repaired into its trimmed spelling. This gate deliberately
+/// does NOT take the seam's strict classification: it also serves
+/// fields whose producer values may carry an interior space (a
+/// spaced SKU is mintable at the product door, the settings
+/// namespace is open, an idempotency key is opaque), and refusing
+/// every interior whitespace would quarantine legitimate payloads.
+/// The truth table is therefore unchanged: blank is "empty",
+/// padding is "whitespace-padded", an interior control (tab
+/// included) is "control characters", and an interior space is
+/// accepted. The check order is load-bearing for the message: a
+/// padded control-bearing value reads "whitespace-padded", exactly
+/// as before.
 pub(super) fn refuse_empty_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
-    if value.trim().is_empty() {
+    let Some(normalised) = trimmed_identity(Some(value.to_string())) else {
         return Err(CoreError::Validation {
             field,
             message: format!("{field} must not be empty"),
         });
-    }
-    if value.trim() != value {
+    };
+    if normalised != value {
         return Err(CoreError::Validation {
             field,
             message: format!("{field} must not be whitespace-padded"),
         });
     }
-    if value.chars().any(char::is_control) {
+    if trimmed_identity_strict_control(Some(normalised)).is_none() {
         return Err(CoreError::Validation {
             field,
             message: format!("{field} must not contain control characters"),
