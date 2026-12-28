@@ -1074,6 +1074,14 @@
     },
     {
       "id": "identity-helpers",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 14,
+          "folded_label": "Identity helpers"
+        }
+      ],
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
@@ -1096,6 +1104,14 @@
     },
     {
       "id": "redirect-policy",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 16,
+          "folded_label": "Redirect policy"
+        }
+      ],
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
@@ -2713,6 +2729,14 @@
     },
     {
       "id": "core-size-ratchet",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 13,
+          "folded_label": "Core size ratchet"
+        }
+      ],
       "label": "Core size ratchet",
       "status": "required",
       "self_test": "python3 scripts/verify/verify-core-size.py --self-test",
@@ -2733,6 +2757,13 @@
     },
     {
       "id": "shell-size-ratchet",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 12
+        }
+      ],
       "label": "Shell size ratchet",
       "status": "required",
       "self_test": "python3 scripts/verify/verify-shell-size.py --self-test",
@@ -3291,6 +3322,14 @@
     },
     {
       "id": "write-transactions",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 15,
+          "folded_label": "Write transactions"
+        }
+      ],
       "label": "Write transactions",
       "status": "required",
       "runners": {
@@ -3467,7 +3506,7 @@
         {
           "surface": "pre-commit",
           "section": "Rust compile: affected crates",
-          "order": 12
+          "order": 17
         },
         {
           "surface": "pre-push",

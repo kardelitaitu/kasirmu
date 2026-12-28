@@ -2,7 +2,7 @@
 
 # Agent Ops Handbook
 
-> Teeth, not history: the 9 pre-commit steps, their CI backstops, and the CSS blind spot.
+> Teeth, not history: the 10 pre-commit steps, their CI backstops, and the CSS blind spot.
 > For the statement of the rules themselves, read root `AGENTS.md`.
 
 ## Which section to read when a gate surprises you
@@ -77,7 +77,7 @@ population. Measured 2026-10-27: **826 collected, 826 on disk, 0 missing, 0 extr
 A wrong comparison here is worse than no comparison: it either invents a gap nobody has or
 hides a real one. Both failure modes were live in the same ten minutes.
 
-## The 9 pre-commit steps (source: `.githooks/pre-commit`)
+## The 10 pre-commit steps (source: `.githooks/pre-commit`)
 
 1. **Line-ending normalization** — strips CR from staged text files (working tree + index). Skips `*.bat`/`*.cmd` (working tree stays CRLF for cmd.exe) and real binaries. CI stand-in only: `dev-ci.yml` runs `scripts/tests/test-eol-guard.sh` (a fixture self-test, not a live CRLF check).
 2. **Bundle parity** — `scripts/verify/verify-bundle-parity.py --staged-only` with all `--include-*` flags, over staged files in `features`, `components`, `app`, `theme`, `registries`, `contexts`, `hooks` (the hook's `--scan-dirs` list, which also matches the checker's own docstring). Eight surfaces checked against `.ftl`/`.id.ftl`. CI: `dev-ci.yml#i18n` via `scripts/dev/lint-i18n.sh`.
@@ -96,7 +96,8 @@ landing instead of being discovered at push time. Missing rustfmt aborts the com
 the install hint; CI keeps the workspace-wide check as the backstop. Per-step: seconds on
 a commit that stages one crate. (Added 2026-10-09 — the eighth step; it never auto-formats,
 which is why the workspace-wide `cargo fmt` check became advisory at the same time.)
-9. **Rust compile (affected crates)** — `cargo check --all-targets` over the crates this commit stages, mapped to their owning crate by the nearest ancestor `Cargo.toml`. Skipped when no `.rs` file is staged. `--all-targets` because the failure this step was written for (a signature grows, one call site is missed) lands in `*_tests.rs` and `benches/` just as readily as in production code. (Added 2026-12-14 — the ninth step. Commit `43c81ba43` added a parameter to `insert_sale_line` and missed two call sites; `HEAD` did not compile for **207 commits**, because all eight steps above are content gates and none of them ran `cargo`. The repository's one `cargo check --workspace` lived in pre-push, and a branch with no upstream never pushes.) CI: `dev-ci.yml#cargo-check` (`cargo check --workspace --all-targets --all-features`) is the workspace-wide backstop.
+9. **Drift gates: cheap census checks** — shell/core size ratchets, identity helpers, write transactions and redirect policy (each a 0.9–2.0s whole-tree census, measured 2026-12-28) graded against the materialized commit tree when the commit stages Rust/Go/worker code or their baselines; these kept going red only at certify/CI time. CI: `dev-ci.yml#static-gates`.
+10. **Rust compile (affected crates)** — `cargo check --all-targets` over the crates this commit stages, mapped to their owning crate by the nearest ancestor `Cargo.toml`. Skipped when no `.rs` file is staged. `--all-targets` because the failure this step was written for (a signature grows, one call site is missed) lands in `*_tests.rs` and `benches/` just as readily as in production code. (Added 2026-12-14 — then the ninth step, now tenth. Commit `43c81ba43` added a parameter to `insert_sale_line` and missed two call sites; `HEAD` did not compile for **207 commits**, because all eight steps above are content gates and none of them ran `cargo`. The repository's one `cargo check --workspace` lived in pre-push, and a branch with no upstream never pushes.) CI: `dev-ci.yml#cargo-check` (`cargo check --workspace --all-targets --all-features`) is the workspace-wide backstop.
 
 Amended 2026-10-08 (`a9837a2ec`): in pre-push, the workspace-wide `cargo fmt --all -- --check` is now ADVISORY — it reports drift but no longer fails the push. The pre-push verdict is diff-scoped: `rustfmt --check --edition 2024 <the push's own .rs files>` (chunked, 25 per task), with the file list handed over by the hook as `--rust-files`. Rationale: the workspace check was red at HEAD almost every day from other lanes' hunks (8 hunks / 6 files on 2026-10-08), which failed every Rust-touching push for drift it did not introduce. `dev-ci.yml#rust-fmt`, `scripts/check.sh` and `scripts/release/release.sh` keep the workspace-wide check as-is.
 
