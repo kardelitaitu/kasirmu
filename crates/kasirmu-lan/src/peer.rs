@@ -560,8 +560,29 @@ pub(crate) async fn handle_peer_with_auth(
                     Ok(Ok(ct)) => {
                         let mut pt = vec![0u8; ct.len()];
                         let mut answered = false;
-                        if let Ok(n) = state.read_message(&ct, &mut pt) {
-                            let text = std::str::from_utf8(&pt[..n]).unwrap_or("");
+                        // A first frame that does not decrypt (garbage,
+                        // empty, replayed from another session, or not
+                        // UTF-8 once decrypted) is tampering or desync,
+                        // not "no discovery request": drop the peer
+                        // rather than streaming the broadcast and replay
+                        // to a session whose first transport frame never
+                        // authenticated — the same refusal phase 3 and
+                        // the oversized-first-frame read error already
+                        // make.
+                        let decrypted = state
+                            .read_message(&ct, &mut pt)
+                            .ok()
+                            .and_then(|n| std::str::from_utf8(&pt[..n]).ok())
+                            .map(str::to_string);
+                        let Some(text) = decrypted else {
+                            tracing::warn!(
+                                peer = %peer_addr,
+                                "noise first frame did not decrypt — dropping the peer"
+                            );
+                            return;
+                        };
+                        {
+                            let text = text.as_str();
                             if let Ok(d) = serde_json::from_str::<DiscoverMsg>(text)
                                 && d.op == "discover"
                             {
@@ -608,11 +629,7 @@ pub(crate) async fn handle_peer_with_auth(
                             // A first frame that is not a discovery request may still
                             // be an uplink event; dropping it loses the peer's first
                             // mutation (LAN-FIRST-UPLINK-LINE-DISCARDED-01).
-                            let text = std::str::from_utf8(
-                                &pt[..pt.iter().position(|&b| b == 0).unwrap_or(pt.len())],
-                            )
-                            .unwrap_or("")
-                            .trim();
+                            let text = text.trim();
                             if let Some(handler) = &uplink_handler
                                 && is_uplink_line(text)
                             {

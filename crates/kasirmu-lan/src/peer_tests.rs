@@ -898,6 +898,78 @@ async fn peer_phase1_noise_oversized_first_frame_drops_peer() {
         .unwrap();
 }
 
+/// Phase 1 noise AEAD failure: a first frame that does not decrypt
+/// (garbage, empty, or a replay from another session) is tampering
+/// or desync, not "no discovery request" — the peer is dropped
+/// rather than streamed to, exactly as a phase-3 decrypt failure
+/// and an oversized first frame already are. Streaming on would
+/// hand the full broadcast (and any address-keyed replay) to a
+/// session whose first transport frame never authenticated.
+#[tokio::test]
+async fn peer_phase1_noise_undecryptable_first_frame_drops_peer() {
+    for garbage in [vec![0u8; 32], Vec::new()] {
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (v2_cfg, _) = PskV2Config::generate("s3cret").unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_peer_with_auth(
+                stream,
+                "noise-garbage-peer".into(),
+                rx,
+                OfflineReplayBuffer::new(),
+                Some(Arc::new("s3cret".to_string())),
+                Some(Arc::new(v2_cfg)),
+                true,
+                Some(Arc::new(
+                    "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+                )),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+        });
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let secret = PskV2Config::fresh_static_secret_hex().unwrap();
+        let (_transport, _remote, _cfg) =
+            noise_handshake_initiator_v2_passphrase(&mut client, "s3cret", &secret, None)
+                .await
+                .unwrap();
+
+        // A framed payload that is not a valid transport message
+        // under this session's keys (the empty frame is the same
+        // refusal phase 3 already makes).
+        write_frame(&mut client, &garbage).await.unwrap();
+        let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+
+        let mut received = Vec::new();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received),
+        )
+        .await
+        .expect("undecryptable first frame must drop the peer (EOF or reset)");
+        match read {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            Err(e) => panic!("unexpected read error after drop: {e}"),
+        }
+        assert!(
+            received.is_empty(),
+            "dropped peer must receive no discovery response or event frame"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("peer task must end after the undecryptable first frame")
+            .unwrap();
+    }
+}
+
 /// Spawn one plain peer task with a discovery payload configured, so
 /// phase 1 runs; returns the task, the client socket and the
 /// broadcast sender feeding phase 3.
