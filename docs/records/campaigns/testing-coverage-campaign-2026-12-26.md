@@ -15581,7 +15581,7 @@ still asserted the pre-`e847e4304` policy (*“only duplicates should be rejecte
 identity gate now refuses a blank node id (`code: "invalid-identity"`, *“node id must be a
 non-empty identity without whitespace or control characters”*). The gate landed in
 `modules/topology/src/persistence.rs:838-848` with its own test
-(`persistence_tests.rs:148 topology_structure_identities_must_classify`); the shell test was
+(`persistence_tests.rs:145 topology_structure_identities_must_classify`); the shell test was
 the stale side. It now asserts the refusal *and* that `load_topology_data` returns `None` — a
 refused save persists nothing. 49/49 topology command tests green.
 
