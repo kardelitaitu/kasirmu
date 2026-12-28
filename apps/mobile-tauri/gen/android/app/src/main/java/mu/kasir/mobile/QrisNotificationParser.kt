@@ -42,14 +42,16 @@ object QrisNotificationParser {
         RegexOption.IGNORE_CASE
     )
     // Multiplier abbreviation directly after a figure (`Rp50rb`,
-    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`): the digit capture alone is
+    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, and the
+    // colloquial `-an` forms `Rp50ribuan`/`Rp1jtan`): the digit
+    // capture alone is
     // not the amount (50rb is 50.000, not 50), and the scale is
     // ambiguous enough (`1,5jt`) that guessing a multiplier could
     // confirm the wrong sale. Such a figure poisons the extraction
     // in extractAmount, like a signed or fractional figure, unless
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
-        """^\s*(?:rb|ribu|jt|juta|miliar|k)\b""",
+        """^\s*(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?\b""",
         RegexOption.IGNORE_CASE
     )
     private val SENDER_REGEX = Regex(

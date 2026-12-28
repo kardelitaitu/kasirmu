@@ -427,6 +427,41 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun miliarAndSuffixedAbbreviationsNeverTruncateToSmallFigure() {
+        // The multiplier refusal covered rb/ribu/jt/juta/miliar/k, but
+        // the miliar shorthand "M" and the colloquial "-an" forms were
+        // missing, and the trailing word-boundary meant "ribuan"/"jtan"
+        // slipped past too: "Rp2M" read as a 2-rupiah payment and
+        // "Rp50ribuan" as 50 rupiah. A truncated figure is a wrong
+        // amount that could auto-confirm a mismatched sale, so these
+        // abbreviated figures refuse like the covered spellings.
+        for (text in listOf(
+            "Pembayaran QRIS Rp2M berhasil diterima",
+            "Pembayaran QRIS Rp 2 M berhasil diterima",
+            "Pembayaran QRIS Rp1,500M berhasil diterima",
+            "Pembayaran QRIS Rp50ribuan berhasil diterima",
+            "Pembayaran QRIS Rp1jtan berhasil diterima",
+            "Pembayaran QRIS Rp50rbu berhasil diterima",
+            "Pembayaran QRIS Rp2 miliaran berhasil diterima"
+        )) {
+            assertNull(QrisNotificationParser.extractAmount(text))
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // An abbreviated labelled balance beside a real payment stays
+        // set aside, and ordinary m-words after a plain figure are not
+        // multipliers.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 2M. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 masuk ke saldo kamu"))
+    }
+
+    @Test
     fun nonSettledQrisStatesNeverParseAsPayment() {
         // Merchant apps also notify the non-settled states of a QRIS
         // invoice: awaiting payment, processing, failed, cancelled,
