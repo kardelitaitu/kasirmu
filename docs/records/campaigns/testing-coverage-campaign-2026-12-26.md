@@ -16200,3 +16200,49 @@ Lessons:
   failure names the wrong layer.
 - Assert "neither refusal mutated the row" after a double refusal — an error return that already
   wrote half the change is invisible in the per-door assertions.
+
+## Round 283 — the purchasing doors, and a list gated harder than the read (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/purchasing.rs` measured 0/124 lines: ten generated doors over
+`kasirmu_bridge::purchasing`, no sibling suite, and no `test_modules` entry in the shim manifest
+— so nothing on the shell had ever resolved a session for this domain.
+
+Four cases in a new `purchasing_shim_tests.rs` (fresh db + provisioned baseline + seeded roles,
+owner and a `purchasing:view` viewer, store `store-a` with two catalog SKUs so the PO validation
+has something to resolve against):
+
+1. **supplier doors round trip and refuse a ghost** — create with the optional fields, list, get by
+   id, ghost None, update name and phone (the `UpdateSupplierArgs` payload carries every field, so
+   an omitted one would clear it), and a blank code refuses.
+2. **an approved order receives per line and a second receive refuses** — create a two-line PO
+   (draft, total 17 000 minor), the status door approves it, then `receive_..._with_lines` takes
+   7 + 1 damaged and 4: status received, `received_date` set, and the plain receive door refuses a
+   second time because the row is no longer approved.
+3. **the plain receive door and the order reads answer** — list/get/ghost get, a DRAFT order is not
+   receivable, approve, receive.
+4. **a viewer reads but each write door refuses** — the viewer may list suppliers and read ONE
+   purchase order, and is refused (PermissionDenied) on create/update supplier, CREATE PO, update
+   status and both receives.
+
+**Finding, pinned as measured:** `list_purchase_orders_scoped` is gated on `purchasing:manage`
+while `get_purchase_order_scoped` is gated on `purchasing:view` (`kasirmu-bridge/src/purchasing.rs`,
+the six `require_session_permission` calls in order). A viewer can open any order by id but cannot
+list them — asymmetric with `list_suppliers_scoped`, which is view-gated. The case asserts the
+refusal as it is and names the asymmetry, so a later decision to relax or tighten the gate fails
+loudly instead of silently.
+
+| Before | After |
+|---|---|
+| 0/124 lines (0.0%) | **114/124 (91.9%)** |
+| no shell suite | 4 door cases, 10 doors |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A generated domain with no `test_modules` entry is the reliable zero: check the manifest before
+  measuring, because the generator is the only thing that wires a suite.
+- A permission matrix is not uniform across a domain: map each door to its gate by reading the
+  six `require_session_permission` calls, not by assuming the list and the get share one.
+- Receiving is a state machine: draft refuses, approved receives, received refuses a second time —
+  assert all three, because the middle one alone passes even if the guard is gone.
