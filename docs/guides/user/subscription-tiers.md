@@ -165,6 +165,13 @@ that merely implies something about it, so the check runs **before** the inferre
    **Until then the matrix above is the effective truth**, and this section describes the
    mechanism, not a lever you can pull today.
 
+Server-side, stored grants are allowlist-filtered again at signing time
+(`filterFeatureGrants`), so rows written via PocketBase admin or manual edit
+cannot graft non-boolean keys into a signed payload. Stored grants that are
+unreadable, malformed, or non-empty with no allowlisted key — and a failed
+subscription lookup — **withhold every grantable feature** rather than
+silently dropping an admin withhold; an explicit `{}` remains the clear.
+
 Code of record: `payload_feature_grant` in `crates/kasirmu-core/src/subscription.rs`,
 `server_grant_for` in each client's `src/commands/subscription.rs`, and the `Features`
 field in `apps/license-server/main.go`.

@@ -180,13 +180,14 @@ Implemented today:
     each pair, keyed by a per-install salt — fraud-prevention retention
     with no readable PII, so erasure cannot reset the one-trial-per-device
     lock. A tenant who never claimed a trial retains no hashes.
-  - **License keys**: unlinked but kept as the financial audit trail;
-    provider identifiers stay on the key rows (support/refund linkage),
-    identifying notes scrubbed.
+  - **License keys**: unlinked but kept as the financial audit trail; the
+    row is revoked (`status=revoked`, `revoked_at` set, so the public CRL
+    carries its hash), provider subscription/order ids are cleared, and
+    notes are dropped wholesale. Unused webhook-minted keys linked only by
+    provider id are included, and identity links naming the erased email
+    at the provider are deleted even if never linked to the tenant.
   - **Revenue events/adjustments**: amounts/provider/tier kept for tax and
-    audit; tenant linkage, provider subscription id, and identifying notes
-    cleared (the provider-id split above is deliberate: keys need provider
-    linkage, revenue only needs amounts).
+    audit; tenant linkage and all notes cleared.
   - **Postgres `audit_log`**: retained under legal/security obligation for
     a 2-year policy period (owner ruling 2026-12-26), not purged per-tenant
     — it is append-only and HMAC-chained, and mid-chain deletion would

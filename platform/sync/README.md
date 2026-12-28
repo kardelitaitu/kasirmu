@@ -102,4 +102,9 @@ successful `complete_sale_scoped`. The tablet uses an `Arc<Notify>` field on
 `AppState` (`sync_wakeup`) that the inline sync daemon in `apps/mobile-tauri/src/setup_daemons.rs`
 selects on.
 
+A `payment.recorded` consumed before its sale arrives is receipted without
+a payments row; redelivery after the sale lands applies the owed tender
+exactly once, and redelivery while the sale is still absent stays
+suppressed.
+
 > last audited 19-10-26 by docs-auditor
