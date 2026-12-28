@@ -4899,6 +4899,37 @@ async fn deduction_location_read_and_override_gates() {
         .unwrap();
     assert!(ghost.is_none(), "a ghost cart has no deduction location");
 
+    // The cart carries no owner, so "the caller's own cart" cannot be
+    // checked: reading any named cart's deduction location is
+    // SALES_PROCESS work. A sales:view-only session in the SAME store
+    // must be refused, not handed the location.
+    let view_token = process_only
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    process_only.sessions().write().unwrap().insert(
+        view_token.clone(),
+        SessionContext::new(
+            "user-pin-sales:view".into(),
+            "role-pin-sales:view".into(),
+            "terminal-1".into(),
+            "s-deduction-gate".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let err = get_cart_deduction_location_scoped(&process_only.ctx(), started.cart_id, &view_token)
+        .await
+        .expect_err("reading a cart deduction location must need SALES_PROCESS");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:process"),
+            "the refusal must be the SALES_PROCESS gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+
     let bad_token =
         get_cart_deduction_location_scoped(&process_only.ctx(), started.cart_id, "bad-token").await;
     assert!(

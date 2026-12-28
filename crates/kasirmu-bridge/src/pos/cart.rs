@@ -655,14 +655,22 @@ pub async fn compute_cart_tax_scoped(
 // ── Scoped variants (ADR #7) ────────────────────────────────────
 
 /// Scoped variant of `get_cart_deduction_location` (ADR #7).
+///
+/// Requires `SALES_PROCESS`. The caller names the cart and neither the
+/// cart nor its `active_carts` row carries an owner, so "the caller's
+/// own cart" cannot be checked; the POS doors that read this (the
+/// register screen and its cart actions) are sales work, and the Staff
+/// preset holds the permission.
 pub async fn get_cart_deduction_location_scoped(
     ctx: &BridgeCtx<'_>,
     cart_id: CartId,
     session_token: &str,
 ) -> Result<Option<DeductionLocationInfo>, BridgeError> {
-    // ungated-ok: a read of the caller's own active cart's deduction location
-    let (_session, _conn) = ctx.resolve_scope(session_token)?;
-    let db = lock_store_db(&_conn)?;
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, kasirmu_core::permissions::SALES_PROCESS)
+        .await?;
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let db = lock_store_db(&conn)?;
     let store = Store::new(&db);
     let result = store.get_active_cart_deduction_location_info(&cart_id)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
