@@ -6,7 +6,7 @@ findings: MSL-4 FIXED here — earn_points and redeem_points now maintain custom
 next: none | perf: projection UPDATE is one indexed row per mutation
 */
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::CoreError;
 use crate::loyalty::{LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction};
@@ -144,6 +144,33 @@ pub(super) fn validate_tier_config(
     Ok(())
 }
 
+/// Refuse a blank, missing, or erased customer for a loyalty door that
+/// would create or credit an account: erasure forfeits the balance, so
+/// minting a fresh account (or points) on the tombstone resurrects
+/// exactly what erasure took.
+fn require_unerased(conn: &Connection, customer_id: &str, action: &str) -> Result<(), CoreError> {
+    let erased: Option<bool> = conn
+        .query_row(
+            "SELECT erased_at IS NOT NULL FROM customers WHERE id = ?1",
+            params![customer_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if customer_id.trim().is_empty() || erased.is_none() {
+        return Err(CoreError::NotFound {
+            entity: "customer",
+            id: customer_id.to_owned(),
+        });
+    }
+    if erased == Some(true) {
+        return Err(CoreError::Validation {
+            field: "customer_id",
+            message: format!("this customer has been erased and cannot {action}"),
+        });
+    }
+    Ok(())
+}
+
 impl Store<'_> {
     /// Get or create a loyalty account for a customer.
     /// If the account already exists, it is returned as-is.
@@ -152,23 +179,7 @@ impl Store<'_> {
         &self,
         customer_id: &str,
     ) -> Result<LoyaltyAccount, CoreError> {
-        // Check if customer exists.
-        let customer_exists: bool = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM customers WHERE id = ?1",
-                params![customer_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-
-        if customer_id.trim().is_empty() || !customer_exists {
-            return Err(CoreError::NotFound {
-                entity: "customer",
-                id: customer_id.to_owned(),
-            });
-        }
+        require_unerased(self.conn, customer_id, "have a loyalty account")?;
 
         // INSERT OR IGNORE makes creation atomic with respect to the
         // UNIQUE(customer_id) constraint. A concurrent caller may win the
@@ -700,29 +711,10 @@ pub(crate) fn earn_points_with_conn(
     sale_id: &str,
     total_minor: i64,
 ) -> Result<Option<LoyaltyTransaction>, CoreError> {
-    // The account must belong to a real, unerased customer: erasure
-    // forfeits the points balance, so earning afterwards (a late-finalized
-    // sale, the standalone door on an unawarded pre-erasure sale) would
-    // mint fresh redeemable value onto the tombstone.
-    let erased: Option<bool> = conn
-        .query_row(
-            "SELECT erased_at IS NOT NULL FROM customers WHERE id = ?1",
-            params![customer_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if customer_id.trim().is_empty() || erased.is_none() {
-        return Err(CoreError::NotFound {
-            entity: "customer",
-            id: customer_id.to_owned(),
-        });
-    }
-    if erased == Some(true) {
-        return Err(CoreError::Validation {
-            field: "customer_id",
-            message: "this customer has been erased and cannot earn loyalty points".into(),
-        });
-    }
+    // Earning after erasure (a late-finalized sale, the standalone door
+    // on a pre-erasure sale) would mint fresh redeemable value onto the
+    // tombstone; refuse like get-or-create does.
+    require_unerased(conn, customer_id, "earn loyalty points")?;
 
     // Get-or-create the account. INSERT OR IGNORE is atomic with respect
     // to the UNIQUE(customer_id) constraint; concurrent callers then read

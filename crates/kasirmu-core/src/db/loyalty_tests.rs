@@ -2188,3 +2188,28 @@ fn earn_points_refuses_an_erased_customer() {
         .unwrap();
     assert_eq!(projected, 0, "tombstone carries a points balance");
 }
+
+/// Erasure forfeits the balance; get-or-create must not resurrect a
+/// loyalty account on the tombstone (fresh row when none existed, or
+/// the forfeited account handed back as usable when one did).
+#[test]
+fn get_or_create_refuses_an_erased_customer() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_customer(&conn, "cust-2", "Bob");
+    let s = store(&conn);
+    s.get_or_create_loyalty_account("cust-2").unwrap();
+    s.erase_customer("cust-1").unwrap();
+    s.erase_customer("cust-2").unwrap();
+    for id in ["cust-1", "cust-2"] {
+        let err = s.get_or_create_loyalty_account(id).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "customer_id"),
+            "get-or-create for erased {id} is a typed refusal: {err:?}"
+        );
+    }
+    let accounts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(accounts, 1, "erased get-or-create minted an account");
+}
