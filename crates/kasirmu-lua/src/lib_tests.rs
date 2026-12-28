@@ -2980,3 +2980,57 @@ fn expensive_stdlib_calls_check_the_hook_deadline_before_running() {
         "legitimate format/rep/concat use must work: {result:?}"
     );
 }
+
+/// `table.move` is the other unbounded stdlib C loop: it copies
+/// element by element in C, nils included, executing no Lua
+/// instructions, and its range is an explicit argument no memory
+/// cap bounds — measured about 310 ms moving 10M nils, so a
+/// range around 1e9 freezes checkout for tens of seconds in one
+/// call despite both budgets. The sandbox must refuse a move
+/// whose range exceeds the budget as a catchable Lua error, and
+/// check the invocation deadline before delegating like the
+/// other expensive doors. The range here is large enough to be
+/// far over any defensible budget yet finishes in well under a
+/// second pre-fix (bounded Red).
+#[test]
+fn sandbox_refuses_table_move_with_huge_range() {
+    let lua = runtime();
+    let started = std::time::Instant::now();
+    let result = lua.load_str("local t = {} table.move(t, 1, 10000000, 2)");
+    let err = result.expect_err("huge-range move must refuse");
+    assert!(
+        err.to_string().contains("move refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "refusal must be prompt, took {:?}",
+        started.elapsed()
+    );
+    // Ordinary moves keep working, including empty ranges and
+    // moves between tables.
+    let legit = lua.load_str(
+        "local t = {1, 2, 3} table.move(t, 1, 3, 2) \
+         assert(t[2] == 1 and t[4] == 3) \
+         local u = {} table.move(t, 2, 4, 1, u) \
+         assert(u[1] == 1 and u[3] == 3) \
+         table.move(t, 5, 4, 1) \
+         local big = {1} \
+         for _ = 1, 10 do table.move(big, 1, #big, #big + 1) end \
+         assert(#big == 1024)",
+    );
+    assert!(legit.is_ok(), "legitimate move use must work: {legit:?}");
+    // Deadline door, like the other expensive stdlib calls.
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(lines, total_minor, currency) \
+           local t = {1, 2} table.move(t, 1, 2, 3) return {} \
+         end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "a move past the hook deadline must abort, got {result:?}"
+    );
+}

@@ -75,6 +75,11 @@ next: none — crate stable | perf: N/A
 //!   still check the invocation deadline before delegating, so a
 //!   loop of individually cheap-to-start C calls cannot outrun
 //!   the deadline between counting-hook firings.
+//! - **Move range budget**: `table.move` copies element by
+//!   element in C, nils included, over a range no memory cap
+//!   bounds (measured about 310 ms for 10M nils, tens of seconds
+//!   around 1e9); a guard refuses ranges over the sandbox budget
+//!   as a catchable Lua error, checking the deadline first.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
 //!
@@ -621,6 +626,71 @@ fn install_deadline_guards(
     Ok(())
 }
 
+/// Maximum element range one `table.move` call may copy. The C
+/// loop copies element by element, nils included, executing no
+/// Lua instructions, and the range is an explicit argument no
+/// memory cap bounds: measured about 310 ms moving 10M nils in
+/// the debug test profile, so an uncapped range around 1e9
+/// freezes checkout for tens of seconds in one call. This cap
+/// bounds one call to roughly 30 ms of that measured cost while
+/// staying far above any array a plugin can build inside the
+/// instruction and memory budgets.
+const MAX_MOVE_RANGE: i128 = 1_000_000;
+
+/// Integer value of an argument the table library would accept
+/// as an index (integers, and floats with an integral value), or
+/// `None` for values the real function refuses instantly with a
+/// type error.
+fn coercible_integer(value: &mlua::Value) -> Option<i128> {
+    match value {
+        mlua::Value::Integer(i) => Some(i128::from(*i)),
+        mlua::Value::Number(f) if f.is_finite() && f.fract() == 0.0 => Some(*f as i128),
+        _ => None,
+    }
+}
+
+/// Wrap `table.move` in the real `table` library with a range
+/// budget and the deadline check, before the read-only proxy
+/// seals it — the same placement as the pattern and sort guards.
+/// Arguments and results pass through untouched; a range the
+/// guard cannot read delegates so the real function raises its
+/// own type error, and an empty range (`e < f`) is the no-op Lua
+/// defines it as.
+fn install_move_guard(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    let table_tbl: mlua::Table = lua
+        .globals()
+        .get("table")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let original: mlua::Function = table_tbl
+        .get("move")
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    let state = Arc::clone(state);
+    let wrapper = lua
+        .create_function(
+            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                check_invocation_deadline(&state)?;
+                if let (Some(first), Some(last)) = (
+                    args.get(1).and_then(coercible_integer),
+                    args.get(2).and_then(coercible_integer),
+                ) && last - first + 1 > MAX_MOVE_RANGE
+                {
+                    return Err(mlua::Error::RuntimeError(format!(
+                        "move refused: range exceeds the sandbox budget ({MAX_MOVE_RANGE} elements); move fewer elements"
+                    )));
+                }
+                original.call(args)
+            },
+        )
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    table_tbl
+        .set("move", wrapper)
+        .map_err(|e| LuaError::Init(e.to_string()))?;
+    Ok(())
+}
+
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
@@ -802,6 +872,7 @@ impl LuaRuntime {
             install_pattern_guards(&lua, &state)?;
             install_sort_guard(&lua, &state)?;
             install_deadline_guards(&lua, &state)?;
+            install_move_guard(&lua, &state)?;
 
             // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
             // `__index` to these globals, so every plugin resolves
