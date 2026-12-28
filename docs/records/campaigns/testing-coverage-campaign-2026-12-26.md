@@ -14805,3 +14805,87 @@ command context.
    reading dark), suspect the extractor before the code — this is the Rust twin of the
    v8 attribution artifact the UI rounds kept hitting.
 Open objectives: keep improving test coverage.
+
+## Round 256 — the generated shims nobody ever called (2026-12-28, backend)
+
+### What was dark
+
+`apps/desktop-tauri/src/commands/reports.rs` measured **0/423 lines**. Not a few
+arms: the entire module. The file is generated from
+`scripts/shell-shims/manifest.json` and every one of its 25 `#[tauri::command]`
+bodies is a one-line delegation to `kasirmu_bridge::reports`, which is well covered —
+so the bridge suites were green while the shell surface that actually dispatches
+them had never been entered once.
+
+The header was self-deceiving too: it carried `#[allow(unused_imports)] // sibling
+reports_tests.rs depends on it` on two imports, but **no `reports_tests.rs`
+existed** — the sibling had been removed and the comment outlived it. That is the
+detectable shape of this class: a generated shim with a stale sibling reference.
+
+### The harness
+
+The desktop shell already owns everything needed (`AppState::for_test_with_conn`,
+`tauri::test::mock_builder`), and the mobile history suite had a working fixture
+shape (global db with roles/users, a provisioned store db, a minted session). New
+`apps/desktop-tauri/src/commands/reports_tests.rs`:
+
+- `reports_state()` — migrated global db, `seed_provisioned_baseline`,
+  `seed_default_roles`, a `role-reports` holding `["reports:view","reports:export"]`,
+  a user on it, a store db opened through `StoreDatabaseManager` and seeded, and a
+  `SessionContext` for `store-a`;
+- `ok(door, result)` — a panic that names the door, so a refusal reads as
+  `get_category_popularity_trend_scoped refused a permitted session: …` instead of
+  a bare `unwrap`;
+- one `#[tokio::test]` calling all 25 doors (dates `2026-07-01`..`2026-07-31`,
+  `limit 5`, `order_by "revenue"`, `granularity "daily"`, `top_categories 3`),
+  and a second case proving the custom-report door needs `reports:export` rather
+  than `reports:view`.
+
+### The wiring belongs to the generator
+
+The test module is **not** hand-wired. `reports.rs` is generated, so the wiring line
+comes from the manifest: `"test_modules": {"desktop": "reports_tests"}` on the
+reports domain, then `python3.12 scripts/dev/gen-shell-shims.py`. Diff after
+regeneration was exactly one file — `reports.rs` gained
+`#[cfg(test)] #[path = "reports_tests.rs"] mod tests;` — which also proves the
+checked-in generated tree was drift-free before the change.
+
+### Measured
+
+Targeted report (`cargo llvm-cov nextest -p kasirmu-app --all-features
+-E 'test(commands::reports::tests)'`):
+
+| | before | after |
+|---|---|---|
+| `reports.rs` lines covered | 0 / 423 (0.0%) | **387 / 423 (91.5%)** |
+| truly dark lines in the file | 234 | **31** |
+| `kasirmu-app` crate lines | 1,660 / 9,814 (16.9%) | ~2,047 / 9,814 (~20.9%) |
+
+203 true-dark lines flipped, no line went dark that was not dark before.
+
+The 31 that remain are not gaps: 24 are `#[tauri::command]` attribute lines whose
+expansion regions never execute, and 6 are the `resolve_report_scope` adapter
+(`:36-45`) which is `#[allow(dead_code)]` because the shims call the bridge
+directly — the function exists only for the extraction contract. In other words the
+file is at 100% of the code that can run.
+
+### Why this matters for the ratchet
+
+The round-255 re-rank put the Tauri shells on top of the true-dark table, and this
+is what that looks like when one file is taken seriously: `kasirmu-app` moves about
+four points in one module, against a 14.9 floor set when the shell measured 16.9.
+**No floor is raised yet** — a ratchet needs a confirming pair, and this is one
+run on a targeted filter. The next Rust pair should earn `kasirmu-app` a real raise,
+and the same manifest switch is available for every other generated domain
+(`products`, `inventory`, `updates`, `history`) that is still on 0.
+
+### Lessons
+
+1. A generated module is a coverage hole with a confident comment on top. When a
+   shim file names a sibling test module, check the file exists; when it does not,
+   the manifest is the place to add it.
+2. One provisioned fixture plus a labelled `ok()` helper makes 25 near-identical
+   doors cheap — the label is what turns a failure into a diagnosis.
+3. Attribute-macro lines (`#[tauri::command]`) will always read dark. Do not treat
+   them as owed coverage; count them out loud so the next round does not chase them.
+Open objectives: keep improving test coverage.

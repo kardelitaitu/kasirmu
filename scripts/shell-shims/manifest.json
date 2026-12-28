@@ -147,6 +147,7 @@
     },
     {
       "module": "reports",
+      "test_modules": {"desktop": "reports_tests"},
       "doc": ["Reports Tauri commands.", "Bodies live in kasirmu_bridge::reports; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [
