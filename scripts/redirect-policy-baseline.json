@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "description": "Baseline for scripts/verify/verify-redirect-policy.py: production outbound-client sites that do not refuse redirects outright, recorded 2026-12-28. SHRINK-ONLY: when a site is hardened to Policy::none / outboundClient / redirect manual, delete its entry in the same change -- a stale entry fails the gate. Adding an entry is a reviewed decision recorded in its reason, not a way to silence the gate. Entries are keyed by path + kind + enclosing fn + detail, never line numbers; the detail pins the exact policy shape, so weakening a baselined site (for example dropping no_proxy) changes its key and fails.",
+  "entries": [
+    {
+      "path": "apps/mobile-tauri/src/commands/updater.rs",
+      "kind": "rust-custom-redirect",
+      "site": "build_download_client",
+      "detail": "redirect=custom:update_redirect_policy,no_proxy=present",
+      "reason": "APK download must follow the release CDN's https hops; update_redirect_policy (kasirmu-bridge updater_guard) validates every hop stays https on an allowed host shape, and no_proxy is still set"
+    },
+    {
+      "path": "apps/mobile-tauri/src/commands/updater.rs",
+      "kind": "rust-custom-redirect",
+      "site": "check_app_update",
+      "detail": "redirect=custom:update_redirect_policy,no_proxy=present",
+      "reason": "Update-manifest fetch must follow the release CDN's https hops; update_redirect_policy (kasirmu-bridge updater_guard) validates every hop stays https on an allowed host shape, and no_proxy is still set"
+    }
+  ]
+}

@@ -1951,6 +1951,14 @@ jobs:
         run: python3 scripts/verify/verify-identity-helpers.py
       - name: Identity helpers self-test
         run: python3 scripts/verify/verify-identity-helpers.py --self-test
+      # Redirect census: outbound clients refuse redirects and env
+      # proxies (Rust reqwest builders, Go outboundClient/healthcheck
+      # pins, worker fetch manual); the updater custom-policy
+      # exception is baselined shrink-only and a stale entry fails.
+      - name: Redirect policy
+        run: python3 scripts/verify/verify-redirect-policy.py
+      - name: Redirect policy self-test
+        run: python3 scripts/verify/verify-redirect-policy.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the

@@ -1052,8 +1052,13 @@ if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
     # dispatch re-enters UnmarshalJSON forever. Measured 2026-12-08: stack
     # overflow on go1.27.4, "ok ... 129.028s" on go1.25.0. A missing local
     # toolchain fails loud (download) -- the silent wrong-version run is the
-    # defect this line exists for.
-    GO_PINNED="go$(awk '/^go [0-9]/ {print $2; exit}' apps/license-server/go.mod)"
+    # defect this line exists for. The go directive may name only
+    # major.minor (go.mod currently says "go 1.27"), but GOTOOLCHAIN takes
+    # a full release name -- "go1.27" is not one and the go command refuses
+    # it -- so a bare major.minor gains its .0 patch. A toolchain line in
+    # go.mod already names a full release and wins over the go directive.
+    # Pinned by scripts/__tests__/check-gotoolchain.test.mjs.
+    GO_PINNED="$(awk '/^toolchain go[0-9]/ {print $2; found=1; exit} /^go [0-9]/ && !v {v=$2} END {if (!found) {if (v ~ /^[0-9]+\.[0-9]+$/) v=v".0"; print "go" v}}' apps/license-server/go.mod)"
     export GOTOOLCHAIN="$GO_PINNED"
     step "go fmt" "gofmt -l apps/license-server" gofmt -l apps/license-server
     step "go vet" "go -C apps/license-server vet ./..." go -C apps/license-server vet ./...
@@ -1628,6 +1633,13 @@ step "secret debug self-test" "$PYTHON scripts/checks/check-secret-debug.py --se
 # migrating a helper to the seam must delete its baseline entry.
 step "identity helpers" "$PYTHON scripts/verify/verify-identity-helpers.py" "$PYTHON" scripts/verify/verify-identity-helpers.py
 step "identity helpers self-test" "$PYTHON scripts/verify/verify-identity-helpers.py --self-test" "$PYTHON" scripts/verify/verify-identity-helpers.py --self-test
+# Redirect census: a credential/body-bearing outbound client that
+# follows redirects (or honours an env proxy) can be re-aimed by a
+# 3xx at another origin. Census across Rust reqwest builders, the
+# Go outboundClient/healthcheck pins and worker fetch; the updater
+# custom-policy exception is baselined shrink-only.
+step "redirect policy" "$PYTHON scripts/verify/verify-redirect-policy.py" "$PYTHON" scripts/verify/verify-redirect-policy.py
+step "redirect policy self-test" "$PYTHON scripts/verify/verify-redirect-policy.py --self-test" "$PYTHON" scripts/verify/verify-redirect-policy.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

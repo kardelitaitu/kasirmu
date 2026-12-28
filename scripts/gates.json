@@ -1095,6 +1095,28 @@
       "budget_note": "net-new: no existing gate censuses identity-helper definitions; the 2026-12-28 census found 64 divergent copies and ~416 inline trim patterns, so review discipline alone demonstrably does not hold the seam singular"
     },
     {
+      "id": "redirect-policy",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Redirect policy",
+          "Redirect policy self-test"
+        ]
+      },
+      "label": "Redirect policy (outbound clients refuse redirects and proxies)",
+      "status": "required",
+      "_note": "Added 2026-12-28 (redirect census). A credential- or body-bearing outbound client that follows redirects can be re-aimed by a 3xx (a 307 carries custom credential headers and the preserved body cross-origin; reqwest strips only its known sensitive headers), and an honoured env/system proxy receives credentials in cleartext on an http base. The census hardened every production door (12 Rust reqwest builders with no_proxy + Policy::none, the Go outboundClient/healthcheck pins, 13 worker fetches with redirect manual); verify-redirect-policy.py keeps the census closed across Rust/Go/worker, test code exempt. scripts/redirect-policy-baseline.json records the one validated exception (the updater's https-only custom policy, two sites) and is shrink-only: a stale entry fails, and the detail key pins the policy shape so dropping no_proxy from a baselined site fails instead of hiding inside its entry.",
+      "runners": {
+        "check.sh": [
+          "redirect policy",
+          "redirect policy self-test"
+        ]
+      },
+      "self_test": "python3 scripts/verify/verify-redirect-policy.py --self-test",
+      "budget_note": "net-new: no existing gate censuses outbound-client construction; the 2026-12-28 census found redirect-following, proxy-honouring clients behind credential headers in Rust, Go and the worker, hardened door by door, so review discipline alone demonstrably does not hold this line"
+    },
+    {
       "id": "gate-completeness",
       "ci": {
         "workflow": "dev-ci.yml",
