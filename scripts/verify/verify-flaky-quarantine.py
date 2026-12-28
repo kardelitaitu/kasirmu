@@ -3,7 +3,8 @@
 scripts/verify/verify-flaky-quarantine.py — AUDIT-27 CI-09 enforcement gate.
 
 Validates scripts/flaky-quarantine.json:
-  • schema sanity (version + entries)
+  • schema sanity (version + entries; a missing 'entries' key refuses,
+    it does not default to an empty registry)
   • every entry has test, owner, issue, reason, date, expiry
   • every entry references a GitHub issue (URL or #NN)
   • no entry is expired (expiry >= today)
@@ -413,7 +414,21 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-    print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest)" % shell)
+        # rung 11 -- a manifest with no 'entries' key at all must refuse rc 1,
+        # not default to an empty registry. The typo'd-key shape is the live
+        # hazard: 'entires' carrying an EXPIRED entry used to read as
+        # "0 entries, none expired" PASS -- the registry vanished and the
+        # gate printed clean over it. An explicit "entries": [] stays valid
+        # (that is the real manifest's shape); a missing key is malformed.
+        shell += 1
+        put([], raw=json.dumps({"version": 1, "entires": [entry(expiry=past)]}))
+        rc, text = run(root=base)
+        if rc != 1 or "'entries' is missing" not in text:
+            print("  x rung 11: a manifest missing 'entries' must refuse rc 1 (rc=%r text=%r)"
+                  % (rc, text[-90:]), file=sys.stderr)
+            return 1
+
+    print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest, missing-entries)" % shell)
     return 0
 
 
@@ -477,7 +492,17 @@ def main(argv=None, root=None) -> int:
         print("FAIL: manifest must be an object with version = 1")
         return 1
 
-    entries = data.get("entries", [])
+    # A missing 'entries' key is a malformed manifest, not an empty registry:
+    # defaulting it to [] read a typo'd key ('entires', carrying an expired
+    # entry) as "0 entries, none expired" PASS -- the registry vanished and
+    # the gate printed clean over it. An explicit "entries": [] is the valid
+    # empty shape and still passes; absent is refused, like every other
+    # input this gate cannot read.
+    if "entries" not in data:
+        print("FAIL: manifest 'entries' is missing -- an absent registry is not "
+              "an empty one; refusing to read it as 0 entries")
+        return 1
+    entries = data["entries"]
     if not isinstance(entries, list):
         print("FAIL: manifest 'entries' must be a list")
         return 1
