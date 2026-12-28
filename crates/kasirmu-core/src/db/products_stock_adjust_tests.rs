@@ -1091,3 +1091,125 @@ fn seed_product_id(conn: &Connection, sku: &str) -> String {
     )
     .unwrap()
 }
+
+/// Ledger sum for one product — the authoritative side of the
+/// summary-vs-ledger conservation invariant.
+fn ledger_sum(conn: &Connection, product_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(delta), 0) FROM stock_movements WHERE item_id = ?1",
+        params![product_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// A location-less legacy adjustment on a multi-location product must move
+/// only the canonical-default row by the delta. Stamping the cross-location
+/// aggregate over that row (the pre-ADR-19 shape) double-counts every unit
+/// held elsewhere: summary total, reader qty and the ledger diverge, and
+/// the phantom units are sellable. The sync applier already dispatches
+/// around this stamp; the direct legacy writers must conserve too.
+#[test]
+#[allow(deprecated)]
+fn legacy_location_less_adjust_conserves_summary_against_ledger() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-LGC");
+    seed_location(&conn, "loc-warehouse", "Warehouse");
+    let canonical = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    adjust_at(&s, "SKU-LGC", 10, canonical);
+    adjust_at(&s, "SKU-LGC", 30, "loc-warehouse");
+    assert_eq!(ledger_sum(&conn, &pid), 40);
+    assert_eq!(reader_stock_qty(&conn, &pid), 40);
+
+    // Deterministic sequence through both legacy twins: the non-tx writer
+    // (mobile/API/CLI adjust) and the in-tx sync-replay writer.
+    let mut expected_total = 40;
+    let mut expected_canonical = 10;
+    for (step, delta) in [-5_i64, 7, -2, 3].iter().enumerate() {
+        let returned = if step % 2 == 0 {
+            s.adjust_stock_with_reason("SKU-LGC", *delta, Some("test"), None, None)
+                .unwrap()
+        } else {
+            let tx = conn.unchecked_transaction().unwrap();
+            let qty = s.adjust_stock_in_tx(&tx, "SKU-LGC", *delta).unwrap();
+            tx.commit().unwrap();
+            qty
+        };
+        expected_total += delta;
+        expected_canonical += delta;
+        assert_eq!(
+            returned, expected_total,
+            "step {step}: legacy adjust returns the cross-location total"
+        );
+        assert_eq!(
+            ledger_sum(&conn, &pid),
+            expected_total,
+            "step {step}: ledger sum"
+        );
+        assert_eq!(
+            reader_stock_qty(&conn, &pid),
+            expected_total,
+            "step {step}: summary total must equal the ledger, not double-count the warehouse"
+        );
+        assert_eq!(
+            inventory_qty(&conn, &pid).0,
+            expected_total,
+            "step {step}: legacy aggregate"
+        );
+        assert_eq!(
+            summary_rows(&conn, &pid),
+            vec![
+                (canonical.to_string(), expected_canonical),
+                ("loc-warehouse".to_string(), 30),
+            ],
+            "step {step}: only the canonical row moves"
+        );
+    }
+}
+
+/// The refusal side of the same invariant: a location-less deduction larger
+/// than the canonical row holds must refuse atomically even when other
+/// locations could cover it — the delta is attributed to the canonical
+/// location, so covering it from the warehouse would invent attribution.
+/// No movement, no summary drift.
+#[test]
+#[allow(deprecated)]
+fn legacy_location_less_adjust_refuses_beyond_canonical_row_atomically() {
+    let conn = fresh();
+    let s = store(&conn);
+    let pid = seed_product(&conn, "SKU-LGR");
+    seed_location(&conn, "loc-warehouse", "Warehouse");
+    let canonical = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    adjust_at(&s, "SKU-LGR", 2, canonical);
+    adjust_at(&s, "SKU-LGR", 30, "loc-warehouse");
+    let movements_before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    let err = s
+        .adjust_stock_with_reason("SKU-LGR", -5, Some("test"), None, None)
+        .expect_err("canonical row holds 2, a location-less -5 must refuse");
+    assert!(
+        matches!(err, CoreError::InsufficientStockAtLocation { .. }),
+        "expected InsufficientStockAtLocation, got: {err:?}"
+    );
+    assert_eq!(ledger_sum(&conn, &pid), 32);
+    assert_eq!(reader_stock_qty(&conn, &pid), 32);
+    assert_eq!(inventory_qty(&conn, &pid).0, 32);
+    let movements_after: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM stock_movements WHERE item_id = ?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        movements_after, movements_before,
+        "refusal writes no movement"
+    );
+}
