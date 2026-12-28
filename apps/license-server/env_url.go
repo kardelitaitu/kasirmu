@@ -55,8 +55,7 @@ func parseEnvURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" || u.Host == "" || u.User != nil ||
-		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" {
+	if err != nil || hasForbiddenURLParts(u) {
 		return nil, false
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
@@ -81,6 +80,13 @@ func parseEnvURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	return u, true
+}
+
+// hasForbiddenURLParts reports whether u carries any part an env URL
+// must not: opaque form, missing host, userinfo, query, or fragment.
+func hasForbiddenURLParts(u *url.URL) bool {
+	return u.Opaque != "" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != ""
 }
 
 // validEnvURLPort reports whether port is empty or a canonical decimal
