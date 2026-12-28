@@ -551,7 +551,7 @@ func webSessionTTL() time.Duration {
 }
 
 // randRead is the CSPRNG seam for the token/code minters in this file,
-// web_oauth_google.go, and desktop_link_google.go. Production never
+// web_exchange.go, web_oauth_google.go, and desktop_link_google.go. Production never
 // reassigns it; tests stub it to prove a dead entropy source fails the
 // mint instead of issuing a predictable credential.
 var randRead = rand.Read

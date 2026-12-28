@@ -17,7 +17,6 @@ package main
 // URL (history, access logs) it cannot be replayed for another session.
 
 import (
-	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -139,7 +138,7 @@ func (s *exchangeStore) full() bool {
 // mint creates a one-time code for the tenant and returns it.
 func (s *exchangeStore) mint(tenantID string, createdAt, absoluteExpiresAt time.Time) (string, error) {
 	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := randRead(b); err != nil {
 		return "", err
 	}
 	code := hex.EncodeToString(b)
