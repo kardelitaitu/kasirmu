@@ -2931,3 +2931,52 @@ fn sort_work_estimate_scales_with_comparisons_and_string_length() {
     assert!(sort_work_estimate(4096, 1_000_001) > MAX_SORT_WORK);
     assert!(sort_work_estimate(10_000, 20) < MAX_SORT_WORK);
 }
+
+/// The remaining expensive stdlib C calls are linear in an
+/// output the 10 MiB memory cap bounds (`string.format` width and
+/// precision are capped by Lua itself, `string.rep` and
+/// `table.concat` by the memory limit), so no single call can
+/// freeze checkout the way pattern matching or sort could. But
+/// repeated calls can outrun the deadline between counting-hook
+/// firings: measured, a zero-budget hook looping
+/// `string.rep("x", 1000000)` ran about 300 ms and
+/// `string.format` over a 1 MB format string about 165 ms before
+/// the hook noticed. Like the pattern and sort doors, these
+/// doors check the invocation deadline before delegating, so the
+/// overshoot is one call. A zero hook budget makes the first
+/// call already past deadline, while the few instructions before
+/// it never trip the counting hook.
+#[test]
+fn expensive_stdlib_calls_check_the_hook_deadline_before_running() {
+    for (name, call) in [
+        ("string.format", "local s = string.format(\"%d\", 42)"),
+        ("string.rep", "local s = string.rep(\"x\", 10)"),
+        ("method rep", "local s = (\"x\"):rep(10)"),
+        ("table.concat", "local s = table.concat({\"a\", \"b\"})"),
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(lines, total_minor, currency) \
+               {call} return {{}} \
+             end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a {name} call past the hook deadline must abort, got {result:?}"
+        );
+    }
+    // Ordinary use is unaffected inside budget.
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.format(\"%s-%03d\", \"SKU\", 7) == \"SKU-007\") \
+         assert(string.rep(\"ab\", 3) == \"ababab\") \
+         assert((\"x\"):rep(3) == \"xxx\") \
+         assert(table.concat({\"a\", \"b\"}, \"-\") == \"a-b\")",
+    );
+    assert!(
+        result.is_ok(),
+        "legitimate format/rep/concat use must work: {result:?}"
+    );
+}

@@ -69,6 +69,12 @@ next: none — crate stable | perf: N/A
 //!   or elements, a non-Lua comparator or element `__lt` running
 //!   per comparison uncounted — refuse the same way. Ordinary
 //!   sorts of plain arrays are unaffected.
+//! - **Deadline-checked constructors**: `string.format`,
+//!   `string.rep`, and `table.concat` are linear in an output the
+//!   memory cap bounds, so they need no work budget; their doors
+//!   still check the invocation deadline before delegating, so a
+//!   loop of individually cheap-to-start C calls cannot outrun
+//!   the deadline between counting-hook firings.
 //! - **Memory limit**: Lua VM is capped at 10 MB to prevent memory
 //!   exhaustion from malicious tables or string concatenation.
 //!
@@ -571,6 +577,50 @@ fn install_sort_guard(
     Ok(())
 }
 
+/// Wrap the remaining expensive stdlib constructors —
+/// `string.format`, `string.rep`, `table.concat` — with the
+/// deadline check alone, in the real library tables before the
+/// read-only proxies seal them. Each is linear in an output the
+/// memory cap bounds (`format` width/precision are capped by Lua
+/// itself), so no work estimate is needed; but a loop of them
+/// executes few instructions per call, so the counting hook can
+/// notice a breached deadline hundreds of milliseconds late
+/// (measured about 300 ms for a `rep` loop). Checking at the
+/// door bounds the overshoot to the single call in flight, the
+/// same deadline half the pattern and sort guards carry.
+/// Arguments and results pass through untouched, including
+/// method syntax (`("x"):rep(3)` resolves through the same
+/// string table).
+fn install_deadline_guards(
+    lua: &mlua::Lua,
+    state: &Arc<Mutex<InvocationState>>,
+) -> Result<(), LuaError> {
+    for (library, name) in [("string", "format"), ("string", "rep"), ("table", "concat")] {
+        let library_tbl: mlua::Table = lua
+            .globals()
+            .get(library)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let original: mlua::Function = library_tbl
+            .get(name)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        let state = Arc::clone(state);
+        let wrapper = lua
+            .create_function(
+                move |_,
+                      args: mlua::Variadic<mlua::Value>|
+                      -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                    check_invocation_deadline(&state)?;
+                    original.call(args)
+                },
+            )
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+        library_tbl
+            .set(name, wrapper)
+            .map_err(|e| LuaError::Init(e.to_string()))?;
+    }
+    Ok(())
+}
+
 /// Maximum memory (in bytes) the Lua VM can allocate before being interrupted.
 /// 10 MB — enough for typical discount/tax/validation scripts.
 const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
@@ -751,6 +801,7 @@ impl LuaRuntime {
             // read-only proxy below seals them.
             install_pattern_guards(&lua, &state)?;
             install_sort_guard(&lua, &state)?;
+            install_deadline_guards(&lua, &state)?;
 
             // PLG-04 shared-table hardening. Per-plugin `_ENV`s chain
             // `__index` to these globals, so every plugin resolves
