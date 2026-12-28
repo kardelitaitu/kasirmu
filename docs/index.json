@@ -2038,7 +2038,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1438,
+   "lines": 1445,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -2858,7 +2858,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings blank both caller cancel card cart cashier check count create delete desktop device dinamis entity every gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed local lokasi loyalitas name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted process produk profile quota read receipt record refused registered requires resolved resume retur return row sale sales scoped sections server session set shells sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko transfer update user variant workspace write",
+   "keywords": "active adr apps bindings blank both caller cancel card cart cashier check count create delete desktop device dinamis entity every gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed local lokasi loyalitas name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted process produk profile quota rate read receipt record refused registered requires resolved resume retur row sale sales scoped sections server session set shells sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {

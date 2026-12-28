@@ -2,7 +2,7 @@
 num: 58
 area: licensing
 title: "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State"
-status: Implemented, with one residual (2026-09-21; status re-audited 2026-09-22, re-verified 2026-10-11) — the Revoked state, the session lock, the export twin command, the ride-along, the per-device renewal refusal, and the §2.3/§2.5 Rust-side pre-expiry re-auth session obligation in create_session are IMPLEMENTED; and the 2026-09-22 qualifier that "the export twin has NO UI caller, so §2.6's promise is not reachable" is NO LONGER TRUE — `ui/src/features/auth/RevokedScreen.tsx:54` calls `exportDataWithoutSession`, which `AppShell.tsx:579` and `TabletAppShell.tsx:449` render when the subscription state is revoked. §2.6 is reachable in the product
+status: Implemented, with one residual (2026-09-21; status re-audited 2026-09-22, re-verified 2026-10-11) — the Revoked state, the session lock, the export twin command, the ride-along, the per-device renewal refusal, and the §2.3/§2.5 Rust-side pre-expiry re-auth session obligation in create_session are IMPLEMENTED; and the 2026-09-22 qualifier that "the export twin has NO UI caller, so §2.6's promise is not reachable" is NO LONGER TRUE — `ui/src/features/auth/RevokedScreen.tsx:84` calls `exportDataWithoutSession`, which `AppShell.tsx:547` and `TabletAppShell.tsx:449` render when the subscription state is revoked. §2.6 is reachable in the product
 ---
 
 <!-- Audited — full stamp history: docs/records/audits/decisions-2026-09-21-adr58-online-licence-heartbeat-and-revocation-audit-stamps.md -->
@@ -23,9 +23,9 @@ all IMPLEMENTED.**
    corrected there.
 2. **The export twin's UI caller LANDED — §2.6 is reachable.** *(Re-verified 2026-10-11; this row
    read "no UI caller… NOT yet reachable" from the 2026-09-22 pass.)* `ui/` now calls it:
-   `ui/src/features/auth/RevokedScreen.tsx:54` invokes `exportDataWithoutSession`
+   `ui/src/features/auth/RevokedScreen.tsx:84` invokes `exportDataWithoutSession`
    (`ui/src/api/data.ts:318`, which calls `export_data_without_session`), and both shells render
-   that screen when the subscription state is revoked — `ui/src/app/AppShell.tsx:579` and
+   that screen when the subscription state is revoked — `ui/src/app/AppShell.tsx:547` and
    `ui/src/app/tablet/TabletAppShell.tsx:449` (lazy). It has dedicated coverage at
    `ui/src/__tests__/RevokedScreen.test.tsx` and a render assertion in `AppShell.test.tsx`.
    The twin is also registered on the tablet (`apps/mobile-tauri/src/lib.rs:1102`). The export
@@ -58,6 +58,13 @@ file or a database file (`769b968e9`). The ungated backup command pair
 was deleted outright rather than gated (`bda0832be`), and the generic
 `set_setting` door was deleted in the same remediation wave (`1244da16d`) —
 settings writes go through their typed, permission-gated commands.
+
+**Amendment 2026-12-29 — revoked export asks for a package password.**
+The revoked screen previously sent an empty package password, which core
+export refuses, so §2.6 export failed in practice. It now asks the merchant
+for a password (at least 8 characters, confirmed; short or mismatched input
+refuses before the save picker opens) and encrypts the package with it —
+the merchant needs that password to import the package later.
 
 **Amendment 2026-12-28 — the cached CRL is monotonic.** A signed CRL stays
 signature-valid forever, so `apply_crl_to_cache` refuses an incoming list
@@ -1215,8 +1222,8 @@ like, and because its own grep is the evidence that the search was sound):**
 > "Wrong order" and this section calls the one thing that can produce a merchant-visible incident.
 
 **Re-measured 2026-10-11: the caller exists and the incident state is gone.**
-`ui/src/features/auth/RevokedScreen.tsx:54` calls `exportDataWithoutSession`; the screen is
-rendered by both shells at `AppShell.tsx:579` and `TabletAppShell.tsx:449` when
+`ui/src/features/auth/RevokedScreen.tsx:84` calls `exportDataWithoutSession`; the screen is
+rendered by both shells at `AppShell.tsx:547` and `TabletAppShell.tsx:449` when
 `subscriptionState === 'revoked'`; `export_data_without_session` is registered on desktop
 (`apps/desktop-tauri/src/lib.rs:1414`) and tablet (`apps/mobile-tauri/src/lib.rs:1102`); and the
 bridge entry is `crates/kasirmu-bridge/src/data.rs:269` (`data_tests.rs:482` pins it). The same
