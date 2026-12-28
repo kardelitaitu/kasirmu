@@ -1308,3 +1308,52 @@ fn relinking_the_same_tenant_is_idempotent() {
     assert_eq!(again.device_id.as_deref(), Some("cred-1"));
     assert_eq!(again.mode, ProvisioningMode::Linked);
 }
+
+#[test]
+fn a_padded_or_blank_supplied_tenant_is_refused_in_both_modes() {
+    // Linked: a padded tenant used to pass the trim-nonempty check and be
+    // stored verbatim on the location, subscription and marker rows.
+    // Local: a supplied tenant is written by the same rows, so it is held
+    // to the same rule instead of being silently kept or dropped.
+    for mode in [ProvisioningMode::Linked, ProvisioningMode::Local] {
+        for bad in ["", "   ", " tenant-abc", "tenant-abc "] {
+            let conn = fresh();
+            let mut args = args_for("dev-padded-tenant");
+            args.mode = mode;
+            args.tenant_id = Some(bad.to_owned());
+            args.device_credential_id = Some("cred-1".to_owned());
+            let err = provision_device(&conn, &args)
+                .expect_err("a blank/padded supplied tenant must be refused");
+            match err {
+                CoreError::Validation { field, .. } => assert_eq!(field, "tenant_id"),
+                other => panic!("expected tenant_id validation, got {other:?}"),
+            }
+            assert!(
+                !store(&conn).is_provisioned("dev-padded-tenant").unwrap(),
+                "a refused provision ({mode:?}, {bad:?}) must leave no marker"
+            );
+        }
+    }
+}
+
+#[test]
+fn linking_refuses_a_blank_or_padded_tenant() {
+    let conn = seeded();
+    let s = store(&conn);
+    s.provision_terminal(&a_record("dev-link-pad")).unwrap();
+    for bad in ["", "   ", " tenant-abc", "tenant-abc "] {
+        let err = s
+            .link_provisioning("dev-link-pad", bad, "cred-1")
+            .expect_err("a blank/padded link tenant must be refused");
+        match err {
+            CoreError::Validation { field, .. } => assert_eq!(field, "tenant_id"),
+            other => panic!("expected tenant_id validation, got {other:?}"),
+        }
+    }
+    let still = s.get_provisioning("dev-link-pad").unwrap().unwrap();
+    assert_eq!(
+        still.tenant_id, None,
+        "refused links must not stamp a tenant"
+    );
+    assert_eq!(still.mode, ProvisioningMode::Local);
+}

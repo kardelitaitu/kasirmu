@@ -189,3 +189,37 @@ async fn slice7_legal_entity_refusals() {
         Err(BridgeError::InvalidSession)
     ));
 }
+
+#[tokio::test]
+async fn legal_entity_doors_refuse_blank_or_padded_id() {
+    let bridge = crate::testing::TestBridge::new();
+    let edit = bridge
+        .token_granting(kasirmu_core::permissions::SETTINGS_EDIT)
+        .await;
+    let ctx = bridge.ctx();
+    for bad in ["", "   ", " entity-pad", "entity-pad "] {
+        assert!(
+            create_legal_entity_scoped(&ctx, &edit, slice7_create_args(bad))
+                .await
+                .is_err(),
+            "create with id {bad:?} must be refused"
+        );
+        assert!(
+            update_legal_entity_scoped(
+                &ctx,
+                &edit,
+                UpdateLegalEntityArgs {
+                    id: bad.into(),
+                    name: "X".into(),
+                    legal_name: "X LLC".into(),
+                    registration_number: "R".into(),
+                    tax_id: "T".into(),
+                    status: "active".into(),
+                },
+            )
+            .await
+            .is_err(),
+            "update with id {bad:?} must be refused"
+        );
+    }
+}

@@ -11,26 +11,29 @@ use crate::{CoreError, LegalEntity, UpdateLegalEntity};
 
 use super::Store;
 
-fn validate_entity_fields(tenant_id: &str, name: &str, status: &str) -> Result<(), CoreError> {
-    if tenant_id.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field: "tenant_id",
-            message: "must not be empty".into(),
-        });
-    }
-    if name.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field: "name",
-            message: "must not be empty".into(),
-        });
-    }
-    if !matches!(status, "active" | "inactive") {
-        return Err(CoreError::Validation {
-            field: "status",
-            message: "must be 'active' or 'inactive'".into(),
-        });
-    }
-    Ok(())
+fn validate_entity(id: &str, tenant: &str, name: &str, status: &str) -> Result<(), CoreError> {
+    // Identity fields refuse blank/padded (a stored lookalike no other
+    // door names); `name` is display text, so blank-only.
+    let refuse = |field, bad, message: &str| {
+        if bad {
+            Err(CoreError::Validation {
+                field,
+                message: message.into(),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    let blank_or_pad = |v: &str| v.is_empty() || v.trim() != v;
+    let identity_msg = "must not be blank/padded";
+    refuse("tenant_id", blank_or_pad(tenant), identity_msg)?;
+    refuse("id", blank_or_pad(id), identity_msg)?;
+    refuse("name", name.trim().is_empty(), "must not be empty")?;
+    refuse(
+        "status",
+        !matches!(status, "active" | "inactive"),
+        "must be active or inactive",
+    )
 }
 
 impl Store<'_> {
@@ -68,7 +71,7 @@ impl Store<'_> {
 
     /// Create a Legal Entity with caller-supplied identity and timestamps.
     pub fn create_legal_entity(&self, entity: &LegalEntity) -> Result<LegalEntity, CoreError> {
-        validate_entity_fields(&entity.tenant_id, &entity.name, &entity.status)?;
+        validate_entity(&entity.id, &entity.tenant_id, &entity.name, &entity.status)?;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO legal_entities
@@ -98,7 +101,7 @@ impl Store<'_> {
         id: &str,
         update: &UpdateLegalEntity,
     ) -> Result<LegalEntity, CoreError> {
-        validate_entity_fields(tenant_id, &update.name, &update.status)?;
+        validate_entity(id, tenant_id, &update.name, &update.status)?;
         let tx = self.conn.unchecked_transaction()?;
         let affected = tx.execute(
             "UPDATE legal_entities

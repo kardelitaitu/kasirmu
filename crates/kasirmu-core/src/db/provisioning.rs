@@ -239,6 +239,12 @@ impl Store<'_> {
         tenant_id: &str,
         device_id: &str,
     ) -> Result<ProvisioningRecord, CoreError> {
+        if tenant_id.is_empty() || tenant_id.trim() != tenant_id {
+            return Err(CoreError::Validation {
+                field: "tenant_id",
+                message: "tenant id must not be empty or padded".into(),
+            });
+        }
         let existing =
             self.get_provisioning(terminal_id)?
                 .ok_or_else(|| CoreError::Validation {
@@ -344,8 +350,8 @@ pub struct ProvisionDeviceArgs {
     pub location_kind: LocationKind,
     /// Which tier of §2.4 this install is using.
     pub mode: ProvisioningMode,
-    /// The licence server's tenant id. Required for `linked`, ignored for
-    /// `local` — the schema CHECK enforces the same rule.
+    /// The licence server's tenant id. Required for `linked`; supplied for
+    /// `local` it is written too, so blank/padded is refused in both.
     pub tenant_id: Option<String>,
     /// The credential id from `TerminalCredential`. Required for `linked`.
     pub device_credential_id: Option<String>,
@@ -890,25 +896,29 @@ fn validate_provision_args(args: &ProvisionDeviceArgs) -> Result<(), CoreError> 
             message: "terminal id is required".into(),
         });
     }
-    if args.mode == ProvisioningMode::Linked {
-        if args.tenant_id.as_deref().unwrap_or("").trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "tenant_id",
-                message: "a linked install must name its licence-server tenant".into(),
-            });
-        }
-        if args
+    // A supplied tenant is written in both modes, so blank/padded is
+    // refused in both; `linked` must supply one.
+    if args
+        .tenant_id
+        .as_deref()
+        .is_some_and(|t| t.is_empty() || t.trim() != t)
+        || (args.mode == ProvisioningMode::Linked && args.tenant_id.is_none())
+    {
+        return Err(CoreError::Validation {
+            field: "tenant_id",
+            message: "tenant id must not be empty or padded; a linked install must name its licence-server tenant".into(),
+        });
+    }
+    if args.mode == ProvisioningMode::Linked
+        && args
             .device_credential_id
             .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        {
-            return Err(CoreError::Validation {
-                field: "device_credential_id",
-                message: "a linked install must name its device credential".into(),
-            });
-        }
+            .is_none_or(|c| c.trim().is_empty())
+    {
+        return Err(CoreError::Validation {
+            field: "device_credential_id",
+            message: "a linked install must name its device credential".into(),
+        });
     }
     Ok(())
 }

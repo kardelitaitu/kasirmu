@@ -245,7 +245,15 @@ fn setting_keys_scope_by_branch_and_refuse_bad_ids() {
         topology_setting_key(Some("branch-a")).unwrap(),
         format!("{TOPOLOGY_SETTING_KEY}/branch-a")
     );
-    for bad in ["", "   ", "a/b", "a\u{1}b"] {
+    for bad in [
+        "",
+        "   ",
+        "a/b",
+        "a\u{1}b",
+        " branch-a",
+        "branch-a ",
+        "\tbranch-a",
+    ] {
         assert!(matches!(
             topology_setting_key(Some(bad)),
             Err(TopologyEnvelopeError::Invalid(_))

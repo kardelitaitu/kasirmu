@@ -314,12 +314,16 @@ pub fn compile_topology_runtime_plan(
 ///
 /// The unscoped key remains the compatibility path for legacy callers. New
 /// branch-aware callers always use a separate key, so one branch can never
-/// overwrite another branch's diagram.
+/// overwrite another branch's diagram. A padded branch id is refused, not
+/// trimmed: storing it verbatim would scope the diagram to a branch no
+/// other door names, and trimming would silently re-scope the caller's
+/// request to a different branch than the one it spelled.
 pub fn topology_setting_key(branch_id: Option<&str>) -> Result<String, TopologyEnvelopeError> {
     let Some(branch_id) = branch_id else {
         return Ok(TOPOLOGY_SETTING_KEY.to_owned());
     };
-    if branch_id.trim().is_empty()
+    if branch_id.is_empty()
+        || branch_id.trim() != branch_id
         || branch_id.len() > 200
         || branch_id.chars().any(|ch| ch.is_control() || ch == '/')
     {

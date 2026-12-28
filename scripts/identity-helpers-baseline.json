@@ -130,9 +130,9 @@
     },
     {
       "path": "crates/kasirmu-core/src/db/legal_entities.rs",
-      "fn": "validate_entity_fields",
-      "params": "tenant_id,name,status",
-      "reason": "domain field validation (tenant id, name, status enum) at the legal-entity writer"
+      "fn": "validate_entity",
+      "params": "id,tenant,name,status",
+      "reason": "domain field validation (entity id, tenant id, name, status enum) at the legal-entity writer; pre-existing baselined helper expanded to refuse blank/padded id and tenant"
     },
     {
       "path": "crates/kasirmu-core/src/db/memos.rs",

@@ -321,12 +321,15 @@ async fn resolve_subscription_tenant(
 ) -> Result<Option<String>, (StatusCode, String)> {
     // 1. Metadata: data.object.metadata.tenant_id. A blank tenant is
     // not an identity: it must not receive a plan or poison the
-    // customer mapping, so it falls through to the mapping lookup.
+    // customer mapping, so it falls through to the mapping lookup. A
+    // padded tenant is trimmed first, so the plan and the mapping land
+    // on the tenant every other door names, not a padded lookalike.
     if let Some(tenant) = object
         .get("metadata")
         .and_then(|m| m.get("tenant_id"))
         .and_then(|v| v.as_str())
-        .filter(|tenant| !tenant.trim().is_empty())
+        .map(str::trim)
+        .filter(|tenant| !tenant.is_empty())
     {
         // Also (re)record the customer mapping while we have it — later
         // events (invoice.paid, deleted) carry only the customer id.
