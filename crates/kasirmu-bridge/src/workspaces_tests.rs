@@ -4867,3 +4867,48 @@ async fn list_workspaces_for_store_scoped_does_not_repair_rows_outside_the_assig
         "an assignment-out-of-scope caller must not trigger the read-repair write"
     );
 }
+
+#[tokio::test]
+async fn get_workspace_instance_scoped_refuses_inactive_and_missing_accounts() {
+    // Sibling of the listing fix (1b49e9515): the list doors hard-refuse a
+    // missing/inactive account via live_role_id, but the get-by-id door
+    // never re-read the account row. resolve_session revalidation is
+    // windowed, fail-open on a busy DB, and skipped on a token's first
+    // resolve, so a deactivated (or deleted) account's session still
+    // fetched the instance by id. The picker read stays open to every
+    // live role; it must not stay open to a dead account.
+    let tb = picker_state(|conn| {
+        conn.execute(
+            "UPDATE users SET is_active = 0 WHERE id = 'user-cashier'",
+            [],
+        )
+        .unwrap();
+    });
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    mint_session(&tb, "stale-token", "user-cashier", "role-owner", "store-a");
+    mint_session(&tb, "ghost-token", "user-ghost", "role-owner", "store-a");
+    let ctx = tb.ctx();
+
+    assert_eq!(
+        get_workspace_instance_scoped(&ctx, "owner-token", "ws-a-1".into())
+            .await
+            .unwrap()
+            .instance_id,
+        "ws-a-1",
+        "a live account still reads the instance"
+    );
+    assert!(
+        matches!(
+            get_workspace_instance_scoped(&ctx, "stale-token", "ws-a-1".into()).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "a deactivated account must not fetch by id on its stale session"
+    );
+    assert!(
+        matches!(
+            get_workspace_instance_scoped(&ctx, "ghost-token", "ws-a-1".into()).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "a session naming no account row must not fetch by id"
+    );
+}

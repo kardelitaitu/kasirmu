@@ -491,6 +491,9 @@ pub async fn get_workspace_instance_scoped(
     let global = ctx.lock_global().await;
     let sub = load_subscription(&global, false)?;
     let assignment = Store::new(&global).assignment_for_user(&session.user_id)?;
+    // Live-account check like the listing siblings: session revalidation
+    // is windowed/fail-open, so a dead account must refuse here directly.
+    live_role_id(&Store::new(&global), &session.user_id)?;
     drop(global); // skipcq: RS-E1011 -- release before opening the store db
     let conn = ctx
         .db_manager
