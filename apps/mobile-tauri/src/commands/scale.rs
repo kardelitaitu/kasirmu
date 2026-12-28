@@ -4,7 +4,7 @@
 //! slice goes the rest of the way: all three bodies now delegate to the
 //! bridge, exactly as `analytics.rs` and `audit.rs` do. The old header said
 //! the tablet "cannot yet build" a `BridgeCtx`; that stopped being true when
-//! `AppState::bridge_ctx()` landed (`state.rs:473`, which already carries
+//! `AppState::bridge_ctx()` landed (`state.rs:817`, which already carries
 //! `registry`), and the native copies were the last place the tablet could
 //! diverge from the desktop. Delegating is what makes the
 //! `ac93cff77` fix reach this shell: the native `list_scale_devices_scoped`
