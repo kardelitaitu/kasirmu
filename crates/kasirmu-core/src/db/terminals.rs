@@ -50,14 +50,7 @@ impl Store<'_> {
     /// Returns [`CoreError::Validation`] for an inexact id or stored
     /// identity and [`CoreError::Db`] if the database query fails.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, CoreError> {
-        refuse_inexact_terminal_identity("id", id)?;
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, device_id, terminal_secret, is_active,
-                    last_seen_at, metadata, created_at, updated_at
-             FROM terminals WHERE id = ?1",
-        )?;
-        let result = stmt.query_row(params![id], Self::row_to_terminal);
-        projected_terminal(result)
+        self.terminal_by("id", id)
     }
 
     /// Get a terminal by device_id.
@@ -74,14 +67,26 @@ impl Store<'_> {
         &self,
         device_id: &str,
     ) -> Result<Option<Terminal>, CoreError> {
-        refuse_inexact_terminal_identity("device_id", device_id)?;
-        let mut stmt = self.conn.prepare(
+        self.terminal_by("device_id", device_id)
+    }
+
+    /// One exact-identity terminal projection by the named column
+    /// (`id` or `device_id`, the only callers): the claimed identity
+    /// and the stored row both refuse inexact spellings, so the two
+    /// lookup doors cannot drift apart.
+    fn terminal_by(
+        &self,
+        column: &'static str,
+        value: &str,
+    ) -> Result<Option<Terminal>, CoreError> {
+        refuse_inexact_terminal_identity(column, value)?;
+        let sql = format!(
             "SELECT id, name, device_id, terminal_secret, is_active,
                     last_seen_at, metadata, created_at, updated_at
-             FROM terminals WHERE device_id = ?1",
-        )?;
-        let result = stmt.query_row(params![device_id], Self::row_to_terminal);
-        projected_terminal(result)
+             FROM terminals WHERE {column} = ?1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        projected_terminal(stmt.query_row(params![value], Self::row_to_terminal))
     }
 
     /// Resolve the `terminals.id` ROW id behind an identity string a session
@@ -211,11 +216,17 @@ impl Store<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`CoreError::Validation`] if the source id or
-    /// `device_id` is blank, padded or control-bearing — a blank
-    /// device identity would match and re-bind the shared legacy row,
-    /// and a blank id would mint the mirror blank callers resolve
-    /// through — and [`CoreError::Db`] if the database query fails.
+    /// Returns [`CoreError::Validation`] if the source id,
+    /// `device_id`, `tenant_id` or bound location is blank, padded or
+    /// control-bearing — a blank device identity would match and
+    /// re-bind the shared legacy row, a blank id would mint the
+    /// mirror blank callers resolve through, and a padded tenant
+    /// would mint a phantom mirror no exact tenant claim resolves
+    /// whose device UNIQUE blocks the correct mirror — if the row
+    /// already covering the device or id belongs to another tenant
+    /// or carries an inexact stored identity (rebinding it would
+    /// steal that tenant's binding while this tenant's resolve still
+    /// finds no row), and [`CoreError::Db`] if the query fails.
     pub fn ensure_terminal_addressable(
         &self,
         source: &Terminal,
@@ -224,33 +235,41 @@ impl Store<'_> {
     ) -> Result<bool, CoreError> {
         refuse_inexact_terminal_identity("id", &source.id)?;
         refuse_inexact_terminal_identity("device_id", &source.device_id)?;
+        refuse_inexact_terminal_identity("tenant_id", tenant_id)?;
+        bound_location_id
+            .map(|bound| refuse_inexact_terminal_identity("bound_location_id", bound))
+            .transpose()?;
         let tx = self.conn.unchecked_transaction()?;
-        // TERMINAL-LOOKUP-AMBIGUOUS-OR-01: this was ONE `WHERE id = ?1 OR
-        // device_id = ?2 LIMIT 1`. The two arms can match DIFFERENT rows — a
-        // device re-registered under a new id is exactly that — and SQLite then
-        // returned whichever row its scan reached first, so the location
-        // binding could land on another device's terminal. The arms are asked
-        // in the order the doc above states: the DEVICE identity first (it is
-        // what the session carries), the id only when no row owns that device.
-        let existing: Option<String> = match tx
+        // TERMINAL-LOOKUP-AMBIGUOUS-OR-01: the two arms can match
+        // DIFFERENT rows — a device re-registered under a new id is
+        // exactly that — so a bare `OR ... LIMIT 1` let SQLite pick
+        // whichever row its scan reached first and the binding could
+        // land on another device's terminal. The ORDER BY is what
+        // disambiguates, in the order the doc above states: the
+        // DEVICE identity first (it is what the session carries),
+        // the id only when no row owns that device — the same
+        // device-first ordering `resolve_terminal_row_id` uses for
+        // its id arm.
+        let existing: Option<(String, String, String)> = tx
             .query_row(
-                "SELECT id FROM terminals WHERE device_id = ?1",
-                params![source.device_id],
-                |r| r.get(0),
+                "SELECT id, device_id, tenant_id FROM terminals
+                 WHERE device_id = ?1 OR id = ?2
+                 ORDER BY (device_id = ?1) DESC LIMIT 1",
+                params![source.device_id, source.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .optional()?
-        {
-            Some(row_id) => Some(row_id),
-            None => tx
-                .query_row(
-                    "SELECT id FROM terminals WHERE id = ?1",
-                    params![source.id],
-                    |r| r.get(0),
-                )
-                .optional()?,
-        };
+            .optional()?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        if let Some(row_id) = existing {
+        if let Some((row_id, device_id, row_tenant)) = existing {
+            refuse_inexact_terminal_identity("id", &row_id)?;
+            refuse_inexact_terminal_identity("device_id", &device_id)?;
+            if row_tenant != tenant_id {
+                let message = "terminal row belongs to another tenant".into();
+                return Err(CoreError::Validation {
+                    field: "tenant_id",
+                    message,
+                });
+            }
             tx.execute(
                 "UPDATE terminals SET
                     bound_location_id = COALESCE(?1, bound_location_id),
@@ -407,8 +426,9 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_terminal_code(&self, terminal_id: &str) -> Result<Option<String>, CoreError> {
-        let idx = self.get_terminal_index_id(terminal_id)?;
-        Ok(idx.map(format_base62_index))
+        Ok(self
+            .get_terminal_index_id(terminal_id)?
+            .map(format_base62_index))
     }
 
     /// Update an existing terminal.
@@ -450,13 +470,12 @@ impl Store<'_> {
     /// Returns [`CoreError::NotFound`] if no terminal has `id`, and
     /// [`CoreError::Db`] on database failure.
     pub fn ping_terminal(&self, id: &str) -> Result<(), CoreError> {
-        let affected = self.conn.execute(
+        self.terminal_id_write(
             "UPDATE terminals SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
              WHERE id = ?1",
-            params![id],
-        )?;
-        terminal_write_result(affected, id)
+            id,
+        )
     }
 
     /// Delete a terminal by id.
@@ -466,10 +485,7 @@ impl Store<'_> {
     /// Returns [`CoreError::NotFound`] if no terminal has `id`, and
     /// [`CoreError::Db`] on database failure.
     pub fn delete_terminal(&self, id: &str) -> Result<(), CoreError> {
-        let affected = self
-            .conn
-            .execute("DELETE FROM terminals WHERE id = ?1", params![id])?;
-        terminal_write_result(affected, id)
+        self.terminal_id_write("DELETE FROM terminals WHERE id = ?1", id)
     }
 
     /// Update a terminal's device binding (store + instance).
@@ -582,16 +598,19 @@ impl Store<'_> {
     /// Returns [`CoreError::NotFound`] if no terminal has `terminal_id`,
     /// and [`CoreError::Db`] on database failure.
     pub fn clear_terminal_binding(&self, terminal_id: &str) -> Result<(), CoreError> {
-        let affected = self.conn.execute(
-            "UPDATE terminals SET
-                bound_location_id = NULL,
-                bound_instance_id = NULL,
-                binding_signature = NULL,
-                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        self.terminal_id_write(
+            "UPDATE terminals SET bound_location_id = NULL, bound_instance_id = NULL,
+                    binding_signature = NULL,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
              WHERE id = ?1",
-            params![terminal_id],
-        )?;
-        terminal_write_result(affected, terminal_id)
+            terminal_id,
+        )
+    }
+
+    /// One id-keyed terminal write: no row touched is `NotFound`,
+    /// identically for ping, delete and binding-clear.
+    fn terminal_id_write(&self, sql: &str, id: &str) -> Result<(), CoreError> {
+        terminal_write_result(self.conn.execute(sql, params![id])?, id)
     }
 
     fn row_to_terminal(row: &rusqlite::Row) -> rusqlite::Result<Terminal> {
@@ -642,14 +661,13 @@ fn present_terminal_secret(secret: Option<&str>) -> Option<&str> {
 /// trim unchanged, so blank, padded and control spellings refuse while
 /// interior spaces (display name, hostname-style device id) are kept.
 fn refuse_inexact_terminal_identities(terminal: &Terminal) -> Result<(), CoreError> {
-    for (field, value) in [
+    [
         ("id", &terminal.id),
         ("name", &terminal.name),
         ("device_id", &terminal.device_id),
-    ] {
-        refuse_inexact_terminal_identity(field, value)?;
-    }
-    Ok(())
+    ]
+    .into_iter()
+    .try_for_each(|(field, value)| refuse_inexact_terminal_identity(field, value))
 }
 
 /// One optional terminal projection: no row is `None`, a stored
@@ -676,10 +694,8 @@ fn exact_stored_terminal(terminal: Terminal) -> Result<Terminal, CoreError> {
 /// interior plain space is part of the value and kept.
 fn refuse_inexact_terminal_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
     if trimmed_identity_strict_control(Some(value.to_owned())).is_none_or(|t| t != value) {
-        return Err(CoreError::Validation {
-            field,
-            message: format!("terminal {field} must be exact, not blank/padded/control"),
-        });
+        let message = format!("terminal {field} must be exact, not blank/padded/control");
+        return Err(CoreError::Validation { field, message });
     }
     Ok(())
 }

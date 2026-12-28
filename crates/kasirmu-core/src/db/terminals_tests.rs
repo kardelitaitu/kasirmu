@@ -1333,3 +1333,112 @@ fn core_terminal_nonprojection_doors_refuse_inexact_identity() {
     );
     assert_eq!(store.get_terminal_index_id("term-ok").unwrap(), Some(1));
 }
+
+/// The mirror door's remaining verbatim writes: `tenant_id` and
+/// `bound_location_id` were persisted unchecked, and an existing row
+/// was rebound without asking whose it is. A padded tenant mints a
+/// phantom mirror no exact tenant claim resolves, yet its device
+/// UNIQUE blocks the later correct mirror forever; a padded bound
+/// location is a binding the bound-location read refuses and the
+/// fan-out exact match never reaches; and a device row owned by
+/// another tenant was silently rebound to the caller's location
+/// while the caller was told the terminal is addressable, although
+/// the tenant-scoped resolve finds no row for the caller — the other
+/// tenant loses its binding and this tenant's memos still reach
+/// nobody. The id arm likewise rebound the shared blank-device
+/// legacy row. Every case must refuse Validation and write nothing.
+#[test]
+fn ensure_terminal_addressable_refuses_inexact_tenant_bound_and_foreign_row() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('loc-1', 'Front'), ('loc-b', 'Other');
+         INSERT INTO terminals (id, name, device_id, is_active, tenant_id, bound_location_id)
+         VALUES ('term-b', 'Other POS', 'dev-b', 1, 'tenant-b', 'loc-b'),
+                ('term-blank', 'Legacy POS', '', 1, 'default', NULL);",
+    )
+    .unwrap();
+    let store = store(&conn);
+    let validation = |err: CoreError, field: &str| {
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+    };
+
+    // Inexact tenant / bound location mint nothing; the exact retry
+    // still lands, so no phantom blocks the device.
+    let source = make_terminal("term-9", "Back POS", "dev-009");
+    for tenant in ["", " default ", "def\u{1}ault"] {
+        validation(
+            store
+                .ensure_terminal_addressable(&source, tenant, Some("loc-1"))
+                .unwrap_err(),
+            "tenant_id",
+        );
+    }
+    for bound in ["", " loc-1 ", "loc\u{1}1"] {
+        validation(
+            store
+                .ensure_terminal_addressable(&source, "default", Some(bound))
+                .unwrap_err(),
+            "bound_location_id",
+        );
+    }
+    assert_eq!(store.count_terminals().unwrap(), 2, "no phantom mirror");
+    assert!(
+        store
+            .ensure_terminal_addressable(&source, "default", Some("loc-1"))
+            .unwrap(),
+        "exact mirror still inserts after refusals"
+    );
+
+    // An inexact bound must not refresh an existing row either.
+    validation(
+        store
+            .ensure_terminal_addressable(&source, "default", Some(" loc-b "))
+            .unwrap_err(),
+        "bound_location_id",
+    );
+    assert_eq!(
+        store.get_terminal_bound_location("term-9").unwrap(),
+        Some("loc-1".to_string()),
+        "refused refresh leaves the binding untouched"
+    );
+
+    // Another tenant's device row: no rebind, no false addressable.
+    let foreign = make_terminal("term-new", "New POS", "dev-b");
+    validation(
+        store
+            .ensure_terminal_addressable(&foreign, "default", Some("loc-1"))
+            .unwrap_err(),
+        "tenant_id",
+    );
+    assert_eq!(
+        store.get_terminal_bound_location("term-b").unwrap(),
+        Some("loc-b".to_string()),
+        "the other tenant keeps its binding"
+    );
+    assert_eq!(
+        store.resolve_terminal_row_id("default", "dev-b").unwrap(),
+        None,
+        "the caller never had an addressable row for this device"
+    );
+    assert_eq!(store.count_terminals().unwrap(), 3, "no row minted");
+
+    // The id arm must not rebind the shared blank-device legacy row.
+    let blank_row = make_terminal("term-blank", "New POS", "dev-new");
+    validation(
+        store
+            .ensure_terminal_addressable(&blank_row, "default", Some("loc-1"))
+            .unwrap_err(),
+        "device_id",
+    );
+    let bound: Option<String> = conn
+        .query_row(
+            "SELECT bound_location_id FROM terminals WHERE id = 'term-blank'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bound, None, "the shared blank row must not be re-bound");
+}
