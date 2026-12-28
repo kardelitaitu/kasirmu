@@ -2384,3 +2384,215 @@ fn download_and_install_doors_require_settings_edit_not_read() {
         "the EDIT gate must run before the install path is acted on"
     );
 }
+// ── The manifest door and the storage pre-flights (round 36) ─────────
+//
+// check_app_update is the one updater door that needs no AppHandle: it takes a
+// session, an optional manifest URL and the state. A loopback HTTP socket is
+// therefore enough to drive its whole body, and the two storage pre-flights are
+// pure functions over a directory.
+
+mod doors {
+    use super::*;
+
+    use kasirmu_core::migrations;
+    use kasirmu_core::session::SessionContext;
+    use kasirmu_test_support::tempdir;
+    use platform_core::StoreDatabaseManager;
+    use tauri::Manager as _;
+
+    const OWNER: &str = "tok-updater-owner";
+    const VIEWER: &str = "tok-updater-viewer";
+    const STORE: &str = "store-up";
+
+    fn updater_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+        let dir = tempdir();
+        let conn = migrations::fresh_db();
+        migrations::seed_provisioned_baseline(&conn);
+        {
+            let store = kasirmu_core::Store::new(&conn);
+            store.seed_default_roles().unwrap();
+            conn.execute_batch(
+                "INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
+                    ('role-updater-viewer', 'Updater Viewer', '[\"reports:view\"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+                 INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                    ('user-up', 'up-owner', 'hash', 'Updater Owner', 'role-owner', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+                    ('user-up-viewer', 'up-viewer', 'hash', 'Viewer', 'role-updater-viewer', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+        }
+        let mut state = AppState::for_test_with_conn(conn);
+        state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
+        {
+            let mut sessions = state.session_store.write().unwrap();
+            for (token, user, role) in [
+                (OWNER, "user-up", "role-owner"),
+                (VIEWER, "user-up-viewer", "role-updater-viewer"),
+            ] {
+                sessions.insert(
+                    token.to_string(),
+                    SessionContext::new(
+                        user.to_string(),
+                        role.to_string(),
+                        "term-up".to_string(),
+                        STORE.to_string(),
+                        "inst-up".to_string(),
+                        "store-pos".to_string(),
+                        None,
+                        0,
+                    ),
+                );
+            }
+        }
+        let app = tauri::test::mock_builder()
+            .manage(state)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        (app, dir)
+    }
+
+    async fn manifest_server(body: String) -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        port
+    }
+
+    /// A complete manifest body. The version is spliced in by the caller so the
+    /// same fixture serves the newer and the equal-release cases.
+    fn manifest_json(version: &str) -> String {
+        let mut body = String::from(
+            r#"{"version":"__V__","release_date":"2026-12-28","notes":"round 36","platforms":{"android-arm64-v8a":{"url":"https://example.test/kasir-arm64.apk","sha256":"1111111111111111111111111111111111111111111111111111111111111111","size_bytes":123456},"android-universal":{"url":"https://example.test/kasir-universal.apk","sha256":"2222222222222222222222222222222222222222222222222222222222222222","size_bytes":234567}}}"#,
+        );
+        body = body.replace("__V__", version);
+        body
+    }
+
+    #[tokio::test]
+    async fn the_manifest_door_reports_a_newer_release_from_a_loopback_server() {
+        let (app, _dir) = updater_state();
+        let state = app.state::<AppState>();
+        let port = manifest_server(manifest_json("9.9.9")).await;
+        let url = format!("http://127.0.0.1:{port}/latest-android.json");
+
+        let result = check_app_update(OWNER.to_string(), Some(url), state.clone())
+            .await
+            .expect("the manifest is served");
+        assert!(
+            result.update_available,
+            "9.9.9 is newer than the crate version"
+        );
+        assert_eq!(result.latest_version, "9.9.9");
+        assert_eq!(result.release_notes.as_deref(), Some("round 36"));
+        assert_eq!(
+            result.current_version,
+            env!("CARGO_PKG_VERSION"),
+            "the door reports the running build"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_custom_manifest_needs_the_edit_grant_and_a_trusted_url() {
+        let (app, _dir) = updater_state();
+        let state = app.state::<AppState>();
+
+        // A reports:view session may ask about the DEFAULT manifest, but a
+        // caller-supplied URL is an edit-granted action.
+        let viewer_custom = check_app_update(
+            VIEWER.to_string(),
+            Some("http://127.0.0.1:1/latest.json".into()),
+            state.clone(),
+        )
+        .await;
+        assert!(
+            matches!(viewer_custom, Err(AppError::PermissionDenied(_))),
+            "custom manifests need settings:edit: {viewer_custom:?}"
+        );
+
+        // A plain-HTTP host that is not loopback is refused before any request.
+        let insecure = check_app_update(
+            OWNER.to_string(),
+            Some("http://example.test/latest-android.json".into()),
+            state.clone(),
+        )
+        .await;
+        assert!(
+            matches!(insecure, Err(AppError::Invalid(_))),
+            "a non-loopback HTTP manifest is refused: {insecure:?}"
+        );
+
+        let missing_session =
+            check_app_update("tok-not-a-session".into(), None, state.clone()).await;
+        assert!(
+            matches!(missing_session, Err(AppError::InvalidSession)),
+            "an unknown token refuses"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_manifest_that_is_not_json_is_refused() {
+        let (app, _dir) = updater_state();
+        let state = app.state::<AppState>();
+        let port = manifest_server("not-json-at-all".into()).await;
+        let url = format!("http://127.0.0.1:{port}/latest-android.json");
+
+        let result = check_app_update(OWNER.to_string(), Some(url), state.clone()).await;
+        assert!(
+            result.is_err(),
+            "a body that is not a manifest must not read as up-to-date: {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn both_storage_pre_flights_name_the_shortfall() {
+        let dir = tempdir();
+        let path = dir.path().to_path_buf();
+
+        // An APK far larger than any runner's free space: 2 * size + headroom
+        // cannot fit, so the download pre-flight refuses with MiB figures.
+        let huge = u64::MAX / 4;
+        let refused = ensure_storage_for_download(&path, huge);
+        match refused {
+            Err(AppError::InsufficientStorage {
+                required_mb,
+                available_mb,
+            }) => assert!(
+                required_mb > available_mb,
+                "the refusal must name a real shortfall ({required_mb} needed, {available_mb} free)"
+            ),
+            other => panic!("expected an insufficient-storage refusal, got {other:?}"),
+        }
+
+        // Zero bytes means "size unknown": the pre-flight stands aside.
+        ensure_storage_for_download(&path, 0).expect("an unknown size is not a refusal");
+        ensure_storage_for_backup(&path, 0).expect("an unknown db size is not a refusal");
+
+        let backup = ensure_storage_for_backup(&path, u64::MAX / 4);
+        assert!(
+            matches!(backup, Err(AppError::InsufficientStorage { .. })),
+            "the backup pre-flight refuses an impossible snapshot: {backup:?}"
+        );
+
+        // The probe answers for a path that does not exist yet (statvfs walks
+        // to the parent volume on APFS and on Linux alike), so a pre-flight
+        // before mkdir still checks the real volume.
+        let absent = path.join("no-such-dir");
+        assert!(
+            probe_available_bytes(&absent).is_some(),
+            "an absent leaf must still probe its volume"
+        );
+        ensure_storage_for_download(&absent, 1024).expect("1 KiB fits any runner");
+    }
+}

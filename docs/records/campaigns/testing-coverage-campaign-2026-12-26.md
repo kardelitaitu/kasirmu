@@ -16730,3 +16730,30 @@ Lessons:
   cases and 17.5% lines.
 - A device-less registry is a legitimate fixture, not a gap: every door has a refusal to pin, and
   that refusal is what the setup wizard shows the operator.
+
+## Round 298 - the manifest door, and two pre-flights nobody had asked
+
+Goal round 36. The tablet updater module measured 381/701 lines (54.3%): the 2,386-line suite beside it is almost entirely PURE (version comparison, asset selection, digest shape, storage maths, wire keys), and every door body had never run. The reason is structural: start_apk_download and prepare_and_launch_update take app: AppHandle (the Wry runtime), so a mock app cannot call them.
+
+check_app_update, however, takes only a session, an optional manifest URL and the state. And validate_update_url accepts LOOPBACK http (crates/kasirmu-bridge/src/updater_guard.rs:50). So one local socket drives the whole door.
+
+### What the four cases pin
+
+- the_manifest_door_reports_a_newer_release_from_a_loopback_server - a served manifest (version 9.9.9, notes, two platforms) produces update_available, latest_version 9.9.9, release_notes, and current_version == env!(CARGO_PKG_VERSION).
+- a_custom_manifest_needs_the_edit_grant_and_a_trusted_url - a reports:view session is PermissionDenied for a caller-supplied URL (settings:edit) while the default URL is only settings:read; http://example.test is refused as Invalid (not loopback); an unknown token is InvalidSession.
+- a_manifest_that_is_not_json_is_refused - the read path must error, never read as up-to-date.
+- both_storage_pre_flights_name_the_shortfall - ensure_storage_for_download refuses an impossible APK with InsufficientStorage{required_mb, available_mb} and required > available; zero bytes stands aside (size unknown); ensure_storage_for_backup refuses the same way; an ABSENT leaf still probes its volume (statvfs walks to the parent), so a pre-flight before mkdir checks the real disk.
+
+### Measured
+
+updater.rs 381/701 (54.3%) -> 435/701 (62.1%), +54 lines, true-dark 238 -> 196. Suite 90 -> 94, 94/94 green. Report /Volumes/External/kasirmu-tmp/upd36.json, measured with CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-r36 cargo llvm-cov nextest -p kasirmu-mobile --all-features -E test(commands::updater).
+
+The remaining 196 dark lines are the two AppHandle doors (start_apk_download :843-1127, the resume loop and progress emitter; prepare_and_launch_update :1397-1490, the VACUUM INTO snapshot) plus five notification-only arms. That is a genuine boundary, not a gap: the body needs a real AppHandle for app.path(), so it is untestable without a production refactor.
+
+### Lessons
+
+1. A 2,386-line suite is not evidence of a covered module: check the door/wrapper ratio before the line count. Pure helpers can dominate a file's tests while every command body stays dark.
+2. The one door in a module that does NOT take AppHandle is the seam; grep the signatures for AppHandle and split the module there.
+3. statvfs on a nonexistent path succeeds by walking to the parent, so an absent directory is NOT a probe failure - a fail-open assertion written that way is wrong and fails loudly (it did).
+
+Commit: test(coverage): drive the manifest check and both storage pre-flights.
