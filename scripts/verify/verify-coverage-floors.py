@@ -170,6 +170,10 @@ CRATE_PREFIXES = {
     "modules-staff": "modules/staff/",
     "modules-terminal": "modules/terminal/",
     "modules-settings": "modules/settings/",
+    # Created 2026-12-28 (4f171c115) by extracting the topology DB layer out of
+    # kasirmu-bridge; floored at the modules/support tier on creation, ratcheted
+    # to measured-2 at the next canonical pair.
+    "modules-topology": "modules/topology/",
     # License floor added 2026-12-26 (see _ratchet_license_2026_12_26 in
     # scripts/coverage-floors.json); previously unfloored.
     "kasirmu-license": "crates/kasirmu-license/",

@@ -14319,3 +14319,20 @@ Measured from the pair's second run, as dark line RANGES rather than file totals
 `pg_transport.rs` is dominated by the PG-gated path the three ignored tests would light (rounds
 244-245), so its 103 lines are blocked on the CI-parity decision rather than on new tests. The
 next reachable targets are `queue.rs`'s retry/backoff arms and `daemon_tick.rs`'s timer branches.
+
+### Round 247 — a new crate arrived and the grader refused to see it
+
+`4f171c115` (another lane) extracted the topology DB layer into `modules-topology` and registered a
+floor for it at the modules/support tier, with a decision note saying it is provisional until the
+next canonical pair. The crate was in the manifest and in the workspace, but not in the grader's
+`CRATE_PREFIXES`, so every run printed:
+
+```
+FAIL  modules-topology: a floor is recorded but CRATE_PREFIXES has no path for it, so it was never measured
+```
+
+The mapping is added (`modules/topology/`), and the grader keeps its other half of the contract: on a
+report taken BEFORE the crate existed it now says `no files under 'modules/topology/' in the report
+-- either the crate moved or the report is from a partial run`, which is exactly right. The 80.0
+floor stays provisional until a pair measured after the extraction, and `--suggest` will ratchet it
+to measured-2 then.
