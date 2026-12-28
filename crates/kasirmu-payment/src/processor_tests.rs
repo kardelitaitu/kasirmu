@@ -185,3 +185,73 @@ fn env_key_must_be_present_and_nonblank() {
         "sk_live_x"
     );
 }
+
+// ── Default sale with a declined authorize RESULT ─────────────
+// The mock's decline is an Err, so the `!auth.success` arm of the
+// default sale was never exercised: a driver reporting the decline
+// as Ok(success=false) WITH a transaction id would have that
+// declined hold captured if the arm were dropped. Mutation-found:
+// replacing the arm with `if false` survived the whole lib suite.
+
+struct DeclinedAuthorize;
+
+#[async_trait::async_trait]
+impl PaymentProcessor for DeclinedAuthorize {
+    async fn authorize(
+        &self,
+        request: &PaymentRequest,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        Ok(crate::types::PaymentResult::confirmed(
+            false,
+            Some("txn_declined".into()),
+            None,
+            request.amount,
+            Some("declined".into()),
+        ))
+    }
+    async fn capture(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        unreachable!("a declined authorize result must never be captured")
+    }
+    async fn refund(
+        &self,
+        _transaction_id: &str,
+        _amount: Option<Money>,
+        _idempotency_key: Option<&str>,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        unreachable!()
+    }
+    async fn void(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::types::PaymentResult, crate::error::PaymentError> {
+        unreachable!()
+    }
+    async fn receipt(
+        &self,
+        _transaction_id: &str,
+    ) -> Result<crate::types::PaymentReceipt, crate::error::PaymentError> {
+        unreachable!()
+    }
+    fn device_info(&self) -> kasirmu_hal::types::DeviceInfo {
+        kasirmu_hal::types::DeviceInfo::new("test", "declined", "0")
+    }
+}
+
+#[tokio::test]
+async fn default_sale_does_not_capture_a_declined_authorize_result() {
+    let req = PaymentRequest {
+        amount: Money::from_major(10, usd()).unwrap(),
+        reference: None,
+        description: None,
+        idempotency_key: None,
+    };
+    let result = DeclinedAuthorize.sale(&req).await.unwrap();
+    assert!(
+        !result.success,
+        "the decline must surface as the sale result"
+    );
+    assert_eq!(result.transaction_id.as_deref(), Some("txn_declined"));
+}
