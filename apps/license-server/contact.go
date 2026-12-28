@@ -207,7 +207,19 @@ func postToDiscord(webhook, name, email, message string) error {
 		return err
 	}
 
-	client := &http.Client{Timeout: contactWebhookTimeout}
+	// Never follow redirects: the payload carries the submitter's name,
+	// email, and support message for the configured webhook only, and
+	// Go re-sends the body on 307/308 (bytes.Reader sets GetBody) — a
+	// redirect would hand that data to whatever origin the Location
+	// header names, and a 2xx from there would be reported as delivery
+	// Discord never received. The configured webhook is a fixed Discord
+	// address; a redirect surfaces below as its 3xx status error.
+	client := &http.Client{
+		Timeout: contactWebhookTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	req, err := http.NewRequest(http.MethodPost, webhook, bytes.NewReader(payload))
 	if err != nil {
 		return err

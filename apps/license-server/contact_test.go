@@ -296,3 +296,42 @@ func TestContactHandler_WebhookPayloadInjectionNeutralized(t *testing.T) {
 		t.Errorf("message broke out of the code fence: found %d fence markers, want exactly the opening+closing pair, in:\n%s", n, contents[1])
 	}
 }
+
+func TestPostToDiscordDoesNotForwardMessageOnRedirect(t *testing.T) {
+	// The payload carries the submitter's name, email, and support
+	// message — data for the configured Discord webhook only. The
+	// request body is a bytes.Reader, so Go sets GetBody and the
+	// default client re-sends the payload on 307/308 to whatever
+	// origin a Location header names; a 204 from that origin would
+	// also be reported as successful delivery even though Discord
+	// never saw the message. A redirect from the configured webhook
+	// is a misconfiguration or a compromised upstream and must be
+	// refused, not followed.
+	var targetHits int
+	var targetContent string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if c, ok := payload["content"].(string); ok {
+			targetContent = c
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/webhook", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	err := postToDiscord(redirector.URL, "Budi", "budi@example.com",
+		"this is a long enough message")
+	if err == nil {
+		t.Error("a redirect from the Discord webhook must be refused, got nil error (reported as delivered)")
+	} else if !strings.Contains(err.Error(), http.StatusText(http.StatusTemporaryRedirect)) {
+		t.Errorf("error should name the redirect status so the misconfiguration is diagnosable: %v", err)
+	}
+	if targetHits != 0 {
+		t.Errorf("redirect target was contacted %d time(s) with content %q", targetHits, targetContent)
+	}
+}
