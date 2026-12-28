@@ -928,6 +928,48 @@ fn test_connection_aware_grace_and_pos_read_only() {
     assert!(sub_recent.pos_read_only_for_connection(&conn));
 }
 
+#[test]
+fn stale_ledger_does_not_freeze_grace_at_last_sale() {
+    use crate::migrations;
+    let conn = migrations::fresh_db();
+
+    // Plus tier, expired 20 days ago: the 14-day offline grace ended
+    // 6 days ago by the wall clock. The newest ledger row is a sale
+    // from BEFORE expiry, and nothing has been written since (an idle
+    // till, or one only reading entitlements).
+    let expiry = chrono::Utc::now() - chrono::Duration::days(20);
+    let sub = TenantSubscription {
+        tenant_id: "default".into(),
+        tier: SubscriptionTier::Plus,
+        status: "active".into(),
+        expires_at: Some(expiry.to_rfc3339()),
+        max_locations: 1,
+        max_pos_instances: 2,
+        allowed_types_json: "[]".into(),
+        signature: "BOOTSTRAP_FREE".into(),
+        signed_payload: String::default(),
+        api_key: String::new(),
+        updated_at: String::default(),
+    };
+    let last_sale = (expiry - chrono::Duration::days(1)).to_rfc3339();
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+         VALUES ('s-stale', 'completed', 500, 'USD', 1, ?1, ?1)",
+        rusqlite::params![last_sale],
+    )
+    .unwrap();
+
+    // The ledger is the anti-rollback floor for "now", never a freeze:
+    // effective time is max(wall clock, ledger max), so a stale ledger
+    // cannot hold grace open past its deadline.
+    assert!(!sub.is_within_grace_period_for_connection(&conn));
+    assert_eq!(
+        sub.effective_tier_for_connection(&conn),
+        SubscriptionTier::Free
+    );
+    assert!(sub.pos_read_only_for_connection(&conn));
+}
+
 // ── SubscriptionTier feature-flag coverage ─────────────────────────
 
 #[test]
