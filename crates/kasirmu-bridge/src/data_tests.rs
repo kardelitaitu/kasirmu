@@ -5781,10 +5781,18 @@ fn data_path_and_size_helpers_boundaries() {
 
     // Distinct admitted keys: duplicates count once, refused keys and
     // malformed rows never count, and counting stops one past the cap.
+    // Inexact spellings never count either: padding variants of one
+    // ordinary key are phantom rows, and counting them as distinct
+    // admitted keys would let a crafted package skip the whole
+    // settings arm aggregated past the cap.
     let rows = vec![
         serde_json::json!({ "key": "ui.locale", "value": "id" }),
         serde_json::json!({ "key": "ui.locale", "value": "en" }),
         serde_json::json!({ "key": "store.name", "value": "Kopi" }),
+        serde_json::json!({ "key": " store.name ", "value": "phantom" }),
+        serde_json::json!({ "key": "\tstore.name", "value": "phantom" }),
+        serde_json::json!({ "key": "", "value": "phantom" }),
+        serde_json::json!({ "key": " license.api_key ", "value": "planted" }),
         serde_json::json!({ "key": "machine_id", "value": "planted" }),
         serde_json::json!({ "key": "local_api.secret", "value": "planted" }),
         serde_json::json!({ "key": "ui.theme" }),

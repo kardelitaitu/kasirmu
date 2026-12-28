@@ -1058,6 +1058,25 @@ impl sealed::Sealed for IngestPolicy {}
 
 impl IngestPolicyKind for IngestPolicy {
     fn admits(&self, key: &str) -> bool {
+        // Exactness first, for both untrusted lanes: a settings key is a
+        // producer-minted identity every consumer reads verbatim, so a
+        // blank, padded, interior-whitespace or control spelling is a
+        // phantom row no reader finds — never trimmed into the key it
+        // almost names. The deny-list fold below refuses near-miss
+        // spellings OF A REFUSED key, but it admitted an ordinary key in
+        // sloppy clothing: egress exported it verbatim, the package
+        // distinct-key preflight counted each padding variant as a
+        // distinct admitted key, and the empty key persisted (the bounds
+        // charset check is vacuously true on ""). One classify call here
+        // is the verdict every lane inherits — package egress, package
+        // ingress, the distinct-key preflights and sync ingest all ask
+        // this predicate. TrustedLocal is exempt: it owns the table,
+        // legacy phantom rows included, and must stay able to reach them.
+        if !matches!(self, IngestPolicy::TrustedLocal)
+            && foundation::identity::classify_identity(key).is_err()
+        {
+            return false;
+        }
         match self {
             // The local lane owns the database; filtering it would break the
             // lifecycle managers that mint these very keys.
