@@ -516,7 +516,6 @@ mod doors {
     use kasirmu_core::session::SessionContext;
     use kasirmu_test_support::tempdir;
     use platform_core::StoreDatabaseManager;
-    use tauri::Manager as _;
 
     const OWNER: &str = "tok-hardware-owner";
     const STORE: &str = "store-hw";
