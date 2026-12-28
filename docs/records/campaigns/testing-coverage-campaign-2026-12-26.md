@@ -14149,3 +14149,36 @@ a synthetic pair of 100% and 87.6% against the REAL per-metric floors proposes t
    runs mechanically, so the rule cannot be forgotten under time pressure.
 3. **A self-test fixture that borrows the real manifest tests the manifest.** Use uniform floors when
    the rule under test is about the pair, not about which metric has headroom.
+
+## Round 242 — the Redis lane was dark because nobody started it (2026-12-28)
+
+`kasirmu-cloud` is the weakest measured crate (91.5%), and its weakest file is
+`apps/cloud-server/src/redis_backend.rs` at **23 of 131 lines (18%)**. The file's own test module
+explains why: every integration test returns early unless `OZ_TEST_REDIS_URL` is set, and the pair
+recipe only ever exported `OZ_TEST_PG_URL`. The tests existed, were honest, and had never been run.
+
+Starting a Redis and pointing the suite at it:
+
+```
+OZ_TEST_PG_URL=postgres://postgres:postgres@localhost:15432/oz_cov_233 \
+OZ_TEST_REDIS_URL=redis://127.0.0.1:16379 \
+cargo test -p kasirmu-cloud --all-features --bin kasirmu-cloud
+test result: ok. 818 passed; 0 failed; 0 ignored
+```
+
+818 green; without `OZ_TEST_REDIS_URL` the same command leaves 40 PG-integration failures because
+both services are gated the same way. A Redis has been running locally all along
+(`ca1-redis-16379`, `redis:7-alpine`, `127.0.0.1:16379`) -- the environment was there, the recipe
+was not.
+
+The pair recipe now exports BOTH URLs, and a full confirming pair was launched with the second one
+in place. This is the cheapest coverage in the campaign so far: no new test was written, a 
+
+service was wired up.
+
+### Lesson
+
+**A service-gated test module reports zero even when its tests are unconditional.** The skip is at
+the top of each test, so the file reads as 'tested' in review and as 'dark' in coverage, and nothing
+in between ever complains. When a crate's measurement sags, check its environment variables before
+its assertions.
