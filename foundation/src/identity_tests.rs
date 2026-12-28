@@ -35,6 +35,23 @@ fn blank_identity_reads_as_absent() {
 }
 
 #[test]
+fn borrowed_identity_trims_and_reads_blank_as_absent() {
+    // The borrowed form judges in place: same tolerant rule as the
+    // owned form, no allocation, interior whitespace and control
+    // characters kept as spelled.
+    assert_eq!(trimmed_identity_ref(Some(" tenant-a \n")), Some("tenant-a"));
+    assert_eq!(trimmed_identity_ref(Some(" tenant a ")), Some("tenant a"));
+    assert_eq!(
+        trimmed_identity_ref(Some(" tenant-\u{7}a ")),
+        Some("tenant-\u{7}a")
+    );
+    assert_eq!(trimmed_identity_ref(None), None);
+    assert_eq!(trimmed_identity_ref(Some("")), None);
+    assert_eq!(trimmed_identity_ref(Some("   ")), None);
+    assert_eq!(trimmed_identity_ref(Some("\t\n")), None);
+}
+
+#[test]
 fn strict_control_identity_trims_padding_but_refuses_control() {
     assert_eq!(
         trimmed_identity_strict_control(Some("  android-abc123\n".to_string())),
@@ -150,6 +167,42 @@ fn classify_identity_refuses_empty_whitespace_and_control() {
     assert_eq!(
         classify_identity("sale \u{7}1"),
         Err(IdentityFault::Whitespace)
+    );
+}
+
+#[test]
+fn classify_allowing_whitespace_keeps_spelling_but_refuses_blank_and_control() {
+    // Key-segment identities are stored and matched as spelled:
+    // padding and interior whitespace are part of the key.
+    assert_eq!(classify_identity_allowing_whitespace("branch-a"), Ok(()));
+    assert_eq!(classify_identity_allowing_whitespace("branch a"), Ok(()));
+    assert_eq!(classify_identity_allowing_whitespace(" req-1 "), Ok(()));
+    // Blank names nothing, whitespace-only included.
+    assert_eq!(
+        classify_identity_allowing_whitespace(""),
+        Err(IdentityFault::Empty)
+    );
+    assert_eq!(
+        classify_identity_allowing_whitespace("   "),
+        Err(IdentityFault::Empty)
+    );
+    assert_eq!(
+        classify_identity_allowing_whitespace("\t\n"),
+        Err(IdentityFault::Empty)
+    );
+    // Control is garbled wherever it hides — behind allowed
+    // whitespace, or spelled as the whitespace itself (tab).
+    assert_eq!(
+        classify_identity_allowing_whitespace("branch \u{7}a"),
+        Err(IdentityFault::Control)
+    );
+    assert_eq!(
+        classify_identity_allowing_whitespace("branch\ta"),
+        Err(IdentityFault::Control)
+    );
+    assert_eq!(
+        classify_identity_allowing_whitespace("\u{1b}branch"),
+        Err(IdentityFault::Control)
     );
 }
 

@@ -14,6 +14,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::identity::{classify_identity_allowing_whitespace, trimmed_identity_ref};
 use crate::topology::{TopologyValidationError, semantic_branch_profile_id, value_string};
 use crate::topology_model::{
     MAX_TEMPLATE_NAME_CHARS, TOPOLOGY_APPLY_REQUEST_PREFIX, TOPOLOGY_RUNTIME_SETTING_KEY,
@@ -77,9 +78,12 @@ pub fn topology_json_string<T: serde::Serialize>(
 /// as the topology branch keys; the ledger is stored under
 /// `TOPOLOGY_APPLY_REQUEST_PREFIX`.
 pub fn topology_apply_request_key(request_id: &str) -> Result<String, TopologyEnvelopeError> {
-    if request_id.trim().is_empty()
+    // The seam judges blank/control (whitespace is part of the
+    // spelled id, kept verbatim in the ledger key); the cap and the
+    // separator rule are this wrapper's domain rules.
+    if classify_identity_allowing_whitespace(request_id).is_err()
         || request_id.len() > 200
-        || request_id.chars().any(|ch| ch.is_control() || ch == '/')
+        || request_id.contains('/')
     {
         return Err(TopologyEnvelopeError::Invalid(
             "topology request id contains invalid characters".into(),
@@ -237,8 +241,8 @@ pub fn require_load_id(value: &Value, what: &str) -> Result<(), TopologyEnvelope
     let object = value.as_object().ok_or_else(|| {
         TopologyEnvelopeError::Internal(format!("topology {what} must be an object"))
     })?;
-    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
-    if id.trim().is_empty() {
+    let id = object.get("id").and_then(Value::as_str);
+    if trimmed_identity_ref(id).is_none() {
         return Err(TopologyEnvelopeError::Internal(format!(
             "topology {what} is missing a valid id"
         )));
@@ -322,10 +326,14 @@ pub fn topology_setting_key(branch_id: Option<&str>) -> Result<String, TopologyE
     let Some(branch_id) = branch_id else {
         return Ok(TOPOLOGY_SETTING_KEY.to_owned());
     };
-    if branch_id.is_empty()
-        || branch_id.trim() != branch_id
+    // The seam judges blank/control with interior whitespace kept
+    // as spelled; padding is refused by comparing the trimmed form
+    // against the spelling (see the doc above), and the cap and
+    // separator rule are this wrapper's domain rules.
+    if classify_identity_allowing_whitespace(branch_id).is_err()
+        || trimmed_identity_ref(Some(branch_id)) != Some(branch_id)
         || branch_id.len() > 200
-        || branch_id.chars().any(|ch| ch.is_control() || ch == '/')
+        || branch_id.contains('/')
     {
         return Err(TopologyEnvelopeError::Invalid(
             "topology branch id contains invalid characters".into(),

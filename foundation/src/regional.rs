@@ -49,6 +49,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::errors::ValidationError;
+use crate::identity::{trimmed_identity, trimmed_identity_ref};
 use crate::money::Currency;
 use crate::tax::{RoundingMode, TaxRate, TaxRateScope};
 
@@ -307,10 +308,10 @@ impl RegionalLayer {
     ) -> Self {
         Self {
             scope,
-            locale: blank_to_none(locale),
-            timezone: blank_to_none(timezone),
-            currency: blank_to_none(currency),
-            country_code: blank_to_none(country_code),
+            locale: trimmed_identity(Some(locale.to_owned())),
+            timezone: trimmed_identity(Some(timezone.to_owned())),
+            currency: trimmed_identity(Some(currency.to_owned())),
+            country_code: trimmed_identity(Some(country_code.to_owned())),
         }
     }
 
@@ -319,22 +320,11 @@ impl RegionalLayer {
     pub fn organization(locale: Option<String>, currency: Option<String>) -> Self {
         Self {
             scope: ConfigScope::Organization,
-            locale: locale.and_then(|v| blank_to_none(&v)),
+            locale: locale.and_then(|v| trimmed_identity(Some(v))),
             timezone: None,
-            currency: currency.and_then(|v| blank_to_none(&v)),
+            currency: currency.and_then(|v| trimmed_identity(Some(v))),
             country_code: None,
         }
-    }
-}
-
-/// Trim and map blank to None — the single place the "blank means inherit"
-/// convention is applied.
-fn blank_to_none(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
     }
 }
 
@@ -400,10 +390,11 @@ impl RegionalConfig {
         // carry `Some("")`; `pick` would skip it and `find_map` stopped on it.
         let country_code = layers
             .iter()
-            .find_map(|layer| layer.country_code.as_deref().and_then(blank_to_none));
+            .find_map(|layer| trimmed_identity_ref(layer.country_code.as_deref()))
+            .map(str::to_owned);
         Self {
             location_id: location_id.into(),
-            legal_entity_id: legal_entity_id.and_then(|id| blank_to_none(&id)),
+            legal_entity_id: legal_entity_id.and_then(|id| trimmed_identity(Some(id))),
             country_code,
             locale: pick(layers, |layer| layer.locale.clone(), DEFAULT_LOCALE),
             timezone: pick(layers, |layer| layer.timezone.clone(), DEFAULT_TIMEZONE),
@@ -559,7 +550,7 @@ fn pick(
     default: &str,
 ) -> RegionalValue {
     for layer in layers {
-        if let Some(value) = get(layer).and_then(|v| blank_to_none(&v)) {
+        if let Some(value) = get(layer).and_then(|v| trimmed_identity(Some(v))) {
             return RegionalValue::new(value, layer.scope);
         }
     }

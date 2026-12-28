@@ -61,6 +61,15 @@ fn apply_request_key_refuses_blank_control_slash_and_overlong() {
         topology_apply_request_key(" req\\café ").unwrap(),
         format!("{TOPOLOGY_APPLY_REQUEST_PREFIX} req\\café ")
     );
+    // Interior whitespace is part of the spelled id, kept verbatim in
+    // the ledger key; a control character hiding behind that
+    // whitespace (or spelled as a tab) is still garbled material.
+    assert_eq!(
+        topology_apply_request_key("req a").unwrap(),
+        format!("{TOPOLOGY_APPLY_REQUEST_PREFIX}req a")
+    );
+    assert!(topology_apply_request_key("req \u{7}a").is_err());
+    assert!(topology_apply_request_key("req\ta").is_err());
 }
 
 #[test]
@@ -236,6 +245,12 @@ fn load_shape_requires_object_with_non_empty_id() {
         .is_ok()
     );
     assert!(require_load_id(&serde_json::json!({"id": "n1"}), "node").is_ok());
+    // The load door only requires a non-blank id: padding and even a
+    // control character load as spelled, because the strict typed
+    // parse at the save/Apply boundary is where the healed value
+    // must hold (see validate_load_shape).
+    assert!(require_load_id(&serde_json::json!({"id": " n1 "}), "node").is_ok());
+    assert!(require_load_id(&serde_json::json!({"id": "n\u{7}1"}), "node").is_ok());
 }
 
 #[test]
@@ -261,6 +276,16 @@ fn setting_keys_scope_by_branch_and_refuse_bad_ids() {
     }
     assert!(topology_setting_key(Some(&"b".repeat(201))).is_err());
     assert!(topology_setting_key(Some(&"b".repeat(200))).is_ok());
+    // Interior whitespace is part of the branch spelling and scopes
+    // the key as spelled; only padding is refused above. A control
+    // character behind that whitespace (or spelled as a tab) is
+    // still garbled material.
+    assert_eq!(
+        topology_setting_key(Some("branch a")).unwrap(),
+        format!("{TOPOLOGY_SETTING_KEY}/branch a")
+    );
+    assert!(topology_setting_key(Some("branch \u{7}a")).is_err());
+    assert!(topology_setting_key(Some("branch\ta")).is_err());
 
     assert_eq!(
         topology_runtime_setting_key(TOPOLOGY_SETTING_KEY).unwrap(),

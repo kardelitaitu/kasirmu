@@ -441,9 +441,20 @@ fn tenant_binding_to_record_only_learns_on_an_unbound_install() {
     );
     assert_eq!(tenant_binding_to_record(None, None), None);
     assert_eq!(tenant_binding_to_record(None, Some("   ")), None);
-    assert_eq!(normalized_tenant(Some(" x ")), Some("x"));
-    assert_eq!(normalized_tenant(Some("")), None);
-    assert_eq!(normalized_tenant(None), None);
+    // The tenant judgement is the tolerant discipline, not the
+    // strict-control one: a control character inside the spelled
+    // tenant is kept, so the recorded binding matches the spelling
+    // the link proved rather than reading as unnamed.
+    assert_eq!(
+        tenant_binding_to_record(None, Some(" tenant-\u{7}a ")),
+        Some("tenant-\u{7}a")
+    );
+    assert!(!link_store_refused(
+        Some("tenant-\u{7}a"),
+        true,
+        true,
+        Some(" tenant-\u{7}a ")
+    ));
     assert_eq!(
         LINK_STORE_REFUSED_MESSAGE,
         "this device is already linked to a different account; \

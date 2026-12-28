@@ -15,10 +15,11 @@
 //! # Two disciplines, deliberately distinct
 //!
 //! - **Tolerant normalisation** ([`trimmed_identity`],
-//!   [`trimmed_identity_strict_control`]): for values an operator or a
-//!   legacy install may have padded — surrounding whitespace is paste
-//!   noise, a blank value is an absent one. The strict-control variant
-//!   additionally refuses control characters outright: a garbled
+//!   [`trimmed_identity_ref`], [`trimmed_identity_strict_control`]):
+//!   for values an operator or a legacy install may have padded —
+//!   surrounding whitespace is paste noise, a blank value is an
+//!   absent one. The strict-control variant additionally refuses
+//!   control characters outright: a garbled
 //!   identity is no identity, and persisting one verbatim would flip
 //!   or share the binding between consumers that trim and consumers
 //!   that trust the stored value.
@@ -28,6 +29,10 @@
 //!   `" sale-1 "` materialising beside `sale-1` is a second sale, not
 //!   a spelling variant — so any whitespace or control character, or
 //!   emptiness, is a fault the caller maps to its own error.
+//!   [`classify_identity_allowing_whitespace`] is the key-segment
+//!   variant: an identity embedded verbatim in a composite key may
+//!   carry whitespace as part of its spelling, so only blankness
+//!   and control characters fault there.
 
 /// Why a strict identity ([`classify_identity`]) was refused.
 ///
@@ -50,11 +55,21 @@ pub enum IdentityFault {
 /// persisted: surrounding whitespace is operator paste noise, and a
 /// blank value is an absent one, never an identity named spaces that
 /// every such install would share. Interior whitespace is part of
-/// the value and is kept.
+/// the value and is kept. A control character is kept too — refusing
+/// garbled material is [`trimmed_identity_strict_control`]'s job, and
+/// doors that judge a spelled tenant against a recorded binding must
+/// see the spelling as proved, not read it as unnamed.
 pub fn trimmed_identity(value: Option<String>) -> Option<String> {
-    value
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    trimmed_identity_ref(value.as_deref()).map(str::to_owned)
+}
+
+/// [`trimmed_identity`] over a borrowed value, for doors that judge
+/// an identity in place — comparing a spelled tenant against the
+/// recorded binding, or reading an id out of a borrowed payload —
+/// and must not allocate, or change the lifetime they hand back, to
+/// learn whether it names anything.
+pub fn trimmed_identity_ref(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// [`trimmed_identity`], plus control characters refused outright.
@@ -111,6 +126,30 @@ pub fn classify_identity(id: &str) -> Result<(), IdentityFault> {
         if c.is_control() {
             return Err(IdentityFault::Control);
         }
+    }
+    Ok(())
+}
+
+/// Classify an identity embedded verbatim in a composite key — a
+/// branch segment of a settings key, a request id suffixing a
+/// ledger prefix — where whitespace is part of the spelling the key
+/// is stored and matched under, so [`classify_identity`]'s
+/// no-whitespace rule would refuse keys already in use. Blank still
+/// names nothing ([`IdentityFault::Empty`], whitespace-only
+/// included) and a control character is still garbled material
+/// ([`IdentityFault::Control`], tab and newline included, wherever
+/// they hide behind allowed whitespace); padding and interior
+/// whitespace pass as spelled. The caller keeps its domain rules —
+/// separator, length cap — and, where padding would silently
+/// re-scope the key to a spelling no other door names, refuses it
+/// by comparing [`trimmed_identity_ref`]`(Some(id))` against
+/// `Some(id)`.
+pub fn classify_identity_allowing_whitespace(id: &str) -> Result<(), IdentityFault> {
+    if trimmed_identity_ref(Some(id)).is_none() {
+        return Err(IdentityFault::Empty);
+    }
+    if id.chars().any(char::is_control) {
+        return Err(IdentityFault::Control);
     }
     Ok(())
 }
