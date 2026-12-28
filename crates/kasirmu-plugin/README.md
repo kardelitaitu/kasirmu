@@ -29,6 +29,8 @@ namespace, and the manifest says what it is allowed to do.
 
 ## Invariants
 
+- A refused plugin root installs a degraded manager that fails checkout validation closed; it is not equivalent to an absent manager.
+
 - **A plugin cannot reach another plugin's or a core table.** `PluginDb` validates
   SQL through compiled regexes; the regex list is verified at CI time by
   `sql_validation_regexes_compile`.

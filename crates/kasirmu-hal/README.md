@@ -118,6 +118,10 @@ let scanner = MockBarcodeScanner::new();
 scanner.push(Barcode::new("ABC123"));
 ```
 
+## Identity rules
+
+Saved profile IDs, ports, and addresses are tolerant profile values: padding trims and blank means unconfigured, while a control character makes the value unusable. Loopback EDC transaction IDs are strict minted identities: blank, padded, interior-whitespace, or control-bearing IDs refuse rather than being trimmed into the real transaction.
+
 ## Conventions
 
 - `unsafe` allowed with `// SAFETY:` comment.

@@ -40,7 +40,11 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > by it or by `python scripts/verify/verify-ipc-parity.py` (which agrees per shell: 453 registered
 > desktop, 322 tablet, EXIT 0) and comes from intersecting the two `generate_handler!`
 > lists. **As at 2026-09-14 — superseded by the 2026-09-29 note below, which re-measured every number here.** The page's own shape was then re-derivable:
-> `grep -c '^### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
+> `grep -c '^## Identity exactness
+
+Minted or verbatim-matched identities must be exact: blank, padded, interior-whitespace, or control-character spellings are refused rather than trimmed into another identity. This applies across staff role, shift, offline item, terminal, feature/profile/store/instance, legal-entity, topology/workspace, licence machine/trial/bundle/fingerprint, and portable-settings identities. Usernames are the deliberate exception: they trim and lowercase first, then refuse an empty, interior-whitespace, or control-character result. Tolerant stored/profile values trim padding but blank/control values are absent. Licence renewal preserves two exceptions: a blank tenant means unactivated, and an empty machine ID remains the old-client undecidable spelling.
+
+### `commands::' docs/guides/developer/api-reference.md` = 54 sections,
 > `grep -cE '^- \*\*`' docs/guides/developer/api-reference.md` = 547 rows, and the `(N)` on every
 > section header sums to 547 with zero sections whose annotation disagrees with their own
 > row count. **What did move then: 25 registered commands had no row** (the bucket
@@ -301,7 +305,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 
 - **`edc_refund`** [D+T] — Refund a previously captured card transaction.
 - **`edc_sale`** [D+T] — Process a card-present sale (authorize + capture in one call).
-- **`edc_terminal_status_scoped`** [D+T] — Query the EDC terminal's current status (session-scoped).
+- **`edc_terminal_status_scoped`** [D+T] — Query the EDC terminal's current status. Requires `sales:process` or `settings:read`.
 - **`edc_void`** [D+T] — Void a pending authorisation before capture.
 
 - **`create_edc_terminal_scoped`** [D+T] — Create a new card-payment terminal (session-scoped).
@@ -309,7 +313,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 - **`list_edc_terminals_scoped`** [D+T] — List configured card-payment terminals (session-scoped).
 - **`update_edc_terminal_scoped`** [D+T] — Update an existing card-payment terminal (session-scoped).
 - **`edc_inquiry`** [D+T] — Query or reconcile transaction status by invoice reference.
-- **`edc_settle`** [D+T] — Perform batch settlement on the EDC terminal.
+- **`edc_settle`** [D+T] — Perform batch settlement on the EDC terminal. Requires `payments:settle`.
 
 ### `commands::email` (3)
 
@@ -357,21 +361,21 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 
 ### `commands::hardware` (11)
 
-- **`discover_hardware_scoped`** [D+T] — Discover all connected USB hardware devices (scoped).
-- **`display_clear_scoped`** [D+T] — Clear a customer-facing pole display (scoped).
-- **`display_show_scoped`** [D+T] — Show content on a customer-facing pole display (scoped).
-- **`list_displays_scoped`** [D+T] — List all registered customer displays (scoped).
-- **`list_scanners_scoped`** [D+T] — List all registered barcode scanners (scoped).
+- **`discover_hardware_scoped`** [D+T] — Discover all connected USB hardware devices. Requires `sales:process` or `settings:read`.
+- **`display_clear_scoped`** [D+T] — Clear a customer-facing pole display. Requires `sales:process`.
+- **`display_show_scoped`** [D+T] — Show content on a customer-facing pole display. Requires `sales:process`.
+- **`list_displays_scoped`** [D+T] — List all registered customer displays. Requires `sales:process`.
+- **`list_scanners_scoped`** [D+T] — List all registered barcode scanners. Requires `sales:process` or `inventory:view`.
 - **`open_cash_drawer_scoped`** [D+T] — Open cash drawer (scoped — requires valid session).
-- **`print_receipt_scoped`** [D+T] — Print receipt (scoped — requires valid session).
-- **`print_edc_settlement_slip_scoped`** [D+T] — Print an EDC settlement slip (scoped — requires valid session).
-- **`print_sales_receipt_scoped`** [D+T] — Print sales receipt for the store resolved from a session token. ADR #7.
-- **`start_scanner_scoped`** [D+T] — Start a barcode scanner (scoped).
-- **`stop_scanner_scoped`** [D+T] — Stop the active barcode scanner (scoped).
+- **`print_receipt_scoped`** [D+T] — Print receipt. Requires `sales:process` or `reports:view`.
+- **`print_edc_settlement_slip_scoped`** [D+T] — Print an EDC settlement slip. Requires `payments:settle`.
+- **`print_sales_receipt_scoped`** [D+T] — Print sales receipt for the store resolved from a session token. Requires `sales:process`; drawer pulse is additionally advisory on `payments:cash`. ADR #7.
+- **`start_scanner_scoped`** [D+T] — Start a barcode scanner. Requires `sales:process` or `inventory:view`.
+- **`stop_scanner_scoped`** [D+T] — Stop the active barcode scanner. Requires `sales:process` or `inventory:view`.
 
 ### `commands::health` (13)
 
-- **`get_device_id`** [D+T] — Get the stable device identifier (hostname) for terminal binding.
+- **`get_device_id`** [D+T] — Get the stable device identifier for terminal binding: `COMPUTERNAME` before `HOSTNAME`, blank/control candidates fall through, padding trims, and `unknown-device` is the final fallback.
 - **`get_local_ip`** [D+T] — Get the local IP address of the machine.
 - **`ping`** [D+T] — Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 - **`version`** [D+T] — Version.
@@ -639,6 +643,8 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`lookup_by_barcode_scoped`** [D+T] — Look up a product by barcode for the store resolved from a
 - **`lookup_product_by_sku_scoped`** [D+T] — Look up a product by SKU for the store resolved from a
 - **`record_product_search_scoped`** [D+T] — Record an acted-upon product search for the popularity index.
+
+Both product lookup doors require `products:read`; the Staff preset holds that grant for register lookup, including cost-field visibility in lookup results.
 - **`set_recipe_scoped`** [D+T] — Set or update the recipe for a composite product, store-scoped.
 - **`update_product_scoped`** [D+T] — Update a product within the store resolved from a session token.
 
@@ -746,8 +752,8 @@ compiled cold-boot market profile.
 
 ### `commands::scale` (2)
 
-- **`list_scale_devices_scoped`** [D+T] — List scale devices (scoped).
-- **`read_scale_weight_scoped`** [D+T] — Read the current weight from the registered weight scale (scoped).
+- **`list_scale_devices_scoped`** [D+T] — List scale devices. Requires `settings:read` or `sales:process`.
+- **`read_scale_weight_scoped`** [D+T] — Read the current weight from the registered weight scale. Requires `sales:process` or `inventory:view`.
 
 ### `commands::security` (2)
 
@@ -889,8 +895,8 @@ compiled cold-boot market profile.
 - **`update_pg_sync_settings_scoped`** [D] — Update PG sync settings (scoped).
 - **`update_sync_settings_scoped`** [D+T] — Update sync settings (scoped).
 
-- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review (scoped).
-- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict (scoped). Returns `false` when the row was not open.
+- **`list_sync_conflicts_scoped`** [D+T] — List conflicts flagged for manager review. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built.
+- **`resolve_sync_conflict_scoped`** [D+T] — Record a manager's decision on a conflict. Returns `false` when the row was not open. The credential-bearing client refuses redirects/proxies and fails closed if it cannot be built.
 
 ### `commands::tables` (11)
 

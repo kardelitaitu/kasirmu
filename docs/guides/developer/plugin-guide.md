@@ -175,6 +175,10 @@ Plugins are loaded from the `plugins/` directory at startup:
 4. Scripts can register hooks by calling `oz.register_hook(name, function_name)`
 5. Plugin IDs must be unique; duplicate IDs are rejected
 
+### Degraded manager
+
+When the plugin root itself is refused before loading can be attempted, the shell installs a degraded manager rather than no manager. A degraded manager fails `validate_order` closed and exposes the reason through `load_error`; pricing hooks fail safe to database rates. This prevents a refused root from bypassing merchant checkout rules.
+
 ## Sandbox
 
 Lua scripts run in a hardened sandbox:
