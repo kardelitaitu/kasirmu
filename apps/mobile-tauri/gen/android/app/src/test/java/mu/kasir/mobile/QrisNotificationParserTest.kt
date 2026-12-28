@@ -147,6 +147,33 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun rejectsPackageCaseVariantSpoof() {
+        // Android package names are case-sensitive and may contain
+        // uppercase letters, so "COM.BCA" is a different app from
+        // "com.bca" and can co-exist with it on the tablet. The
+        // allowlist match must be exact, not lowercased first: a
+        // case-variant spoof posting payment text used to inherit
+        // the bank's trust and could auto-confirm a pending sale.
+        for (pkg in listOf("COM.BCA", "Com.Bca", "ID.DANA", "Id.Dana", "OVO.ID")) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = "BCA mobile",
+                content = "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima",
+                postTime = 1726400000000L
+            ))
+        }
+        // The exact lowercase packages still parse.
+        val settled = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
+    @Test
     fun knownAppWithoutPaymentKeywordRefused() {
         assertNull(QrisNotificationParser.parse(
             packageName = "com.bca",

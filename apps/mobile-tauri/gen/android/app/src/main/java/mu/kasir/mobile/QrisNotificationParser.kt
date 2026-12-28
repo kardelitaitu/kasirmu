@@ -66,10 +66,13 @@ object QrisNotificationParser {
     )
 
     // Exact package names of Indonesian banks and e-wallets. Matching is
-    // exact, never prefix: Android package names are attacker-controlled
-    // (anyone can publish `com.bca.evil`), so a prefix match would let a
-    // spoofed app inherit a bank's trust and auto-confirm a sale. New
-    // legitimate packages are added here explicitly (and in the Rust twin).
+    // exact, never prefix and never case-folded: Android package names
+    // are attacker-controlled and case-sensitive (anyone can publish
+    // `com.bca.evil`, and `COM.BCA` is a different app from `com.bca`
+    // that can co-exist with it), so a prefix or lowercased match would
+    // let a spoofed app inherit a bank's trust and auto-confirm a sale.
+    // New legitimate packages are added here explicitly, in their exact
+    // manifest spelling (and in the Rust twin).
     private val BCA_PACKAGES = listOf("com.bca", "id.co.bca", "id.co.bca.mybca")
     private val MANDIRI_PACKAGES = listOf("id.bmri.livin", "id.co.mandiri.livin")
     private val BRI_PACKAGES = listOf("id.co.bri.brimo", "id.co.bri")
@@ -158,9 +161,11 @@ object QrisNotificationParser {
         postTime: Long = System.currentTimeMillis()
     ): ParsedQrisPayment? {
         val lowerContent = content.lowercase()
-        val lowerPkg = packageName.lowercase()
 
-        if (!isKnownPaymentApp(lowerPkg)) return null
+        // Exact match on the package as Android reports it: lowercasing
+        // first would admit case-variant spoofs (`COM.BCA` is not
+        // `com.bca`; see the allowlist comment above).
+        if (!isKnownPaymentApp(packageName)) return null
         if (PAYMENT_KEYWORDS.none { lowerContent.contains(it) }) return null
         if (REJECT_KEYWORDS.any { lowerContent.contains(it) }) return null
 
@@ -168,7 +173,7 @@ object QrisNotificationParser {
         if (amountMinor <= 0) return null
 
         return ParsedQrisPayment(
-            provider = resolveProvider(lowerPkg),
+            provider = resolveProvider(packageName),
             amountMinor = amountMinor,
             amountFormatted = formatIdr(amountMinor),
             rawText = content,
