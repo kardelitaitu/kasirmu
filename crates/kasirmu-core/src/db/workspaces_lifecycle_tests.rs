@@ -994,3 +994,113 @@ fn suspend_surplus_instances_no_op_on_unlimited() {
     let count = store.suspend_surplus_instances("store-1", &tier).unwrap();
     assert_eq!(count, 0);
 }
+
+/// Minted identities are exact-match keys: a padded or control-carrying
+/// spelling must be refused at the writer, never persisted beside the
+/// real row as a phantom duplicate (` ws-1 ` next to `ws-1`) that
+/// duplicate checks, quota counts and scope matching cannot see.
+/// `name` is display text instead: surrounding padding is trimmed and
+/// interior spaces kept, but a blank or control-carrying name refuses.
+#[test]
+fn create_workspace_instance_refuses_padded_or_control_identities() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    crate::migrations::run(&mut conn).unwrap();
+    let store = fresh(&conn);
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, is_primary) VALUES ('store-1', 'Store 1', 1)",
+    )
+    .unwrap();
+    store
+        .create_workspace_instance("ws-1", "store-pos", "store-1", "POS", "", None)
+        .unwrap();
+    let rows_before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM workspace_instances", [], |r| r.get(0))
+        .unwrap();
+
+    let args = |id: &str, type_key: &str, store_id: &str, name: &str, purpose_key: &str| {
+        CreateWorkspaceInstanceArgs {
+            id: id.to_string(),
+            type_key: type_key.to_string(),
+            store_id: store_id.to_string(),
+            name: name.to_string(),
+            description: String::new(),
+            colour: None,
+            purpose_key: purpose_key.to_string(),
+        }
+    };
+    let cases: [(&str, CreateWorkspaceInstanceArgs); 13] = [
+        (
+            "id",
+            args(" ws-1 ", "store-pos", "store-1", "POS", "general"),
+        ),
+        ("id", args("ws 2", "store-pos", "store-1", "POS", "general")),
+        (
+            "id",
+            args("ws\u{7}2", "store-pos", "store-1", "POS", "general"),
+        ),
+        (
+            "type_key",
+            args("ws-2", " store-pos ", "store-1", "POS", "general"),
+        ),
+        (
+            "type_key",
+            args("ws-2", "store-pos\u{7}", "store-1", "POS", "general"),
+        ),
+        (
+            "store_id",
+            args("ws-2", "store-pos", " store-1 ", "POS", "general"),
+        ),
+        (
+            "store_id",
+            args("ws-2", "store-pos", "store\u{7}1", "POS", "general"),
+        ),
+        (
+            "purpose_key",
+            args("ws-2", "store-pos", "store-1", "POS", " general "),
+        ),
+        (
+            "purpose_key",
+            args("ws-2", "store-pos", "store-1", "POS", "gen eral"),
+        ),
+        (
+            "purpose_key",
+            args("ws-2", "store-pos", "store-1", "POS", "gen\u{7}eral"),
+        ),
+        (
+            "name",
+            args("ws-2", "store-pos", "store-1", "POS\u{7}1", "general"),
+        ),
+        (
+            "name",
+            args("ws-2", "store-pos", "store-1", "\u{7}", "general"),
+        ),
+        (
+            "name",
+            args("ws-2", "store-pos", "store-1", "   ", "general"),
+        ),
+    ];
+    for (field, case) in cases {
+        match store.create_workspace_instance_with_purpose(case) {
+            Err(CoreError::Validation { field: got, .. }) => {
+                assert_eq!(got, field, "refusal must name the {field} field");
+            }
+            other => panic!("padded/control {field} must refuse as Validation, got {other:?}"),
+        }
+    }
+    let rows_after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM workspace_instances", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows_after, rows_before, "no phantom row may persist");
+
+    // Display-name control: padding trims, interior spaces survive.
+    let row = store
+        .create_workspace_instance_with_purpose(args(
+            "ws-2",
+            "store-pos",
+            "store-1",
+            "  Front Counter POS  ",
+            "general",
+        ))
+        .unwrap();
+    assert_eq!(row.name, "Front Counter POS");
+}

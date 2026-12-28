@@ -4426,3 +4426,59 @@ async fn s32d_picker_primary_fallback_read_fault_refuses_not_empty() {
         "a faulting primary-fallback read must refuse, not list empty: {denied:?}"
     );
 }
+
+/// The scoped create door inherits the core writer's identity refusal:
+/// padded/control id, type, store and purpose spellings never mint a
+/// phantom instance, while a padded display name lands trimmed.
+#[tokio::test]
+async fn create_workspace_instance_scoped_refuses_padded_or_control_identities() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    slice5_seed_org_assignments(&tb, &[("user-pin-staff:update", "role-pin-staff:update")]).await;
+    let ctx = tb.ctx();
+
+    let mut padded_store = slice5_create_req("ws-pad-store", "store-pos");
+    padded_store.store_id = " store-pin ".into();
+    assert!(
+        matches!(
+            create_workspace_instance_scoped(&ctx, &update, padded_store).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "padded store_id must not match the session store"
+    );
+
+    let mut padded_purpose = slice5_create_req("ws-pad-purpose", "store-pos");
+    padded_purpose.purpose_key = Some(" general ".into());
+    let mut control_name = slice5_create_req("ws-control-name", "store-pos");
+    control_name.name = "POS\u{7}1".into();
+    for req in [
+        slice5_create_req(" ws-pad ", "store-pos"),
+        slice5_create_req("ws\u{7}pad", "store-pos"),
+        slice5_create_req("ws-pad-type", " store-pos "),
+        padded_purpose,
+        control_name,
+    ] {
+        let id = req.id.clone();
+        assert!(
+            create_workspace_instance_scoped(&ctx, &update, req)
+                .await
+                .is_err(),
+            "padded/control identity in create for {id:?} must refuse"
+        );
+        assert!(
+            get_workspace_instance_scoped(&ctx, &update, id)
+                .await
+                .is_err(),
+            "refused create must not persist a phantom row"
+        );
+    }
+
+    // Display-name control: padding trims, interior spaces survive.
+    let mut named = slice5_create_req("ws-trimmed-name", "store-pos");
+    named.name = "  Front Counter POS  ".into();
+    let created = create_workspace_instance_scoped(&ctx, &update, named)
+        .await
+        .unwrap();
+    assert_eq!(created.name, "Front Counter POS");
+}
