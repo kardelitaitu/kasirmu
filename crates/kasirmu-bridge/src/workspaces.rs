@@ -231,6 +231,59 @@ fn in_assignment_scope(
     }
     rows
 }
+/// Refuse a workspace-instance WRITE whose target sits outside the
+/// caller's assignment: the STAFF_UPDATE gate scope-checks the session
+/// context, so without this a scoped caller could create, rename or
+/// archive instance types/stores the list/get doors hide from them.
+/// Global/legacy assignments pass, mirroring the read doors.
+fn require_write_scope(a: &Option<Assignment>, store: &str, ty: &str) -> Result<(), BridgeError> {
+    match a {
+        Some(a) if !a.matches_scope(Some(store), Some(ty)) => Err(BridgeError::PermissionDenied(
+            "instance outside session scope".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Row-scope for update/archive: the named row must belong to the
+/// session store (a foreign-store row can live in the session file --
+/// the get door refuses it for the same reason) and sit inside the
+/// caller's assignment. A missing row passes through so the core
+/// write keeps answering NotFound, and archived rows keep their
+/// existing update/re-archive behaviour when in scope.
+fn require_instance_row_scope(
+    db: &rusqlite::Connection,
+    a: &Option<Assignment>,
+    session_store: &str,
+    id: &str,
+) -> Result<(), BridgeError> {
+    let row = db.query_row(
+        "SELECT location_id, type_key FROM workspace_instances WHERE id = ?1",
+        rusqlite::params![id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    );
+    let (store, ty) = match row {
+        Ok(row) => row,
+        Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if store != session_store {
+        return Err(BridgeError::PermissionDenied(
+            "instance outside session scope".into(),
+        ));
+    }
+    require_write_scope(a, &store, &ty)
+}
+
+/// The caller's assignment from the global identity DB (write doors).
+async fn caller_assignment(
+    ctx: &BridgeCtx<'_>,
+    user_id: &str,
+) -> Result<Option<Assignment>, BridgeError> {
+    let global = ctx.lock_global().await;
+    Ok(Store::new(&global).assignment_for_user(user_id)?)
+}
+
 /// Live account-row role for a session (missing/inactive refused): listings
 /// must not key on the cached session role_id a demotion leaves stale.
 fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError> {
@@ -542,8 +595,17 @@ pub async fn create_workspace_instance_scoped(
     // ADR #5: Load subscription from the GLOBAL database first.
     // Also validates the system clock has not been rolled back.
     // This must happen before opening the store DB to avoid holding
-    // a std::sync::MutexGuard across an .await boundary.
-    let sub = load_subscription(&*ctx.lock_global().await, true)?;
+    // a std::sync::MutexGuard across an .await boundary. The caller's
+    // assignment rides the same lock: the requested type must sit
+    // inside it, asked before quota so a tier limit cannot mask the
+    // scope refusal.
+    let (sub, assignment) = {
+        let global = ctx.lock_global().await;
+        let sub = load_subscription(&global, true)?;
+        let assignment = Store::new(&global).assignment_for_user(&session.user_id)?;
+        (sub, assignment)
+    };
+    require_write_scope(&assignment, &req.store_id, &req.type_key)?;
 
     let conn = ctx
         .db_manager
@@ -595,6 +657,7 @@ pub async fn update_workspace_instance_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
+    let assignment = caller_assignment(ctx, &session.user_id).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -602,6 +665,7 @@ pub async fn update_workspace_instance_scoped(
     let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    require_instance_row_scope(&db, &assignment, &session.store_id, &instance_id)?;
     let store = Store::new(&db);
     store.update_workspace_instance(
         &instance_id,
@@ -625,6 +689,7 @@ pub async fn archive_workspace_instance_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_UPDATE)
         .await?;
+    let assignment = caller_assignment(ctx, &session.user_id).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -632,6 +697,7 @@ pub async fn archive_workspace_instance_scoped(
     let db: std::sync::MutexGuard<'_, rusqlite::Connection> = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    require_instance_row_scope(&db, &assignment, &session.store_id, &instance_id)?;
     let store = Store::new(&db);
     store.archive_instance(&instance_id)?;
     tracing::info!(instance_id = %instance_id, "workspace instance archived (scoped)");

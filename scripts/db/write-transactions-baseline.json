@@ -191,7 +191,7 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/locations.rs:559), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE locations SET ticket_prefix = ?1, updated_at = strftime('%Y-%m-"
     },
-    "crates/kasirmu-core/src/db/loyalty.rs:189:.execute": {
+    "crates/kasirmu-core/src/db/loyalty.rs:192:.execute": {
       "fn": "fn get_or_create_loyalty_account",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/loyalty.rs:258, platform/startup/src/event_handlers.rs:479), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT OR IGNORE INTO loyalty_accounts (id, customer_id, tier_id, upda"
@@ -366,7 +366,7 @@
       "note": "no production call site anywhere in the walked population, measured 2026-12-23: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
       "sql": "UPDATE purchase_orders SET location_id = ?1, updated_at = ?2 WHERE id "
     },
-    "crates/kasirmu-core/src/db/receivables.rs:250:.execute": {
+    "crates/kasirmu-core/src/db/receivables.rs:255:.execute": {
       "fn": "fn create_receivable_in_tx",
       "note": "caller-held, measured 2026-12-14: all 1 production call site(s) of create_receivable_in_tx either open the transaction before the call or hold it as a parameter - crates/kasirmu-core/src/db/receivables.rs:47 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "INSERT INTO receivables (id, tenant_id, customer_id, sale_id, source, "

@@ -4912,3 +4912,184 @@ async fn get_workspace_instance_scoped_refuses_inactive_and_missing_accounts() {
         "a session naming no account row must not fetch by id"
     );
 }
+
+#[tokio::test]
+async fn workspace_instance_write_doors_refuse_rows_outside_the_assignment() {
+    // Write-side analogue of the list/get scope rules: the STAFF_UPDATE
+    // gate scope-checks the SESSION context (store-a / store-pos, in
+    // scope here), but create/update/archive never checked the TARGET
+    // row. A caller assigned to store-pos in store-a only could create
+    // a restaurant-pos instance, and rename/archive both a
+    // restaurant-pos row and a store-b row living in the store-a file
+    // -- rows the get door refuses to even disclose to them.
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-a".into()],
+                    workspaces_all: false,
+                    workspaces: vec!["store-pos".into()],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("store-a".into()),
+                },
+            )
+            .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let store = Store::new(&db);
+        store
+            .create_workspace_instance("ws-a-resto", "restaurant-pos", "store-a", "Resto", "", None)
+            .unwrap();
+        store
+            .create_location_profile(&make_profile("store-b", "store-b"))
+            .unwrap();
+        store
+            .create_workspace_instance("ws-foreign", "store-pos", "store-b", "Foreign", "", None)
+            .unwrap();
+    }
+    mint_session(&tb, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+
+    // Create: an out-of-assignment type in the session store refuses
+    // as PermissionDenied (scope is asked before quota, so the Free
+    // register limit cannot mask the scope refusal), creating nothing.
+    let mut req = slice5_create_req("ws-a-new-resto", "restaurant-pos");
+    req.store_id = "store-a".into();
+    assert!(
+        matches!(
+            create_workspace_instance_scoped(&ctx, "owner-token", req).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "creating an out-of-assignment type must refuse"
+    );
+
+    // Update/archive: out-of-assignment type and foreign-store rows.
+    for target in ["ws-a-resto", "ws-foreign"] {
+        assert!(
+            matches!(
+                update_workspace_instance_scoped(
+                    &ctx,
+                    "owner-token",
+                    target.into(),
+                    "Hijacked".into(),
+                    None,
+                    None,
+                )
+                .await,
+                Err(BridgeError::PermissionDenied(_))
+            ),
+            "renaming {target} outside the assignment must refuse"
+        );
+        assert!(
+            matches!(
+                archive_workspace_instance_scoped(&ctx, "owner-token", target.into()).await,
+                Err(BridgeError::PermissionDenied(_))
+            ),
+            "archiving {target} outside the assignment must refuse"
+        );
+    }
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let rows: Vec<(String, String, String)> = db
+            .prepare(
+                "SELECT id, name, status FROM workspace_instances \
+                 WHERE id IN ('ws-a-resto', 'ws-foreign', 'ws-a-new-resto') ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("ws-a-resto".into(), "Resto".into(), "active".into()),
+                ("ws-foreign".into(), "Foreign".into(), "active".into()),
+            ],
+            "refused writes must leave both rows untouched and create nothing"
+        );
+        // Clear the seeded POS rows so the Free register quota admits
+        // the in-scope create control below.
+        db.execute(
+            "DELETE FROM workspace_instances WHERE id IN ('ws-a-resto', 'ws-foreign')",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Controls: in-scope update, archive and create still work.
+    update_workspace_instance_scoped(
+        &ctx,
+        "owner-token",
+        "ws-a-1".into(),
+        "Till One".into(),
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    archive_workspace_instance_scoped(&ctx, "owner-token", "ws-a-1".into())
+        .await
+        .unwrap();
+    let mut req = slice5_create_req("ws-a-2", "store-pos");
+    req.store_id = "store-a".into();
+    let created = create_workspace_instance_scoped(&ctx, "owner-token", req)
+        .await
+        .unwrap();
+    assert_eq!(created.instance_id, "ws-a-2");
+    assert_eq!(created.type_key, "store-pos");
+}
+
+#[tokio::test]
+async fn workspace_instance_write_doors_refuse_dead_accounts() {
+    // Pin: unlike the picker reads, the write doors already re-derive
+    // the account through require_session_permission, so a deactivated
+    // account's stale session (still claiming role-owner) must refuse
+    // at all three doors and leave the row untouched.
+    let tb = picker_state(|conn| {
+        conn.execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+            .unwrap();
+    });
+    mint_session(&tb, "stale-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+
+    let mut req = slice5_create_req("ws-a-new", "store-pos");
+    req.store_id = "store-a".into();
+    assert!(matches!(
+        create_workspace_instance_scoped(&ctx, "stale-token", req).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        update_workspace_instance_scoped(
+            &ctx,
+            "stale-token",
+            "ws-a-1".into(),
+            "Hijacked".into(),
+            None,
+            None,
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        archive_workspace_instance_scoped(&ctx, "stale-token", "ws-a-1".into()).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    let conn = tb.db_manager().open_store("store-a").unwrap();
+    let db = conn.lock().unwrap();
+    let (name, status): (String, String) = db
+        .query_row(
+            "SELECT name, status FROM workspace_instances WHERE id = 'ws-a-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((name.as_str(), status.as_str()), ("POS", "active"));
+}
