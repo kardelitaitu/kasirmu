@@ -4910,6 +4910,33 @@ async fn s24a_probe_without_a_url_answers_not_configured_and_no_auth_verdict() {
     assert!(requests[0].starts_with("GET /health "), "{}", requests[0]);
 }
 
+/// The pre-session probe must never present credentials to a stored
+/// URL the enabled-target validator would refuse. A disabled save
+/// stores any spelling (operator mid-edit) while preserving the API
+/// key, so a credential-bearing base can sit in settings; probing it
+/// would send URL basic-auth plus the stored bearer to that host on
+/// an unauthenticated lock-screen poll, and a transport error could
+/// echo the embedded password back in the status line.
+#[tokio::test]
+async fn s33_probe_refuses_credential_bearing_stored_url_without_egress() {
+    let (url, server) = s17_server(vec![
+        (200, r#"{"status":"ok"}"#.to_string()),
+        (200, r#"{"plan":"pro"}"#.to_string()),
+    ])
+    .await;
+    let credential_url = url.replacen("http://", "http://probe-user:probe-pass@", 1);
+    let probe = probe_resolved_sync_url(Some(credential_url), Some("probe-key")).await;
+    assert!(!probe.ok, "{probe:?}");
+    assert_eq!(probe.status, "Configured sync server URL is not usable");
+    assert_eq!(probe.latency_ms, None);
+    assert_eq!(probe.auth, None);
+    assert!(!probe.status.contains("probe-pass"), "{probe:?}");
+    // The probe is sequential: any request it was going to make has
+    // already been made by the time it returns.
+    let requests = tokio::time::timeout(std::time::Duration::from_millis(300), server).await;
+    assert!(requests.is_err(), "unusable URL must see no egress");
+}
+
 // ── Slice 29b: sync target/credential spelling and conflict-id doors ──
 //
 // The enabled-target validators checked shape by prefix, so a
@@ -4930,6 +4957,8 @@ fn s29b_enabling_sync_requires_a_real_host_without_credentials() {
         "https://host:99999",
         "http://[::1",
         "https://user:pass@sync.example.com",
+        "https://sync.example.com?tenant=1",
+        "https://sync.example.com/prefix#frag",
     ] {
         let err = validate_sync_target(Some(bad), true)
             .expect_err("an unusable enabled target must refuse");

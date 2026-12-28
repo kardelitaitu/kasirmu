@@ -192,6 +192,8 @@ fn sync_target_usable(server_url: Option<&str>) -> Option<bool> {
             && parsed.host_str().is_some_and(|host| !host.is_empty())
             && parsed.username().is_empty()
             && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none()
     }))
 }
 
@@ -479,43 +481,45 @@ pub async fn get_sync_plan_scoped(
 pub async fn test_sync_connection(
     ctx: &BridgeCtx<'_>,
 ) -> Result<sync_client::PingResult, BridgeError> {
-    let (saved, api_key, allow_local_fallback) = {
-        let db = ctx.lock_global().await;
-        let saved = Settings::get_sync_server_url(&db)?;
-        // Read alongside the URL so the credential verdict can be reported in
-        // the same answer: `/health` is public, so reachability alone would
-        // draw a green pill over a refused credential.
-        let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
-        (saved, api_key, allow_local_fallback)
-    }; // db lock dropped here
-    let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
+    let (resolved, api_key) = saved_probe_target(&*ctx.lock_global().await)?;
     Ok(probe_resolved_sync_url(resolved, api_key.as_deref()).await)
 }
 
-/// Probe the resolved sync URL, or answer "not configured" when there
-/// is none.
-///
-/// One definition for both probe doors: the unscoped and scoped
-/// variants carried byte-identical copies of this match, and the
-/// `None` arm is reachable only in a release build (a debug build's
-/// local fallback always supplies a URL when none is saved), so
-/// neither door's tests could reach it. As a free function the arm
-/// the release build actually runs is the arm the tests pin.
+/// The saved probe target and key for either probe door. The key is
+/// read alongside the URL so the credential verdict rides the same
+/// answer: `/health` is public, so reachability alone would draw a
+/// green pill over a refused credential.
+fn saved_probe_target(db: &Connection) -> Result<(Option<String>, Option<String>), BridgeError> {
+    let saved = Settings::get_sync_server_url(db)?;
+    let api_key = Settings::get_sync_api_key(db)?;
+    let allow_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
+    Ok((resolve_sync_probe_url(None, saved, allow_fallback), api_key))
+}
+
+/// Probe the resolved sync URL, or answer without egress when there
+/// is none — or when the stored spelling is one the enabled-target
+/// validator would refuse (a disabled save stores any spelling while
+/// preserving the key): the pre-session door must not present URL
+/// basic-auth or the stored bearer to such a host, nor echo an
+/// embedded password back through a transport error. One definition
+/// for both probe doors; `auth: None` because no credential check
+/// was made (`PingResult::auth`).
 async fn probe_resolved_sync_url(
     resolved: Option<String>,
     api_key: Option<&str>,
 ) -> sync_client::PingResult {
-    match resolved {
-        Some(u) => sync_client::probe_sync_connection(&u, api_key).await,
-        // No URL to probe, so no credential check was made: `auth: None` is the
-        // documented value for a reachability-only answer (`PingResult::auth`).
-        None => sync_client::PingResult {
-            ok: false,
-            status: "No server URL configured".into(),
-            latency_ms: None,
-            auth: None,
-        },
+    let status = match resolved {
+        Some(u) if sync_target_usable(Some(&u)) == Some(true) => {
+            return sync_client::probe_sync_connection(&u, api_key).await;
+        }
+        Some(_) => "Configured sync server URL is not usable",
+        None => "No server URL configured",
+    };
+    sync_client::PingResult {
+        ok: false,
+        status: status.into(),
+        latency_ms: None,
+        auth: None,
     }
 }
 
@@ -528,17 +532,8 @@ pub async fn test_sync_connection_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::SYNC_MANAGE)
         .await?;
-    let (saved, api_key, allow_local_fallback) = {
-        let conn = open_store_conn(ctx, &session.store_id)?;
-        let db = lock_store_db(&conn)?;
-        let saved = Settings::get_sync_server_url(&db)?;
-        // See `test_sync_connection`: the credential verdict rides the same
-        // probe so a refused key cannot render green.
-        let api_key = Settings::get_sync_api_key(&db)?;
-        let allow_local_fallback = saved.as_deref().is_none_or(|value| value.trim().is_empty());
-        (saved, api_key, allow_local_fallback)
-    }; // conn + db dropped here
-    let resolved = resolve_sync_probe_url(None, saved, allow_local_fallback);
+    let conn = open_store_conn(ctx, &session.store_id)?;
+    let (resolved, api_key) = saved_probe_target(&*lock_store_db(&conn)?)?;
     Ok(probe_resolved_sync_url(resolved, api_key.as_deref()).await)
 }
 
