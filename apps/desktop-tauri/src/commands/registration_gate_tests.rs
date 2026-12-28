@@ -1577,11 +1577,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "static currency metadata for a caller-named code",
     ),
     (
-        "currencies::list_currencies_scoped",
-        "session-justified",
-        "currency catalogue read for payment UI",
-    ),
-    (
         "currencies::get_default_currency",
         "unauthenticated-justified",
         "boot currency formatting before login; code only",

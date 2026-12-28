@@ -22,20 +22,17 @@
 //! serialized error shape never move; it borrows a `BridgeCtx` from
 //! `AppState`, calls the bridge, and maps `BridgeError` back to `AppError`
 //! variant-for-variant. The two DTOs defined here moved with the bodies and are
-//! re-exported so `use super::*` in `currencies_tests.rs` still resolves them.
-//! The four legacy commands still take no session at all — the bridge reads the
-//! GLOBAL database for them, as before.
+//! re-exported for the sibling shim tests. `currency_info` and
+//! `get_default_currency` still take no session — the bridge reads the GLOBAL
+//! database for them, as before; `list_currencies_scoped` additionally gates
+//! in this wrapper (see its doc comment).
 
-// Retained for the sibling test module, which reaches these through
-// `use super::*`; the command bodies themselves no longer name them.
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use kasirmu_core::permissions;
 use modules_currency::commands::CurrencyDto;
 
-use crate::error::AppError;
-use crate::state::AppState;
+use crate::{commands::authz::require_permission_for_session, error::AppError, state::AppState};
 
 pub use kasirmu_bridge::currency::{CurrencyInfo, SetDefaultCurrencyArgs};
 
@@ -49,10 +46,25 @@ pub async fn currency_info(code: String) -> Result<CurrencyInfo, AppError> {
 #[tauri::command]
 #[specta::specta]
 /// List currencies resolved from a session token. ADR #7.
+///
+/// Requires `SALES_PROCESS` (payment UI, Staff) or `SETTINGS_READ`
+/// (settings screens, Manager/Admin/Auditor): every preset holds at
+/// least one, so no legitimate caller loses the catalogue, and a
+/// session holding neither no longer reads it on session alone. The
+/// bridge twin is ungated (`ungated-ok: documented split`), so the
+/// gate is enforced here rather than via delegation; the tablet
+/// wrapper still delegates ungated and owes the same gate.
 pub async fn list_currencies_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<CurrencyDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    if require_permission_for_session(&state, &session, permissions::SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
+    }
     let ctx = state.bridge_ctx();
     kasirmu_bridge::currency::list_currencies_scoped(&ctx, &session_token)
         .await
@@ -111,3 +123,7 @@ pub async fn set_default_currency_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "currencies_shim_tests.rs"]
+mod shim_tests;
