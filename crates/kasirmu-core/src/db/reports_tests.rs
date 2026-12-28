@@ -3125,3 +3125,116 @@ fn money_bounds_category_breakdown_overflow_refused_not_wrapped() {
     }
     assert!(s.category_breakdown("2000-01-01", "2099-12-31").is_err());
 }
+
+/// Mutation pin (margin guard `net > 0`): a day whose refunds exactly
+/// cancel its completed revenue has net 0, so the margin denominator is
+/// zero. The report must show a 0.0% margin there — dividing by the zero
+/// net would yield NaN (0/0) on the printed sheet. A second currency with
+/// unrefunded revenue and a voided sale in the first currency pin that
+/// only the zero-net row is zeroed.
+#[test]
+fn daily_revenue_zero_net_margin_is_zero_not_nan() {
+    let conn = fresh();
+    seed_completed_sale_at(&conn, "zn-usd", 2000, "USD", "2026-07-10");
+    seed_refund_at(&conn, "zn-rf", "zn-usd", 2000, "USD", "2026-07-10");
+    seed_completed_sale_at(&conn, "zn-idr", 5000, "IDR", "2026-07-10");
+    conn.execute(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at)
+         VALUES ('zn-void', 9999, 'USD', 1, 'voided', '2026-07-10T10:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let rows = store(&conn)
+        .daily_revenue("2026-07-01", "2026-07-31")
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    let usd_row = rows.iter().find(|r| r.currency == "USD").unwrap();
+    assert_eq!(usd_row.total_minor, 2000, "voided sale is not revenue");
+    assert_eq!(usd_row.sale_count, 1);
+    assert_eq!(usd_row.refund_minor, 2000);
+    assert_eq!(usd_row.net_revenue_minor, 0);
+    assert_eq!(usd_row.gross_profit_minor, 0);
+    assert_eq!(
+        usd_row.gross_margin_percent, 0.0,
+        "zero net revenue has a zero margin, never NaN"
+    );
+    let idr_row = rows.iter().find(|r| r.currency == "IDR").unwrap();
+    assert_eq!(idr_row.net_revenue_minor, 5000);
+    assert_eq!(idr_row.gross_margin_percent, 100.0);
+}
+
+/// Mutation pin (tender remainder `total - leg_total`): when a split
+/// sale's recorded legs fall SHORT of its total, the shortfall lands in a
+/// remainder row under the header so the breakdown still sums to
+/// completed revenue. No earlier fixture had leg_total < total_minor, so
+/// flipping the remainder's sign survived the whole reports suite.
+#[test]
+fn payment_method_breakdown_shortfall_remainder_sums_to_revenue() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method, created_at) VALUES
+            ('short', 1000, 'USD', 1, 'completed', 'split', '2026-07-10T09:00:00Z'),
+            ('plain', 500,  'USD', 1, 'completed', 'cash',  '2026-07-11T09:00:00Z'),
+            ('gone',  7777, 'USD', 1, 'voided',    'split', '2026-07-12T09:00:00Z');
+         INSERT INTO payments (id, sale_id, method, amount_minor, currency, created_at) VALUES
+            ('short-cash', 'short', 'cash', 300, 'USD', '2026-07-10T09:00:00Z'),
+            ('short-card', 'short', 'card', 300, 'USD', '2026-07-10T09:00:00Z'),
+            ('plain-cash', 'plain', 'cash', 500, 'USD', '2026-07-11T09:00:00Z'),
+            ('gone-cash',  'gone',  'cash', 7777, 'USD', '2026-07-12T09:00:00Z');",
+    )
+    .unwrap();
+    let rows = store(&conn)
+        .payment_method_breakdown("2026-07-01", "2026-07-31")
+        .unwrap();
+    let by = |m: &str| rows.iter().find(|r| r.payment_method == m).unwrap();
+    assert_eq!(by("cash").total_minor, 800, "300 split leg + 500 cash sale");
+    assert_eq!(by("cash").sale_count, 2);
+    assert_eq!(by("card").total_minor, 300);
+    assert_eq!(by("card").sale_count, 1);
+    assert_eq!(
+        by("split").total_minor,
+        400,
+        "1000 total - 600 recorded legs is the remainder, not their sum"
+    );
+    assert_eq!(by("split").sale_count, 1);
+    assert_eq!(
+        rows.iter().map(|r| r.total_minor).sum::<i64>(),
+        1500,
+        "rows sum to completed revenue; the voided sale contributes nothing"
+    );
+}
+
+/// Mutation pin (customer-split prior-sale bound `< start`): a customer
+/// whose FIRST completed sale falls exactly on the range start is new —
+/// that sale is inside the range, not before it. Counting it as a prior
+/// sale (`<= start`) would file every range-opening first visit as
+/// returning. A voided pre-range sale is not a prior visit either.
+#[test]
+fn customer_split_first_sale_on_range_start_is_new() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES
+            ('cust-edge',  'Edge',  '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'),
+            ('cust-prior', 'Prior', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'),
+            ('cust-void',  'Void',  '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id, created_at) VALUES
+            ('edge-1',  100, 'USD', 1, 'completed', 'cust-edge',  '2026-07-01T09:00:00Z'),
+            ('edge-2',  100, 'USD', 1, 'completed', 'cust-edge',  '2026-07-05T09:00:00Z'),
+            ('prior-0', 100, 'USD', 1, 'completed', 'cust-prior', '2026-06-30T09:00:00Z'),
+            ('prior-1', 100, 'USD', 1, 'completed', 'cust-prior', '2026-07-02T09:00:00Z'),
+            ('void-0',  100, 'USD', 1, 'voided',    'cust-void',  '2026-06-15T09:00:00Z'),
+            ('void-1',  100, 'USD', 1, 'completed', 'cust-void',  '2026-07-03T09:00:00Z');",
+    )
+    .unwrap();
+    let row = store(&conn)
+        .customer_split("2026-07-01", "2026-07-31")
+        .unwrap();
+    assert_eq!(
+        row.new_count, 2,
+        "first sale on the range start, and first completed sale after a void, are both new"
+    );
+    assert_eq!(
+        row.returning_count, 1,
+        "only the customer with a completed sale before the range returns"
+    );
+}
