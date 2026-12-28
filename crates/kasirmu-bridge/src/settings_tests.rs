@@ -5194,6 +5194,39 @@ async fn s30d_gateway_status_square_and_midtrans_flip_only_their_own_entry() {
     assert!(!configured(&after, "Stripe"));
 }
 
+/// A whitespace-only credential is no credential: it must not light
+/// the status-bar pill as configured/online (the LAN-PSK classifier
+/// settled blank-is-unset for the same reason). A padded real key
+/// still counts — the stored value is never trimmed or returned.
+#[tokio::test]
+async fn gateway_status_whitespace_credential_is_unconfigured() {
+    let tb = TestBridge::new();
+    let ctx = tb.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES
+               ('stripe.api_key', '   '),
+               ('square.api_key', char(9) || char(10)),
+               ('midtrans.server_key', ' mid-live-pad ');",
+        )
+        .unwrap();
+    }
+    let after = gateway_status(&ctx).await.unwrap();
+    let by_name = |name: &str| after.iter().find(|g| g.name == name).unwrap();
+    assert!(
+        !by_name("Stripe").configured && !by_name("Stripe").online,
+        "whitespace-only stripe key is unconfigured"
+    );
+    assert!(
+        !by_name("Square").configured && !by_name("Square").online,
+        "tab/newline square key is unconfigured"
+    );
+    assert!(by_name("QRIS (Midtrans)").configured);
+    let wire = serde_json::to_string(&after).unwrap();
+    assert!(!wire.contains("mid-live-pad"), "the secret never leaves");
+}
+
 /// An unregistered terminal has no id to key a profile by: both
 /// hardware doors fall back to the literal `unknown` identity, so a
 /// write before registration is the profile the next unregistered

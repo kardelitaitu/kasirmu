@@ -508,12 +508,12 @@ pub async fn get_setting_scoped(
 /// Report which payment gateways have credentials configured.
 ///
 /// UI-1: computes the configured/online booleans server-side so the raw
-/// credential values never leave the backend - the gateway keys are on
+/// credential values never leave the backend (blank = unconfigured) - keys are on
 /// the SECRET_KEY_DENY_LIST, and the renderer only ever sees booleans.
 pub async fn gateway_status(ctx: &BridgeCtx<'_>) -> Result<Vec<GatewayStatusEntry>, BridgeError> {
     let conn = ctx.db.lock().await;
     let configured = |key: &str| -> Result<bool, BridgeError> {
-        Ok(Settings::get(&conn, key)?.is_some_and(|v| !v.is_empty()))
+        Ok(Settings::get(&conn, key)?.is_some_and(|v| !v.trim().is_empty()))
     };
     let stripe = configured("stripe.api_key")?;
     let square = configured("square.api_key")?;
