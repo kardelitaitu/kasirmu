@@ -26,7 +26,7 @@ use crate::error::BridgeError;
 
 use super::{
     Argon2PinVerifier, CreateSessionResult, PinVerifier, SessionContextDto, insert_session,
-    insert_session_at, record_security_event,
+    insert_session_at, record_security_event, record_session_pin_attempt,
 };
 
 /// Bounded lifetime of an impersonation session, in seconds.
@@ -432,7 +432,10 @@ pub(super) fn session_keepalive_with_clock(
 /// 3. The user assignment must cover the org (assignment_covers_resource with
 ///    ScopeType::LegalEntity) — fail-closed, mirroring the impersonation guard.
 /// 4. FULL re-authentication: the PIN is verified against the users stored
-///    pin_hash — no credential carryover from the old session.
+///    pin_hash — no credential carryover from the old session. The attempt
+///    is recorded in the shared per-account login limiter (the verify_pin
+///    bucket) before comparison and cleared on success, so this door
+///    cannot be used to guess PINs past the lockout.
 /// 5. check_tenant_integrity re-runs on the single already-open tenant DB as
 ///    defense-in-depth, exactly as at startup.
 /// 6. Invalidate the old token, THEN mint the new session through
@@ -540,6 +543,11 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
             .get_user(&user_id)?
             .filter(|user| user.is_active)
             .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
+        // Record through the shared per-account limiter before
+        // comparing, exactly as verify_pin does: this re-authentication
+        // is a PIN-guessing door for whoever holds the live token, and
+        // it previously compared with no limiter at all.
+        record_session_pin_attempt(&store, &user.username)?;
         let valid = verifier.verify(pin, &user.pin_hash)?;
         if !valid {
             tracing::warn!(
@@ -549,6 +557,8 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
             );
             return Err(BridgeError::Invalid("invalid PIN".into()));
         }
+        // PIN correct — clear the shared limiter for this account.
+        store.clear_login_attempts(&user.username)?;
 
         // 5. Defense-in-depth: re-run tenant integrity on the active DB.
         store

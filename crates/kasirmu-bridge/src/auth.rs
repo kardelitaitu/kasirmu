@@ -1497,6 +1497,33 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
     }
 }
 
+/// Record one session-door PIN attempt in the shared per-account
+/// limiter bucket (keyed by username, the bucket `staff_login` uses),
+/// refusing once it is armed. Every door that compares a session
+/// user's PIN must record through here BEFORE the comparison:
+/// `verify_pin` and `switch_organization` are both PIN-guessing
+/// doors, and a door that skips the bucket (or keys its own) hands
+/// a live token an extra, independent guess allowance.
+fn record_session_pin_attempt(store: &Store<'_>, username: &str) -> Result<(), BridgeError> {
+    if let Err(retry_after) = store.record_login_attempt_scoped(
+        username,
+        None,
+        kasirmu_core::db::staff::LoginLimits {
+            max_attempts: 5,
+            window_secs: 60,
+            device_max_attempts: 10,
+            global_max_attempts: 60,
+            max_backoff_secs: 3600,
+        },
+    )? {
+        tracing::warn!(username = %username, retry_after, "session PIN rate limit exceeded");
+        return Err(BridgeError::Invalid(format!(
+            "Too many attempts. Try again in {retry_after}s."
+        )));
+    }
+    Ok(())
+}
+
 /// Verify the current session user's PIN.
 ///
 /// Verbatim port of the `verify_pin` command body (DC-3): the attempt is
@@ -1528,26 +1555,7 @@ pub async fn verify_pin(
 
     // Record the attempt up front (same flow as staff_login: the counter
     // is cleared on success, failures stay counted).
-    if let Err(retry_after) = store.record_login_attempt_scoped(
-        &user.username,
-        None,
-        kasirmu_core::db::staff::LoginLimits {
-            max_attempts: 5,         // per-account max
-            window_secs: 60,         // window secs
-            device_max_attempts: 10, // per-device max (no device dimension here)
-            global_max_attempts: 60, // global max
-            max_backoff_secs: 3600,  // max backoff secs
-        },
-    )? {
-        tracing::warn!(
-            user_id = %session.user_id,
-            retry_after,
-            "verify_pin rate limit exceeded"
-        );
-        return Err(BridgeError::Invalid(format!(
-            "Too many attempts. Try again in {retry_after}s."
-        )));
-    }
+    record_session_pin_attempt(&store, &user.username)?;
 
     let valid = pin_verification(kasirmu_core::auth::verify_pin(pin, &user.pin_hash))?;
     if valid {

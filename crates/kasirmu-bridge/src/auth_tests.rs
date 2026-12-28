@@ -4283,6 +4283,59 @@ async fn s20a_switch_organization_refusals_keep_the_old_token() {
 }
 
 #[tokio::test]
+async fn switch_organization_wrong_pins_arm_the_shared_login_limiter() {
+    // switch_organization re-authenticates by PIN, so it is a PIN
+    // guessing door exactly like verify_pin: failures must land in
+    // the same per-account bucket (keyed by username), the fifth
+    // failure must lock out, and the correct PIN must then be
+    // refused without comparison on BOTH doors. Before this pin the
+    // switch compared PINs with no limiter at all, so a live token
+    // bought unlimited guesses at the re-authentication barrier.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+
+    for attempt in 1..=4 {
+        let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "9999")
+            .await
+            .expect_err("a wrong PIN must not switch");
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m == "invalid PIN"),
+            "attempt {attempt} is a plain wrong PIN, got {err:?}"
+        );
+    }
+    let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "9999")
+        .await
+        .expect_err("the fifth failure reaches the limit and locks out");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.starts_with("Too many attempts")),
+        "got {err:?}"
+    );
+    let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "1234")
+        .await
+        .expect_err("the correct PIN must be refused once the limiter is armed");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.starts_with("Too many attempts")),
+        "got {err:?}"
+    );
+    // Same bucket, not a switch-only allowance: verify_pin for the
+    // same account is locked out too.
+    let err = verify_pin(&app.ctx(), "switch-tok", "1234")
+        .await
+        .expect_err("switch failures must arm the shared verify_pin limiter");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.starts_with("Too many attempts")),
+        "got {err:?}"
+    );
+    assert!(
+        app.sessions().read().unwrap().contains_key("switch-tok"),
+        "lockout refusals leave the old token live"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn s20a_verify_pin_edge_pins_are_false_and_share_the_login_limiter() {
     // verify_pin has no length gate of its own (unlike staff_login):
     // a short, empty or padded PIN is simply a wrong PIN — Ok(false),
