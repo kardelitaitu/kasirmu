@@ -19,6 +19,7 @@
     },
     {
       "module": "shifts",
+      "test_modules": {"desktop": "shifts_tests", "mobile": "shifts_tests"},
       "doc": ["Shift management Tauri commands.", "", "Open/close cashier shifts with cash balance reconciliation.", "Bodies live in kasirmu_bridge::shifts; generated shims delegate verbatim,", "preserving the deliberate ungated get_active_shift_scoped."],
       "reexports": ["CashPayoutDto", "CloseShiftArgs", "CloseShiftScopedArgs", "CreateCashPayoutArgs", "GetShiftExpectedCashArgs", "OpenShiftArgs", "OpenShiftScopedArgs", "ShiftDto", "ShiftExpectedCashDto", "ShiftPaymentBreakdownDto", "ShiftReportDto", "ShiftSalesByHourDto"],
       "commands": [

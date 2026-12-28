@@ -125,3 +125,7 @@ pub async fn get_shift_expected_cash_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "shifts_tests.rs"]
+mod tests;

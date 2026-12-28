@@ -16784,3 +16784,29 @@ locations.rs 0/107 (0.0%) -> 98/107 (91.6%) in each shell, suite 4/4 on desktop 
 - seed_provisioned_baseline takes &Connection, while open_store returns Arc<Mutex<Connection>> - lock it first.
 
 Commit: test(coverage): drive the nine location doors on both shells.
+
+## Round 300 - the nine shift doors, and the drawer that only closes once
+
+Goal round 38. The shifts domain is generated into both shells and measured 0/94 in each: no shell had ever resolved a session against kasirmu_bridge::shifts, and the bridge suite beside it covers the Store calls only. The generated signatures agree, so one file serves desktop and tablet.
+
+Wiring: test_modules {desktop: shifts_tests, mobile: shifts_tests} inserted as TEXT under the shifts domain, python3.12 scripts/dev/gen-shell-shims.py produced the four-line module block on both files, verify-shell-shims: OK.
+
+### What the four cases pin
+
+1. open, read back, close - a fresh store has no active shift; open 50,000 attributes the cashier to the SESSION user and the terminal to the SESSION terminal while the caller-claimed terminal_id in the args is IGNORED; a second open for the same cashier is refused (user already has an open shift); get by id; close 55,000 records status closed, closing_balance 55,000, cash_difference +5,000 (an over drawer is positive), notes and closed_at; the active read is then empty and a second close is refused.
+2. list + report after a close - list answers exactly the one shift; the report's shift id agrees and its zero-sales shape holds (sale_count 0, empty payment/hourly/payout lists, cogs 0); get_shift_expected_cash REFUSES on a closed shift (its stored figure is final by design); an unknown shift id reads as None.
+3. a payout lowers the drawer - expected cash 100,000 before, a 25,000 safe drop, expected cash 75,000 after and total_payouts 25,000, the report carries one payout; a zero amount is AppError::Invalid before the store; an unknown shift cannot take a payout.
+4. gates - a reports:view session is PermissionDenied on open/close/list/get/report/expected/payout, while get_active_shift is deliberately UNGATED (the session identity scopes the row) and answers None; an unknown token is InvalidSession.
+
+### Measured
+
+shifts.rs 0/94 (0.0%) -> 86/94 (91.5%) in EACH shell; 4/4 on desktop, 4/4 on tablet. Report /Volumes/External/kasirmu-tmp/shifts38.json.
+
+### Facts that cost a run each
+
+- open_shift validates the cashier against the STORE users table, so the fixture has to insert roles + users into the store db; calling Store::seed_default_roles there fails FOREIGN KEY constraint (787) because the store db has no legal-entity row to carry it.
+- The args struct carries a legacy terminal_id field that is IGNORED on purpose - assert the SESSION terminal, not the claimed one.
+- rustfmt turned the prefix case into a reserved keyword: a local named final is E0728; rename it.
+- A literal backslash-escaped JSON string inside a Rust string literal needs the escapes in the FILE, not in the generator: replacing text through a JS template dropped them and produced an unknown prefix error.
+
+Commit: test(coverage): drive the nine shift doors on both shells.
