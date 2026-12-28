@@ -756,6 +756,49 @@ class QrisNotificationParserTest {
             "$prefix QRIS diterima Rp 50.000. Saldo Rp 1.000.000"))
     }
 
+    // The balance/fee label check took only the clause after the
+    // last '.', ',', ';', '|' or newline before a figure. But the
+    // dot in the common "Rp." spelling is not a clause boundary,
+    // and a comma/semicolon/newline between a label and its figure
+    // ("Saldo akhir, Rp 50.000", a label line above the amount in
+    // bigText) is apposition, not a new clause: in each spelling
+    // the label was severed from its figure, so a balance-only
+    // figure read as a payment received -- an amount that could
+    // auto-confirm a sale nobody paid -- and a real payment beside
+    // such a balance figure refused as ambiguous. A label after
+    // the figure was likewise hidden by a leading comma/semicolon.
+    @Test
+    fun punctuationBetweenLabelAndFigureDoesNotHideNonPaymentLabel() {
+        for (text in listOf(
+            "QRIS diterima. Saldo Rp. 50.000",
+            "QRIS diterima. Saldo akhir, Rp 50.000",
+            "QRIS diterima. Saldo akhir; Rp 50.000",
+            "QRIS diterima\nSaldo akhir\nRp 50.000",
+            "QRIS diterima Rp 50.000, saldo akhir",
+            "QRIS diterima Rp. 50.000; saldo akhir"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "com.bca",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A labelled balance beside a real payment stays set aside,
+        // not ambiguous, in the same spellings.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000. Saldo akhir Rp. 1.050.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000, saldo akhir, Rp 1.050.000"))
+        // The payment phrase "saldo masuk" with "Rp." still parses,
+        // and a balance label in its own earlier sentence does not
+        // taint the payment figure that follows it.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo masuk Rp. 50.000 dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo akhir. QRIS masuk Rp 50.000"))
+    }
+
     @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
