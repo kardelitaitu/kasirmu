@@ -16810,3 +16810,31 @@ shifts.rs 0/94 (0.0%) -> 86/94 (91.5%) in EACH shell; 4/4 on desktop, 4/4 on tab
 - A literal backslash-escaped JSON string inside a Rust string literal needs the escapes in the FILE, not in the generator: replacing text through a JS template dropped them and produced an unknown prefix error.
 
 Commit: test(coverage): drive the nine shift doors on both shells.
+
+## Round 301 - the desktop promotion doors, ported from the tablet suite
+
+Goal round 39. promotions.rs was 0/89 in the desktop shell while the tablet copy measured 61/89: the tablet suite had been written against the generated module (epilogue-wired) and never ported. The generated signatures agree door for door, so the port is a copy plus one import.
+
+Wiring: test_modules {desktop: promotions_tests} inserted under the promotions domain (mobile keeps its epilogue mount, so it must NOT take a generated module), python3.12 scripts/dev/gen-shell-shims.py produced the four-line block on the desktop file only, verify-shell-shims: OK.
+
+### What the eight cases pin
+
+- Four shape pins: a minimal CreatePromotionArgs JSON takes the documented defaults (active true, min_order_minor 0, description empty), the all-fields spelling deserializes every optional, an explicit inactive survives, and Debug is derived.
+- create with an unknown promo_type is refused THROUGH the door (the refusal is validation on the promo_type field, not a stored zero-value rule).
+- a Staff session is denied on all four writes (create/update/delete/apply) - the update case is driven with a promotion the owner really created, so the refusal is the gate, not a shape problem.
+- the owner's write path really writes: create, read back, rename via update, delete, and get-after-delete answers None (the delete took effect in the store, not merely answered Ok).
+- R10 gate-ORDER: with the store pointed at a FILE (so open_store must fail), an unauthorised caller is refused by the GATE (PermissionDenied), not by the store (Internal opening store db) - the control asserts resolve_store really fails, or the test proves nothing.
+
+### Measured
+
+desktop promotions.rs 0/89 (0.0%) -> 61/89 (68.5%), 8/8 green; the tablet twin reads the same 61/89. Report /Volumes/External/kasirmu-tmp/promo39.json.
+
+The remaining 28 lines are the two sale-side doors (apply_promotion_scoped :243-290 and get_sale_promotions_scoped :292-320), which need a store db carrying a sale row and a promotion row - a deeper fixture than this port.
+
+### Lessons
+
+1. A 0.0% module next to a covered twin is usually a WIRING gap, not a test-writing gap: check the shell's epilogue/test_modules before designing cases.
+2. The generator can mount only one mod tests per generated file; a shell whose epilogue already mounts one cannot also take a test_modules entry (duplicate module name).
+3. A port is a measurement, not a landing: the five dark doors were invisible in the tablet number until the desktop port reproduced it exactly.
+
+Commit: test(coverage): port the promotion door pins to the desktop shell.

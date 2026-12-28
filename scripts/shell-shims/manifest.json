@@ -456,6 +456,7 @@
     },
     {
       "module": "promotions",
+      "test_modules": {"desktop": "promotions_tests"},
       "doc": ["Promotions Tauri commands.", "Bodies live in kasirmu_bridge::promotions; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [
