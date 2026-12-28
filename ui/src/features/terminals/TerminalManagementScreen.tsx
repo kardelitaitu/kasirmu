@@ -206,6 +206,11 @@ export default function TerminalManagementScreen() {
    *  round-trip, never a duplicate of it. */
   const [overrideSaving, setOverrideSaving] = useState(false);
   const overrideSavingRef = useRef(false);
+  /** Same latch for Reset-all: the list (and its button) only clears when the
+   *  deletes land, so a second tap mid-flight re-deleted the same rows and
+   *  its failure reported over a reset that worked. */
+  const [overridesResetting, setOverridesResetting] = useState(false);
+  const overridesResettingRef = useRef(false);
 
   // Device binding (ADR #4 Phase 3)
   const [binding, setBinding] = useState<DeviceBindingDto | null>(null);
@@ -499,6 +504,9 @@ export default function TerminalManagementScreen() {
 
   const handleResetOverrides = async () => {
     if (!editingId) return;
+    if (overridesResettingRef.current) return;
+    overridesResettingRef.current = true;
+    setOverridesResetting(true);
     try {
       const promises = overrides.map((o) =>
         deleteTerminalOverrideScoped(sessionToken, editingId, o.feature),
@@ -507,6 +515,9 @@ export default function TerminalManagementScreen() {
       setOverrides([]);
     } catch {
       setOverridesError(l10n.getString('terminal-error-override-reset'));
+    } finally {
+      overridesResettingRef.current = false;
+      setOverridesResetting(false);
     }
   };
 
@@ -957,7 +968,7 @@ export default function TerminalManagementScreen() {
             {overrides.length > 0 && (
               <div className="terminal-mgmt-reset-overrides">
                 <Localized id="terminal-reset-overrides">
-                  <Button variant="ghost" size="sm" onClick={handleResetOverrides}>
+                  <Button variant="ghost" size="sm" disabled={overridesResetting} onClick={handleResetOverrides}>
                     Reset all overrides
                   </Button>
                 </Localized>

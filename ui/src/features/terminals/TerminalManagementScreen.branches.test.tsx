@@ -172,3 +172,34 @@ describe('TerminalManagementScreen reopening the same terminal', () => {
     ).toBeInTheDocument();
   });
 });
+
+describe('TerminalManagementScreen reset overrides latch', () => {
+  it('deletes each override once when Reset is double-tapped mid-flight', async () => {
+    api.overrides.mockResolvedValue([
+      { feature: 'cloud-sync', enabled: true, terminalId: 't-1' },
+    ]);
+    let release!: () => void;
+    api.deleteOverride.mockReturnValue(
+      new Promise<void>((res) => { release = () => res(); }),
+    );
+    renderScreen();
+    await openEdit();
+    const reset = await screen.findByRole('button', { name: /reset all overrides/i });
+
+    // Two dispatches in one tick: the overrides list (and so the button)
+    // only clears when the deletes land, so without a latch the second tap
+    // re-deletes the same rows and its NotFound reports a failed reset over
+    // one that worked -- the same replay every sibling write guards against.
+    act(() => {
+      fireEvent.click(reset);
+      fireEvent.click(reset);
+    });
+    expect(api.deleteOverride).toHaveBeenCalledTimes(1);
+    expect(api.deleteOverride).toHaveBeenCalledWith('tok-1', 't-1', 'cloud-sync');
+
+    release();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /reset all overrides/i })).toBeNull(),
+    );
+  });
+});
