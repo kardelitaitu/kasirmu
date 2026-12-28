@@ -91,23 +91,104 @@ pub struct ResolvedServerOrigin {
     pub source: OriginSource,
 }
 
-/// Trim a candidate origin, ignoring blanks and rejecting non-HTTP schemes.
+/// Trim a candidate origin, ignoring blanks and rejecting anything that
+/// is not a canonical base URL.
 ///
 /// Returns None for a value that must not be used as a base URL: blank,
-/// whitespace-only, or carrying a scheme that is not http/https. A trailing slash
-/// is trimmed so callers can append /api/... without producing a double slash; an
-/// interior path is preserved because the env override has always been allowed to
-/// carry one.
+/// whitespace-only, a scheme that is not http/https, a hostless or
+/// credential-bearing authority, a query/fragment suffix, or plain
+/// http to a non-loopback host. That is ADR-86 D2/D3 at this door —
+/// base URLs are validated canonically at every door that uses one,
+/// and licence traffic to a non-loopback host requires https, loopback
+/// being the named local-development exception — mirroring the sync
+/// transport twin (`validated_base_url`), because both doors end with
+/// a bearer credential sent to whatever the string names. A trailing
+/// slash is trimmed so callers can append /api/... without producing a
+/// double slash; an interior path is preserved because the env
+/// override has always been allowed to carry one (reverse-proxy
+/// mounts).
+///
+/// Hand-parsed rather than `reqwest::Url`: this module is pure and
+/// must stay usable without the `sync-http` feature, and the grammar
+/// needed here is only scheme, authority and the refusal shapes.
+/// Whitespace, control characters and backslashes are refused
+/// anywhere in the value: URL parsers strip tabs/newlines and treat
+/// backslash as slash, so a value carrying them is not the URL a
+/// reader checking it thinks it is.
 pub fn normalize_origin(raw: &str) -> Option<String> {
     let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b <= b' ' || b == 0x7f || b == b'\\')
+        || trimmed.contains(['?', '#'])
+    {
         return None;
     }
-    let lowered = trimmed.to_ascii_lowercase();
-    if !(lowered.starts_with("http://") || lowered.starts_with("https://")) {
+    let (scheme, rest) = trimmed.split_once("://")?;
+    let is_https = scheme.eq_ignore_ascii_case("https");
+    if !is_https && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    // The authority is everything up to the first path slash. Userinfo
+    // (`user@host`, `user:pass@host`) is refused outright: it is the
+    // confusion shape where the name a reader sees first is not the
+    // host the credential is sent to.
+    let authority = rest.split('/').next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') || authority.contains('%') {
+        return None;
+    }
+    let host = host_of_authority(authority)?;
+    if host.is_empty() {
+        return None;
+    }
+    if !is_https && !is_loopback_host(host) {
         return None;
     }
     Some(trimmed.to_string())
+}
+
+/// The host part of an authority, validating the port when present.
+///
+/// Handles the bracketed IPv6 form (`[::1]:8080`); an unbracketed
+/// value may carry at most one colon, introducing a numeric port in
+/// range. Anything else is not an authority a URL parser would read
+/// the same way, so it is refused rather than guessed at.
+fn host_of_authority(authority: &str) -> Option<&str> {
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        // The bracketed form must actually be an IP literal.
+        host.parse::<std::net::IpAddr>().ok()?;
+        return match after {
+            "" => Some(host),
+            _ => valid_port(after.strip_prefix(':')?).then_some(host),
+        };
+    }
+    match authority.split_once(':') {
+        None => Some(authority),
+        Some((host, port)) => valid_port(port).then_some(host),
+    }
+}
+
+/// Whether `port` is a decimal TCP port in range.
+fn valid_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u32>().is_ok_and(|n| (1..=65535).contains(&n))
+}
+
+/// Whether `host` names this machine: `localhost` (or a subdomain of
+/// it, which resolvers also map to loopback) or a loopback IP literal.
+/// Shorthand spellings a URL parser would expand (`127.1`, hex forms)
+/// are deliberately not recognised — refusing them for plain http is
+/// the fail-closed direction.
+fn is_loopback_host(host: &str) -> bool {
+    let lowered = host.to_ascii_lowercase();
+    lowered == "localhost"
+        || lowered.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Resolve the server origin from the two inputs that can precede the compiled
