@@ -15,7 +15,6 @@
 package main
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
@@ -87,11 +86,11 @@ var oauthStartLimiter = &windowLimiter{
 // newOAuthState mints the state value, the PKCE verifier, and its S256 challenge.
 func newOAuthState() (state, verifier, challenge string, err error) {
 	stateBytes := make([]byte, 24)
-	if _, err = rand.Read(stateBytes); err != nil {
+	if _, err = randRead(stateBytes); err != nil {
 		return "", "", "", fmt.Errorf("failed to generate oauth state: %w", err)
 	}
 	verifierBytes := make([]byte, 32)
-	if _, err = rand.Read(verifierBytes); err != nil {
+	if _, err = randRead(verifierBytes); err != nil {
 		return "", "", "", fmt.Errorf("failed to generate pkce verifier: %w", err)
 	}
 	// base64url without padding is the unreserved 43-128 character set PKCE wants.

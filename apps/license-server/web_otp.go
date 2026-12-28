@@ -293,13 +293,20 @@ func (s *otpStore) sweep() {
 	}
 }
 
+// sweepLoop runs sweep on every tick until the channel closes. Split
+// from the ticker wrappers so the tick handling is testable without
+// waiting out webSweepInterval.
+func sweepLoop(ticks <-chan time.Time, sweep func()) {
+	for range ticks {
+		sweep()
+	}
+}
+
 // webSweepLoop is the background cleanup goroutine for the OTP store.
 func webSweepLoop() {
 	ticker := time.NewTicker(webSweepInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		webOtpStore.sweep()
-	}
+	sweepLoop(ticker.C, webOtpStore.sweep)
 }
 
 // ── Per-key windowed rate limiter ────────────────────────────────────
@@ -419,9 +426,7 @@ func sweepAllWindowLimiters() {
 func windowSweepLoop() {
 	ticker := time.NewTicker(webSweepInterval)
 	defer ticker.Stop()
-	for range ticker.C {
-		sweepAllWindowLimiters()
-	}
+	sweepLoop(ticker.C, sweepAllWindowLimiters)
 }
 
 // otpRequestLimiter enforces the plan's 3 request-otp per email per 15 min.
@@ -467,23 +472,52 @@ func parseWebSessionTTL(v string) (time.Duration, error) {
 	return d, nil
 }
 
-// productionMode reports whether OZ_PRODUCTION marks this deployment as
-// production (the same flag the sync service reads in the unified image).
-func productionMode() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("OZ_PRODUCTION"))) {
-	case "1", "true", "yes":
-		return true
+// parseProductionMode parses an OZ_PRODUCTION value as a strict boolean.
+// The true spellings are the union the Rust twin accepts (is_production_value
+// in kasirmu-api: 1/true/yes/on, case-insensitive, padding forgiven) so the
+// two services in the unified image can never disagree about whether this
+// deployment is production; the false spellings are the explicit mirror
+// (unset/0/false/no/off). Anything else — "prod", "ture", "2" — is an
+// error: a typo must refuse boot, not silently read as non-production and
+// skip every production gate keyed on the flag.
+func parseProductionMode(v string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true, nil
+	case "", "0", "false", "no", "off":
+		return false, nil
 	}
-	return false
+	return false, fmt.Errorf("invalid OZ_PRODUCTION=%q: want a boolean (1/true/yes/on or 0/false/no/off)", v)
 }
 
-// verifyWebSessionConfig is the boot-time session-config gate: in
+// productionMode reports whether OZ_PRODUCTION marks this deployment as
+// production (the same flag the sync service reads in the unified image).
+// An unparseable value fails CLOSED (true): boot refuses it outright in
+// verifyWebSessionConfig, and a caller that reaches productionMode first
+// must enforce the production posture, never skip it.
+func productionMode() bool {
+	production, err := parseProductionMode(os.Getenv("OZ_PRODUCTION"))
+	if err != nil {
+		return true
+	}
+	return production
+}
+
+// verifyWebSessionConfig is the boot-time session-config gate: an
+// unparseable OZ_PRODUCTION fails boot (see parseProductionMode), and in
 // production a set-but-invalid OZ_WEB_SESSION_TTL fails boot instead of
 // silently falling back, so a typo cannot change session lifetime
 // unnoticed. Outside production the runtime fallback in webSessionTTL
 // keeps local setups forgiving.
 func verifyWebSessionConfig() error {
-	if !productionMode() {
+	// The flag itself is validated first and unconditionally: this gate
+	// runs at boot before the admin-key gate, so a typo'd OZ_PRODUCTION
+	// refuses boot here instead of silently disabling both gates.
+	production, err := parseProductionMode(os.Getenv("OZ_PRODUCTION"))
+	if err != nil {
+		return err
+	}
+	if !production {
 		return nil
 	}
 	v := strings.TrimSpace(os.Getenv("OZ_WEB_SESSION_TTL"))
@@ -515,10 +549,16 @@ func webSessionTTL() time.Duration {
 	return d
 }
 
+// randRead is the CSPRNG seam for the token/code minters in this file,
+// web_oauth_google.go, and desktop_link_google.go. Production never
+// reassigns it; tests stub it to prove a dead entropy source fails the
+// mint instead of issuing a predictable credential.
+var randRead = rand.Read
+
 // generateWebToken returns a 64-char hex CSPRNG session token.
 func generateWebToken() (string, error) {
 	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := randRead(b); err != nil {
 		return "", fmt.Errorf("crypto/rand.Read failed: %w", err)
 	}
 	return hex.EncodeToString(b), nil
@@ -710,7 +750,7 @@ func buildOtpEmail(from, to, code string) []byte {
 func generateOtpCode() (string, error) {
 	b := make([]byte, 3)
 	for {
-		if _, err := rand.Read(b); err != nil {
+		if _, err := randRead(b); err != nil {
 			return "", fmt.Errorf("crypto/rand.Read failed: %w", err)
 		}
 		val := int(b[0])<<16 | int(b[1])<<8 | int(b[2])

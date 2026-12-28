@@ -20,7 +20,6 @@ package main
 //	POST /api/v1/desktop/link/consume         — loopback code in, linked account out
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -118,7 +117,7 @@ func pkceChallenge(verifier string) string {
 // generateLinkCode mints the single-use handoff value (48 hex, like the F1 code).
 func generateLinkCode() (string, error) {
 	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
+	if _, err := randRead(b); err != nil {
 		return "", fmt.Errorf("could not generate a link code: %w", err)
 	}
 	return hex.EncodeToString(b), nil
