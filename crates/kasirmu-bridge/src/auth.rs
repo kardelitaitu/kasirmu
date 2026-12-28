@@ -1524,20 +1524,15 @@ fn record_session_pin_attempt(store: &Store<'_>, username: &str) -> Result<(), B
     Ok(())
 }
 
-/// Verify the current session user's PIN.
-///
-/// Verbatim port of the `verify_pin` command body (DC-3): the attempt is
-/// recorded through the same persistent per-account limiter as `staff_login`
-/// (5/60s per account, global 60/60s) before the hash comparison, and a
-/// correct PIN clears the counter. Verification failure semantics are
-/// unchanged — `Ok(false)` on a bad PIN.
-///
-/// # Errors
-///
-/// Returns [`BridgeError::InvalidSession`] for an unknown/expired token,
-/// [`BridgeError::Invalid`] for the lockout or a missing user,
-/// [`BridgeError::Internal`] for an argon2 library failure, and
-/// [`BridgeError::Core`] on DB errors.
+/// Verify the current session user's PIN through the same persistent
+/// per-account limiter as `staff_login` (5/60s, global 60/60s): recorded
+/// before the comparison, cleared by a correct PIN, `Ok(false)` on a bad
+/// one. The account is re-read live (not trashed, still active) because
+/// `resolve_session`'s revalidation is windowed — a dead account's token
+/// must not verify or clear the limiter. Dead = missing, as in
+/// `switch_organization`. Errors: `InvalidSession` (unknown/expired
+/// token), `Invalid` (lockout, missing/dead account), `Internal` (argon2),
+/// `Core` (DB).
 pub async fn verify_pin(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -1545,22 +1540,18 @@ pub async fn verify_pin(
 ) -> Result<bool, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
     let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    // Wave 5: key the limiter by username, the same bucket staff_login
-    // uses. Keying by user_id gave this door a second, independent
-    // allowance, doubling the achievable PIN guess rate across doors.
-    let user = store
-        .get_user(&session.user_id)?
-        .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
+    // Wave 5: key the limiter by username (the staff_login bucket); keying
+    // by user_id gave this door a second, independent PIN-guess allowance.
+    let (username, hash): (String, String) = rusqlite::OptionalExtension::optional(db.query_row(
+        "SELECT username, pin_hash FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
+        rusqlite::params![session.user_id], |row| Ok((row.get(0)?, row.get(1)?)),
+    ))?.ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
 
-    // Record the attempt up front (same flow as staff_login: the counter
-    // is cleared on success, failures stay counted).
-    record_session_pin_attempt(&store, &user.username)?;
+    record_session_pin_attempt(&Store::new(&db), &username)?;
 
-    let valid = pin_verification(kasirmu_core::auth::verify_pin(pin, &user.pin_hash))?;
+    let valid = pin_verification(kasirmu_core::auth::verify_pin(pin, &hash))?;
     if valid {
-        // PIN correct — clear the limiter for this account.
-        store.clear_login_attempts(&user.username)?;
+        Store::new(&db).clear_login_attempts(&username)?;
     }
     Ok(valid)
 }

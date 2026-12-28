@@ -3037,6 +3037,51 @@ async fn verify_pin_session_for_a_missing_user_is_invalid() {
 }
 
 #[tokio::test]
+async fn verify_pin_refuses_a_dead_account_inside_the_revalidation_window() {
+    // resolve_session only re-reads the account row once per window
+    // (and skips the first resolve), so this door must re-check the
+    // live roster itself — the switch_organization posture, where a
+    // deactivated account is missing. Trashed is the same fact even
+    // if is_active was never cleared (refresh_picker_ticket checks
+    // both columns). A dead account is refused as Invalid before the
+    // limiter, exactly like a missing user: no PIN is compared, so
+    // there is no guess to count and nothing to clear.
+    for (case, kill) in [
+        (
+            "deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = 'user-owner'",
+        ),
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = 'user-owner'",
+        ),
+    ] {
+        let app = login_app(None);
+        s19a_insert_session(&app, "tok-dead", "user-owner", None);
+        assert!(
+            verify_pin(&app.ctx(), "tok-dead", "1234").await.unwrap(),
+            "{case}: the live account verifies first (control)"
+        );
+        {
+            let db = app.ctx().lock_global().await;
+            db.execute(kill, []).unwrap();
+        }
+        let err = verify_pin(&app.ctx(), "tok-dead", "1234")
+            .await
+            .expect_err("a dead account must not verify its correct PIN");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{case}: got {err:?}"
+        );
+        let db = app.ctx().lock_global().await;
+        let attempts: i64 = db
+            .query_row("SELECT COUNT(*) FROM login_attempts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attempts, 0, "{case}: the refusal precedes the limiter");
+    }
+}
+
+#[tokio::test]
 async fn create_session_refuses_empty_ids() {
     // H-3: each required id refuses on its own, before the ticket is
     // even consulted, and no session is minted on any leg.
