@@ -160,3 +160,144 @@ fn the_repository_is_scoped_to_its_own_namespace_and_one_grant() {
         "expected Foreign on sales, got {err:?}"
     );
 }
+
+// ── Property/invariant: per-identity isolation over a seeded population ──
+//
+// The roundtrip tests above seed a single row, so a lookup that dropped its
+// WHERE clause (returning the first account/card for every identity) or
+// swapped the points/lifetime (or initial/current balance) columns would
+// still pass. These seeded populations pin exact per-customer / per-card
+// projection and aggregate conservation: every lookup returns that
+// identity's own figures, the projected sums equal the seeded sums, and
+// near-miss identities resolve to nothing.
+
+fn seeded(state: &mut u64) -> u64 {
+    // Deterministic LCG; no proptest dev-dependency in this package.
+    *state = state
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *state >> 33
+}
+
+#[test]
+fn account_lookup_is_isolated_per_customer_over_seeded_population() {
+    let conn = fresh();
+    let mut state = 0x107a_u64;
+    let mut expected: Vec<(String, i64, i64)> = Vec::new();
+    for i in 0..24 {
+        let points = (seeded(&mut state) % 100_000) as i64;
+        // Lifetime strictly above points so a column swap cannot pass.
+        let lifetime = points + 1 + (seeded(&mut state) % 50_000) as i64;
+        let customer = format!("cust-{i}");
+        seed_customer(&conn, &customer, "Seeded");
+        seed_loyalty_account(&conn, &format!("acct-{i}"), &customer, points, lifetime);
+        expected.push((customer, points, lifetime));
+    }
+    seed_customer(&conn, "cust-no-account", "No Account");
+    let repo = LoyaltyRepository::new(&conn);
+
+    let mut projected_total = 0_i64;
+    for (customer, points, lifetime) in expected.iter().rev() {
+        let acct = repo
+            .get_account_by_customer(customer)
+            .unwrap()
+            .unwrap_or_else(|| panic!("seeded customer {customer} must resolve"));
+        assert_eq!(&acct.customer_id, customer);
+        assert_eq!(acct.points, *points, "points for {customer}");
+        assert_eq!(acct.lifetime_points, *lifetime, "lifetime for {customer}");
+        projected_total += acct.points;
+    }
+    assert_eq!(
+        projected_total,
+        expected.iter().map(|(_, points, _)| points).sum::<i64>(),
+        "projected points must conserve the seeded aggregate"
+    );
+    // A customer without an account, and near-miss identities, resolve to
+    // nothing even though other accounts exist.
+    for probe in ["cust-no-account", "cust-", "cust-0-extra", "CUST-0"] {
+        assert!(
+            repo.get_account_by_customer(probe).unwrap().is_none(),
+            "probe {probe:?} must not resolve another customer's account"
+        );
+    }
+}
+
+#[test]
+fn gift_card_lookup_is_isolated_per_card_over_seeded_population() {
+    let conn = fresh();
+    let mut state = 0x61f7_u64;
+    let mut expected: Vec<(String, i64, i64, &'static str)> = Vec::new();
+    for i in 0..24 {
+        let current = (seeded(&mut state) % 90_000) as i64;
+        // Initial strictly above current so a column swap cannot pass.
+        let initial = current + 1 + (seeded(&mut state) % 10_000) as i64;
+        let currency = if i % 2 == 0 { "IDR" } else { "USD" };
+        let number = format!("GC-{i:04}");
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'active', '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![format!("gc-{i}"), number, initial, current, currency],
+        )
+        .unwrap();
+        expected.push((number, initial, current, currency));
+    }
+    let repo = LoyaltyRepository::new(&conn);
+
+    let mut projected_total = 0_i64;
+    for (number, initial, current, currency) in expected.iter().rev() {
+        let card = repo
+            .get_gift_card_by_number(number)
+            .unwrap()
+            .unwrap_or_else(|| panic!("seeded card {number} must resolve"));
+        assert_eq!(&card.card_number, number);
+        assert_eq!(card.initial_balance_minor, *initial, "initial for {number}");
+        assert_eq!(card.current_balance_minor, *current, "current for {number}");
+        assert_eq!(card.currency, *currency, "currency for {number}");
+        projected_total += card.current_balance_minor;
+    }
+    assert_eq!(
+        projected_total,
+        expected
+            .iter()
+            .map(|(_, _, current, _)| current)
+            .sum::<i64>(),
+        "projected balances must conserve the seeded aggregate"
+    );
+    for probe in ["GC-", "GC-0000-extra", "gc-0000", "GC-9999"] {
+        assert!(
+            repo.get_gift_card_by_number(probe).unwrap().is_none(),
+            "probe {probe:?} must not resolve another card's balance"
+        );
+    }
+}
+
+// A blank identity is no identity: a stored row keyed by '' (sync/import or
+// corruption) must not be resolvable by presenting nothing. For a gift card
+// the number is the bearer credential, so resolving '' would project a
+// spendable balance to a caller who presented no credential at all.
+#[test]
+fn blank_customer_identity_never_resolves_an_account() {
+    let conn = fresh();
+    seed_customer(&conn, "", "Blank");
+    seed_loyalty_account(&conn, "acct-blank", "", 777, 777);
+    let repo = LoyaltyRepository::new(&conn);
+    for probe in ["", "   ", "\t"] {
+        assert!(
+            repo.get_account_by_customer(probe).unwrap().is_none(),
+            "blank probe {probe:?} must not resolve the blank-keyed account"
+        );
+    }
+}
+
+#[test]
+fn blank_card_number_never_resolves_a_gift_card() {
+    let conn = fresh();
+    seed_gift_card(&conn, "gc-blank", "", 50_000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    for probe in ["", "   ", "\t"] {
+        assert!(
+            repo.get_gift_card_by_number(probe).unwrap().is_none(),
+            "blank probe {probe:?} must not resolve the blank-numbered card"
+        );
+    }
+}
