@@ -981,7 +981,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 - **`list_workspaces_for_store_scoped`** [D] — List workspace instances in an explicitly named store for the session user.
 - **`list_workspaces_scoped`** [D] — List workspace instances accessible to the session user within their store. ADR #7.
 - **`recover_workspace_instances_scoped`** [D] — Recover `QuotaSuspended` workspace instances after a tier upgrade. ADR #5 Phase 3b.
-- **`resolve_boot_store`** [D+T] — Resolve the active store and instance from device binding.
+- **`resolve_boot_store`** [D+T] — Resolve the active store and instance from device binding. With no device id available (no caller id and no `COMPUTERNAME`/`HOSTNAME`), resolves to the primary store unbound instead of erroring.
 - **`set_user_workspace_instances_scoped`** [D] — Replace all instance assignments for a user. Caller permission from session. ADR #7.
 - **`suspend_surplus_workspace_instances_scoped`** [D] — Suspend surplus workspace instances after a tier downgrade. ADR #5 Phase 3c.
 - **`update_workspace_instance_scoped`** [D] — Update the editable fields of a workspace instance (admin). ADR #7.

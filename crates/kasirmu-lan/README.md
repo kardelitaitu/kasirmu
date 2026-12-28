@@ -40,11 +40,16 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 - **KDS ingress is vetted whole-ticket.** The tablet refuses a placed
   ticket with no items, any line `qty < 1`, quantities overflowing i64, a
-  line whose `kds_order_id` names another ticket, or two lines sharing
-  one id. A discovery-snapshot ticket is refused on the same line rules,
-  or a header `item_count < 1` (header-only legacy tickets with a
+  line whose `kds_order_id` names another ticket, two lines sharing
+  one id, or a line id already resident on the board under a different
+  ticket (a residency lookup that fails also refuses; carrying its own
+  resident lines is the normal re-place refresh and applies). A
+  discovery-snapshot ticket is refused on the same line rules, including
+  the resident-line rule whether or not the resident ticket is in the
+  batch, or a header `item_count < 1` (header-only legacy tickets with a
   positive count pass; the header need not equal the line sum); a ticket
-  id appearing twice in one discovery snapshot refuses both copies,
+  id appearing twice in one discovery snapshot, or one line id carried
+  by two different tickets in one snapshot, refuses both copies/tickets,
   while unambiguous tickets in the batch still apply. On desktop and
   tablet, a line-scoped `kds.order_recalled` (`line_item_id: Some(..)`,
   blank included) is refused with a warning rather than escalated to a
