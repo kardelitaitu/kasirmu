@@ -1,6 +1,4 @@
-use super::{
-    apply_line_bumped, apply_recalled, discovered_quantities_plausible, order_from_placed,
-};
+use super::{apply_line_bumped, apply_recalled, discovered_ticket_plausible, order_from_placed};
 use kasirmu_core::KdsLineItem;
 use kasirmu_core::KdsOrder;
 use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled};
@@ -94,28 +92,28 @@ fn discovered_tickets_with_impossible_quantities_are_refused() {
     // The discovery snapshot is the twin of the placed event: it reaches
     // ingest whole, so a zero/negative line, an overflowing line sum, or
     // a non-positive header count would land verbatim on the queue.
-    assert!(discovered_quantities_plausible(
+    assert!(discovered_ticket_plausible(
         &discovered(5),
         &[line("l-1", 2), line("l-2", 3)]
     ));
     assert!(
-        discovered_quantities_plausible(&discovered(5), &[]),
+        discovered_ticket_plausible(&discovered(5), &[]),
         "header-only legacy"
     );
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(
         &discovered(0),
         &[line("l-1", 1)]
     ));
-    assert!(!discovered_quantities_plausible(&discovered(-3), &[]));
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(&discovered(-3), &[]));
+    assert!(!discovered_ticket_plausible(
         &discovered(1),
         &[line("l-1", 0)]
     ));
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(
         &discovered(1),
         &[line("l-1", 2), line("l-2", -5)]
     ));
-    assert!(!discovered_quantities_plausible(
+    assert!(!discovered_ticket_plausible(
         &discovered(i64::MAX),
         &[line("l-1", i64::MAX), line("l-2", 1)]
     ));
@@ -277,4 +275,31 @@ fn line_bump_with_blank_or_unknown_scope_moves_nothing() {
     apply_line_bumped(&db, &bumped("kds-a", ""));
     apply_line_bumped(&db, &bumped("kds-ghost", "line-a"));
     assert_eq!(line_status(&db, "kds-a", "line-a"), "pending");
+}
+
+#[test]
+fn placed_ticket_with_a_line_naming_another_ticket_is_refused() {
+    // Ingest upserts lines by id and rewrites kds_order_id from the
+    // payload, so a placed ticket carrying a line that names another
+    // ticket would move that line off its real ticket (or fail the
+    // whole ingest on the foreign key when that ticket is unknown).
+    // The producer mints lines under their own ticket; anything else
+    // is wire drift and the ticket is refused whole.
+    let mut foreign = line("l-foreign", 1);
+    foreign.kds_order_id = "kds-other".into();
+    assert!(order_from_placed(&placed(vec![line("l-1", 1), foreign])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
+}
+
+#[test]
+fn discovered_ticket_with_a_line_naming_another_ticket_is_refused() {
+    // The discovery snapshot reaches the same ingest whole: a line
+    // naming another ticket would be moved off that ticket here.
+    let mut foreign = line("l-foreign", 1);
+    foreign.kds_order_id = "kds-other".into();
+    assert!(!discovered_ticket_plausible(&discovered(1), &[foreign]));
+    assert!(discovered_ticket_plausible(
+        &discovered(1),
+        &[line("l-1", 1)]
+    ));
 }

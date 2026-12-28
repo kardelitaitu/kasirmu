@@ -230,7 +230,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                             None => {
                                                 tracing::warn!(
                                                     order = %placed.kds_order_id,
-                                                    "refusing a replicated KDS ticket with impossible line quantities"
+                                                    "refusing a replicated KDS ticket with impossible quantities or foreign lines"
                                                 );
                                             }
                                         }
@@ -336,13 +336,13 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         // ticket reaches ingest whole, so
                                         // impossible quantities would land
                                         // verbatim on the kitchen queue.
-                                        if !crate::kds_ticket::discovered_quantities_plausible(
+                                        if !crate::kds_ticket::discovered_ticket_plausible(
                                             &ticket.order,
                                             &ticket.line_items,
                                         ) {
                                             tracing::warn!(
                                                 order = %ticket.order.id,
-                                                "refusing a discovered KDS ticket with impossible line quantities"
+                                                "refusing a discovered KDS ticket with impossible quantities or foreign lines"
                                             );
                                             continue;
                                         }
