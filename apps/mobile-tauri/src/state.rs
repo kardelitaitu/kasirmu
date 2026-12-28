@@ -692,6 +692,19 @@ pub(crate) fn hardware_profile_terminal_id(terminal_id: Option<String>) -> Optio
 /// The path-resolution body, split from the `AppHandle` lookup so the
 /// legacy migration and dir hardening are testable against scratch dirs.
 fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
+    // Refuse a non-absolute app data dir before any side effect: the
+    // migration below copies and secure-deletes, hardening chmods, and
+    // the returned path feeds pending-restore consumption before
+    // AppState::new -- all of which would otherwise act relative to
+    // the launch CWD (empty dir yields a bare kasir.db there). The
+    // data_dir guard in AppState::new runs after those, too late.
+    // Mirrors resolve_media_cache_dir / resolve_updater_cache_dir.
+    if !dir.is_absolute() {
+        return Err(AppError::Internal(format!(
+            "resolving app data dir: not absolute: {}",
+            dir.display()
+        )));
+    }
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.tablet → mu.kasir.mobile),
     // the DB lived at <base>/com.ozpos.tablet/oz-pos.db. After the change,

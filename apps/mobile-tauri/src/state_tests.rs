@@ -644,6 +644,24 @@ fn resolve_db_path_in_leaves_legacy_alone_when_new_db_exists() {
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// A non-absolute app data dir (empty, dot, relative) must refuse
+/// before the legacy migration or dir hardening run: both would
+/// otherwise copy/secure-delete/harden files relative to the launch
+/// CWD, and the returned path feeds pending-restore consumption
+/// before AppState::new (whose data_dir guard runs too late to stop
+/// those side effects). Mirrors resolve_media_cache_dir.
+#[test]
+fn resolve_db_path_in_refuses_non_absolute_data_dir() {
+    for dir in ["", ".", "..", "data", "relative/data"] {
+        let err = super::resolve_db_path_in(std::path::Path::new(dir))
+            .expect_err("a non-absolute app data dir must refuse the database path");
+        assert!(
+            matches!(&err, AppError::Internal(msg) if msg.contains("not absolute")),
+            "refusal for {dir:?} must name the cause, got {err:?}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn resolve_db_path_in_hardens_existing_data_dir() {
