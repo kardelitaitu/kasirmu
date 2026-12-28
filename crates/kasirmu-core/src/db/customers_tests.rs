@@ -930,3 +930,52 @@ fn list_customers_bounded_skips_and_limits() {
         ["Bob", "Carol"]
     );
 }
+
+#[test]
+fn stored_negative_customer_value_never_projects() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES ('cust-neg', 'Negative', -500, -12345, 'USD', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    // Corrupt stored value (every writer floors at zero) must project as
+    // zero spendable/displayed on every read door, never negative.
+    let got = s.get_customer("cust-neg").unwrap().unwrap();
+    assert_eq!(got.loyalty_points, 0);
+    assert_eq!(got.total_spent_minor, 0);
+    let listed = s.list_customers().unwrap();
+    assert!(
+        listed
+            .iter()
+            .all(|c| c.loyalty_points >= 0 && c.total_spent_minor >= 0)
+    );
+    // The projection writer must not copy a corrupt negative account
+    // balance into the CRM counter either.
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+         VALUES ('acct-neg', 'cust-neg', -500, -500, NULL)",
+        [],
+    )
+    .unwrap();
+    Store::project_loyalty_points_in_tx(&conn, "cust-neg").unwrap();
+    let projected: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-neg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(projected, 0);
+    Store::project_loyalty_points_for_account_in_tx(&conn, "acct-neg").unwrap();
+    let projected: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-neg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(projected, 0);
+}

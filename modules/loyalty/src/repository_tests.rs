@@ -301,3 +301,20 @@ fn blank_card_number_never_resolves_a_gift_card() {
         );
     }
 }
+
+#[test]
+fn stored_negative_value_never_projects() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-neg", "Negative");
+    seed_loyalty_account(&conn, "acct-neg", "cust-neg", -500, -500);
+    seed_gift_card(&conn, "gc-neg", "GC-NEG", -5000, "USD");
+    let repo = LoyaltyRepository::new(&conn);
+    // Twin of the core loyalty/gift-card read doors: corrupt stored
+    // negative value projects as zero, never as a negative balance.
+    let acct = repo.get_account_by_customer("cust-neg").unwrap().unwrap();
+    assert_eq!(acct.points, 0);
+    assert_eq!(acct.lifetime_points, 0);
+    let card = repo.get_gift_card_by_number("GC-NEG").unwrap().unwrap();
+    assert_eq!(card.initial_balance_minor, 0);
+    assert_eq!(card.current_balance_minor, 0);
+}

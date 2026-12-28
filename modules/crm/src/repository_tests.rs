@@ -98,3 +98,18 @@ fn the_repository_is_scoped_to_its_own_namespace() {
         "expected Foreign on sales, got {err:?}"
     );
 }
+
+#[test]
+fn stored_negative_customer_value_never_projects() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES ('cust-neg', 'Negative', -500, -12345, 'USD', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+    let got = repo.get_customer("cust-neg").unwrap().unwrap();
+    assert_eq!(got.loyalty_points, 0);
+    assert_eq!(got.total_spent_minor, 0);
+}

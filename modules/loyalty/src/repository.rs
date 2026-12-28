@@ -68,8 +68,8 @@ impl<'a> LoyaltyRepository<'a> {
                 Ok(LoyaltyAccount {
                     id: row.get(0)?,
                     customer_id: row.get(1)?,
-                    points: row.get(2)?,
-                    lifetime_points: row.get(3)?,
+                    points: row.get::<_, i64>(2)?.max(0),
+                    lifetime_points: row.get::<_, i64>(3)?.max(0),
                     tier_id: row.get(4)?,
                     updated_at: row.get(5)?,
                     created_at: row.get(6)?,
@@ -98,8 +98,8 @@ impl<'a> LoyaltyRepository<'a> {
                 Ok(GiftCard {
                     id: row.get(0)?,
                     card_number: row.get(1)?,
-                    initial_balance_minor: row.get(2)?,
-                    current_balance_minor: row.get(3)?,
+                    initial_balance_minor: row.get::<_, i64>(2)?.max(0),
+                    current_balance_minor: row.get::<_, i64>(3)?.max(0),
                     currency: row.get(4)?,
                     status: row.get(5)?,
                     issued_to: row.get(6)?,

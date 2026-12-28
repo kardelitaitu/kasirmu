@@ -70,8 +70,8 @@ fn row_to_customer(row: &rusqlite::Row<'_>) -> rusqlite::Result<Customer> {
         name: row.get("name")?,
         email: email_raw.and_then(|s| Email::new(&s).ok()),
         phone: phone_raw.and_then(|s| Phone::new(&s).ok()),
-        loyalty_points: row.get("loyalty_points")?,
-        total_spent_minor: row.get("total_spent_minor")?,
+        loyalty_points: row.get::<_, i64>("loyalty_points")?.max(0),
+        total_spent_minor: row.get::<_, i64>("total_spent_minor")?.max(0),
         currency: row.get("currency")?,
         notes: row.get("notes")?,
         created_at: row.get("created_at")?,
@@ -404,7 +404,7 @@ impl Store<'_> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let rows = tx.execute(
             "UPDATE customers SET loyalty_points = \
-                (SELECT points FROM loyalty_accounts WHERE customer_id = ?1), \
+                (SELECT MAX(points, 0) FROM loyalty_accounts WHERE customer_id = ?1), \
              updated_at = ?2 WHERE id = ?1",
             params![customer_id, now],
         )?;
@@ -427,7 +427,7 @@ impl Store<'_> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let rows = conn.execute(
             "UPDATE customers SET loyalty_points = \
-                (SELECT points FROM loyalty_accounts WHERE id = ?1), \
+                (SELECT MAX(points, 0) FROM loyalty_accounts WHERE id = ?1), \
              updated_at = ?2 WHERE id = (SELECT customer_id FROM loyalty_accounts WHERE id = ?1)",
             params![account_id, now],
         )?;
