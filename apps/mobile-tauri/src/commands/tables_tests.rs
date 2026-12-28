@@ -345,3 +345,143 @@ async fn table_reads_gate_on_sales_process_or_sales_view_parity() {
         );
     }
 }
+/// The two service doors the floor-plan suite never reached: assigning an open
+/// sale to a table and releasing it. The tables:assign and tables:close
+/// permissions are held by Staff too, which is why the only owner case covered
+/// the definition writes and nothing exercised the service pair.
+mod service_doors {
+    use super::*;
+
+    /// Seed a store-side sale row: tables.active_sale_id carries a FOREIGN KEY to
+    /// sales(id), so a phantom id would fail on the constraint rather than on the
+    /// door under test.
+    fn seed_sale(app: &tauri::App<tauri::test::MockRuntime>, id: &str, status: &str) {
+        let state = app.state::<AppState>();
+        let conn = state
+            .db_manager
+            .open_store("store-tables")
+            .expect("the store must open");
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+             VALUES (?1, ?2, 0, 'IDR', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            rusqlite::params![id, status],
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn assigning_an_order_occupies_the_table_and_refuses_a_second_sale() {
+        let (app, _temp) = tables_app(&[("owner-token", "user-owner")]);
+        create_table_scoped("owner-token".into(), table("t-assign"), app.state())
+            .await
+            .expect("create");
+        seed_sale(&app, "sale-open", "active");
+        seed_sale(&app, "sale-second", "active");
+
+        let assigned = assign_table_order_scoped(
+            "owner-token".into(),
+            "t-assign".into(),
+            "sale-open".into(),
+            app.state(),
+        )
+        .await
+        .expect("an owner may assign an order");
+        assert_eq!(assigned.status, "occupied");
+        assert_eq!(assigned.active_sale_id.as_deref(), Some("sale-open"));
+
+        let second = assign_table_order_scoped(
+            "owner-token".into(),
+            "t-assign".into(),
+            "sale-second".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            second.is_err(),
+            "a table already holding a bill must refuse a second sale: {second:?}"
+        );
+
+        let listed = list_tables_scoped("owner-token".into(), None, app.state())
+            .await
+            .expect("list");
+        assert_eq!(listed[0].active_sale_id.as_deref(), Some("sale-open"));
+    }
+
+    #[tokio::test]
+    async fn releasing_an_assigned_table_clears_the_bill_and_frees_it_again() {
+        let (app, _temp) = tables_app(&[("owner-token", "user-owner")]);
+        create_table_scoped("owner-token".into(), table("t-release"), app.state())
+            .await
+            .expect("create");
+        seed_sale(&app, "sale-release", "active");
+        assign_table_order_scoped(
+            "owner-token".into(),
+            "t-release".into(),
+            "sale-release".into(),
+            app.state(),
+        )
+        .await
+        .expect("assign");
+
+        let released = release_table_scoped("owner-token".into(), "t-release".into(), app.state())
+            .await
+            .expect("an owner may release a table");
+        assert_eq!(released.status, "cleaning");
+        assert!(released.active_sale_id.is_none());
+
+        let free = update_table_status_scoped(
+            "owner-token".into(),
+            "t-release".into(),
+            "available".into(),
+            app.state(),
+        )
+        .await
+        .expect("cleaning back to available");
+        assert_eq!(free.status, "available");
+
+        let ghost = release_table_scoped("owner-token".into(), "t-ghost".into(), app.state()).await;
+        assert!(ghost.is_err(), "a ghost table must refuse: {ghost:?}");
+    }
+
+    #[tokio::test]
+    async fn the_service_doors_refuse_a_ghost_table_and_an_unknown_status() {
+        let (app, _temp) = tables_app(&[("owner-token", "user-owner")]);
+        create_table_scoped("owner-token".into(), table("t-refuse"), app.state())
+            .await
+            .expect("create");
+        seed_sale(&app, "sale-ghost", "active");
+
+        let ghost_assign = assign_table_order_scoped(
+            "owner-token".into(),
+            "t-missing".into(),
+            "sale-ghost".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            ghost_assign.is_err(),
+            "a ghost table must refuse: {ghost_assign:?}"
+        );
+
+        let unknown_status = update_table_status_scoped(
+            "owner-token".into(),
+            "t-refuse".into(),
+            "on-hold".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            unknown_status.is_err(),
+            "an unknown status must refuse rather than persist: {unknown_status:?}"
+        );
+
+        let listed = list_tables_scoped("owner-token".into(), None, app.state())
+            .await
+            .expect("list");
+        assert_eq!(
+            listed[0].status, "available",
+            "neither refusal mutated the row"
+        );
+    }
+}

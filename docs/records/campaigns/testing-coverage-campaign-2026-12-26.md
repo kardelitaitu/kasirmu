@@ -16162,3 +16162,41 @@ Lessons:
 - A health probe answers a STATUS for an unreachable server (`ok: false`), not an `Err`; a case
   that asserts `is_err` would encode the opposite contract. The seam here is the same origin
   override as the device-link doors.
+
+## Round 282 — the tablet floor-plan service doors (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/tables.rs` already measured 237/255 lines (92.9%) — a suite
+landed at 17:26 that day covering the definition writes, the permission split and the lease
+identity seam. What it never reached were the two SERVICE doors: `assign_table_order_scoped`
+and `release_table_scoped`. Their bodies sat dark while every neighbouring line was covered,
+which is the signature of a suite written around the doors that need no store-side fixture.
+
+Three cases in a nested `service_doors` mod:
+
+1. **assigning an order occupies the table and refuses a second sale** — two seeded active sale
+   rows (the `active_sale_id` FOREIGN KEY means a phantom id fails on the constraint, not on the
+   door), assign one: `status` occupied, `active_sale_id` set; a second sale refuses (the holder
+   predicate lives inside the UPDATE); the listing confirms what reached disk.
+2. **releasing clears the bill and frees the table** — assign, then release: status cleaning,
+   `active_sale_id` None, then the status door takes it back to available; a ghost release
+   refuses.
+3. **ghost table and unknown status refuse without mutating** — ghost assign, `on-hold` status,
+   and the row is still available afterwards (the assertion that separates a refusal from a
+   half-write).
+
+| Before | After |
+|---|---|
+| 237/255 lines (92.9%) | **241/255 (94.5%)** |
+| suite 5 cases | 8 cases |
+
+The seventeen dark lines left are eleven `#[command]` attribute lines and six brace/`.await?`
+continuations — the two doors now execute end to end.
+
+Lessons:
+
+- A file can be 93% covered with a hole exactly the width of its store-side fixture: the doors
+  that need a `sales` row are the ones a permission-focused suite skips.
+- Seed the parent row, not the id: the FK makes a phantom fixture fail on the constraint and the
+  failure names the wrong layer.
+- Assert "neither refusal mutated the row" after a double refusal — an error return that already
+  wrote half the change is invisible in the per-door assertions.
