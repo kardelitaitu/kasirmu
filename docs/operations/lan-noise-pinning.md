@@ -19,7 +19,7 @@ refused **after** the handshake and **before** any frame is exchanged.
 
 Public keys are not secret, so this value sits **outside** the sealed
 `lan_server.noise_v2` blob: an operator can read and edit it without the master key. It is
-read once at LAN startup (`apps/desktop-tauri/src/setup_lan.rs`, `apply_pinned_peers`). The auto-provisioned loopback identity adopts the same pin list, so loopback peers are held to the closed list as well.
+read once at LAN startup (`apps/desktop-tauri/src/setup_lan.rs`, `apply_pinned_peers`). The auto-provisioned loopback identity adopts the same pin list, so loopback peers are held to the closed list as well. A persisted all-zero static secret is refused as corrupt; the tablet falls back to an ephemeral identity instead of presenting a shared known key.
 
 ## Two states
 

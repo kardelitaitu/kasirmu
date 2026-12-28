@@ -691,6 +691,8 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 
+The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`) whose scale would have to be guessed; a refused notification falls back to manual confirmation.
+
 ### `commands::refunds` (3)
 
 - **`list_refunds_scoped`** [D+T] — List all refunds for a sale from the store resolved from a session token.
@@ -757,7 +759,7 @@ compiled cold-boot market profile.
 - **`gateway_status`** [D+T] — Report which payment gateways have credentials configured.
 - **`get_credit_settings_scoped`** [D+T] — Scoped variant of `get_credit_settings` (ADR #7).
 - **`get_deployment_info`** [D+T] — Read-only deployment metadata for the signed-in operator. Authenticates the session and checks `settings:read` inline (category 2 unscoped command).
-- **`get_hardware_settings_scoped`** [D+T] — Get hardware settings (scoped — multi-phase with session validation).
+- **`get_hardware_settings_scoped`** [D+T] — Get hardware settings (scoped — multi-phase with session validation). Profiles key by the bound terminal id (`unknown` when unbound); a blank, control-carrying, or path-shaped id registers no profile rather than falling back.
 - **`get_receipt_settings_scoped`** [D+T] — Get receipt settings resolved from a session token. ADR #7.
 - **`get_setting_scoped`** [D+T] — Read a single setting value by key, resolved from a session token (ADR #7).
 - **`get_store_settings_scoped`** [D+T] — Get store settings resolved from a session token. ADR #7.
@@ -907,7 +909,7 @@ compiled cold-boot market profile.
 ### `commands::tax` (8)
 
 - **`create_tax_rate_scoped`** [D+T] — Create a tax rate in the store resolved from a session token. ADR #7.
-- **`delete_tax_rate_scoped`** [D+T] — Delete a tax rate in the store resolved from a session token. ADR #7.
+- **`delete_tax_rate_scoped`** [D+T] — Delete a tax rate in the store resolved from a session token. Requires `SETTINGS_EDIT` and resource-gates the stored scope arm, so a scoped editor cannot archive another arm's rate. ADR #7.
 - **`get_tax_rate_dependency_counts_scoped`** [D+T] — Get dependency (reference) counts for a tax rate in the store resolved
 - **`list_category_tax_rates_scoped`** [D+T] — List category-to-tax-rate assignments for the store resolved from a
 - **`list_tax_rates_scoped`** [D+T] — List tax rates for the store resolved from a session token. ADR #7.
@@ -929,7 +931,7 @@ compiled cold-boot market profile.
 - **`list_terminal_profiles_scoped`** [D] — List terminal profiles from the store resolved from a session token. ADR #7.
 - **`list_terminals_scoped`** [D+T] — List terminals from the store resolved from a session token. ADR #7.
 - **`ping_terminal_scoped`** [D+T] — Ping a terminal in the store resolved from a session token. ADR #7.
-- **`register_terminal_scoped`** [D+T] — Register a terminal in the store resolved from a session token. ADR #7.
+- **`register_terminal_scoped`** [D+T] — Register a terminal in the store resolved from a session token. Blank, padded, or control-character `name`/`device_id` values are refused before the session, `terminals:register` permission, and subscription checks. ADR #7.
 - **`set_device_binding_scoped`** [D+T] — Set a device binding in the store resolved from a session token. ADR #7.
 - **`set_terminal_override_scoped`** [D+T] — Set a terminal override in the store resolved from a session token. ADR #7.
 - **`set_terminal_profile_scoped`** [D] — Set a terminal profile in the store resolved from a session token. ADR #7.
@@ -952,8 +954,8 @@ compiled cold-boot market profile.
 
 Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobile-tauri/src/commands/updater.rs` and no desktop command exists for it** — the desktop keeps its own updater surface (the `@tauri-apps/plugin-updater` probe behind `useVersionStatus`).
 
-- **`check_app_update`** [T] — Query release manifest and check for available Android updates (SETTINGS_READ; a non-default custom manifest URL additionally requires SETTINGS_EDIT, as it names a new trust root for the APK URL and digest).
-- **`start_apk_download`** [T] — Download APK streaming with resume and SHA-256 verification (SETTINGS_EDIT).
+- **`check_app_update`** [T] — Query release manifest and check for available Android updates (SETTINGS_READ; a non-default custom manifest URL additionally requires SETTINGS_EDIT, as it names a new trust root for the APK URL and digest). Manifest bodies over 256 KiB are refused; an untrusted or malformed-digest exact-ABI asset is skipped in favour of a trusted universal build; updater requests honour no environment proxy.
+- **`start_apk_download`** [T] — Download APK streaming with resume and SHA-256 verification (SETTINGS_EDIT). The download is hard-capped at 512 MiB even when the advertised size is unknown, a non-absolute cache directory is refused, and updater requests honour no environment proxy.
 - **`prepare_and_launch_update`** [T] — Create safety SQLite backup snapshot before installing update (SETTINGS_EDIT).
 
 ### `commands::void` (1)
