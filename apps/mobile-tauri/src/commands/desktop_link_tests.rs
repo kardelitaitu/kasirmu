@@ -80,14 +80,19 @@ mod doors {
     use kasirmu_core::migrations;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
+    use std::sync::OnceLock;
     use tauri::Manager as _;
 
-    fn env_lock() -> MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
+    /// Async because every caller holds the guard across the door
+    /// calls' awaits: a std MutexGuard there is clippy's
+    /// await_holding_lock, and acquiring it would block a runtime
+    /// thread while another case runs. A tokio mutex guard is built
+    /// to be held across awaits and its acquisition yields.
+    async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .await
     }
 
     /// Serve responses in order, one connection each, and hand back the origin
@@ -146,6 +151,10 @@ mod doors {
     }
     #[tokio::test]
     async fn an_unconfigured_install_refuses_both_email_link_doors() {
+        // Held even though this case mutates nothing: the doors read the
+        // origin from the environment, so it must not run beside a case
+        // that is setting or removing the variable (see env_lock above).
+        let _guard = env_lock().await;
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -166,7 +175,7 @@ mod doors {
 
     #[tokio::test]
     async fn the_browser_free_sign_in_doors_post_to_the_resolved_origin() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![
             ("HTTP/1.1 200 OK", r#"{"status":"sent"}"#.to_string()),
             ("HTTP/1.1 200 OK", r#"{"token":"tok-email"}"#.to_string()),
@@ -190,6 +199,9 @@ mod doors {
         assert_eq!(password.token, "tok-password");
 
         let seen = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
         assert_eq!(seen.len(), 3);
         assert!(seen[0].contains("owner@kasir.mu"), "{}", seen[0]);
@@ -201,7 +213,7 @@ mod doors {
     }
     #[tokio::test]
     async fn a_pairing_session_starts_and_a_pending_poll_carries_no_terminal() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![
             (
                 "HTTP/1.1 200 OK",
@@ -209,6 +221,11 @@ mod doors {
             ),
             ("HTTP/1.1 200 OK", r#"{"status":"pending"}"#.to_string()),
         ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
@@ -227,6 +244,9 @@ mod doors {
         assert!(pending.terminal.is_none());
 
         let seen = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
         assert!(seen[0].contains("Counter tablet"), "{}", seen[0]);
         assert!(seen[1].contains("token-xyz"), "{}", seen[1]);
@@ -234,11 +254,16 @@ mod doors {
 
     #[tokio::test]
     async fn a_claimed_poll_strips_the_device_secret_before_the_reply() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![(
             "HTTP/1.1 200 OK",
             r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
         )]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
@@ -247,6 +272,9 @@ mod doors {
             .await
             .expect("a claimed poll answers");
         let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
 
         assert_eq!(claimed.status, "claimed");
@@ -279,7 +307,7 @@ mod doors {
 
     #[tokio::test]
     async fn a_seeded_credential_lets_the_email_link_doors_reach_the_server() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![
             ("HTTP/1.1 200 OK", r#"{"status":"sent"}"#.to_string()),
             (
@@ -287,6 +315,11 @@ mod doors {
                 r#"{"tenantId":"t-1","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
             ),
         ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
@@ -309,6 +342,9 @@ mod doors {
         );
 
         let seen = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
         assert_eq!(seen.len(), 2);
         for request in &seen {
@@ -324,11 +360,16 @@ mod doors {
 
     #[tokio::test]
     async fn a_refused_link_code_is_the_error_the_wizard_shows() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![(
             "HTTP/1.1 400 Bad Request",
             r#"{"error":"invalid or expired link code"}"#.to_string(),
         )]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
@@ -346,11 +387,16 @@ mod doors {
     }
     #[tokio::test]
     async fn a_consume_that_earns_nothing_still_returns_the_account() {
-        let _guard = env_lock();
+        let _guard = env_lock().await;
         let (origin, server) = multi_shot_server(vec![(
             "HTTP/1.1 200 OK",
             r#"{"tenantId":"t-2","email":"owner@example.com","verified":true}"#.to_string(),
         )]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
@@ -359,6 +405,9 @@ mod doors {
             .await
             .expect("a link without a credential still proves the account");
         let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
 
         assert_eq!(account.tenant_id, "t-2");

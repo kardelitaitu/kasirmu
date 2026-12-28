@@ -1298,7 +1298,7 @@ async fn every_queue_door_refuses_a_session_without_sync_manage() {
     // divergence from its eight neighbours, not an oversight this suite can fix.
     let summary = offline_queue_status_summary_scoped(viewer.clone(), state.clone()).await;
     assert!(
-        matches!(summary, Ok(_)),
+        summary.is_ok(),
         "the summary door is ungated by design, got {summary:?}"
     );
     let no_delete =
