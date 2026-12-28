@@ -974,3 +974,36 @@ func TestNormalizeMidtransAmount_ExactFraction(t *testing.T) {
 		t.Error("whole gross_amount with .00 fraction lost its price tier")
 	}
 }
+
+func TestFetchMidtransStatusDoesNotFollowRedirect(t *testing.T) {
+	// The status answer is the server-side confirmation that a
+	// refund/chargeback notification is genuine before the handler
+	// mutates the subscription and records a revenue adjustment.
+	// Following a redirect would let whatever origin the Location
+	// header names mint that confirmation (matching status, order,
+	// and refund amount). A redirect must surface as its 3xx status.
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"transaction_id":"tx-1","order_id":"OZ-1","transaction_status":"refund","status_code":"200","gross_amount":"49000.00","refund_amount":"49000.00"}`))
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v2/OZ-1/status", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	t.Setenv("MIDTRANS_API_URL", redirector.URL)
+
+	st, err := fetchMidtransStatusHTTP("OZ-1", "test-server-key")
+	if err == nil {
+		t.Fatalf("a redirect from the status API must be refused, got status %+v", st)
+	}
+	if !strings.Contains(err.Error(), "307") {
+		t.Errorf("error should name the redirect status so the misconfiguration is diagnosable: %v", err)
+	}
+	if targetHits != 0 {
+		t.Errorf("redirect target was contacted %d time(s)", targetHits)
+	}
+}
