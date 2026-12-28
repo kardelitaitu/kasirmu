@@ -506,3 +506,56 @@ fn failed_kds_station_read_refuses_the_store_snapshot() {
         "a failed station read must not silently widen routing to broadcast"
     );
 }
+
+#[test]
+fn duplicate_bearing_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // The rebuild appends tickets across every open store with no
+    // identity check: the same ticket id read from two stores (copied
+    // or restored store DBs, id reuse) published twice, so a
+    // reconnecting KDS peer saw two tickets naming one order with
+    // different lines/routing, and a bump/recall for that id named
+    // both. A ticket carrying one line id twice is the same ambiguity
+    // one level down. Neither shape is a trustworthy complete
+    // rebuild: like a partial rebuild, it must preserve the previous
+    // snapshot instead of picking a winner or publishing both.
+    for poison in ["duplicate-ticket", "duplicate-line"] {
+        let cache = seeded_cache();
+        let per_store = if poison == "duplicate-ticket" {
+            let mut other_store = cached_ticket();
+            other_store.stations = vec!["wrong-store".to_string()];
+            vec![Ok(vec![cached_ticket()]), Ok(vec![other_store])]
+        } else {
+            let mut ticket = cached_ticket();
+            let duplicate_line = ticket.line_items[0].clone();
+            ticket.line_items.push(duplicate_line);
+            vec![Ok(vec![ticket])]
+        };
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, per_store),
+            "{poison}: ambiguous rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items.len(), 1, "{poison}");
+        assert!(guard.tickets[0].stations.is_empty(), "{poison}");
+    }
+}
+
+#[test]
+fn distinct_tickets_from_two_stores_still_publish() {
+    // The ambiguity guard must not refuse a legitimate multi-store
+    // rebuild: distinct ticket ids from two stores both publish.
+    let cache = seeded_cache();
+    let mut other = cached_ticket();
+    other.order.id = "kds-other-store".to_string();
+    other.line_items[0].id = "kds-other-store-line".to_string();
+    other.line_items[0].kds_order_id = "kds-other-store".to_string();
+    assert!(apply_kds_snapshot_rebuild(
+        &cache,
+        vec![Ok(vec![cached_ticket()]), Ok(vec![other])],
+    ));
+    let guard = cache.read().unwrap();
+    assert_eq!(guard.tickets.len(), 2);
+    assert_ne!(guard.generated_at, "before");
+}

@@ -1058,7 +1058,11 @@ fn collect_kds_tickets(
 /// `per_store` carries one result per open store. Any failure — or no
 /// store read at all — leaves the previous snapshot in place and
 /// returns `false`; a complete rebuild, including a genuinely empty
-/// queue, replaces it and returns `true`.
+/// queue, replaces it and returns `true`. An ambiguous rebuild is
+/// refused the same way: the same ticket id read from two stores, or
+/// one ticket carrying a line id twice, names two rows with one
+/// identity, so publishing both (or silently keeping one store's
+/// lines and routing) would misroute every peer bump/recall for it.
 fn apply_kds_snapshot_rebuild(
     cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
     per_store: Vec<Result<Vec<crate::lan_server::KdsQueueTicket>, String>>,
@@ -1078,6 +1082,22 @@ fn apply_kds_snapshot_rebuild(
                 );
                 return false;
             }
+        }
+    }
+    let mut ticket_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for ticket in &tickets {
+        let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        if !ticket_ids.insert(ticket.order.id.as_str())
+            || ticket
+                .line_items
+                .iter()
+                .any(|item| !line_ids.insert(item.id.as_str()))
+        {
+            tracing::warn!(
+                ticket = %ticket.order.id,
+                "kds-sync cache refresh: duplicate-bearing rebuild refused; keeping previous snapshot"
+            );
+            return false;
         }
     }
     match cache.write() {
