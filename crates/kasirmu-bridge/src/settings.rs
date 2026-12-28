@@ -26,9 +26,9 @@
 //!    gate at all. No gate is invented here.
 //!
 //! set_user_preferences_scoped is in the same position — it resolves a session and writes
-//! through the store db WITHOUT a gate. Same class of open question as the reader above,
-//! and deliberately not folded into R10's sweep, which is about the FORM of existing gates
-//! rather than about inventing new ones.
+//! through the store db WITHOUT a gate, keyed on the session user alone, so no caller
+//! can name another user's rows. What bounds it is the batch cap in
+//! kasirmu_core::UserPreferences::set_batch (count, key, value and total bytes).
 //!
 //! get_hardware_settings and get_hardware_settings_scoped take the profile directory
 //! as base_dir: BridgeCtx carries the app CACHE dir, which is a different directory
