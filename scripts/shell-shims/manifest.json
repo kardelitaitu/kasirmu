@@ -342,7 +342,11 @@
           "",
           "#[cfg(test)]",
           "#[path = \"loyalty_tests.rs\"]",
-          "mod tests;"
+          "mod tests;",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"loyalty_shim_tests.rs\"]",
+          "mod shim_tests;"
         ]
       },
       "commands": [
