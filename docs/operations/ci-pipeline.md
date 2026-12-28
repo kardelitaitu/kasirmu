@@ -143,7 +143,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 
 <!-- BEGIN GENERATED gate matrix: scripts/dev/generate-ci-gate-matrix.py from scripts/gates.json -- do not hand-edit -->
 
-187 gates in `scripts/gates.json`: 159 required, 12 advisory, 16 retired. 154 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
+188 gates in `scripts/gates.json`: 160 required, 12 advisory, 16 retired. 155 name a CI job; 33 name none (local-only or retired -- the Status column tells which).
 
 | Gate | Job | Status | Runners |
 |------|-----|--------|---------|
@@ -200,6 +200,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `script-tests` — Node script tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (script tests) |
 | `register-hygiene` — Register hygiene (the audit's own record) | `static-gates` (dev-ci.yml) | Required | `check.sh` (register hygiene; register hygiene self-test) |
 | `secret-debug` — Secret debug (no derived Debug on secret-named fields) | `static-gates` (dev-ci.yml) | Required | `check.sh` (secret debug; secret debug self-test) |
+| `identity-helpers` — Identity helpers (one seam for identity trim/blank logic) | `static-gates` (dev-ci.yml) | Required | `check.sh` (identity helpers; identity helpers self-test) |
 | `gate-completeness` — Gate roster completeness | `static-gates` (dev-ci.yml) | Required | `check.sh` (gate completeness; gate completeness self-test) |
 | `skill-drift` — Skill drift guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift) |
 | `skill-drift-tests` — Skill drift guard self-tests | `static-gates` (dev-ci.yml) | Required | `check.sh` (skill-drift-guard-tests) |

@@ -1073,6 +1073,28 @@
       ]
     },
     {
+      "id": "identity-helpers",
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Identity helpers",
+          "Identity helpers self-test"
+        ]
+      },
+      "label": "Identity helpers (one seam for identity trim/blank logic)",
+      "status": "required",
+      "_note": "Added 2026-12-28 (identity ingress census). Blank/padded identity bugs were fixed door by door and each crate grew its own helper with divergent strictness (normalize vs refuse vs is_empty-only); the census found 64 fn definitions implementing trim-blank/padded/control identity logic outside foundation/src/identity.rs. Shape-based scan in three tiers (identity-context, generic-pure renamed duplicate, blank-only weak seam), definitions only, test code exempt. scripts/identity-helpers-baseline.json records today's helpers with reasons and is shrink-only: a stale entry fails, so migration to foundation::identity must delete its entry in the same change.",
+      "runners": {
+        "check.sh": [
+          "identity helpers",
+          "identity helpers self-test"
+        ]
+      },
+      "self_test": "python3 scripts/verify/verify-identity-helpers.py --self-test",
+      "budget_note": "net-new: no existing gate censuses identity-helper definitions; the 2026-12-28 census found 64 divergent copies and ~416 inline trim patterns, so review discipline alone demonstrably does not hold the seam singular"
+    },
+    {
       "id": "gate-completeness",
       "ci": {
         "workflow": "dev-ci.yml",
