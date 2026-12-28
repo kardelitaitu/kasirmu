@@ -1627,7 +1627,7 @@ step "register hygiene self-test" "$PYTHON scripts/checks/check-register-hygiene
 # any future {:?} log; 19 structs fixed in 068d9674f, 22 more at wiring.
 step "secret debug" "$PYTHON scripts/checks/check-secret-debug.py" "$PYTHON" scripts/checks/check-secret-debug.py
 step "secret debug self-test" "$PYTHON scripts/checks/check-secret-debug.py --self-test" "$PYTHON" scripts/checks/check-secret-debug.py --self-test
-# Identity ingress census: 64 fn definitions implemented trim-blank/
+# Identity ingress census: 64 fn definitions at gate creation (baseline since shrunk to 32); originally implemented trim-blank/
 # padded/control identity logic outside foundation::identity, each with
 # its own strictness. Shape-based census; baseline is shrink-only, so
 # migrating a helper to the seam must delete its baseline entry.

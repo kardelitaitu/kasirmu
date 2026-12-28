@@ -55,10 +55,10 @@ the shape of the workspace rather than its third-party surface.
 | `platform/core` | `platform-core` | kasir.mu platform core: database migrations, connection pool, auth, RBAC, settings. | `foundation`, `kasirmu-crypto` | yes |
 | `platform/instance-guard` | `platform-instance-guard` | Process-level single-instance guard shared by the desktop and tablet shells: a Win32 named mutex on Windows, a no-op elsewhere. | - | yes |
 | `platform/kernel` | `platform-kernel` | kasir.mu module system kernel: lifecycle management, dependency resolution, manifest parsing. | `foundation` | yes |
-| `platform/startup` | `platform-startup` | Shared application startup logic: module registration, event wiring, background sync daemon for the application shells. | `foundation`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-notification`, `modules-crm`, `modules-currency`, `modules-giftcards`, `modules-inventory`, `modules-kitchen`, `modules-loyalty`, `modules-promotions`, `modules-purchasing`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-kernel` | yes |
+| `platform/startup` | `platform-startup` | Shared application startup logic: module registration, event wiring, background sync daemon for the application shells. | `foundation`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-notification`, `modules-crm`, `modules-currency`, `modules-giftcards`, `modules-inventory`, `modules-kitchen`, `modules-loyalty`, `modules-promotions`, `modules-purchasing`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `modules-topology`, `platform-core`, `platform-kernel` | yes |
 | `platform/sync` | `platform-sync` | Sync engine: offline queue, HTTP transport, push/pull replication, and conflict resolution for kasir.mu. | `foundation`, `kasirmu-core` | yes |
 
-### modules/ - 14 component(s)
+### modules/ - 15 component(s)
 
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
@@ -76,18 +76,19 @@ the shape of the workspace rather than its third-party surface.
 | `modules/staff` | `modules-staff` | kasir.mu Staff Module: user management, role management, authentication, and session handling. | `foundation`, `kasirmu-core`, `platform-core` | yes |
 | `modules/tax` | `modules-tax` | kasir.mu Tax Module: tax rate management, product/category tax assignments. | `foundation`, `kasirmu-core` | yes |
 | `modules/terminal` | `modules-terminal` | kasir.mu Terminal Module: registered POS device management, heartbeat tracking. | `foundation`, `kasirmu-core` | yes |
+| `modules/topology` | `modules-topology` | kasir.mu Topology Module: diagram envelope and template persistence, revision history, Apply recovery journal and compensation, terminal replication. | `foundation`, `kasirmu-core`, `platform-core` | yes |
 
 ### crates/ - 20 component(s)
 
 | Component | Package | Purpose (manifest `description`) | Depends on | README |
 |---|---|---|---|---|
 | `crates/kasirmu-api` | `kasirmu-api` | kasir.mu OpenAPI REST server — axum-based HTTP API with JWT auth. | `foundation`, `kasirmu-core`, `kasirmu-test-support`, `modules-currency` | yes |
-| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-lua`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
+| `crates/kasirmu-bridge` | `kasirmu-bridge` | Headless command middleware: the BridgeCtx contract and BridgeError shared by the desktop and tablet IPC shims. | `foundation`, `kasirmu-core`, `kasirmu-crypto`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-lua`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-currency`, `modules-inventory`, `modules-sales`, `modules-staff`, `modules-tax`, `modules-topology`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `qris-core` | yes |
 | `crates/kasirmu-cli` | `kasirmu-cli` | Command-line tools for kasir.mu — migrations, backup, export, maintenance. | `foundation`, `kasirmu-core`, `kasirmu-security` | yes |
 | `crates/kasirmu-core` | `kasirmu-core` | Domain types for kasir.mu: money, currency, cart, sale, inventory. | `foundation`, `kasirmu-crypto`, `kasirmu-export`, `kasirmu-license`, `platform-core` | yes |
 | `crates/kasirmu-crypto` | `kasirmu-crypto` | AES-256-GCM encryption helpers for encrypting sensitive data at rest. | - | yes |
 | `crates/kasirmu-export` | `kasirmu-export` | Analytics export for kasir.mu: bundle types, CSV writer, report email, SMTP scheduling, cloud warehouse destinations. | `foundation`, `kasirmu-crypto` | yes |
-| `crates/kasirmu-hal` | `kasirmu-hal` | Hardware Abstraction Layer for kasir.mu: barcode scanners, receipt printers, cash drawers, customer displays, weight scales. | `kasirmu-core`, `kasirmu-security` | yes |
+| `crates/kasirmu-hal` | `kasirmu-hal` | Hardware Abstraction Layer for kasir.mu: barcode scanners, receipt printers, cash drawers, customer displays, weight scales. | `foundation`, `kasirmu-core`, `kasirmu-security` | yes |
 | `crates/kasirmu-lan` | `kasirmu-lan` | Headless LAN event forwarder: broadcasts domain events to KDS tablet peers over TCP (noise-psk-v2 only; v1 removed). | `foundation`, `kasirmu-core` | yes |
 | `crates/kasirmu-license` | `kasirmu-license` | Licence verification and activation client for kasir.mu: RSA signature checks, CRL, server origin attestation. | - | yes |
 | `crates/kasirmu-local-api` | `kasirmu-local-api` | Headless loopback REST API server for the register: embeds the kasirmu-api router on 127.0.0.1 with settings-driven enable/port/secret and per-store audit sink. | `kasirmu-api`, `kasirmu-core`, `platform-core` | yes |
@@ -109,7 +110,7 @@ the shape of the workspace rather than its third-party surface.
 | `apps/cloud-server` | `kasirmu-cloud` | Headless kasir.mu cloud sync server — no Tauri, no WebView, no GUI. | `foundation`, `kasirmu-api`, `kasirmu-core`, `kasirmu-logging`, `kasirmu-payment`, `platform-sync` | yes |
 | `apps/desktop-tauri` | `kasirmu-app` | kasir.mu desktop and mobile shell (Tauri v2). Bridges kasirmu-core + kasirmu-hal to the React/TypeScript front-end. | `foundation`, `kasirmu-api`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-local-api`, `kasirmu-logging`, `kasirmu-lua`, `kasirmu-notification`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync` | yes |
 | `apps/license-server` | `apps/license-server` | (no manifest description) | - | yes |
-| `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `qris-core` | yes |
+| `apps/mobile-tauri` | `kasirmu-mobile` | kasir.mu tablet-optimised shell (Tauri v2 mobile). Touch-optimised UI for Android/iOS. | `foundation`, `kasirmu-bridge`, `kasirmu-core`, `kasirmu-hal`, `kasirmu-lan`, `kasirmu-logging`, `kasirmu-plugin`, `kasirmu-reporting`, `kasirmu-security`, `modules-crm`, `modules-currency`, `modules-inventory`, `modules-reporting`, `modules-sales`, `modules-settings`, `modules-staff`, `modules-tax`, `modules-terminal`, `platform-core`, `platform-instance-guard`, `platform-kernel`, `platform-startup`, `platform-sync`, `qris-core` | yes |
 | `apps/unified` | `apps/unified` | (no manifest description) | - | yes |
 
-_45 component(s), derived 2026-12-08._
+_46 component(s), derived 2026-12-08._
