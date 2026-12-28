@@ -337,10 +337,8 @@ func normalizeClientIP(header http.Header, remoteIP string, hops int) string {
 	}
 
 	if mode == clientIPModeCF {
-		if cf := strings.TrimSpace(header.Get("CF-Connecting-IP")); cf != "" {
-			if _, err := netip.ParseAddr(cf); err == nil {
-				return cf
-			}
+		if cf, ok := canonicalClientIP(header.Get("CF-Connecting-IP")); ok {
+			return cf
 		}
 		// Fall through to XFF behaviour when CF-Connecting-IP is missing/garbage.
 	}
@@ -356,14 +354,11 @@ func normalizeClientIP(header http.Header, remoteIP string, hops int) string {
 
 	valid := make([]string, 0, len(chain))
 	for _, e := range chain {
-		trimmed := strings.TrimSpace(e)
-		if trimmed == "" {
+		canonical, ok := canonicalClientIP(e)
+		if !ok {
 			continue
 		}
-		if _, err := netip.ParseAddr(trimmed); err != nil {
-			continue
-		}
-		valid = append(valid, trimmed)
+		valid = append(valid, canonical)
 	}
 
 	// No usable entry at all → the only case that may fall back to the peer.
@@ -378,6 +373,24 @@ func normalizeClientIP(header http.Header, remoteIP string, hops int) string {
 		idx = 0
 	}
 	return valid[idx]
+}
+
+// canonicalClientIP parses one forwarded entry and returns the single
+// spelling every limiter keys on, or ok=false for garbage/empty entries.
+// The returned string IS the rate-limit bucket, so equivalent spellings
+// of one address must collapse: expanded/uppercase IPv6, a bracketed
+// literal, an IPv6 zone (the proxy's interface name, which a client
+// could otherwise rotate for a fresh bucket), and the IPv4-mapped form
+// of an IPv4 client all canonicalize to the bare address.
+func canonicalClientIP(raw string) (string, bool) {
+	host := strings.TrimSpace(raw)
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return "", false
+	}
+	return addr.WithZone("").Unmap().String(), true
 }
 
 // isTrustedProxyPeer reports whether remoteIP is an address the proxy

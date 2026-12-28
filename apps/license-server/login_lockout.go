@@ -282,6 +282,13 @@ func (lt *loginLockoutTracker) recordFailure(key string) time.Duration {
 
 // clearKey resets the lockout for a key (successful login).
 func (lt *loginLockoutTracker) clearKey(key string) {
+	// In-memory clear is authoritative; a closed DB must not panic the
+	// successful-login path that called us (mirrors persist's recover).
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("loginLockout: recovered clear panic for key=%q (in-memory cleared): %v\n%s", key, r, string(debug.Stack()))
+		}
+	}()
 	lt.mu.Lock()
 	delete(lt.entries, key)
 	lt.mu.Unlock()
@@ -308,6 +315,14 @@ func (lt *loginLockoutTracker) attachPersistence(app core.App) {
 	lt.db = app
 	lt.mu.Unlock()
 
+	// Closed/broken DB can panic inside DB() instead of erroring;
+	// degrade to in-memory mode rather than crash boot (mirrors
+	// persist's recover).
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("loginLockout: recovered attach panic (in-memory-only): %v\n%s", r, string(debug.Stack()))
+		}
+	}()
 	if err := lt.createSchema(); err != nil {
 		log.Printf("loginLockout: failed to create schema (in-memory-only): %v", err)
 		return
