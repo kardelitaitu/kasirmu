@@ -330,11 +330,15 @@ pub async fn destroy_session(ctx: &BridgeCtx<'_>, session_token: &str) -> Result
 /// same typed error as any command. Sessions without an expiry (development
 /// mode) are a no-op and return expires_at: None.
 ///
+/// The holder is re-read live before extension, as `refresh_picker_ticket`
+/// re-reads before minting: map-only extension let a dead account ping its
+/// token forever. A dead holder is refused and evicted.
+///
 /// # Errors
 ///
-/// Returns [BridgeError::InvalidSession] for an unknown or expired token,
-/// [BridgeError::Internal] with the shell's exact poisoned-lock text, and
-/// [BridgeError::Core] never (no DB access).
+/// Returns [BridgeError::InvalidSession] for an unknown/expired token or a
+/// dead holder, and [BridgeError::Internal] with the shell's exact
+/// poisoned-lock text.
 pub fn session_keepalive(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -380,11 +384,11 @@ pub(super) fn session_keepalive_with_clock(
     // read stays after the unknown/expired refusals and before
     // the mutation, so an unreadable clock leaves the stored
     // expiry untouched.
-    let mut expired = false;
+    let mut evict = false;
     let expires_at = match store.get_mut(session_token) {
         None => return Err(BridgeError::InvalidSession),
-        Some(entry) if entry.is_expired() => {
-            expired = true;
+        Some(entry) if entry.is_expired() || !super::account_is_live(ctx, &entry.user_id) => {
+            evict = true;
             None
         }
         Some(entry) => {
@@ -400,7 +404,7 @@ pub(super) fn session_keepalive_with_clock(
             expires_at
         }
     };
-    if expired {
+    if evict {
         store.remove(session_token);
         return Err(BridgeError::InvalidSession);
     }

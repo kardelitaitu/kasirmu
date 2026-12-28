@@ -1480,7 +1480,7 @@ async fn destroy_and_keepalive_touch_only_the_named_session() {
     {
         let state = app.state::<AppState>();
         let mut store = state.session_store.write().unwrap();
-        for (token, user) in [("tok-a", "user-a"), ("tok-b", "user-b")] {
+        for (token, user) in [("tok-a", "user-owner"), ("tok-b", "user-owner")] {
             store.insert(
                 token.into(),
                 SessionContext::new(

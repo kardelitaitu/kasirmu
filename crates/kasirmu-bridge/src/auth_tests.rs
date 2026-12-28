@@ -1287,6 +1287,51 @@ async fn refresh_picker_ticket_is_refused_for_a_deactivated_account() {
     );
 }
 
+/// A dead holder must not keep its session alive forever.
+///
+/// `session_keepalive` extended expiry from the in-memory map alone, with
+/// no account re-read — unlike `refresh_picker_ticket` above. A token
+/// minted before deactivation/trashing could be pinged indefinitely, so
+/// it never reached the expiry that was its only death, and its first
+/// real command still got resolve_session's query-free first-resolve
+/// window. Keepalive must refuse with InvalidSession and evict, for a
+/// deactivated account and for a trashed-but-still-active one alike.
+#[test]
+fn session_keepalive_is_refused_for_a_dead_holder() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = TestBridge::new().with_conn(conn).with_session_ttl(3600);
+    let expiry = now_unix_secs().unwrap() + 60;
+
+    // Live control: the same fixture keepalives fine before the death.
+    s19a_insert_session(&app, "tok-live", "user-owner", Some(expiry));
+    session_keepalive(&app.ctx(), "tok-live").unwrap();
+
+    for (token, kill) in [
+        (
+            "tok-deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = 'user-owner'",
+        ),
+        (
+            "tok-trashed",
+            "UPDATE users SET is_active = 1, deleted_at = '2026-12-29T00:00:00.000Z' WHERE id = 'user-owner'",
+        ),
+    ] {
+        {
+            let db = app.ctx().db.try_lock().unwrap();
+            db.execute_batch(kill).unwrap();
+        }
+        s19a_insert_session(&app, token, "user-owner", Some(expiry));
+        let err = session_keepalive(&app.ctx(), token)
+            .expect_err("a dead holder must not keep its session alive");
+        assert!(matches!(err, BridgeError::InvalidSession), "got {err:?}");
+        assert!(
+            !app.sessions().read().unwrap().contains_key(token),
+            "the dead holder's session is evicted, not left to resolve again"
+        );
+    }
+}
+
 // ── refresh_picker_ticket ───────────────────────────────────────────
 
 #[tokio::test]
@@ -3777,9 +3822,9 @@ async fn s19a_has_users_tracks_the_roster_and_propagates_db_failure() {
 fn s19a_session_keepalive_extends_evicts_and_refuses() {
     // Live session, positive TTL: expiry moves to now+ttl in both the
     // answer and the stored row.
-    let app = TestBridge::new()
-        .with_conn(crate::testing::temp_conn())
-        .with_session_ttl(3600);
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = TestBridge::new().with_conn(conn).with_session_ttl(3600);
     let before = now_unix_secs().unwrap();
     s19a_insert_session(&app, "live-tok", "user-owner", Some(before + 60));
     let result = session_keepalive(&app.ctx(), "live-tok").unwrap();
@@ -3821,9 +3866,9 @@ fn s19a_session_keepalive_extends_evicts_and_refuses() {
     // No-TTL mode (0 and negative): the answer is None and the stored
     // expiry is cleared, matching insert_session's development mode.
     for ttl in [0, -30] {
-        let app = TestBridge::new()
-            .with_conn(crate::testing::temp_conn())
-            .with_session_ttl(ttl);
+        let conn = crate::testing::temp_conn();
+        seed_owner(&conn);
+        let app = TestBridge::new().with_conn(conn).with_session_ttl(ttl);
         s19a_insert_session(&app, "live-tok", "user-owner", Some(i64::MAX / 2));
         let result = session_keepalive(&app.ctx(), "live-tok").unwrap();
         assert_eq!(result.expires_at, None, "ttl {ttl} means no expiry");
@@ -5936,9 +5981,9 @@ fn s28b_poisoning_clock(app: &TestBridge, now: i64) -> impl Fn() -> Option<i64> 
 
 #[test]
 fn s28b_keepalive_clock_refusal_leaves_the_session_untouched() {
-    let app = TestBridge::new()
-        .with_conn(crate::testing::temp_conn())
-        .with_session_ttl(3600);
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = TestBridge::new().with_conn(conn).with_session_ttl(3600);
     let expiry = now_unix_secs().unwrap() + 60;
     s19a_insert_session(&app, "live-tok", "user-owner", Some(expiry));
 
@@ -6732,9 +6777,9 @@ async fn s31b_each_session_door_reads_the_clock_exactly_once() {
     let now = now_unix_secs().unwrap();
 
     // Keepalive: one read stamps the refreshed expiry.
-    let app = TestBridge::new()
-        .with_conn(crate::testing::temp_conn())
-        .with_session_ttl(3600);
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = TestBridge::new().with_conn(conn).with_session_ttl(3600);
     s19a_insert_session(&app, "live-tok", "user-owner", Some(now + 60));
     let reads = AtomicUsize::new(0);
     let result = super::session::session_keepalive_with_clock(&app.ctx(), "live-tok", &|| {
