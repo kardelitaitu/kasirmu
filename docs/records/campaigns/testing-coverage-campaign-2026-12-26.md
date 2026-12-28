@@ -16277,3 +16277,36 @@ Lessons:
   a tests declaration, so the port wires a sibling instead of editing the old suite.
 - The same domain can differ in argument ORDER between shells; the compiler catches it, but only
   if the port is compiled before it is committed.
+
+## Round 285 — the desktop stock-count doors, ported with its sibling's own table (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/inventory_counts.rs` measured 0/127: ten generated doors, no
+sibling suite, no `test_modules` entry. The tablet twin already had a four-case door suite
+(round 11) and an identical argument order, so this round ported it rather than re-deriving it.
+
+**Three port breaks, each a fact about the two shells:**
+
+1. **The mobile file's `difference` helper test does not compile here** — the tablet shell keeps a
+   local `difference(counted, expected)` helper; the desktop file has only `validate_quantity`
+   and delegates the rest. The helper case was dropped, not emulated.
+2. **The status door is not the same machine.** The tablet shell keeps its own four-pair
+   transition table and REFUSES `draft -> draft` (`invalid stock count status transition`); the
+   desktop shell delegates to the bridge, whose table ALLOWS the no-op. The ported case failed on
+   exactly that assertion, and now pins the delegation as measured with a comment naming the
+   tablet's stricter local rule.
+3. **The unknown-status message differs** — the tablet says `invalid status: archived`, the bridge
+   `invalid status: …`; the assertion reads the shared prefix.
+
+| Before | After |
+|---|---|
+| 0/127 lines (0.0%) | **117/127 (92.1%)** |
+| no shell suite | 6 cases (2 helper + 4 doors) |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A ported suite is a DIFFERENCE DETECTOR: two shells over one bridge are only identical where the
+  shell adds nothing, and a failed assertion is the cheapest way to find where it does.
+- Port the door cases, drop the helper cases the target file does not expose; an emulated helper
+  would test the test.
