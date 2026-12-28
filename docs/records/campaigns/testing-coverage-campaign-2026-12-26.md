@@ -15234,3 +15234,61 @@ macro attributes never count, the same accounting as rounds 255, 258, 259 and 26
 3. When a helper exists only for tests, CALL it in those tests — otherwise the retention
    comment is a licence for dead code, and the file reads cleaner than it is.
 Open objectives: keep improving test coverage.
+
+## Round 262 — the workspace doors, and the register quota that made create reachable (2026-12-28, backend)
+
+`apps/desktop-tauri/src/commands/workspaces.rs` measured **0 / 231 lines** in the pair-256
+report: eighteen registered doors, two deliberately dead legacy symbols that refuse, and a
+`remediation_target` adapter the module doc names as this file's own — all dark, because the
+bodies live in `kasirmu_bridge::workspaces`. The module doc again named a
+`workspaces_tests.rs`; it did not exist (same class as rounds 255 and 261). Hand-written
+module, so the tests module is wired by hand.
+
+### The four cases
+
+| case | doors | pinned by |
+|---|---|---|
+| `pre_session_picker_doors_answer_only_under_a_minted_ticket` | `list_workspaces`, `list_workspace_screens` | a ticket signed with the state's OWN secret (`AppState` installs `test-picker-ticket-secret`) lists the five provisioned instances and the seeded `store-pos` screens; a forged ticket is `PermissionDenied` |
+| `scoped_reads_answer_from_the_session_store` | scoped list, get instance, list-for-store, list-all-types, scoped screens, `resolve_boot_store` | the Free entitlement lists exactly THREE of the five provisioned instances (store-pos / restaurant-pos / admin), every row carries the session store, the unbound boot read answers the `default` store |
+| `instance_lifecycle_archives_the_registers_then_creates_within_quota` | create, archive, update, get, recover, suspend + the `remediation_target` adapter | create is REFUSED while the two provisioned registers are active, succeeds after archiving both, the update re-read carries the new name and colour, the next create is refused by quota, suspend parks the non-entitled types, recover restores none because two active instances already fill the Free limit, and a ghost remediation target is refused before a store db is opened |
+| `user_assignments_round_trip_and_the_legacy_symbols_refuse` | set/get user instances, both legacy symbols | the assignment reads back in order, the named default drives `is_default` on the listing, and both legacy unscoped symbols answer `PermissionDenied` |
+
+### Evidence
+
+| metric | pair-256 (before) | workspaces262 (after) |
+|---|---|---|
+| lines (max-count rule) | 0 / 128 (0.0%) | 113 / 128 (88.3%) |
+| dark lines | 128 | 15 |
+
+The fifteen remaining are the fifteen `#[tauri::command]` attribute lines. All bodies, both
+legacy symbols and the adapter are covered. `cargo test -p kasirmu-app --lib
+commands::workspaces::tests` → 4 passed.
+
+### Traps that cost a run each
+
+1. The scoped list is **entitlement-filtered**: five provisioned instances, three listed. The
+   named-store read (`list_workspaces_for_store_scoped`) is not, so asserting the two lists
+   EQUAL failed (3 vs 5) — assert containment, not equality.
+2. `WorkspaceDto.description` comes from the workspace TYPE, not the instance, so an update
+   assertion on it fails with the type's blurb ('Cashier terminal for retail'). Assert `name`
+   and `colour` instead.
+3. `suspend_surplus_workspace_instances_scoped` parks every non-entitled type (warehouse, kds,
+   …), not only the POS registers: it answered 3, not 0. And
+   `recover_workspace_instances_scoped` counts EVERY active instance against
+   `max_pos_instances`, so with a register plus `default-admin` active it restores 0. Both
+   numbers are Free-tier facts, not accidents — assert them with the reason in the message.
+4. Use the provisioned store id `default`, not a synthetic `store-a`: the baseline's five
+   instances and the subscription row both live under it, and the quota maths depends on
+   them.
+
+### Lessons
+
+1. Three modules in three rounds pointed at a test file that did not exist (reports,
+   products, workspaces). It is now the first thing to check on any shell module: grep the
+   module doc and every `#[allow(unused_imports)]` comment for `*_tests.rs`, then `ls` it.
+2. A quota makes an empty-baseline fixture lie: the create door is only reachable after the
+   two provisioned registers are archived, so the case reads as a lifecycle rather than a
+   single call — which is what the tier actually promises.
+3. A DTO field can come from a JOINed type row; when an update assertion fails, check
+   whether the field is even editable before suspecting the writer.
+Open objectives: keep improving test coverage.
