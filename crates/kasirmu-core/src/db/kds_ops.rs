@@ -8,6 +8,8 @@
 //! Invariants: replay/cleanup are timestamp-scoped and store-safe;
 //! stale devices are auto-deactivated with a logged reason.
 
+use foundation::validate_identity;
+
 use crate::KdsOrder;
 use crate::db::Store;
 use crate::error::CoreError;
@@ -22,6 +24,12 @@ impl Store<'_> {
     /// only one device can win the race. Returns `Ok(true)` on success,
     /// `Ok(false)` if another device already acknowledged it.
     pub fn ack_kds_order(&self, order_id: &str, device_id: &str) -> Result<bool, CoreError> {
+        // Both ids are exact: a padded order id must not read as "another
+        // device won" (false), and device_id is stamped verbatim into
+        // acked_by_device, where a padded spelling names no device any
+        // lookup door can find.
+        validate_identity("order_id", order_id)?;
+        validate_identity("device_id", device_id)?;
         let now = chrono::Utc::now()
             .format("%Y-%m-%dT%H:%M:%S%.3fZ")
             .to_string();

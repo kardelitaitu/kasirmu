@@ -1984,6 +1984,90 @@ fn ack_order_already_ready_is_noop() {
     assert!(!result, "ack on non-pending order should return false");
 }
 
+#[test]
+fn ack_refuses_inexact_order_and_device_ids() {
+    // acked_by_device is stamped verbatim, so a padded device id used to
+    // advance the ticket under a spelling no device lookup can name; a
+    // padded order id silently read as "another device won" (false). Both
+    // ids are minted/exact: refuse as Validation and leave the order
+    // pending and unstamped.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("SKU-1"), 1, price(100)))
+        .unwrap();
+    let sale = Sale::from_cart_with_user(&cart, None).unwrap();
+    s.create_sale(&sale).unwrap();
+    let kds_order = s
+        .create_kds_order(crate::CreateKdsOrderInput {
+            sale_id: sale.id.clone(),
+            store_id: None,
+            items_summary: "Item".into(),
+            item_count: 1,
+            kitchen_zone: None,
+            notes: String::default(),
+            table_number: None,
+            priority: false,
+        })
+        .unwrap();
+
+    let padded_order = format!(" {} ", kds_order.id);
+    for bad in [padded_order.as_str(), "", "  ", "ord\u{1}er", "ord er"] {
+        let err = s
+            .ack_kds_order(bad, "device-a")
+            .expect_err("an inexact order id must be refused, not false");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "order_id"),
+            "ack order {bad:?}: got {err:?}"
+        );
+    }
+    for bad in [" device-a", "device-a ", "", "  ", "dev\u{1}ice", "dev ice"] {
+        let err = s
+            .ack_kds_order(&kds_order.id, bad)
+            .expect_err("an inexact device id must be refused, not stamped");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "device_id"),
+            "ack device {bad:?}: got {err:?}"
+        );
+    }
+
+    let (status, acked_by, acked_at, started_at): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT status, acked_by_device, acked_at, started_at FROM kds_orders WHERE id = ?1",
+            rusqlite::params![kds_order.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "pending",
+        "a refused ack must not advance the order"
+    );
+    assert_eq!(
+        acked_by, None,
+        "a refused ack must not stamp acked_by_device"
+    );
+    assert_eq!(acked_at, None);
+    assert_eq!(started_at, None);
+
+    assert!(
+        s.ack_kds_order(&kds_order.id, "device-a").unwrap(),
+        "exact ids still ack"
+    );
+    let acked_by: Option<String> = conn
+        .query_row(
+            "SELECT acked_by_device FROM kds_orders WHERE id = ?1",
+            rusqlite::params![kds_order.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(acked_by.as_deref(), Some("device-a"));
+}
+
 // ── Multi-KDS plan §7.3 tests ────────────────────────────────
 
 #[test]

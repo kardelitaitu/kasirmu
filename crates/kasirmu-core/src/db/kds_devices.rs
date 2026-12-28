@@ -95,6 +95,9 @@ impl Store<'_> {
 
     /// Retrieve a KDS device by ID.
     pub fn get_kds_device(&self, id: &str) -> Result<Option<KdsDevice>, CoreError> {
+        // Minted uuid, matched verbatim: a padded/blank/control spelling
+        // must refuse, not read as None like a device that never existed.
+        validate_identity("id", id)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, name, restaurant_pos_id, station_ids, is_active, last_seen_at, connection_status, created_at, updated_at
              FROM kds_devices WHERE id = ?1",
@@ -111,6 +114,11 @@ impl Store<'_> {
         &self,
         restaurant_pos_id: &str,
     ) -> Result<Vec<KdsDevice>, CoreError> {
+        // Matched verbatim, so blank/padded/control must refuse rather than
+        // silently list nothing — but exact, not strict: the bridge falls
+        // back to the session terminal_id, whose hostname-style spelling may
+        // carry interior space and must keep listing (empty) as itself.
+        validate_identity_exact("restaurant_pos_id", restaurant_pos_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, name, restaurant_pos_id, station_ids, is_active, last_seen_at, connection_status, created_at, updated_at
              FROM kds_devices WHERE restaurant_pos_id = ?1 ORDER BY name",
@@ -141,6 +149,7 @@ impl Store<'_> {
         id: &str,
         status: KdsConnectionStatus,
     ) -> Result<(), CoreError> {
+        validate_identity("id", id)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let last_seen = if status == KdsConnectionStatus::Connected {
             Some(now.clone())
@@ -162,6 +171,7 @@ impl Store<'_> {
 
     /// Deactivate a KDS device.
     pub fn deactivate_kds_device(&self, id: &str) -> Result<(), CoreError> {
+        validate_identity("id", id)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let affected = self.conn.execute(
             "UPDATE kds_devices SET is_active = 0, updated_at = ?1 WHERE id = ?2",
