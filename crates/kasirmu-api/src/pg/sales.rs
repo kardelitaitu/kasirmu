@@ -338,7 +338,10 @@ pub async fn materialize_sale_tx(
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)",
             &[
                 &line.id,
-                &line.sale_id,
+                // Header id, never line.sale_id (caller claim): a line
+                // filed under a foreign sale evades own refund bounds
+                // and mints foreign refundable qty (core twin fadc90ec4).
+                &sale.id,
                 &tenant_id,
                 &line.sku,
                 &line.qty,
@@ -479,7 +482,10 @@ pub async fn materialize_refund_tx(
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             &[
                 &line.id,
-                &line.refund_id,
+                // Header id, never line.refund_id (caller claim): a
+                // foreign-filed line escapes bounds joining via refunds
+                // (core twin cd781689e).
+                &refund.id,
                 &line.sale_line_id,
                 &line.sku,
                 &line.qty,

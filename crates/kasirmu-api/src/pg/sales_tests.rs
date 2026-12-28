@@ -1331,3 +1331,119 @@ async fn pg_sales_doors_fail_closed_when_tables_are_missing() {
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+// ── Foreign-parent child rows (twin of the core sale/refund fixes) ──
+
+/// A sale line whose caller-supplied `sale_id` names a DIFFERENT sale
+/// must be filed under its own header in the PG materializer too:
+/// filed under the foreign sale it is invisible to this sale's reads
+/// and refund bounds, while the foreign sale gains refundable qty it
+/// never sold. `Sale::from_cart` stamps lines, but fields are pub.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_line_filed_under_foreign_sale_is_stamped_with_own_header() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_foreign_line").await else {
+        eprintln!("PG sales foreign-line test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-foreign-line-{}", uuid::Uuid::now_v7());
+    let foreign = valid_sale();
+    create_sale(&pool, &tenant, &foreign)
+        .await
+        .expect("foreign sale");
+    let mut sale = valid_sale();
+    sale.lines[0].sale_id = foreign.id.clone();
+    // Dodge UNIQUE(sale_id, line_position): positions are caller-set too.
+    sale.lines[0].line_position += 10;
+    create_sale(&pool, &tenant, &sale).await.expect("own sale");
+
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = $1",
+            &sale.id
+        )
+        .await,
+        1,
+        "the line must be filed under its own sale header"
+    );
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM sale_lines WHERE sale_id = $1",
+            &foreign.id
+        )
+        .await,
+        1,
+        "the foreign sale must not gain a line it never sold"
+    );
+    let fetched = get_sale(&pool, &tenant, &sale.id)
+        .await
+        .expect("get_sale")
+        .expect("own sale exists");
+    assert_eq!(fetched.lines.len(), 1, "own sale must read its line back");
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// Same class on the refund materializer: a refund line claiming a
+/// foreign `refund_id` must be filed under its own refund header, or
+/// it escapes every bound that joins refund_lines through refunds.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sales_refund_line_filed_under_foreign_refund_is_stamped_with_own_header() {
+    let Some((pool, db_name, admin_pool)) = sales_throwaway("oz_pgsales_foreign_refund").await
+    else {
+        eprintln!("PG sales foreign-refund test skipped: throwaway_test_pool returned None");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+    let tenant = format!("t-foreign-refund-{}", uuid::Uuid::now_v7());
+    let sale = valid_sale();
+    create_sale(&pool, &tenant, &sale).await.expect("sale");
+    let foreign_sale = valid_sale();
+    create_sale(&pool, &tenant, &foreign_sale)
+        .await
+        .expect("foreign sale");
+    let foreign_refund = refund_for(&foreign_sale, 1_000);
+    let mut client = pool.get().await.expect("client");
+    let tx = client.transaction().await.expect("tx");
+    materialize_refund_tx(&tx, &tenant, &foreign_refund)
+        .await
+        .expect("foreign refund");
+    tx.commit().await.expect("commit");
+
+    let mut refund = refund_for(&sale, 1_000);
+    refund.lines[0].refund_id = foreign_refund.id.clone();
+    let tx = client.transaction().await.expect("tx");
+    materialize_refund_tx(&tx, &tenant, &refund)
+        .await
+        .expect("own refund");
+    tx.commit().await.expect("commit");
+
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refund_lines WHERE refund_id = $1",
+            &refund.id
+        )
+        .await,
+        1,
+        "the line must be filed under its own refund header"
+    );
+    assert_eq!(
+        count_rows(
+            &pool,
+            "SELECT COUNT(*) FROM refund_lines WHERE refund_id = $1",
+            &foreign_refund.id
+        )
+        .await,
+        1,
+        "the foreign refund must not gain a line"
+    );
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
