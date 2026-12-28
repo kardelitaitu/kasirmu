@@ -8,16 +8,16 @@
  * /__oz Health routes (verified session); dashboard 302 to account;
  * admin/dashboard own robots.txt. Exchange/session/logout shared,
  * cookie scope/hint/failure target parameterised per host.
- * Runtime config from LICENSE_API_URL; contactEndpoint only when
- * CONTACT_WEBHOOK_URL set, else null (support leads with mailto).
+ * Runtime config + contactEndpoint only for allowlisted env URLs
+ * (licenseBase/contactWebhook below), else null (support: mailto).
  */
 
 interface Env {
   /** Static-assets binding (wrangler.toml `assets.binding`). */
   ASSETS: { fetch(request: Request): Promise<Response> };
-  /** Runtime backend URL — overrides the build-time PUBLIC_LICENSE_API_URL. */
+  /** Licence origin override; only the canonical origin is honoured. */
   LICENSE_API_URL?: string;
-  /** Discord webhook URL for the support contact form (secret — never exposed to the browser). */
+  /** Discord webhook for the support form (secret, never exposed). */
   CONTACT_WEBHOOK_URL?: string;
   /** Northflank read-only API key for the Health-tab log proxy (secret — never exposed to the browser). */
   NF_API_KEY?: string;
@@ -25,6 +25,28 @@ interface Env {
   CF_API_KEY?: string;
   /** Cloudflare account ID (non-secret) for the deployments proxy — set in wrangler.toml [vars]. */
   CLOUDFLARE_ACCOUNT_ID?: string;
+}
+
+/**
+ * Env base-URL allowlists. Both vars steer fetches carrying secrets
+ * (session Bearer / support-form PII), so a set value must name
+ * exactly the one legitimate destination: licence = the canonical
+ * origin (trailing slash ok; no userinfo/port/path/query/fragment,
+ * no http, no other host), contact = a discord.com webhook path
+ * (one id segment, optional token segment; nothing else). Anything
+ * else resolves null and every caller fails closed WITHOUT fetching;
+ * runtime-config likewise states null, so page JS never advertises
+ * a dead or untrusted endpoint. Unset licence = canonical default
+ * for fetches (runtime-config still states null: no override set).
+ */
+function licenseBase(env: Env): string | null {
+  const v = env.LICENSE_API_URL ?? 'https://license.kasir.mu';
+  return v === 'https://license.kasir.mu' || v === 'https://license.kasir.mu/'
+    ? 'https://license.kasir.mu' : null;
+}
+function contactWebhook(env: Env): string | null {
+  const v = env.CONTACT_WEBHOOK_URL;
+  return v && /^https:\/\/discord\.com\/api\/webhooks\/[\w.~-]+(?:\/[\w.~-]+)?$/.test(v) ? v : null;
 }
 
 const RUNTIME_CONFIG_PATH = '/__oz/runtime-config.js';
@@ -254,7 +276,9 @@ async function sessionIsAccepted(token: string, env: Env): Promise<boolean> {
   // Authorization, not just authentication: /web/me answers 200 for any
   // customer tenant, so probe an admin-only route (adminAuth on the
   // licence server checks the admin tenant). perPage=1 keeps it cheap.
-  const url = (env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/admin/tenants?perPage=1';
+  const base = licenseBase(env);
+  if (!base) return false;
+  const url = base + '/api/v1/admin/tenants?perPage=1';
   try {
     const res = await fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -320,7 +344,9 @@ async function exchangeCodeForSession(opts: {
   // Login CSRF: cross-site navigation must not consume an attacker code.
   // Same-site stays allowed (marketing login -> admin ?redirect=).
   if (opts.request.method !== 'GET' || csrfBlocked(opts.request, true)) return fail();
-  const apiUrl = (opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/exchange-consume';
+  const base = licenseBase(opts.env);
+  if (!base) return fail();
+  const apiUrl = base + '/api/v1/web/exchange-consume';
   try {
     const res = await fetch(apiUrl, {
       method: 'POST',
@@ -367,9 +393,14 @@ async function sessionResponse(request: Request, env: Env, hintDomain?: string, 
   const headers = new Headers(JSON_HEADERS);
   let signedIn = Boolean(token);
   let email: string | null = null;
-  if (token) {
+  const base = licenseBase(env);
+  // A refused base URL is misconfiguration, not a licence blip:
+  // fail closed (signed-out, token withheld) but keep the cookie,
+  // so repairing the env value restores the session.
+  if (token && !base) signedIn = false;
+  if (token && base) {
     try {
-      const res = await fetch((env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/session', {
+      const res = await fetch(base + '/api/v1/web/session', {
         headers: { Authorization: `Bearer ${token}` },
         redirect: 'manual', signal: AbortSignal.timeout(3000),
       });
@@ -412,10 +443,11 @@ async function logoutResponse(opts: {
     return new Response(null, { status, headers: { Allow: 'POST', 'Cache-Control': 'no-store' } });
   }
   const token = getCookieWithLegacy(opts.request.headers, COOKIE_NAME, LEGACY_COOKIE_NAME);
+  const base = licenseBase(opts.env);
   if (token) {
     let revoked = false;
-    try {
-      const res = await fetch((opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + '/api/v1/web/logout', {
+    if (base) try {
+      const res = await fetch(base + '/api/v1/web/logout', {
         method: 'POST', headers: { Authorization: `Bearer ${token}`, Origin: 'https://kasir.mu' },
         redirect: 'manual', signal: AbortSignal.timeout(3000),
       });
@@ -500,9 +532,13 @@ async function bffProxy(opts: {
   if (opts.token) headers.set('Authorization', `Bearer ${opts.token}`);
   const cfIp = request.headers.get('CF-Connecting-IP');
   if (cfIp) headers.set('X-Forwarded-For', cfIp);
+  const base = licenseBase(opts.env);
+  if (!base) {
+    return jsonResponse({ error: opts.trial ? 'enterprise trial unavailable' : 'license api unreachable' }, 502);
+  }
   let res: Response;
   try {
-    res = await fetch((opts.env.LICENSE_API_URL ?? 'https://license.kasir.mu') + opts.upstreamPath, {
+    res = await fetch(base + opts.upstreamPath, {
       method: request.method, headers, body: body || undefined,
       redirect: 'manual', signal: AbortSignal.timeout(15000),
     });
@@ -820,9 +856,11 @@ export default {
         if (ct) reqHeaders.set('Content-Type', ct);
         const cfIp = request.headers.get('CF-Connecting-IP');
         if (cfIp) reqHeaders.set('X-Forwarded-For', cfIp);
+        const base = licenseBase(env);
+        if (!base) return jsonResponse({ error: 'license api unreachable' }, 502);
         let res: Response;
         try {
-          res = await fetch((env.LICENSE_API_URL ?? 'https://license.kasir.mu') + url.pathname + url.search, {
+          res = await fetch(base + url.pathname + url.search, {
             method: request.method, headers: reqHeaders,
             body: request.method === 'GET' ? undefined : request.body,
             redirect: 'manual', signal: AbortSignal.timeout(30000),
@@ -1275,15 +1313,15 @@ export default {
     // Serve the runtime config. no-store: the value can change (a var edit)
     // without a new bundle, so a cached stale config would defeat the point.
     if (url.pathname === RUNTIME_CONFIG_PATH) {
-      // contactEndpoint is stated as null when CONTACT_WEBHOOK_URL is missing,
+      // contactEndpoint is stated as null when the webhook is missing/refused,
       // because this route can then only answer 503 (`Webhook not configured`
       // below). The support page reads it and leads with its mailto path
       // instead of offering a form that cannot send — see src/lib/runtime-config.ts.
       // Announcing '/api/contact' unconditionally, as this did, made every
       // visitor on an unconfigured deployment fill in a form guaranteed to fail.
       const body = `window.__OZ_CONFIG__=${JSON.stringify({
-        licenseApiUrl: env.LICENSE_API_URL ?? null,
-        contactEndpoint: env.CONTACT_WEBHOOK_URL ? '/api/contact' : null,
+        licenseApiUrl: env.LICENSE_API_URL === undefined ? null : licenseBase(env),
+        contactEndpoint: contactWebhook(env) ? '/api/contact' : null,
       })};window.dispatchEvent(new Event(${JSON.stringify(RUNTIME_CONFIG_EVENT)}));`;
       return new Response(body, {
         headers: {
@@ -1381,7 +1419,8 @@ export default {
       if (/[\r\n]/.test(name) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return reply(400, { error: 'Invalid fields' });
       }
-      if (!env.CONTACT_WEBHOOK_URL) {
+      const webhook = contactWebhook(env);
+      if (!webhook) {
         return reply(503, { error: 'Webhook not configured' });
       }
       // Discord embed: message rides in `description` (4096 cap) so a
@@ -1402,7 +1441,7 @@ export default {
       };
       let discordRes: Response;
       try {
-        discordRes = await fetch(env.CONTACT_WEBHOOK_URL, {
+        discordRes = await fetch(webhook, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ embeds: [embed], allowed_mentions: { parse: [] } }),

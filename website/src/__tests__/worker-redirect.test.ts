@@ -9,8 +9,8 @@ import worker from '../../worker';
 // error shape — proxies must not relay its Location or body either.
 const env = {
   ASSETS: { fetch: vi.fn(async (_req: Request) => new Response('static')) },
-  LICENSE_API_URL: 'https://license.test.kasir.mu',
-  CONTACT_WEBHOOK_URL: 'https://discord.test/webhook-secret',
+  LICENSE_API_URL: 'https://license.kasir.mu',
+  CONTACT_WEBHOOK_URL: 'https://discord.com/api/webhooks/webhook-secret',
   NF_API_KEY: 'nf-secret',
   CF_API_KEY: 'cf-secret',
   CLOUDFLARE_ACCOUNT_ID: 'acct-1',
