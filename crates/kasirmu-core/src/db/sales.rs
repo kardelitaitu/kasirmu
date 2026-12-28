@@ -20,10 +20,9 @@ crate: kasirmu-core | status: SAFE | lint: CLEAN
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::error::CoreError;
 use crate::money::Currency;
 use crate::tax_rate::RoundingMode;
-use crate::{Money, Sale, SaleLine};
+use crate::{Money, Sale, SaleLine, error::CoreError};
 
 use super::Store;
 
@@ -250,19 +249,17 @@ pub struct HeldCartFull {
 /// revenue in reports. NULL snapshots (missing product, or rows written
 /// before the snapshot migration) fall back to the products join via
 /// COALESCE in the reporting layer.
-/// Insert one `sale_lines` row, carrying the tenant of the sale it belongs to.
-///
-/// The tenant is a parameter rather than the column default because
-/// `20260814_sale_lines_tenant.sql` denormalized it onto the child table for
-/// exactly the reason `20260910_memo_child_tenant_id.sql` records repo-wide:
-/// isolation that rests on every read joining back to the parent is not
-/// isolation. A line row written with the header's tenant keeps the two
-/// columns agreeing, which is the only state a tenant-filtered line read (and
-/// the PG generator's tenant-coverage tracker, which keys on the column's
-/// presence) can be reasoned about.
+/// Insert one `sale_lines` row under its header sale id and tenant.
+/// Sale id is the header id, never `line.sale_id` (caller claim): a line filed
+/// under a foreign sale evades own void/refund bounds, mints foreign qty.
+/// The tenant is a parameter, not the column default, because
+/// `20260814_sale_lines_tenant.sql` denormalized it onto the child table:
+/// isolation resting on joins to the parent is not isolation, and
+/// header/line tenant agreement is the only reasoned-about state.
 fn insert_sale_line(
     tx: &rusqlite::Transaction<'_>,
     line: &SaleLine,
+    sale_id: &str,
     tenant_id: &str,
 ) -> Result<(), CoreError> {
     let unit_cur =
@@ -329,7 +326,7 @@ fn insert_sale_line(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
         params![
             line.id,
-            line.sale_id,
+            sale_id,
             line.sku,
             line.qty,
             line.unit_price.minor_units,

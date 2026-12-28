@@ -298,7 +298,7 @@ fn insert_sale_with_lines(
     )?;
 
     for line in &sale.lines {
-        insert_sale_line(tx, line, tenant_id)?;
+        insert_sale_line(tx, line, &sale.id, tenant_id)?;
     }
     Ok(())
 }
