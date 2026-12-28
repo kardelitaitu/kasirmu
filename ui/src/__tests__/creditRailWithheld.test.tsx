@@ -171,8 +171,11 @@ describe('a switched-off credit rail withdraws the credit tender', () => {
 
     // The qris radio disappears with the rail AND the method must not stay on it: a
     // hidden tender would leave the settle button pointing at a rail that is gone.
+    // The fallback is a passive effect, so it lands after the render that removes
+    // the radio: await the checked cash radio (as the cash/card case below does)
+    // instead of asserting it in the same tick the qris radio vanishes.
     await waitFor(() => expect(screen.queryByRole('radio', { name: /qris/i })).toBeNull());
-    expect((screen.getByRole('radio', { name: /cash/i }) as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => expect((screen.getByRole('radio', { name: /cash/i }) as HTMLInputElement).checked).toBe(true));
   });
 
   it('moves cash to card when the cash rail closes, then back to cash when card closes', async () => {
