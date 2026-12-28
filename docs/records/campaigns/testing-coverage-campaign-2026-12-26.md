@@ -15378,3 +15378,40 @@ two tickets for ONE sale need two zones (grill / cold) or a second sale; visibil
 "no kds_order_targets rows AND (target_instance_id IS NULL OR = :iid)" OR an explicit
 target row; and derive_kds_summary prints "Name x2" for qty 2 but just "Name" for qty 1
 while item_count sums quantities.
+## Round 265 — the tablet catalog doors, and the store nobody had opened (2026-12-28, tablet shell)
+
+apps/mobile-tauri/src/commands/products.rs measured 256 / 609 lines (42.0 %) with 300
+dark. Its suite is large — 38 cases — but every one of them either called the extracted
+`run_*` helper with a bare `Connection` or stopped at a REFUSAL (`wave5_lite_app`: a
+`role-lite` session, no products permission, and a store that was never opened, so
+`resolve_scope` fails before any body runs). The scoped command BODIES — session
+resolution, the permission gate, opening the SESSION's own store, the mapping back to
+the wire DTO — had never executed once.
+
+Four #[tokio::test] cases appended to apps/mobile-tauri/src/commands/products_tests.rs,
+on a new `products_owner_app()` fixture: a `role-owner` session on `store-a`, the store
+opened through the real `StoreDatabaseManager` and seeded with a seven-row catalog
+(five retail, one service, one serial-tracked) plus a stock row.
+
+| case | doors | what it pins |
+|---|---|---|
+| scoped reads | list_products_scoped, list_warehouse_products_scoped, lookup_by_barcode_scoped, lookup_product_by_sku_scoped | the unbounded read returns the whole catalog; the R3 window tiles it exactly once across offsets 0/2/4/6 and an offset past the end or a zero limit is EMPTY rather than an error; warehouse reads still drop the `service` row; a known barcode resolves with `in_stock` true from the stock row, an unknown one is `None`, and a blank one is `Invalid` — same three shapes for SKU |
+| stock adjustment | adjust_stock_scoped | a permitted +5 lands the new quantity AND the attribution: `stock_movements.reason = "restock"`, `source_terminal_id = "terminal-1"`, `source_user_id = "user-owner"`; blank sku / blank reason / zero delta are refused, the zero-delta message naming "non-zero"; an unknown SKU errors instead of silently doing nothing |
+| deprecated unscoped twins | list_products, adjust_stock | the pre-ADR-#7 doors still answer off the GLOBAL store (`inventory.qty` 3 + 5 = 8) and still refuse a blank SKU and a zero delta |
+| serial, search and writes | get_product_track_serial_scoped, get_product_track_serial_batch_scoped, record_product_search_scoped, update_product_scoped, delete_product_scoped, get_recipe_scoped | a tracked SKU reads true, a plain one false, an unknown one false-not-error; the batch keeps REQUEST ORDER and defaults unknown SKUs to false; the search signal is fire-and-forget; a permitted rename lands in the catalog; a permitted delete removes the row; a plain product has an empty recipe |
+
+EVIDENCE (targeted `cargo llvm-cov nextest -p kasirmu-mobile --all-features -E
+"test(commands::products::tests)"`, report /Volumes/External/kasirmu-tmp/mprod265.json):
+products.rs **256 / 609 (42.0 %) -> 486 / 609 (79.8 %)**, dark 300 -> 123. The 123 are
+lines llvm-cov attributes to the next one — `#[command]` / `#[specta::specta]`
+attribute lines, `.lock()` continuation lines, `-> Result<...>` signature wraps and
+closing `};` lines — plus the two `tracing::warn!` arms for a failed event publish,
+which would need an injected bus fault. All 42 products tests pass.
+
+Fixture facts worth keeping: the seeded baseline ALREADY carries the canonical
+`inventory_locations` row, so the seed uses `INSERT OR IGNORE` (a plain INSERT dies
+with `UNIQUE constraint failed: inventory_locations.id`); `create_product_scoped` is
+deliberately NOT in this round because it validates a signed `default` tenant
+subscription and enforces the product quota, which is its own fixture; and the
+deprecated `list_products` / `adjust_stock` doors are `#[deprecated]`, so a test that
+calls them carries `#[allow(deprecated)]`.
