@@ -2694,3 +2694,59 @@ fn issue_refuses_a_garbled_currency_and_normalises_a_valid_one() {
         .expect("a top-up in the canonical currency must match the issued card");
     assert_eq!(balance_of(&conn, "GC-CUR-LOWER"), 51000);
 }
+
+#[test]
+fn blank_card_identity_never_resolves_stored_blank_keyed_card() {
+    let conn = fresh();
+    for (id, number, balance) in [
+        ("gc-blank", "", 50_000),
+        ("gc-space", "   ", 60_000),
+        ("", "GC-NOID", 70_000),
+        ("gc-real", "GC-REAL", 80_000),
+    ] {
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor,
+                                     currency, status, issued_to, issue_date, updated_at)
+             VALUES (?1, ?2, ?3, ?3, 'USD', 'active', '',
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            params![id, number, balance],
+        )
+        .unwrap();
+    }
+    let s = store(&conn);
+    assert!(
+        s.get_gift_card("").unwrap().is_none(),
+        "blank identity resolved a stored card"
+    );
+    assert!(
+        s.get_gift_card("   ").unwrap().is_none(),
+        "whitespace identity resolved a stored card"
+    );
+    assert!(s.get_gift_card_balance("").unwrap().is_none());
+    assert!(s.get_gift_card_detail("   ").unwrap().is_none());
+    seed_open_sale(&conn, "sale-blank-card", 10_000, "USD");
+    assert!(matches!(
+        redeem_in_tx(&conn, "", 10_000, "sale-blank-card"),
+        Err(CoreError::NotFound { entity, .. }) if entity == "gift_card"
+    ));
+    assert_eq!(balance_of(&conn, ""), 50_000, "blank redeem must not debit");
+    assert_eq!(balance_of(&conn, "   "), 60_000);
+    assert_eq!(
+        s.get_gift_card("GC-REAL")
+            .unwrap()
+            .unwrap()
+            .current_balance_minor,
+        80_000
+    );
+    assert_eq!(
+        s.get_gift_card("GC-NOID")
+            .unwrap()
+            .unwrap()
+            .current_balance_minor,
+        70_000
+    );
+    assert!(
+        s.get_gift_card(" GC-REAL ").unwrap().is_none(),
+        "lookup must stay exact-match"
+    );
+}

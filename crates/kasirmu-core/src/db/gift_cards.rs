@@ -21,7 +21,7 @@ use foundation::gift_card::{
     validate_issue_input, validate_redeem_amount, validate_redemption_due, validate_replay_amount,
     validate_sale_for_redemption, validate_top_up_amount, validate_unfreeze_status,
 };
-use rusqlite::{Transaction, TransactionBehavior, params};
+use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::CoreError;
 use crate::gift_card::{
@@ -147,6 +147,11 @@ impl Store<'_> {
 
     /// Look up a gift card by card number or id.
     pub fn get_gift_card(&self, card_number_or_id: &str) -> Result<Option<GiftCard>, CoreError> {
+        // The card number is the bearer credential: a blank identity must
+        // never resolve a stored blank-keyed card or its balance.
+        if card_number_or_id.trim().is_empty() {
+            return Ok(None);
+        }
         // Try id first, then card_number.
         let mut stmt = self.conn.prepare(
             "SELECT id, card_number, initial_balance_minor, current_balance_minor,
@@ -154,13 +159,9 @@ impl Store<'_> {
              FROM gift_cards WHERE id = ?1 OR card_number = ?1",
         )?;
 
-        let result = stmt.query_row(params![card_number_or_id], gift_card_from_row);
-
-        match result {
-            Ok(card) => Ok(Some(card)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(stmt
+            .query_row(params![card_number_or_id], gift_card_from_row)
+            .optional()?)
     }
 
     fn get_gift_card_by_raw_id(&self, id: &str) -> Result<Option<GiftCard>, CoreError> {
@@ -170,13 +171,7 @@ impl Store<'_> {
              FROM gift_cards WHERE id = ?1",
         )?;
 
-        let result = stmt.query_row(params![id], gift_card_from_row);
-
-        match result {
-            Ok(card) => Ok(Some(card)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(stmt.query_row(params![id], gift_card_from_row).optional()?)
     }
 
     /// Look up a gift card by card number or id INSIDE the caller's transaction.
@@ -189,16 +184,17 @@ impl Store<'_> {
         tx: &Transaction<'_>,
         card_number_or_id: &str,
     ) -> Result<Option<GiftCard>, CoreError> {
+        if card_number_or_id.trim().is_empty() {
+            return Ok(None);
+        }
         let mut stmt = tx.prepare(
             "SELECT id, card_number, initial_balance_minor, current_balance_minor,
              currency, status, issued_to, issue_date, expiry_date, created_by, updated_at
              FROM gift_cards WHERE id = ?1 OR card_number = ?1",
         )?;
-        match stmt.query_row(params![card_number_or_id], gift_card_from_row) {
-            Ok(card) => Ok(Some(card)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Ok(stmt
+            .query_row(params![card_number_or_id], gift_card_from_row)
+            .optional()?)
     }
 
     /// Look up a gift card by raw id inside the caller's transaction.

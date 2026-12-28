@@ -2017,3 +2017,41 @@ fn update_tier_threshold_and_colour_boundaries_leave_tier_unchanged() {
     assert_eq!(updated.points_per_unit, 12);
     assert_eq!(updated.colour, "#AABBCC");
 }
+
+#[test]
+fn blank_customer_id_never_resolves_stored_blank_keyed_account() {
+    let conn = fresh();
+    for (customer, account, points) in [
+        ("", "acct-blank", 700),
+        ("   ", "acct-space", 800),
+        ("cust-real", "acct-real", 900),
+    ] {
+        seed_customer(&conn, customer, "Seeded");
+        conn.execute(
+            "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+             VALUES (?1, ?2, ?3, ?3, NULL)",
+            params![account, customer, points],
+        )
+        .unwrap();
+    }
+    let s = store(&conn);
+    assert!(
+        s.get_loyalty_account("").unwrap().is_none(),
+        "blank id resolved a stored account"
+    );
+    assert!(
+        s.get_loyalty_account("   ").unwrap().is_none(),
+        "whitespace id resolved a stored account"
+    );
+    assert!(matches!(
+        s.redeem_points("", 100, "sale-blank"),
+        Err(CoreError::NotFound { entity, .. }) if entity == "loyalty_account"
+    ));
+    let real = s.get_loyalty_account("cust-real").unwrap().unwrap();
+    assert_eq!(real.account.id, "acct-real");
+    assert_eq!(real.account.points, 900);
+    assert!(
+        s.get_loyalty_account(" cust-real ").unwrap().is_none(),
+        "lookup must stay exact-match"
+    );
+}

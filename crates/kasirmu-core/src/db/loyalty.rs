@@ -195,26 +195,28 @@ impl Store<'_> {
         &self,
         customer_id: &str,
     ) -> Result<Option<LoyaltyAccount>, CoreError> {
+        // A blank identity is no identity: never resolve a stored
+        // blank-keyed account to a caller who presented nothing.
+        if customer_id.trim().is_empty() {
+            return Ok(None);
+        }
         let mut stmt = self.conn.prepare(
             "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
              FROM loyalty_accounts WHERE customer_id = ?1",
         )?;
-        let result = stmt.query_row(params![customer_id], |row| {
-            Ok(LoyaltyAccount {
-                id: row.get("id")?,
-                customer_id: row.get("customer_id")?,
-                points: row.get("points")?,
-                lifetime_points: row.get("lifetime_points")?,
-                tier_id: row.get("tier_id")?,
-                updated_at: row.get("updated_at")?,
-                created_at: row.get("created_at")?,
+        Ok(stmt
+            .query_row(params![customer_id], |row| {
+                Ok(LoyaltyAccount {
+                    id: row.get("id")?,
+                    customer_id: row.get("customer_id")?,
+                    points: row.get("points")?,
+                    lifetime_points: row.get("lifetime_points")?,
+                    tier_id: row.get("tier_id")?,
+                    updated_at: row.get("updated_at")?,
+                    created_at: row.get("created_at")?,
+                })
             })
-        });
-        match result {
-            Ok(a) => Ok(Some(a)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+            .optional()?)
     }
 
     /// Get full loyalty account details for a customer (with tier info and recent transactions).
