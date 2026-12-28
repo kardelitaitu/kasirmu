@@ -190,6 +190,7 @@ mod doors {
         assert_eq!(password.token, "tok-password");
 
         let seen = server.join().expect("server thread");
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
         assert_eq!(seen.len(), 3);
         assert!(seen[0].contains("owner@kasir.mu"), "{}", seen[0]);
@@ -209,6 +210,7 @@ mod doors {
             ),
             ("HTTP/1.1 200 OK", r#"{"status":"pending"}"#.to_string()),
         ]);
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
@@ -227,6 +229,7 @@ mod doors {
         assert!(pending.terminal.is_none());
 
         let seen = server.join().expect("server thread");
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
         assert!(seen[0].contains("Counter tablet"), "{}", seen[0]);
         assert!(seen[1].contains("token-xyz"), "{}", seen[1]);
@@ -239,6 +242,7 @@ mod doors {
             "HTTP/1.1 200 OK",
             r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
         )]);
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
@@ -286,6 +290,7 @@ mod doors {
                 r#"{"tenantId":"t-1","email":"owner@example.com","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
             ),
         ]);
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
@@ -308,6 +313,7 @@ mod doors {
         );
 
         let seen = server.join().expect("server thread");
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
         assert_eq!(seen.len(), 2);
         for request in &seen {
@@ -328,6 +334,7 @@ mod doors {
             "HTTP/1.1 400 Bad Request",
             r#"{"error":"invalid or expired link code"}"#.to_string(),
         )]);
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();
@@ -350,6 +357,7 @@ mod doors {
             "HTTP/1.1 200 OK",
             r#"{"tenantId":"t-2","email":"owner@example.com","verified":true}"#.to_string(),
         )]);
+        // SAFETY: env_lock() guard held for the whole case serialises env access.
         unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
         let app = seeded_app();
         let state = app.state::<AppState>();

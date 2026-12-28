@@ -1049,19 +1049,19 @@ impl V2InitiatorCache {
         static_secret_hex: &str,
         announced: [u8; LAN_PSK_SALT_LEN],
     ) -> std::io::Result<std::sync::Arc<PskV2Config>> {
-        if let Some(proven) = self.proven_salt {
-            if announced != proven {
-                return Err(handshake_failed(
-                    "v2 salt announcement",
-                    "responder salt does not match the proven store salt; \
-                     refusing to derive from an unauthenticated salt",
-                ));
-            }
+        if let Some(proven) = self.proven_salt
+            && announced != proven
+        {
+            return Err(handshake_failed(
+                "v2 salt announcement",
+                "responder salt does not match the proven store salt; \
+                 refusing to derive from an unauthenticated salt",
+            ));
         }
-        if let Some(cfg) = &self.material {
-            if cfg.material.salt == announced {
-                return Ok(cfg.clone());
-            }
+        if let Some(cfg) = &self.material
+            && cfg.material.salt == announced
+        {
+            return Ok(cfg.clone());
         }
         let cfg = std::sync::Arc::new(
             PskV2Config::from_stored(passphrase, &hex::encode(announced), static_secret_hex)

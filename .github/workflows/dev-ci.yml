@@ -65,13 +65,11 @@ jobs:
   # NOTE ON BRANCH PROTECTION: since 2026-12-24 the "only from merge"
   # ruleset requires 20 Dev CI contexts as status checks before a PR can
   # merge. The exceptions are the Northflank deploy (runs only on main)
-  # and, since the owner ruling of 2026-12-28, the CLI Build aggregator:
-  # the macos-latest matrix leg repeatedly died in the runner queue
-  # (cancelled after ~15 minutes with no runner assigned, attempt after
-  # attempt on PR #174) while ubuntu/windows passed, so the aggregator
-  # context was removed from the ruleset (21 -> 20 contexts; the macOS
-  # matrix context itself was never required). The cli-build matrix and
-  # its aggregator keep running as advisory signal.
+  # and the cli-build matrix legs: by owner ruling of 2026-12-28 the
+  # matrix is advisory only (the macos-latest leg repeatedly died in
+  # the runner queue on PR #174 while ubuntu/windows passed), the
+  # ruleset requires 20 contexts with no CLI context, and no
+  # aggregator job grades the matrix.
   # Workflow-level `paths:` would strand PRs (the check never reports), and
   # job-level skipping as used here is the safe form — a required check that
   # reports "skipped" still satisfies the merge gate, so this design holds.
@@ -509,39 +507,6 @@ jobs:
         run: cargo build -p kasirmu-cli --release --locked
       - name: Black-box CLI suite
         run: cargo test -p kasirmu-cli --test cli_black_box --locked
-
-  # ── 2a-gate. CLI Build aggregator ────────────────────────────────────
-  # The cli-build matrix reports three contexts (ubuntu/macos/windows);
-  # this aggregator grades them under the single "CLI Build" context,
-  # mirroring cargo-nextest-gate. Added 2026-12-25 and required by the
-  # branch ruleset until the owner ruling of 2026-12-28 removed it
-  # (21 -> 20 required contexts): the macos-latest leg kept dying in
-  # the runner queue (cancelled after ~15 minutes, no runner assigned,
-  # repeatedly on PR #174) while ubuntu/windows passed, so a queue
-  # abandonment -- not a build failure -- was blocking merges. The
-  # matrix and this aggregator keep running advisory; a red here is
-  # signal to read, not a merge gate.
-  cli-build-gate:
-    name: CLI Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [changes, cli-build]
-    if: always()
-    steps:
-      - name: Grade the matrix
-        run: |
-          result='${{ needs.cli-build.result }}'
-          echo "cli-build matrix -> $result"
-          case "$result" in
-            success|skipped)
-              echo "::notice::cli build matrix: $result"
-              exit 0
-              ;;
-            *)
-              echo "::error::cli build matrix did not pass (${result})"
-              exit 1
-              ;;
-          esac
 
   # ── 2b. Cargo Clippy: the lint gate that ran nowhere (C25) ───────────
   #
@@ -3021,9 +2986,9 @@ jobs:
     # Corrected 2026-12-25, count updated 2026-12-28: `main` is protected by
     # the "only from merge" ruleset; its 20 required contexts include CI Docs
     # Drift and Release Readiness, so a red either blocks merge. Neither is
-    # in `needs`, so neither blocks deploy. (The CLI Build aggregator was
-    # removed from the ruleset by owner ruling on 2026-12-28 after repeated
-    # macOS runner-queue abandonments; it runs advisory now.)
+    # in `needs`, so neither blocks deploy. (The cli-build matrix is
+    # advisory by owner ruling on 2026-12-28 after repeated macOS
+    # runner-queue abandonments; no aggregator grades it.)
     #
     # Push trigger on main runs Dev CI and automatically deploys to Northflank
     # when NORTHFLANK_API_TOKEN is configured.

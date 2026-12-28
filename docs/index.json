@@ -2733,7 +2733,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 390,
+   "lines": 389,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2755,7 +2755,7 @@
     "Drift guard reports findings on day 1",
     "Where to go next"
    ],
-   "keywords": "advisory agents any branch cabang cli clippy command crates every feature features file files fmt gate grep hook job name never node outlet pre push red release rust staged step targets v2 v26 warning workspace yml",
+   "keywords": "advisory agents any app cli clippy command crates every feature features file files fmt gate grep hook job name never node pre push red release rust staged step targets v2 v26 warning workspace yml",
    "audited": "2026-12-09"
   },
   {
@@ -3967,7 +3967,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 576,
+   "lines": 575,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3983,7 +3983,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment commit coverage deploy dev dispatch dmg docker drift every fails file fmt github guard ipc json key kuota leg list live main manifest migration needs never nextest nightly northflank nothing opname parity path push quota read records release required retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment commit coverage deploy dev dispatch dmg docker drift every fails file fmt github guard ipc json key kuota leg list live main manifest migration never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {
@@ -19401,7 +19401,7 @@
     "Smoke Test",
     "Release"
    ],
-   "keywords": "cargo cashier dmg gate json pos run scripts tag version yml",
+   "keywords": "cargo cashier check dmg json pos run scripts tag version yml",
    "audited": "2026-12-18"
   },
   {

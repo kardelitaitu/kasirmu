@@ -318,8 +318,6 @@ describe('TerminalManagementScreen stamps', () => {
   });
 });
 
-});
-
 // ── Rejected reads, the limit banner and the two form writers (round 142) ──
 
 describe('TerminalManagementScreen rejected reads and the register limit', () => {

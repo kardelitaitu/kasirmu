@@ -804,9 +804,9 @@ guard that keeps this table honest.
 > > **So the two jobs' absence from `needs` is settled, and the residual risk is named
 > > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 20 required
 > > contexts include both `CI Docs Drift` and `Release Readiness` (verified
-> > 2026-12-25; count 21 → 20 by owner ruling on 2026-12-28, which removed
-> > the `CLI Build` aggregator after repeated macOS runner-queue
-> > abandonments — it runs advisory now), so a red either blocks merge. Neither fails the deploy path.
+> > 2026-12-25; count 21 → 20 by owner ruling on 2026-12-28 — the
+> > cli-build matrix is advisory with no aggregator after repeated macOS
+> > runner-queue abandonments), so a red either blocks merge. Neither fails the deploy path.
 > > That is a protection question, not a missing edge — and the push path is already
 > > armed (`:6-7`), so this paragraph describes a live state, not a hypothetical.
 > >
