@@ -198,14 +198,31 @@ func paddleWebhookSecret() string {
 	return strings.TrimSpace(os.Getenv("PADDLE_WEBHOOK_SECRET"))
 }
 
+// Bounds for the PADDLE_WEBHOOK_MAX_AGE override. Below the floor the
+// window rejects legitimate deliveries: the delta check in
+// verifyPaddleSignature compares whole seconds, so a sub-second value
+// (a 5ms typo for 5m) truncates to a zero window and every signed
+// webhook fails, and a paid licence is never minted. Above the ceiling
+// the replay window stretches far past the in-memory dedup TTL
+// (paddleDedupTTL), so a captured signed event stays replayable across
+// restarts. Mirrors the login-lockout env bounds in login_lockout.go.
+const (
+	minPaddleMaxAge = 1 * time.Minute
+	maxPaddleMaxAge = 1 * time.Hour
+)
+
 // paddleMaxAge returns the replay window (PADDLE_WEBHOOK_MAX_AGE, default
-// 5 minutes).
+// 5 minutes). Unset, unparseable, or out-of-bounds values fall back to
+// the default.
 func paddleMaxAge() time.Duration {
 	v := strings.TrimSpace(os.Getenv("PADDLE_WEBHOOK_MAX_AGE"))
 	if v == "" {
 		return defaultPaddleMaxAge
 	}
 	d, err := time.ParseDuration(v)
+	if err == nil && (d < minPaddleMaxAge || d > maxPaddleMaxAge) {
+		err = fmt.Errorf("must be between %v and %v, got %v", minPaddleMaxAge, maxPaddleMaxAge, d)
+	}
 	if err != nil {
 		log.Printf("paddle webhook: invalid PADDLE_WEBHOOK_MAX_AGE=%q (using default %v): %v",
 			v, defaultPaddleMaxAge, err)

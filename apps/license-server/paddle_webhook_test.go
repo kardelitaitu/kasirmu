@@ -1743,3 +1743,36 @@ func TestFetchPaddleCustomerTimesOutOnHungAPI(t *testing.T) {
 		t.Errorf("a hung Paddle API must resolve no email, got %q", email)
 	}
 }
+
+// TestPaddleMaxAge_RefusesDisablingOrAbsurdOverrides pins the bounds on
+// PADDLE_WEBHOOK_MAX_AGE. A non-positive or sub-minute value rejects
+// every signed webhook (the delta check compares whole seconds, so a
+// 5ms typo for 5m truncates to a zero window), and a paid licence is
+// never minted. An absurdly large value is refused for the opposite
+// reason — it stretches the replay window from minutes to years, long
+// past the in-memory dedup TTL, so a captured signed event stays
+// replayable across restarts. Values inside the bounds stay honoured.
+func TestPaddleMaxAge_RefusesDisablingOrAbsurdOverrides(t *testing.T) {
+	cases := []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", defaultPaddleMaxAge},        // unset → default
+		{"garbage", defaultPaddleMaxAge}, // unparseable → default
+		{"0s", defaultPaddleMaxAge},      // zero rejects every webhook
+		{"-5m", defaultPaddleMaxAge},     // negative rejects every webhook
+		{"5ms", defaultPaddleMaxAge},     // unit typo truncates to zero window
+		{"30s", defaultPaddleMaxAge},     // below the clock-skew floor
+		{"10000h", defaultPaddleMaxAge},  // replay window of years
+		{"1h1s", defaultPaddleMaxAge},    // just past the ceiling
+		{"1m", time.Minute},              // floor honoured
+		{"5m", defaultPaddleMaxAge},      // explicit default honoured
+		{"1h", time.Hour},                // ceiling honoured
+	}
+	for _, c := range cases {
+		t.Setenv("PADDLE_WEBHOOK_MAX_AGE", c.value)
+		if got := paddleMaxAge(); got != c.want {
+			t.Errorf("PADDLE_WEBHOOK_MAX_AGE=%q: paddleMaxAge() = %v, want %v", c.value, got, c.want)
+		}
+	}
+}
