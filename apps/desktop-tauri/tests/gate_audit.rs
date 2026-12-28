@@ -307,8 +307,13 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // 23 require_session_permission calls (preview.rs 3, cart.rs 9,
         // hold_orders.rs 5, checkout.rs 6); bridge pos.rs and the shell shim
         // gate nothing. Key set unchanged.
+        //
+        // 23 -> 24 (2026-12-28, gate-debt slice 4): the cart
+        // deduction-location read in cart.rs grew the SALES_PROCESS gate
+        // its caller-named cart could not justify skipping. Key set
+        // unchanged.
         "pos",
-        23,
+        24,
         &["SALES_DISCOUNT", "SALES_OVERRIDE_PRICE", "SALES_PROCESS"],
     ),
     (
