@@ -16246,3 +16246,34 @@ Lessons:
   six `require_session_permission` calls, not by assuming the list and the get share one.
 - Receiving is a state machine: draft refuses, approved receives, received refuses a second time —
   assert all three, because the middle one alone passes even if the guard is gone.
+
+## Round 284 — the tablet twin of the purchasing doors (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/purchasing.rs` measured 0/124 like its desktop twin, and the suite
+that existed beside it (`purchasing_tests.rs`, 271 lines) pinned DTO serde only — twenty cases,
+none of which resolved a session. The same four door cases from round 283 were ported into a
+second module (`purchasing_shim_tests.rs`) so the DTO suite stays untouched.
+
+| Before | After |
+|---|---|
+| 0/124 lines (0.0%) | **114/124 (91.9%)** |
+| DTO-only suite | 4 door cases + 20 DTO cases = 21 green |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines.
+
+**Port break, banked:** the tablet twin takes `session_token` FIRST on every door, while the
+desktop file takes the domain argument first on five of them (`get_supplier_scoped(id, token)`,
+`get_purchase_order_scoped(id, token)`, `create_*_scoped(args, token)`, `update_*_scoped(args,
+token)`, `receive_*_scoped(id, …)`). A mechanical port therefore compiles with E0308s that name
+the DTO types rather than the order, and the two errors left after a first pass were the two
+single-line argument calls the regex pass could not see. Read the tablet signatures before
+porting; do not assume the desktop order.
+
+Lessons:
+
+- A DTO-only suite beside a generated shim is the shape that reads as covered and is not: twenty
+  serde cases, zero doors.
+- A second module beside an existing `mod tests` is the cheap port: the tablet file already had
+  a tests declaration, so the port wires a sibling instead of editing the old suite.
+- The same domain can differ in argument ORDER between shells; the compiler catches it, but only
+  if the port is compiled before it is committed.
