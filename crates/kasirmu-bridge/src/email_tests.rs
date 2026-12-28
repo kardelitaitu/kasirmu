@@ -740,3 +740,60 @@ async fn s33a_save_schedule_write_fault_preserves_stored_schedule() {
     save_report_schedule(&ctx, &token, monthly).await.unwrap();
     assert_eq!(get_report_schedule(&ctx).await.unwrap().cadence, "monthly");
 }
+
+/// Every report message is built before any is sent: an incomplete
+/// builder in a later position refuses the whole batch (the send
+/// loop never sees a partial list to deliver ahead of the fault),
+/// and a complete batch builds one message per recipient in order.
+#[test]
+fn s35c_report_messages_build_all_or_refuse() {
+    let multipart = || {
+        lettre::message::MultiPart::alternative().singlepart(
+            lettre::message::SinglePart::builder()
+                .header(lettre::message::header::ContentType::TEXT_PLAIN)
+                .body("report".to_string()),
+        )
+    };
+    let from: lettre::message::Mailbox = "sender@example.com".parse().unwrap();
+    let complete = |to: &str| {
+        lettre::Message::builder()
+            .from(from.clone())
+            .to(to.parse::<lettre::message::Mailbox>().unwrap())
+            .subject("Report")
+    };
+
+    let messages = report_messages(
+        vec![complete("one@example.com"), complete("two@example.com")],
+        multipart(),
+    )
+    .unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        messages[0].envelope().to()[0].to_string(),
+        "one@example.com"
+    );
+    assert_eq!(
+        messages[1].envelope().to()[0].to_string(),
+        "two@example.com"
+    );
+
+    // Missing recipient on the SECOND builder: the batch refuses
+    // whole, so the first recipient is not delivered ahead of it.
+    let err = report_messages(
+        vec![
+            complete("one@example.com"),
+            lettre::Message::builder().from(from).subject("Report"),
+        ],
+        multipart(),
+    )
+    .expect_err("an incomplete later builder must refuse the batch");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("Failed to build email")),
+        "got {err:?}"
+    );
+
+    assert!(
+        report_messages(Vec::new(), multipart()).unwrap().is_empty(),
+        "no recipients builds no messages, not an error"
+    );
+}

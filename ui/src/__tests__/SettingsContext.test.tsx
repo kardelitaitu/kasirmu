@@ -1109,4 +1109,48 @@ describe('SettingsContext — loader edges (round 62)', () => {
     );
     warn.mockRestore();
   });
+  // ── The preference payload the parser has never been handed ────────
+  //
+  // Every fixture in this suite carries numeric cardsize/fontsize and an explicit
+  // font-smoothing, so the parser's three fallbacks had never run: the fallback after
+  // parseInt (a NON-numeric value parses to NaN), the undefined check (a payload with
+  // the key ABSENT is not the same as a key holding a value), and the default smoothing.
+  it('parses a non-numeric card size as zero and clamps a large one', async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+    expect(result.current.loading).toBe(false);
+
+    Object.assign(mocks.userPreferences, { cardsize: 'abc', fontsize: '9' });
+    act(() => { result.current.markSettingsUpdated(['user.ui.card-size']); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+
+    // parseInt('abc') is NaN, and a NaN card size would render no cards at all.
+    expect(result.current.settings.preferences.cardSize).toBe(0);
+    // 9 is above the largest step the picker offers; the parser clamps rather than trusts.
+    expect(result.current.settings.preferences.fontSize).toBe(4);
+    vi.useRealTimers();
+  });
+
+  it('falls back to zero and the default smoothing when the keys are absent', async () => {
+    vi.useFakeTimers();
+    const { result } = renderHook(() => useSettings(), { wrapper });
+    await act(async () => { await vi.advanceTimersByTimeAsync(INITIAL_LOAD_DEBOUNCE_MS + 500); });
+    expect(result.current.loading).toBe(false);
+
+    // A tenant that has never saved a display preference omits the keys entirely.
+    const prefs = mocks.userPreferences as Record<string, unknown>;
+    delete prefs['cardsize'];
+    delete prefs['fontsize'];
+    delete prefs['font-smoothing'];
+    act(() => { result.current.markSettingsUpdated(['user.ui.card-size']); });
+    await act(async () => { vi.advanceTimersByTime(400); });
+
+    expect(result.current.settings.preferences).toEqual({
+      cardSize: 0,
+      fontSize: 0,
+      fontSmoothing: 'antialiased',
+    });
+    vi.useRealTimers();
+  });
 });

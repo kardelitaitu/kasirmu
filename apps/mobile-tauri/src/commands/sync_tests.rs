@@ -848,7 +848,7 @@ async fn sync_pull_applies_the_snapshot_to_the_store_not_the_global_db() {
         };
         let mut buffer = vec![0_u8; 16 * 1024];
         let _ = socket.read(&mut buffer).await;
-        let body = r#"{"products":[{"sku":"SYNC-PULL-1","name":"Pulled","price_minor":500,"currency":"USD"}],"tax_rates":[],"users":[]}"#;
+        let body = r#"{"products":[{"sku":"SYNC-PULL-1","name":"Pulled","price_minor":500,"currency":"USD","track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#;
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             body.len(),
@@ -919,7 +919,8 @@ async fn sync_pull_applies_the_snapshot_to_the_store_not_the_global_db() {
 
     assert_eq!(
         result.products_pulled, 1,
-        "the server snapshot carried one product"
+        "the server snapshot carried one product (error={:?})",
+        result.error
     );
     assert!(result.error.is_none(), "pull must not report an error");
 

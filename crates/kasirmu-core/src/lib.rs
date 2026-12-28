@@ -116,7 +116,7 @@ pub mod auth;
 /// Feature-availability verdicts — *why* a feature is unavailable.
 pub mod availability;
 /// Deployed-build fingerprint verdict (ADR #57 §2.1/§2.2).
-pub mod build_fingerprint;
+pub use foundation::build_fingerprint;
 /// In-memory and Redis-backed caching.
 pub mod cache;
 /// Open cart and checkout session.
@@ -303,7 +303,10 @@ pub use foundation::offline;
 pub mod payable;
 /// Payment processing and split-tender allocation.
 pub mod payment;
-/// Product popularity scoring (ADR #37) — pure decayed/smoothed blend.
+/// Product popularity scoring (ADR #37) — pure decayed/smoothed blend,
+/// re-exported from `foundation` (core-ceiling extraction: the formula is
+/// pure computation over event counts, so it lives below core; the
+/// `kasirmu_core::popularity` path is unchanged for callers).
 pub use foundation::popularity;
 /// Product catalog — SKU, price, type, metadata.
 pub mod product;
@@ -318,6 +321,9 @@ pub mod promotion_engine;
 /// Purchase orders — order stock from suppliers.
 pub use foundation::purchase_order;
 /// Sliding-window rate limiter for login PIN attempts.
+///
+/// Lives in `foundation` since 2026-12-28 (core-ceiling extraction);
+/// re-exported so `kasirmu_core::rate_limiter::…` call sites are unchanged.
 pub use foundation::rate_limiter;
 /// Accounts Receivable (Piutang / Jual Tempo / Kasbon) domain model — status machine and row shapes.
 pub mod receivable;
@@ -509,14 +515,7 @@ pub use stock_count::{CountType, StockAdjustment, StockCount, StockCountLine, St
 pub use stock_transfer::{StockTransfer, StockTransferLine};
 pub use subscription::{InstanceStatus, SubscriptionTier, TenantSubscription};
 pub use supplier::Supplier;
-pub use sync_client::{
-    PingResult, PullResult, Snapshot, SyncAttemptResult, SyncAuthHealth, SyncConfig, SyncHttpError,
-    TerminalRegistrationResult, TokenResult, admin_key_from_env, apply_snapshot,
-    apply_sync_outcomes, derive_sync_url_if_unset, fetch_snapshot_from_server, mark_all_failed,
-    mint_token, persist_refreshed_api_key, ping_server, probe_sync_auth, probe_sync_connection,
-    register_terminal, request_refresh_token, request_token, request_token_client_credentials,
-    send_items_to_server, should_derive_sync_url, sync_pending, undelivered_batch,
-};
+pub use sync_client::derive_sync_url_if_unset;
 pub use table::{Table, TableStatus};
 pub use terminal::Terminal;
 pub use terminal_override::TerminalFeatureOverride;

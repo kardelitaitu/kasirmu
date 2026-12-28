@@ -536,6 +536,53 @@ impl SyncQueue {
         store: &Store<'_>,
         item: &OfflineQueueItem,
     ) -> Result<ApplyOutcome, CoreError> {
+        // Envelope-identity gate, before every ledger probe: the id
+        // keys both the applied receipt and the dead-letter row, so
+        // a blank id names no delivery -- the first blank-id item
+        // would receipt under "" and a second, distinct one would
+        // be read as its redelivery and silently skipped while the
+        // anchor advances past it. A padded id is the same drift
+        // (no producer pads the id it minted). Nothing is recorded
+        // under the unusable identity: a dead-letter row keyed ""
+        // would poison every later blank-id item into a silent
+        // skip. The refusal itself is the loud signal -- the daemon
+        // retains its anchor until the corrupt remote row is fixed.
+        refuse_malformed_envelope_identity("id", &item.id)?;
+
+        // Origin-identity gate, same reasoning one field over: the
+        // origin gate below is an exact match against this
+        // install's sync_terminal_id (as is the PG pull's SQL
+        // self-origin filter), so a padded copy of this terminal's
+        // id misses both and the mutation this terminal already
+        // applied before push lands a second time. A blank origin
+        // names no terminal either -- the invariant is None or a
+        // real id, and the PG mapping already reads "" as unknown,
+        // so a blank reaching here came from a lane that never
+        // normalised it. No producer pads or blanks the id it
+        // stamped; refuse instead of trimming the identity into
+        // one that matches.
+        if let Some(origin) = item.origin_terminal_id.as_deref() {
+            refuse_malformed_envelope_identity("origin_terminal_id", origin)?;
+        }
+
+        // Tenant/sale identity gate, same reasoning for the two
+        // remaining exact-match envelope identities. tenant_id is
+        // compared verbatim against the pull's expected tenant
+        // (itself trimmed) and producers refuse a blank/padded
+        // tenant at enqueue, so a blank one names no store and a
+        // padded one is corrupt drift -- on an install with no
+        // expected tenant to compare against it would apply
+        // another store's mutation into this catalog under the
+        // local tenant. sale_id is the O-M04 point-probe identity:
+        // a padded copy misses the exact probe that dedupes the
+        // sale, and a blank one names no sale (`None` is the
+        // no-sale case). Refuse instead of trimming either
+        // identity into one that matches.
+        refuse_malformed_envelope_identity("tenant_id", &item.tenant_id)?;
+        if let Some(sale_id) = item.sale_id.as_deref() {
+            refuse_malformed_envelope_identity("sale_id", sale_id)?;
+        }
+
         // A quarantined item must not be retried by every subsequent page
         // pull. Operators can inspect the retained payload and explicitly
         // requeue it after correcting the source or client version.
@@ -1088,6 +1135,52 @@ impl SyncQueue {
         }
         Ok(())
     }
+}
+
+/// Refuse an envelope identity (`id`, `origin_terminal_id`,
+/// `tenant_id`, `sale_id`) that is blank, whitespace-padded,
+/// control-bearing, or whitespace-bearing anywhere: every one is
+/// an exact-match key (receipt/dead-letter ledger, origin gate,
+/// expected-tenant comparison, sale point probe), so a blank
+/// value names nothing and a padded copy misses the match it was
+/// minted for (see the gates at the head of
+/// `apply_remote_atomic_full`). Interior control characters
+/// (NUL, newline, tab, DEL, other C0/C1) and interior whitespace
+/// (a plain space, NBSP) survive trimming, so they need their
+/// own checks: no producer mints an identity carrying either --
+/// envelope, sale, and terminal ids are UUIDs, and the tenant is
+/// `default`, a charset-restricted store id, or a server-issued
+/// license tenant -- and verbatim a control aliases in ledger
+/// keys and logs that truncate or split on it, while a
+/// space-bearing copy names a store, sale, delivery, or terminal
+/// that does not exist. Optional identities are only checked
+/// when present -- `None` stays the legacy unknown case.
+fn refuse_malformed_envelope_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
+    if value.trim().is_empty() {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("sync item {field} must not be empty"),
+        });
+    }
+    if value.trim() != value {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("sync item {field} must not be whitespace-padded"),
+        });
+    }
+    if value.chars().any(char::is_control) {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("sync item {field} must not contain control characters"),
+        });
+    }
+    if value.chars().any(char::is_whitespace) {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("sync item {field} must not contain whitespace"),
+        });
+    }
+    Ok(())
 }
 
 /// G3.1: refuse an envelope from a newer sync version than this build

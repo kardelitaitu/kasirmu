@@ -26,7 +26,7 @@
   re-anchored to :476 on 2026-12-24 when the foreign-database refusal moved the file.
   VERIFIED AND KEPT, one citation per line so the checker cannot borrow a neighbour's symbol:
   - the three provisionable presets: `tax_preset` (`crates/kasirmu-bridge/src/setup.rs:185-187`)
-  - the PB1 rate table: `StatutoryTaxCategory` (`crates/kasirmu-core/src/regional.rs:658-661`)
+  - the PB1 rate table: `StatutoryTaxCategory` (`foundation/src/regional.rs:675-677`)
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
@@ -66,7 +66,7 @@ Select the matching merchant category preset. **The provisionable presets are on
 - **F&B with service charge:** `ppn11_service5` — the same PPN 11% plus the seeded **Service 5%** row (`tax-service-5`, `rate_bps=500`).
 - **Tax-free:** `tax_free`.
 
-**PB1 / Pajak Restoran is NOT a provisionable preset.** There is no seeded `tax_rates` row and no preset for it, although the statutory **rate** is encoded: `("ID", StatutoryTaxCategory::Reduced) => Some(1000)` — PB1's 10 % reduced tier — at `crates/kasirmu-core/src/regional.rs:659-660`. What is missing is a provisionable row, not the number. `"PB1"` itself exists only as a *receipt descriptor* string on the `tax_regime` field (`crates/kasirmu-core/src/regional.rs:694`, `db/receipt_formats.rs:450`) — there is no PB1 rate row, and nothing seeds a 10%. A restaurant that must charge PB1 sets its own `tax_rates` row; the 10% here was this document's assumption, not a shipped default. (Corrected 11-10-26.)
+**PB1 / Pajak Restoran is NOT a provisionable preset.** There is no seeded `tax_rates` row and no preset for it, although the statutory **rate** is encoded: `("ID", StatutoryTaxCategory::Reduced) => Some(1000)` — PB1's 10 % reduced tier — at `foundation/src/regional.rs:677`. What is missing is a provisionable row, not the number. `"PB1"` itself exists only as a *receipt descriptor* string on the `tax_regime` field (`tax_regime: "PB1"` at `foundation/src/regional.rs:591`, `"PB1".to_string()` at `crates/kasirmu-core/src/db/receipt_formats.rs:214`) — there is no PB1 rate row, and nothing seeds a 10%. A restaurant that must charge PB1 sets its own `tax_rates` row; the 10% here was this document's assumption, not a shipped default. (Corrected 11-10-26.)
 
 ### Step 4: Hardware Pairing & Thermal Printer Test Chit
 

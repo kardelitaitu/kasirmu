@@ -3,15 +3,18 @@
 
 # kasirmu-reporting
 
-Two analysis engines for kasir.mu — menu engineering and margin. It does **not** write CSV; see
+Report engines for kasir.mu — menu engineering, margin and the end-of-day sheet. It does **not** write CSV; see
 *Where the CSV export lives* below.
 
 ## Status
 
-Implemented — two report engines live in `src/`:
+Implemented — three report engines live in `src/`:
 
 - `menu_engineering.rs` — menu engineering analysis
 - `margin.rs` — margin computation
+- `eod.rs` — end-of-day sheet types and builder (moved from the bridge
+  history module 2026-12-28; the bridge re-exports and delegates)
+- `history.rs` — sales-history list/detail DTOs and sale mapping (same move)
 
 `ReportingError` is defined in `error.rs`.
 

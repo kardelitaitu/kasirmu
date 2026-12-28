@@ -309,3 +309,89 @@ fn get_product_warns_and_defaults_when_product_type_is_unreadable() {
     assert_eq!(p.product_type, ProductType::Retail);
     assert_eq!(p.sku.as_str(), "BLOB-1");
 }
+
+/// Every `unwrap_or` default in `map_product_row` must REFUSE on an
+/// unreadable stored value instead of inventing a plausible one.
+///
+/// The schema declares `track_serial`, `version` and `cost_minor`
+/// NOT NULL with defaults, and the text columns nullable — so a NULL
+/// already reads as `None` through `Option<String>` and the defaults
+/// never fired for absence. They fired only on real corruption (a
+/// TEXT value in an INTEGER column, a BLOB in a TEXT column), and
+/// each replacement was a silent wrong answer: `cost_minor: 0`
+/// (money: margin computed against a free product), `version: 1`
+/// (the optimistic-concurrency token rewound, so a stale writer
+/// passes the CAS), `track_serial: false` (serial capture silently
+/// off), and `None` for supplier/brand/rack/notes/unit/image (the
+/// stored value silently dropped). `kasirmu-core`'s `row_to_product`
+/// already ruled this exact family: propagate with `?`. This pins
+/// the inventory mapper to the same ruling, column by column, so
+/// reverting any single default fails here.
+#[test]
+fn get_product_refuses_unreadable_stored_values_instead_of_defaulting() {
+    let conn = fresh();
+    seed_product(&conn, "p-corrupt", "CORRUPT-1", "Widget", 1500, "USD");
+    // Forging corruption is the point: FK enforcement would refuse
+    // the BLOB supplier id at write time, which is not the read
+    // path under test.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    let repo = InventoryRepository::new(&conn);
+    assert!(repo.get_product("p-corrupt").unwrap().is_some());
+
+    // (column, corrupt literal, restore literal)
+    let cases: [(&str, &str, &str); 9] = [
+        ("track_serial", "'not-a-flag'", "0"),
+        ("version", "'not-a-version'", "1"),
+        ("cost_minor", "'not-a-cost'", "0"),
+        ("brand", "x'00ff'", "NULL"),
+        ("rack_location", "x'00ff'", "NULL"),
+        ("notes", "x'00ff'", "NULL"),
+        ("unit", "x'00ff'", "NULL"),
+        ("default_supplier_id", "x'00ff'", "NULL"),
+        ("image_hash", "x'00ff'", "NULL"),
+    ];
+    for (column, corrupt, restore) in cases {
+        conn.execute(
+            &format!("UPDATE products SET {column} = {corrupt} WHERE id = 'p-corrupt'"),
+            [],
+        )
+        .unwrap();
+        let result = repo.get_product("p-corrupt");
+        conn.execute(
+            &format!("UPDATE products SET {column} = {restore} WHERE id = 'p-corrupt'"),
+            [],
+        )
+        .unwrap();
+        assert!(
+            result.is_err(),
+            "an unreadable {column} must refuse, not default; got {result:?}"
+        );
+    }
+    // The row is intact again once every column is restored.
+    assert!(repo.get_product("p-corrupt").unwrap().is_some());
+}
+
+/// A whitespace-only stored barcode reads as absent, not as an
+/// identity and not as a refusal: `Barcode::new` rejects only
+/// empty/whitespace, and the write path normalises the same value
+/// to absent, so the reader agreeing keeps one meaning for the
+/// stored shape. Pinned so the fail-closed sweep above does not
+/// later turn this display/identity-optional field into a lookup
+/// failure for a value the catalog itself can carry.
+#[test]
+fn get_product_reads_a_whitespace_barcode_as_absent() {
+    let conn = fresh();
+    seed_product(&conn, "p-ws-bc", "WS-BC-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET barcode = '   ' WHERE id = 'p-ws-bc'",
+        [],
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+    let p = repo
+        .get_product("p-ws-bc")
+        .expect("a whitespace barcode must not fail the lookup")
+        .expect("the product row exists");
+    assert!(p.barcode.is_none());
+    assert_eq!(p.sku.as_str(), "WS-BC-1");
+}

@@ -299,13 +299,13 @@ pub async fn complete_sale_scoped(
         .await
         .map_err(Into::into);
 
-    // SYNC-EW: wake the inline sync daemon so a completed sale reaches the
-    // cloud portal within seconds rather than waiting up to 30 s for the
+    // SYNC-EW: wake the sync daemon so a completed sale reaches the
+    // cloud portal within seconds rather than waiting for the next
     // next periodic tick. The tablet fork notified only on a fresh
     // settlement; a replay notifying too is harmless (the daemon finds
     // nothing new), and the bridge door does not distinguish the two.
     if result.is_ok() {
-        state.sync_wakeup.notify_one();
+        state.sync_daemon.nudge();
     }
 
     result

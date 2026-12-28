@@ -282,7 +282,7 @@ pub(crate) async fn run_license_ride_along_with(db: &DbConnection, source: &dyn 
             let api_key_enc = kasirmu_core::settings::Settings::get(&conn, "license.api_key")
                 .ok()
                 .flatten()
-                .filter(|s| !s.is_empty())?;
+                .filter(|s| !s.trim().is_empty())?;
             let machine_id = kasirmu_core::settings::Settings::get(
                 &conn,
                 kasirmu_core::settings::keys::MACHINE_ID,
@@ -296,14 +296,14 @@ pub(crate) async fn run_license_ride_along_with(db: &DbConnection, source: &dyn 
             )
             .ok()
             .flatten()
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.trim().is_empty());
             let hardware_token = kasirmu_core::settings::Settings::get(
                 &conn,
                 kasirmu_core::settings::keys::HARDWARE_TOKEN,
             )
             .ok()
             .flatten()
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.trim().is_empty());
             let crl_checked_at = kasirmu_core::settings::Settings::get(
                 &conn,
                 kasirmu_core::settings::keys::CRL_CHECKED_AT,

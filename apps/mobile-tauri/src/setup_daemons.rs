@@ -9,8 +9,6 @@
 
 use crate::SYNC_WAKEUP_HOOK;
 use crate::state::AppState;
-use kasirmu_core::db::Store;
-use kasirmu_core::sync_client::SyncConfig;
 use tauri::Manager;
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -219,140 +217,22 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }
 
     // ── Background sync daemon ────────────────────────────────
-    // Uses the same 3-phase split as the Tauri commands:
-    // read DB → async HTTP → write DB, so the DB lock is never
-    // held during the network round-trip.
-    //
-    // SYNC-EW: the daemon also wakes on `state.sync_wakeup` so
-    // that `complete_sale_scoped` can trigger a near-immediate
-    // sync instead of waiting up to 30 s for the next tick.
-    let sync_app_handle = app_handle.clone();
-    let sync_wakeup = app_handle.state::<AppState>().sync_wakeup.clone();
-    let _ = SYNC_WAKEUP_HOOK.set(sync_wakeup.clone());
+    // The canonical platform-sync daemon, push-only: it drains the
+    // GLOBAL offline queue with backoff, auth refresh, bounded
+    // batching and conflict handling, and a transport failure keeps
+    // items pending for the next cycle (the retired inline loop
+    // terminally failed the whole batch). Pull stays disabled
+    // (`AppState::new_sync_daemon`) until its own decision/soak.
+    // SYNC-EW wakeups arrive via `SyncDaemon::nudge` from commands
+    // and via the JNI hook below, which holds the daemon's own
+    // wakeup handle; Android trim-memory reports land on the
+    // daemon's shared memory-pressure gate (threshold 40, halving
+    // decay — see `commands::health::notify_memory_pressure`).
+    let sync_db = app_handle.state::<AppState>().db.clone();
+    let _ = SYNC_WAKEUP_HOOK.set(app_handle.state::<AppState>().sync_daemon.wakeup_handle());
     platform_startup::spawn_daemon("tablet sync daemon", async move {
-        let periodic = std::time::Duration::from_secs(30);
-        const WAKEUP_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(1_500);
-
-        loop {
-            // Wait for either the periodic interval or an
-            // event-triggered wakeup (SYNC-EW).
-            let woken_by_nudge = tokio::select! {
-                _ = tokio::time::sleep(periodic) => false,
-                _ = sync_wakeup.notified() => true,
-            };
-
-            if woken_by_nudge {
-                tracing::debug!(
-                    debounce_ms = WAKEUP_DEBOUNCE.as_millis(),
-                    "tablet sync daemon woken by nudge — debouncing"
-                );
-                tokio::time::sleep(WAKEUP_DEBOUNCE).await;
-            }
-
-            match sync_app_handle.try_state::<AppState>() {
-                Some(state) => {
-                    let pressure = state
-                        .memory_pressure_level
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    if pressure >= 10 {
-                        tracing::warn!(
-                            level = pressure,
-                            "tablet sync daemon: memory pressure active ({pressure}) — backing off background sync cycle"
-                        );
-                        let _ = state.memory_pressure_level.compare_exchange(
-                            pressure,
-                            pressure.saturating_sub(5),
-                            std::sync::atomic::Ordering::Relaxed,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                        continue;
-                    }
-
-                    // Phase 1: Read config + pending items (brief lock).
-                    let (config_opt, pending_items) = {
-                        let db = state.db.lock().await;
-                        let store = Store::new(&db);
-                        let config = match SyncConfig::from_settings(&store) {
-                            Ok(c) => c,
-                            Err(e) => {
-                                tracing::error!(
-                                    error = %e,
-                                    "tablet sync daemon: failed to load sync config"
-                                );
-                                None
-                            }
-                        };
-                        let pending = store.list_pending_offline_bounded(100).unwrap_or_else(|e| {
-                            tracing::error!(
-                                error = %e,
-                                "tablet sync daemon: failed to list pending offline"
-                            );
-                            vec![]
-                        });
-                        (config, pending)
-                    };
-
-                    let Some(config) = config_opt else {
-                        continue;
-                    };
-
-                    if pending_items.is_empty() {
-                        continue;
-                    }
-
-                    // Phase 2: Async HTTP push (no DB lock).
-                    let outcomes =
-                        kasirmu_core::sync_client::send_items_to_server(&config, &pending_items)
-                            .await;
-
-                    // Phase 3: Apply outcomes (brief lock).
-                    {
-                        let db = state.db.lock().await;
-                        let store = Store::new(&db);
-                        match outcomes {
-                            Ok(outcomes) => {
-                                if let Err(e) = kasirmu_core::sync_client::apply_sync_outcomes(
-                                    &store,
-                                    &pending_items,
-                                    &outcomes,
-                                ) {
-                                    tracing::error!(
-                                        error = %e,
-                                        "tablet sync daemon: failed to apply outcomes"
-                                    );
-                                }
-                            }
-                            // ADR sync-plan-gating: a free tenant
-                            // is gated, not broken — keep items
-                            // `pending` so they sync automatically
-                            // after an upgrade (no mark_all_failed).
-                            Err(kasirmu_core::sync_client::SyncHttpError::PlanRequired) => {
-                                tracing::error!(
-                                    "tablet sync daemon: cloud sync requires a paid plan"
-                                );
-                            }
-                            Err(e) => {
-                                let _ = kasirmu_core::sync_client::mark_all_failed(
-                                    &store,
-                                    &pending_items,
-                                    &e.to_string(),
-                                );
-                                tracing::error!(
-                                    error = %e,
-                                    "tablet sync daemon: HTTP push failed"
-                                );
-                            }
-                        }
-                    }
-                }
-                None => {
-                    tracing::warn!(
-                        "tablet sync daemon: AppState not available — \
-                                     skipping sync cycle (shutting down?)"
-                    );
-                }
-            }
-        }
+        let state = app_handle.state::<AppState>();
+        state.sync_daemon.start(sync_db).await;
     });
 
     Ok(())

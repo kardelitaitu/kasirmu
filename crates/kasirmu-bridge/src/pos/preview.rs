@@ -66,6 +66,21 @@ pub struct PreviewPromotedTotalResult {
     pub discounts: Vec<PreviewPromotionDiscount>,
 }
 
+/// Lock the preview's store connection, naming a poisoned lock Internal.
+///
+/// One helper for all three preview lock sites: the cart door locks twice
+/// (peek, then tax/promotions) with the plugin gates in between, so its
+/// second lock can only fault if another thread poisons the mutex while
+/// those gates run. Sharing the fault arm means the poisoned-lock pins on
+/// the first lock and on the lines door fault the same body the second
+/// lock rides on, instead of leaving a race-only arm unpinned.
+fn lock_store_db(
+    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
+    conn.lock()
+        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
+}
+
 /// Apply the plugin's order validation and cart discount to a cart the way
 /// `complete_sale_scoped` does, on a cart that is NOT persisted.
 ///
@@ -98,10 +113,17 @@ async fn apply_plugin_gates_to_cart(
                 // The checkout refuses an order the plugin's `validate_order`
                 // rejects; a preview of a sale that will be refused is a promise
                 // the checkout does not keep.
+                //
+                // The total is priced ONCE and handed to both hooks: the cart
+                // does not change between them, so a second pricing could
+                // only repeat the same answer (its error arm was dead — the
+                // first pricing already refused an unpriceable cart before
+                // any hook ran).
+                let total_minor = crate::pos::checkout::cart_total_minor_for_plugins(cart)?;
                 validate_plugin_order(
                     plugins,
                     &lines,
-                    crate::pos::checkout::cart_total_minor_for_plugins(cart)?,
+                    total_minor,
                     &String::from_utf8_lossy(&cart.currency().0),
                 )?;
                 let hook = plugins
@@ -118,7 +140,7 @@ async fn apply_plugin_gates_to_cart(
                 plugins
                     .fire_sale_before_complete(
                         &lines,
-                        crate::pos::checkout::cart_total_minor_for_plugins(cart)?,
+                        total_minor,
                         &String::from_utf8_lossy(&cart.currency().0),
                         &session.user_id,
                     )
@@ -138,6 +160,43 @@ async fn apply_plugin_gates_to_cart(
         cart.set_discount(foundation::Percentage::new(percent).unwrap(), Some(label));
     }
     Ok(())
+}
+
+/// Price the tax and promotion discounts on a preview sale, under the
+/// store lock, writing nothing.
+///
+/// Both preview doors end with this exact block; sharing it keeps the
+/// cart door and the lines door pricing identically by construction,
+/// and means the lock fault arm is the same body on both doors (the
+/// cart door's second lock can only fault if the mutex is poisoned
+/// while its plugin gates run, so a per-door copy left that arm
+/// reachable only by racing the gates).
+fn tax_and_promotion_discounts(
+    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+    store_id: &str,
+    sale: &mut kasirmu_core::Sale,
+    lua_overrides: &[(String, i64, bool)],
+    promotion_ids: &[String],
+) -> Result<(i64, Vec<PreviewPromotionDiscount>), BridgeError> {
+    let db = lock_store_db(conn)?;
+    let store = Store::new(&db);
+    store.compute_sale_tax_for_location(
+        sale,
+        lua_overrides,
+        kasirmu_core::Settings::get_tax_rounding_mode(&db)?,
+        Some(&tax_scope_now(&store, store_id)),
+    )?;
+    let base_total_minor = sale.total.minor_units;
+    let apps = store.compute_checkout_promotions(sale, promotion_ids, chrono::Utc::now())?;
+    let discounts = apps
+        .into_iter()
+        .map(|app| PreviewPromotionDiscount {
+            promotion_id: app.promotion_id,
+            discount_minor: app.discount_minor,
+            description: app.description,
+        })
+        .collect();
+    Ok((base_total_minor, discounts))
 }
 
 /// Preview the promotion-reduced payable for a cart without mutating it.
@@ -166,9 +225,7 @@ pub async fn preview_promoted_total_scoped(
 
     // ── Lock 1: peek the cart (do NOT delete it) ──────────────────
     let mut cart = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+        let db = lock_store_db(&conn)?;
         let store = Store::new(&db);
         store
             .load_active_cart(&args.cart_id)?
@@ -190,33 +247,13 @@ pub async fn preview_promoted_total_scoped(
     let lua_overrides = lua_calc_line_overrides(ctx, &cart).await?;
 
     // ── Lock 2: tax + engine discounts (no writes) ────────────────
-    let (base_total_minor, discounts) = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-        let store = Store::new(&db);
-        store.compute_sale_tax_for_location(
-            &mut sale,
-            &lua_overrides,
-            kasirmu_core::Settings::get_tax_rounding_mode(&db)?,
-            Some(&tax_scope_now(&store, &session.store_id)),
-        )?;
-        let base_total_minor = sale.total.minor_units;
-        let apps = store.compute_checkout_promotions(
-            &mut sale,
-            &args.promotion_ids,
-            chrono::Utc::now(),
-        )?;
-        let discounts = apps
-            .into_iter()
-            .map(|app| PreviewPromotionDiscount {
-                promotion_id: app.promotion_id,
-                discount_minor: app.discount_minor,
-                description: app.description,
-            })
-            .collect();
-        (base_total_minor, discounts)
-    };
+    let (base_total_minor, discounts) = tax_and_promotion_discounts(
+        &conn,
+        &session.store_id,
+        &mut sale,
+        &lua_overrides,
+        &args.promotion_ids,
+    )?;
 
     Ok(PreviewPromotedTotalResult {
         base_total_minor,
@@ -372,33 +409,13 @@ pub async fn preview_promoted_total_from_lines_scoped(
     let lua_overrides = lua_calc_line_overrides(ctx, &cart).await?;
 
     // ── Lock: tax + engine discounts (no writes) ──────────────────
-    let (base_total_minor, discounts) = {
-        let db = conn
-            .lock()
-            .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-        let store = Store::new(&db);
-        store.compute_sale_tax_for_location(
-            &mut sale,
-            &lua_overrides,
-            kasirmu_core::Settings::get_tax_rounding_mode(&db)?,
-            Some(&tax_scope_now(&store, &session.store_id)),
-        )?;
-        let base_total_minor = sale.total.minor_units;
-        let apps = store.compute_checkout_promotions(
-            &mut sale,
-            &args.promotion_ids,
-            chrono::Utc::now(),
-        )?;
-        let discounts = apps
-            .into_iter()
-            .map(|app| PreviewPromotionDiscount {
-                promotion_id: app.promotion_id,
-                discount_minor: app.discount_minor,
-                description: app.description,
-            })
-            .collect();
-        (base_total_minor, discounts)
-    };
+    let (base_total_minor, discounts) = tax_and_promotion_discounts(
+        &conn,
+        &session.store_id,
+        &mut sale,
+        &lua_overrides,
+        &args.promotion_ids,
+    )?;
 
     Ok(PreviewPromotedTotalResult {
         base_total_minor,

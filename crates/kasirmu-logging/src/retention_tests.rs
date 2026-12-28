@@ -925,3 +925,154 @@ fn continuous_sweep_failures_report_once_then_rate_limit() {
         "{after}"
     );
 }
+
+// A write failure (disk full is the realistic one) must not skip the
+// due sweep: the sweep is what frees space, and `flush` already runs
+// it on the error path. The error itself still propagates.
+#[test]
+fn a_failed_write_still_runs_the_due_sweep() {
+    struct FailingWriter;
+    impl std::io::Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "disk full",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (_scratch, dir) = temp_dir("write-fails-sweep");
+    let old = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+    let (clock, _secs) = Clock::start();
+    let interval = Duration::from_millis(10);
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        interval,
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    await_interval(interval);
+
+    let mut writer = RetainerWriter::new(FailingWriter, Arc::clone(&retainer));
+    let result = std::io::Write::write(&mut writer, b"a real log line\n");
+    assert!(
+        result.is_err(),
+        "the inner write error must still propagate: {result:?}"
+    );
+    assert!(
+        !old.exists(),
+        "a due sweep must run even when the write that triggered it failed"
+    );
+}
+
+// The hourly shape includes a real calendar date: the appender can
+// never write 2026-02-31, so a foreign file wearing that name is not
+// ours to delete. A real leap day is ours.
+#[test]
+fn sweep_keeps_calendar_impossible_stamps() {
+    let (_scratch, dir) = temp_dir("impossible-dates");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    let feb31 = backdated(&dir, "kasirmu.2026-02-31-00", 90);
+    let apr31 = backdated(&dir, "kasirmu.2026-04-31-00", 90);
+    let non_leap = backdated(&dir, "kasirmu.2025-02-29-00", 90);
+    let non_digit = backdated(&dir, "kasirmu.abcd-ef-gh-ij", 90);
+    let leap = backdated(&dir, "kasirmu.2024-02-29-00", 90);
+
+    let report = retainer.run_now();
+    assert_eq!(report.removed, 1, "only the real leap-day log is swept");
+    for kept in [&feb31, &apr31, &non_leap, &non_digit] {
+        assert!(kept.exists(), "{kept:?} is not an appender log file");
+    }
+    assert!(!leap.exists(), "a real leap-day log is still swept");
+}
+
+// A remove that fails (read-only directory) is reported with its
+// reason, and the same failure driven through the writer consumes the
+// continuous-report slot instead of being discarded.
+#[cfg(unix)]
+#[test]
+fn sweep_reports_a_remove_failure_and_the_writer_reports_it_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_scratch, dir) = temp_dir("remove-fails");
+    let old = backdated(&dir, "kasirmu.2026-09-01-00", 90);
+    let (clock, _secs) = Clock::start();
+    let interval = Duration::from_millis(10);
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        interval,
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let report = retainer.run_now();
+    await_interval(interval);
+    {
+        let mut writer = RetainerWriter::new(std::io::sink(), Arc::clone(&retainer));
+        std::io::Write::write_all(&mut writer, b"a real log line\n").unwrap();
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(report.removed, 0);
+    assert_eq!(
+        report.failed.len(),
+        1,
+        "the failed remove is reported: {report:?}"
+    );
+    assert_eq!(report.failed[0].0, old);
+    assert!(
+        report.failed[0].1.starts_with("remove:"),
+        "the reason names the failing step: {:?}",
+        report.failed[0].1
+    );
+    assert!(old.exists(), "the unremovable file stays");
+
+    // The writer-triggered sweep already reported once, so an
+    // immediate second report is rate-limited and counted.
+    let failed = SweepReport {
+        removed: 0,
+        failed: vec![(dir.clone(), "remove: permission denied".to_owned())],
+    };
+    assert!(
+        retainer
+            .continuous_report_line(&failed, Instant::now())
+            .is_none(),
+        "the writer path must consume the continuous-report slot"
+    );
+}
+
+#[test]
+fn stop_is_observable_for_the_heartbeat_shutdown() {
+    let (_scratch, dir) = temp_dir("stop-flag");
+    let (clock, _secs) = Clock::start();
+    let retainer = Retainer::with_interval(
+        dir.clone(),
+        "kasirmu",
+        7,
+        Duration::from_millis(10),
+        clock.boxed(),
+        Instant::now(),
+    )
+    .unwrap();
+    assert!(!retainer.is_stopped(), "a fresh retainer is running");
+    retainer.stop();
+    assert!(retainer.is_stopped(), "stop() must latch for the heartbeat");
+}

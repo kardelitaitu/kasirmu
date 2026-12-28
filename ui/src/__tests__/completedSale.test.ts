@@ -14,6 +14,7 @@ import {
   buildCompletedSaleReceipt,
   buildKitchenChitReceipt,
   buildPreCheckoutBillReceipt,
+  buildReprintReceipt,
   formatReceiptLineNote,
   isBeverageItem,
 } from '@/features/sales/payment/completedSale';
@@ -698,6 +699,193 @@ describe('a kitchen chit names the document kind the printer keys on', () => {
       documentKind: 'bar',
     });
     expect(bar.documentKind).toBe('bar');
+  });
+});
+describe('buildReprintReceipt prints what the sale actually recorded', () => {
+  // RECEIPT-TIP-SERVICE-ROW-ABSENT-01 / REPRINT-FABRICATES-TENDER-01. Every arm
+  // below is a READ-BACK field the reprint has to carry, and every arm was dark
+  // because the only suite that reached this builder (SalesHistoryScreen) reprints
+  // a fixture with a bare cash sale: no tip, no service charge, no tax, tendered
+  // equal to the total. A reprint that silently drops the tip is a customer
+  // document that does not reconcile with the original.
+  const labels = { reprintStamp: '*** REPRINT ***', tendersUnavailableNote: 'Tenders not recorded' };
+
+  it('prints the tip and service charge the detail recorded', () => {
+    const args = buildReprintReceipt(
+      makeSaleDetail({ tipMinor: 5_000, serviceChargeMinor: 12_000, total: makeMoney(117_000) }),
+      labels,
+    );
+    expect(args.tip).toEqual({ minorUnits: 5_000, currency: 'IDR' });
+    expect(args.serviceCharge).toEqual({ minorUnits: 12_000, currency: 'IDR' });
+    expect(args.reprintStamp).toBe('*** REPRINT ***');
+  });
+
+  it('prints no tip or service row when the sale recorded none', () => {
+    const args = buildReprintReceipt(makeSaleDetail(), labels);
+    expect(args.tip).toBeUndefined();
+    expect(args.serviceCharge).toBeUndefined();
+  });
+
+  it('prints the recorded tax total and each line tax', () => {
+    const args = buildReprintReceipt(makeSaleDetail(), labels);
+    expect(args.tax).toEqual({ minorUnits: 1_000, currency: 'IDR' });
+    expect(args.items?.[0]?.taxAmount).toEqual({ minorUnits: 1_000, currency: 'IDR' });
+  });
+
+  it('prints the change the till gave back, and never a negative one', () => {
+    const over = buildReprintReceipt(makeSaleDetail({ tenderedMinor: 12_000, total: makeMoney(10_000) }), labels);
+    expect(over.payments?.[0]).toMatchObject({
+      method: 'cash',
+      change: { minorUnits: 2_000, currency: 'IDR' },
+    });
+    // A short tender is the credit block's business; the change cell clamps to 0
+    // rather than printing a negative amount the HAL would format as '-2 000'.
+    const short = buildReprintReceipt(makeSaleDetail({ tenderedMinor: 8_000, total: makeMoney(10_000) }), labels);
+    expect(short.payments?.[0]?.change).toEqual({ minorUnits: 0, currency: 'IDR' });
+  });
+
+  it('leaves the change cell empty when the detail recorded no tender', () => {
+    const args = buildReprintReceipt(makeSaleDetail({ tenderedMinor: null }), labels);
+    expect(args.payments).toHaveLength(1);
+    expect(args.payments?.[0]?.change).toBeNull();
+  });
+
+  it('omits the tender rows entirely for a method a detail cannot prove', () => {
+    const args = buildReprintReceipt(makeSaleDetail({ paymentMethod: 'split' }), labels);
+    expect(args.payments).toEqual([]);
+    expect(args.tendersUnavailableNote).toBe('Tenders not recorded');
+  });
+
+  it('degrades a legacy line with no prices to zero in the sale currency, and a detail with no subtotal to its total', () => {
+    // Legacy rows predate columns the wire now always sends. The reprint must
+    // print zeros in the SALE currency, never NaN and never a second currency.
+    const legacyLine = {
+      id: 'sline-legacy',
+      sale_id: 'sale-uuid-1234',
+      sku: 'SKU-Legacy',
+      qty: 2,
+    } as unknown as SaleDetail['lines'][number];
+    const args = buildReprintReceipt(
+      makeSaleDetail({ lines: [legacyLine], subtotal: undefined as unknown as Money }),
+      labels,
+    );
+    expect(args.items?.[0]).toMatchObject({
+      name: 'SKU-Legacy',
+      quantity: 2,
+      unitPrice: { minorUnits: 0, currency: 'IDR' },
+      totalPrice: { minorUnits: 0, currency: 'IDR' },
+    });
+    expect(args.items?.[0]?.taxAmount).toBeUndefined();
+    expect(args.subtotal).toEqual({ minorUnits: 10_000, currency: 'IDR' });
+  });
+});
+
+describe('a kitchen chit with a line that was never coursed', () => {
+  it('sorts the uncoursed line after every course and prints its SKU when it has no name', () => {
+    // COURSE_SORT_ORDER fallback: an uncoursed line sorts at 99, i.e. LAST, so a
+    // starter never prints above the main just because it carries no course.
+    const cart: CartLine[] = [
+      { ...makeCartLine('Lava Cake', 1, 30000), courseId: 'dessert' },
+      // A legacy line with NO display name at all. It is built from scratch rather
+      // than spread over makeCartLine, which always sets one (and
+      // exactOptionalPropertyTypes forbids spelling the absence as undefined).
+      { id: 'line-noname', sku: 'SKU-NONAME', qty: 1, unit_price: makeMoney(5000) } as unknown as CartLine,
+      { ...makeCartLine('Spring Rolls', 1, 20000), courseId: 'appetizer' },
+    ];
+    const chit = buildKitchenChitReceipt({ cartLines: cart, cartCurrency: 'IDR', tableNumber: '9' });
+    expect(chit.items?.map((item) => item.name)).toEqual([
+      '[Appetizer] Spring Rolls',
+      '[Dessert] Lava Cake',
+      'SKU-NONAME',
+    ]);
+  });
+});
+describe('a kitchen chit with a course nobody has ordered before', () => {
+  it('sorts an unknown course after dessert and keeps printing its label', () => {
+    // The other half of the same fallback: a COURSED line whose course name is not
+    // in COURSE_SORT_ORDER still sorts at 99, i.e. after dessert, and the label
+    // still prints. Without the fallback the comparator would subtract NaN and the
+    // ticket would come off the printer in arbitrary order.
+    // Ordered dessert-first so the comparator is called with the UNKNOWN line as
+    // its left operand: that is the only argument order where the map lookup
+    // misses and the 99 fallback executes.
+    const cart: CartLine[] = [
+      { ...makeCartLine('Lava Cake', 1, 30000), courseId: 'dessert' },
+      { ...makeCartLine('Mystery Dish', 1, 40000), courseId: 'amuse-bouche' } as unknown as CartLine,
+    ];
+    const chit = buildKitchenChitReceipt({ cartLines: cart, cartCurrency: 'IDR', tableNumber: '3' });
+    expect(chit.items?.[0]?.name).toMatch(/^\[Dessert\]/);
+    expect(chit.items?.[1]?.name).toMatch(/Mystery Dish$/);
+  });
+});
+
+describe('buildPreCheckoutBillReceipt numbers and stamps the bill', () => {
+  // A bill is the document the guest reads BEFORE paying, so its number and its
+  // tax-registration label are the two things a reprinted/voided bill is matched
+  // on. Both were unexercised: every existing case hands the builder a billNumber
+  // and no market profile.
+  const billLine = () => ({ ...makeCartLine('Nasi Goreng', 2, 25000) });
+
+  it('numbers a walk-in check CHECK-<table> when no bill number exists yet', () => {
+    const args = buildPreCheckoutBillReceipt({
+      cartLines: [billLine()],
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(50000),
+      total: makeMoney(50000),
+      tableNumber: '12',
+    });
+    expect(args.receiptNumber).toBe('CHECK-12');
+    expect(args.tableNumber).toBe('12');
+    expect(args.payments).toEqual([]);
+  });
+
+  it('numbers a counter bill BILL-<6 digits> when there is neither a number nor a table', () => {
+    const args = buildPreCheckoutBillReceipt({
+      cartLines: [{ id: 'line-bill', sku: 'SKU-BILL', qty: 2, unit_price: makeMoney(25000) } as unknown as CartLine],
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(50000),
+      total: makeMoney(50000),
+    });
+    expect(args.receiptNumber).toMatch(/^BILL-\d{6}$/);
+    expect(args.tableNumber).toBeUndefined();
+    // A line with no display name still prints something a waiter can read.
+    expect(args.items?.[0]?.name).toBe('SKU-BILL');
+  });
+
+  it('stamps the market tax registration label and regime the bill is issued under', () => {
+    const base = {
+      cartLines: [billLine()],
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(50000),
+      total: makeMoney(50000),
+    };
+    const id = buildPreCheckoutBillReceipt({ ...base, marketProfile: makeMarketProfile() });
+    expect(id.taxIdLabel).toBe('NPWP');
+    expect(id.taxRegime).toBe('PB1');
+
+    const sg = buildPreCheckoutBillReceipt({
+      ...base,
+      marketProfile: makeMarketProfile({ country_code: 'SG', currency: 'SGD', tax_regime: 'GST' }),
+    });
+    expect(sg.taxIdLabel).toBe('GST Reg No');
+    expect(sg.taxRegime).toBe('GST');
+
+    const other = buildPreCheckoutBillReceipt({
+      ...base,
+      marketProfile: makeMarketProfile({ country_code: 'MY', currency: 'MYR', tax_regime: 'SST' }),
+    });
+    expect(other.taxIdLabel).toBe('Tax ID');
+  });
+
+  it('prints no registration label when the store has no market profile', () => {
+    const args = buildPreCheckoutBillReceipt({
+      cartLines: [billLine()],
+      cartCurrency: 'IDR',
+      subtotal: makeMoney(50000),
+      total: makeMoney(50000),
+    });
+    expect(args.taxIdLabel).toBeUndefined();
+    expect(args.taxRegime).toBeUndefined();
   });
 });
 

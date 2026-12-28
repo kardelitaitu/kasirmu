@@ -88,6 +88,24 @@ pub struct SimulateQrisNotificationArgs {
     pub timestamp_ms: Option<u64>,
 }
 
+/// The status shape for one platform.
+///
+/// Extracted so both platform answers are pinned on any host: the
+/// Android arm is otherwise unreachable in desktop test runs, and a
+/// swapped label or flag would only surface on a tablet.
+fn listener_status(is_android: bool) -> QrisListenerStatusDto {
+    QrisListenerStatusDto {
+        is_supported: is_android,
+        is_enabled: is_android,
+        is_connected: is_android,
+        platform: if is_android {
+            "android".to_string()
+        } else {
+            "desktop".to_string()
+        },
+    }
+}
+
 /// Query the platform status of the QRIS notification listener.
 pub async fn get_qris_listener_status_scoped(
     ctx: &BridgeCtx<'_>,
@@ -97,17 +115,7 @@ pub async fn get_qris_listener_status_scoped(
     ctx.require_session_permission(&session, permissions::SALES_PROCESS)
         .await?;
 
-    let is_android = cfg!(target_os = "android");
-    Ok(QrisListenerStatusDto {
-        is_supported: is_android,
-        is_enabled: is_android,
-        is_connected: is_android,
-        platform: if is_android {
-            "android".to_string()
-        } else {
-            "desktop".to_string()
-        },
-    })
+    Ok(listener_status(cfg!(target_os = "android")))
 }
 
 /// Whether QRIS notification simulation may run in this build.

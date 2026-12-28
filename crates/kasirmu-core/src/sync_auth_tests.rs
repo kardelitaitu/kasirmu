@@ -457,3 +457,309 @@ async fn oversized_token_response_is_refused() {
     );
     assert!(result.token.is_none());
 }
+
+// ── Garbled 200 payloads at the remaining auth doors ─────────────────
+//
+// `request_refresh_token`/`persist_refreshed_api_key` already refuse a
+// blank or whitespace/control-bearing minted key. The doors below fed
+// the same stored settings without that gate: the bridge stores
+// `request_token_client_credentials`' token straight into
+// `sync_api_key` when `ok`, persists a registration's device secret as
+// the pairing (re-registration ROTATES the secret server-side, so a
+// garbled reply bricks the pairing), and renders `fetch_tenant_plan`'s
+// plan verbatim. A 200 carrying a garbled payload is not a success at
+// any of them.
+
+/// One-shot HTTP server: answers each queued `(status_line, body)` in
+/// order and returns the base URL plus a handle yielding the raw
+/// requests it received.
+#[cfg(feature = "sync-http")]
+fn scripted_server(
+    responses: Vec<(&'static str, String)>,
+) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        for (status_line, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0_u8; 8192];
+            let read = stream.read(&mut buffer).unwrap();
+            requests.push(String::from_utf8_lossy(&buffer[..read]).into_owned());
+            let response = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+        requests
+    });
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn mint_doors_refuse_a_garbled_token_in_a_200() {
+    for garbled in ["", "   ", "fresh key", "fresh\tkey", " fresh-key"] {
+        let body = serde_json::json!({ "token": { "token": garbled } }).to_string();
+
+        let (url, server) = scripted_server(vec![("200 OK", body.clone())]);
+        let result = request_token(&url, Some("admin-key")).await;
+        server.join().unwrap();
+        assert!(
+            !result.ok && result.token.is_none(),
+            "request_token must not report a garbled minted token {garbled:?} as obtained: {}",
+            result.status
+        );
+
+        let (url, server) = scripted_server(vec![("200 OK", body)]);
+        let result = request_token_client_credentials(&url, "term-1", "term-secret").await;
+        server.join().unwrap();
+        assert!(
+            !result.ok && result.token.is_none(),
+            "client-credentials mint must not report a garbled token {garbled:?} as obtained: {}",
+            result.status
+        );
+    }
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn mint_doors_report_a_well_formed_token_and_send_their_credentials() {
+    let body = serde_json::json!({
+        "token": { "token": "fresh-key", "expires_at": "2027-01-01T00:00:00Z" }
+    })
+    .to_string();
+    let (url, server) = scripted_server(vec![("200 OK", body.clone())]);
+    let result = request_token(&url, Some("admin-key")).await;
+    let requests = server.join().unwrap();
+    assert!(
+        result.ok,
+        "well-formed mint must succeed: {}",
+        result.status
+    );
+    assert_eq!(result.token.as_deref(), Some("fresh-key"));
+    assert_eq!(result.expires_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("x-admin-key: admin-key"),
+        "admin key must ride as X-Admin-Key: {}",
+        requests[0]
+    );
+
+    let (url, server) = scripted_server(vec![("200 OK", body)]);
+    let result = request_token_client_credentials(&url, "term-1", "term-secret").await;
+    let requests = server.join().unwrap();
+    assert!(
+        result.ok,
+        "well-formed mint must succeed: {}",
+        result.status
+    );
+    assert_eq!(result.token.as_deref(), Some("fresh-key"));
+    assert!(
+        requests[0].contains("\"client_id\":\"term-1\"")
+            && requests[0].contains("\"client_secret\":\"term-secret\""),
+        "client credentials must ride in the mint body: {}",
+        requests[0]
+    );
+
+    // A refused mint surfaces the server status, never a token.
+    let (url, server) = scripted_server(vec![(
+        "401 Unauthorized",
+        r#"{"error":"invalid_admin_key"}"#.to_string(),
+    )]);
+    let result = request_token(&url, None).await;
+    server.join().unwrap();
+    assert!(!result.ok && result.token.is_none());
+    assert!(
+        result.status.contains("401"),
+        "refusal must name the server status: {}",
+        result.status
+    );
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn register_terminal_refuses_garbled_credentials_in_a_200() {
+    for (terminal_id, device_secret) in [
+        ("", "device-secret"),
+        ("   ", "device-secret"),
+        ("term 1", "device-secret"),
+        ("term-1", ""),
+        ("term-1", "   "),
+        ("term-1", "device secret"),
+        ("term-1", "device-secret\n"),
+    ] {
+        let body = serde_json::json!({
+            "terminal_id": terminal_id,
+            "device_secret": device_secret,
+        })
+        .to_string();
+        let (url, server) = scripted_server(vec![("200 OK", body)]);
+        let result = register_terminal(&url, Some("admin-key"), "term-1", "till").await;
+        server.join().unwrap();
+        assert!(
+            !result.ok && result.terminal_id.is_none() && result.device_secret.is_none(),
+            "garbled registration ({terminal_id:?}, {device_secret:?}) must not be \
+             reported as a pairing: {}",
+            result.status
+        );
+    }
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn register_terminal_reports_well_formed_credentials_and_refusals() {
+    let body = serde_json::json!({
+        "terminal_id": "term-1",
+        "device_secret": "device-secret",
+    })
+    .to_string();
+    let (url, server) = scripted_server(vec![("200 OK", body)]);
+    let result = register_terminal(&url, Some("admin-key"), "term-1", "till").await;
+    let requests = server.join().unwrap();
+    assert!(
+        result.ok,
+        "well-formed registration must succeed: {}",
+        result.status
+    );
+    assert_eq!(result.terminal_id.as_deref(), Some("term-1"));
+    assert_eq!(result.device_secret.as_deref(), Some("device-secret"));
+    assert!(
+        requests[0]
+            .to_ascii_lowercase()
+            .contains("x-admin-key: admin-key"),
+        "admin key must ride as X-Admin-Key: {}",
+        requests[0]
+    );
+
+    let (url, server) = scripted_server(vec![(
+        "403 Forbidden",
+        r#"{"error":"admin_key_required"}"#.to_string(),
+    )]);
+    let result = register_terminal(&url, None, "term-1", "till").await;
+    server.join().unwrap();
+    assert!(!result.ok && result.device_secret.is_none());
+    assert!(
+        result.status.contains("403"),
+        "refusal must name the server status: {}",
+        result.status
+    );
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn fetch_tenant_plan_refuses_a_plan_outside_the_published_enum() {
+    // The API spec publishes exactly `free` | `pro`. Anything else in a
+    // 200 is a garbled answer, not a plan the UI may render or gate on.
+    for garbled in ["", "   ", "enterprise", "PRO", " pro", "pro "] {
+        let body = serde_json::json!({ "plan": garbled }).to_string();
+        let (url, server) = scripted_server(vec![("200 OK", body)]);
+        let result = fetch_tenant_plan(&url, "stored-key").await;
+        server.join().unwrap();
+        assert!(
+            !result.ok && result.plan.is_none(),
+            "plan {garbled:?} is outside the published enum and must not be reported: {}",
+            result.status
+        );
+    }
+
+    for plan in ["free", "pro"] {
+        let body = serde_json::json!({ "plan": plan }).to_string();
+        let (url, server) = scripted_server(vec![("200 OK", body)]);
+        let result = fetch_tenant_plan(&url, "stored-key").await;
+        let requests = server.join().unwrap();
+        assert!(
+            result.ok,
+            "published plan {plan:?} must read: {}",
+            result.status
+        );
+        assert_eq!(result.plan.as_deref(), Some(plan));
+        assert!(
+            requests[0]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer stored-key"),
+            "plan read must carry the stored key as bearer: {}",
+            requests[0]
+        );
+    }
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn probe_sync_auth_classifies_refusal_unreachable_and_authorized() {
+    // 401/403: the credential was refused.
+    for status_line in ["401 Unauthorized", "403 Forbidden"] {
+        let (url, server) = scripted_server(vec![(status_line, "{}".to_string())]);
+        let result = probe_sync_auth(&url, Some("stored-key")).await;
+        server.join().unwrap();
+        assert_eq!(
+            result,
+            SyncAuthHealth::Rejected,
+            "{status_line} must classify as Rejected"
+        );
+    }
+
+    // A server error proves nothing about the credential.
+    let (url, server) = scripted_server(vec![("500 Internal Server Error", "{}".to_string())]);
+    let result = probe_sync_auth(&url, Some("stored-key")).await;
+    server.join().unwrap();
+    assert_eq!(result, SyncAuthHealth::Unknown);
+
+    // A published plan in a 200 proves the credential was accepted.
+    let (url, server) = scripted_server(vec![(
+        "200 OK",
+        serde_json::json!({ "plan": "pro" }).to_string(),
+    )]);
+    let result = probe_sync_auth(&url, Some("stored-key")).await;
+    server.join().unwrap();
+    assert_eq!(result, SyncAuthHealth::Authorized);
+
+    // A whitespace-only stored key is no credential at all — the same
+    // verdict as an absent key, without asking the server.
+    let result = probe_sync_auth("http://127.0.0.1:1", Some("   ")).await;
+    assert_eq!(result, SyncAuthHealth::Unauthenticated);
+
+    // A transport failure whose URL merely contains the digits 401 is
+    // not a refusal: nothing answered, so nothing refused the key.
+    let result = probe_sync_auth("http://127.0.0.1:1/401", Some("stored-key")).await;
+    assert_eq!(result, SyncAuthHealth::Unknown);
+
+    // The composed probe likewise treats a whitespace-only key as no
+    // credential to ask about, not as a rejected one.
+    let result = probe_sync_connection("http://127.0.0.1:1", Some("   ")).await;
+    assert!(result.auth.is_none());
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn ping_and_probe_connection_report_reachability_and_auth_separately() {
+    let (url, server) = scripted_server(vec![("200 OK", "{}".to_string())]);
+    let result = ping_server(&url).await;
+    server.join().unwrap();
+    assert!(result.ok && result.latency_ms.is_some() && result.auth.is_none());
+
+    let (url, server) = scripted_server(vec![("503 Service Unavailable", "{}".to_string())]);
+    let result = ping_server(&url).await;
+    server.join().unwrap();
+    assert!(!result.ok && result.status.contains("503"));
+
+    // Reachable AND authorized: both halves present, neither dressed
+    // as the other.
+    let (url, server) = scripted_server(vec![
+        ("200 OK", "{}".to_string()),
+        ("200 OK", serde_json::json!({ "plan": "free" }).to_string()),
+    ]);
+    let result = probe_sync_connection(&url, Some("stored-key")).await;
+    server.join().unwrap();
+    assert!(
+        result.ok,
+        "ping half must report reachable: {}",
+        result.status
+    );
+    assert_eq!(result.auth, Some(SyncAuthHealth::Authorized));
+}

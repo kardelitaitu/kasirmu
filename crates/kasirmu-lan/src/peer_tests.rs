@@ -1212,3 +1212,412 @@ async fn peer_phase0_v2_stall_after_selector_drops_at_deadline() {
         .expect("peer task must end after the handshake deadline")
         .unwrap();
 }
+
+/// Phase 3 heartbeat: an idle peer in either loop (with or without
+/// an uplink handler) receives the `{"type":"ping"}` heartbeat once
+/// the interval elapses — not immediately on connect — and the
+/// stream stays live afterwards, so a quiet KDS terminal can tell a
+/// live forwarder from a dead socket. Real time: this crate does not
+/// enable tokio's test-util feature.
+#[tokio::test]
+async fn peer_phase3_heartbeat_pings_idle_peer_in_both_loops() {
+    let (handler, _seen) = recorder();
+    // Spawn both loops up front so their 5s intervals run in
+    // parallel rather than back to back.
+    let mut peers = Vec::new();
+    for handler in [None, Some(handler)] {
+        peers.push(spawn_plain_phase_peer(handler, Vec::new()).await);
+    }
+    let started = std::time::Instant::now();
+    for (server, mut client, _buffer, tx) in peers {
+        let mut reader = tokio::io::BufReader::new(&mut client);
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("idle peer must receive a heartbeat ping")
+        .unwrap();
+        assert_eq!(
+            line.trim(),
+            "{\"type\":\"ping\"}",
+            "first line to an idle peer must be the heartbeat"
+        );
+        assert!(
+            started.elapsed() >= std::time::Duration::from_secs(4),
+            "heartbeat must wait for the interval, not fire on connect (took {:?})",
+            started.elapsed()
+        );
+        // The loop is still live after the ping: a broadcast queued
+        // now is delivered next, in order.
+        let _ = tx.send("{\"event\":\"after-ping\"}".into());
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("broadcast after heartbeat must still be delivered")
+        .unwrap();
+        assert_eq!(line.trim(), "{\"event\":\"after-ping\"}");
+        drop(tx);
+        tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("peer task must end on broadcast close")
+            .unwrap();
+    }
+}
+
+/// Phase 0 fail-closed: when a PSK is required but no noise-psk-v2
+/// material could be provisioned, the peer is refused outright —
+/// the forwarder must never degrade to a plain session on loopback,
+/// so a broadcast queued for the peer is never delivered and the
+/// task ends at once instead of waiting out the handshake deadline.
+#[tokio::test]
+async fn peer_phase0_require_psk_without_v2_material_fails_closed() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "unprovisioned-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            None,
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let started = std::time::Instant::now();
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("unprovisioned require-psk peer must be refused")
+        .unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "refusal must be immediate, not at the 5s handshake deadline (took {:?})",
+        started.elapsed()
+    );
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(
+        received.is_empty(),
+        "refused peer must receive no plain event stream"
+    );
+}
+
+/// Phase 0 selector refusal: a selector byte that is neither
+/// noise-psk-v2, the removed v1, nor the legacy cleartext hello is
+/// refused with nothing written back — an unknown protocol must not
+/// fall through to the plain stream.
+#[tokio::test]
+async fn peer_phase0_unknown_selector_is_refused() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (v2_cfg, _) = PskV2Config::generate("s3cret").unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer_with_auth(
+            stream,
+            "unknown-selector-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            Some(Arc::new("s3cret".to_string())),
+            Some(Arc::new(v2_cfg)),
+            true,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut client, &[0x7f])
+        .await
+        .unwrap();
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("unknown selector must end the peer task")
+        .unwrap();
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(
+        received.is_empty(),
+        "unknown-selector peer must receive nothing, not even the salt frame"
+    );
+}
+
+/// Phase 3 send deadline, both loops: a peer that stops reading
+/// must not pin its task on a broadcast write forever. The write
+/// times out, the undelivered event is buffered under the peer's
+/// replay identity for its reconnect, and the task ends — in the
+/// uplink loop (which distinguishes the timeout from a plain write
+/// error) and in the no-uplink loop alike. The clients never read,
+/// so one event far past the loopback socket buffers blocks the
+/// write until `PEER_SEND_TIMEOUT` fires.
+#[tokio::test]
+async fn peer_phase3_broadcast_send_timeout_buffers_event_and_disconnects_in_both_loops() {
+    let (handler, _seen) = recorder();
+    // Spawn both loops up front so their 8s send deadlines run in
+    // parallel rather than back to back.
+    let mut peers = Vec::new();
+    for handler in [None, Some(handler)] {
+        peers.push(spawn_plain_phase_peer(handler, Vec::new()).await);
+    }
+    // ~10 MiB in one line: far past loopback socket buffers, so the
+    // write cannot complete into a peer that never reads.
+    let event = format!("{{\"event\":\"{}\"}}", "x".repeat(10 * 1024 * 1024));
+    for (_server, _client, _buffer, tx) in &peers {
+        tx.send(event.clone()).unwrap();
+    }
+
+    for (server, mut client, buffer, _tx) in peers {
+        tokio::time::timeout(std::time::Duration::from_secs(60), server)
+            .await
+            .expect("peer task must end at the broadcast send deadline")
+            .unwrap();
+
+        // Only a partial line reached the kernel: no newline, and
+        // strictly less than the whole event.
+        let mut received = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+            .await
+            .unwrap();
+        assert!(
+            received.len() < event.len() && !received.contains(&b'\n'),
+            "stopped-reading peer must not receive the whole event ({} of {} bytes)",
+            received.len(),
+            event.len()
+        );
+
+        // The undelivered event — and only it — is buffered for the
+        // peer's reconnect, exactly as a plain write error buffers.
+        let buffered = buffer
+            .drain(&ReplayKey::Addr("phase-peer".to_string()))
+            .await
+            .events;
+        // Compare without assert_eq!: the event is 10 MiB and a
+        // failure must not dump it into the test log.
+        assert!(
+            buffered.len() == 1 && buffered[0] == event,
+            "timed-out broadcast must be buffered for replay, not lost ({} lines buffered)",
+            buffered.len()
+        );
+    }
+}
+
+/// Phase 3 heartbeat failure, no-uplink loop: that loop has no
+/// read arm, so the heartbeat write is its only dead-peer
+/// detector. A peer that vanishes with a RST (linger-0 close, like
+/// a tablet dropping off Wi-Fi) must end the task at a heartbeat
+/// tick instead of leaking it, and the failed ping must not be
+/// buffered as if it were an event. The first post-RST write may
+/// still be accepted by the kernel, so detection may take two
+/// heartbeat intervals.
+#[allow(deprecated)]
+#[tokio::test]
+async fn peer_phase3_heartbeat_write_failure_ends_no_uplink_peer() {
+    let (server, client, buffer, _tx) = spawn_plain_phase_peer(None, Vec::new()).await;
+    let started = std::time::Instant::now();
+    client.set_linger(Some(std::time::Duration::ZERO)).ok();
+    drop(client);
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("heartbeat write failure must end the no-uplink peer task")
+        .unwrap();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(4),
+        "detection must wait for a heartbeat tick, not fire on connect (took {:?})",
+        started.elapsed()
+    );
+    let buffered = buffer
+        .drain(&ReplayKey::Addr("phase-peer".to_string()))
+        .await
+        .events;
+    assert!(
+        buffered.is_empty(),
+        "a failed heartbeat ping is not an event and must not be buffered: {buffered:?}"
+    );
+}
+
+/// Phase 1 plain write deadline: a peer that asks for discovery and
+/// then stops reading must not pin its task on the response write,
+/// and must not be carried into the event stream afterwards — the
+/// failed response ends the connection, so a broadcast queued during
+/// the wait is never delivered to it. The payload is far past the
+/// loopback socket buffers, so only the write deadline can end the
+/// write into a peer that never reads.
+#[tokio::test]
+async fn peer_phase1_plain_discovery_write_timeout_drops_peer() {
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // ~16 MiB of discovery payload: the response cannot complete
+    // into a peer that never reads.
+    let payload = format!("{{\"store_name\":\"{}\"}}", "x".repeat(16 * 1024 * 1024));
+    let payload_len = payload.len();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "discovery-stalled-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            Some(Arc::new(payload)),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let started = std::time::Instant::now();
+    tokio::io::AsyncWriteExt::write_all(&mut client, b"{\"op\":\"discover\"}\n")
+        .await
+        .unwrap();
+    // Queued while the response write is stalled: if the peer were
+    // carried into phase 3 despite the failed response, this would
+    // be delivered once the write gave up.
+    let _ = tx.send("{\"event\":\"must-not-arrive\"}".into());
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("peer task must end at the discovery write deadline")
+        .unwrap();
+    assert!(
+        started.elapsed() >= std::time::Duration::from_secs(4),
+        "drop must wait for the 5s discovery write deadline (took {:?})",
+        started.elapsed()
+    );
+
+    // Only a partial response reached the kernel, and the queued
+    // broadcast is not in it: the peer was dropped, not streamed to.
+    let mut received = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut client, &mut received)
+        .await
+        .unwrap();
+    assert!(
+        received.len() < payload_len && !received.contains(&b'\n'),
+        "stalled peer must not receive the whole discovery response ({} of {} bytes)",
+        received.len(),
+        payload_len
+    );
+    assert!(
+        !received
+            .windows(b"must-not-arrive".len())
+            .any(|window| window == b"must-not-arrive"),
+        "broadcast queued during the stalled response must not be delivered"
+    );
+}
+
+/// Phase 3 station scope, uplink loop: a peer that bound a station
+/// subscription at discover and also uplinks must still only receive
+/// broadcasts routed to its stations — the uplink loop applies the
+/// same delivery filter as the no-uplink loop, so another station's
+/// ticket is skipped (not buffered, not delivered late) while its
+/// own ticket and unscoped traffic flow in order.
+#[tokio::test]
+async fn peer_phase3_scoped_uplink_peer_skips_other_stations_broadcasts() {
+    let (handler, _seen) = recorder();
+    let (tx, rx) = tokio::sync::broadcast::channel(16);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        handle_peer(
+            stream,
+            "scoped-uplink-peer".into(),
+            rx,
+            OfflineReplayBuffer::new(),
+            None,
+            Some(Arc::new(
+                "{\"store_id\":\"s1\",\"store_name\":\"Main\",\"kds_devices\":[]}".to_string(),
+            )),
+            None,
+            None,
+            None,
+            Some(handler),
+        )
+        .await;
+    });
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::io::AsyncWriteExt::write_all(
+        &mut client,
+        b"{\"op\":\"discover\",\"station_ids\":[\"grill\"],\"device_id\":\"kds-grill\"}\n",
+    )
+    .await
+    .unwrap();
+
+    let mut reader = tokio::io::BufReader::new(&mut client);
+    let mut response = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut response),
+    )
+    .await
+    .expect("discovery response must arrive")
+    .unwrap();
+    assert!(
+        response.contains("\"store_id\":\"s1\""),
+        "first line must be the discovery response, got {response:?}"
+    );
+
+    // Another station's ticket, then this peer's ticket, then an
+    // unscoped line: the first must be skipped outright, so the
+    // next two lines are the grill ticket and the sentinel.
+    let _ = tx.send(
+        "{\"type\":\"kds.order_placed\",\"kds_order_id\":\"fryer-1\",\"stations\":[\"fryer\"]}"
+            .into(),
+    );
+    let _ = tx.send(
+        "{\"type\":\"kds.order_placed\",\"kds_order_id\":\"grill-1\",\"stations\":[\"grill\"]}"
+            .into(),
+    );
+    let _ = tx.send("{\"event\":\"sentinel\"}".into());
+
+    for expected in ["grill-1", "sentinel"] {
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .expect("in-scope broadcast must be delivered")
+        .unwrap();
+        assert!(
+            line.contains(expected),
+            "expected {expected:?} next (fryer ticket must be skipped), got {line:?}"
+        );
+    }
+    drop(tx);
+    tokio::time::timeout(std::time::Duration::from_secs(10), server)
+        .await
+        .expect("peer task must end on broadcast close")
+        .unwrap();
+}

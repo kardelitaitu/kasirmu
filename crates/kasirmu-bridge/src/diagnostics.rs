@@ -77,17 +77,27 @@ struct AuditDiagnosticReport {
     pub last_event_at: Option<String>,
 }
 
-/// Serialize `value` as pretty JSON and append it as a zip entry,
-/// recording the entry name in `files_included`.
-fn write_json_entry<W: Write + Seek, T: Serialize>(
-    zip: &mut zip::ZipWriter<W>,
+/// The archive sink, erased to one concrete type: production passes
+/// the created output `File`, tests pass a budget-limited writer that
+/// dies at a chosen byte. Erasure keeps one instantiation of the
+/// archive writers below instead of one per sink type.
+trait ArchiveSink: Write + Seek + Send {}
+impl<T: Write + Seek + Send> ArchiveSink for T {}
+type ArchiveZip = zip::ZipWriter<Box<dyn ArchiveSink>>;
+
+/// Append an encoded JSON entry, recording the entry name in
+/// `files_included`. The encoded result is passed in so the
+/// serialize-fault arm is reachable in a test — the report structs
+/// cannot fail to serialize, and the arm must stay pinned against a
+/// payload that one day can.
+fn write_json_entry(
+    zip: &mut ArchiveZip,
     options: zip::write::FileOptions<'_, '_, ()>,
     name: &str,
-    value: &T,
+    encoded: Result<Vec<u8>, serde_json::Error>,
     files_included: &mut Vec<String>,
 ) -> Result<(), BridgeError> {
-    let bytes = serde_json::to_vec_pretty(value)
-        .map_err(|e| BridgeError::Internal(format!("serializing {name}: {e}")))?;
+    let bytes = encoded.map_err(|e| BridgeError::Internal(format!("serializing {name}: {e}")))?;
     zip.start_file::<&str, ()>(name, options)
         .map_err(|e| BridgeError::Internal(format!("writing {name}: {e}")))?;
     zip.write_all(&bytes)
@@ -98,6 +108,10 @@ fn write_json_entry<W: Write + Seek, T: Serialize>(
 
 /// Build the sync + audit reports from one connection. A failed read
 /// fails the export (DIAG-FAILOPEN-01, detailed at the queue read).
+/// The `?` arms on `query`/`next` and on the `COUNT(*)` decode are
+/// defensive by construction (prepare runs immediately before, and a
+/// count always decodes as `i64`); they stay so a future schema or
+/// driver change fails closed instead of serialising a clean archive.
 fn read_sync_audit_reports(
     db: &rusqlite::Connection,
 ) -> Result<(SyncDiagnosticReport, AuditDiagnosticReport), BridgeError> {
@@ -174,8 +188,8 @@ fn read_sync_audit_reports(
 
 /// Package the newest rolling logs (top 3, sanitized) plus the crash
 /// telemetry log when present.
-fn add_log_entries<W: Write + Seek>(
-    zip: &mut zip::ZipWriter<W>,
+fn add_log_entries(
+    zip: &mut ArchiveZip,
     options: zip::write::FileOptions<'_, '_, ()>,
     dir: &Path,
     files_included: &mut Vec<String>,
@@ -232,14 +246,14 @@ fn add_log_entries<W: Write + Seek>(
 
 /// Write every archive entry and finalize the zip.
 ///
-/// Generic over the sink so a failing writer can be injected in tests:
-/// each stage (the three JSON reports, the log sweep, finalizing) must
-/// surface its own failure as an `Internal` naming the stage, never as
-/// a silently truncated archive reported as success. Production passes
-/// the created output `File`; the entry order and names are the wire
-/// contract support tooling reads.
-fn write_archive_entries<W: Write + Seek>(
-    mut zip: zip::ZipWriter<W>,
+/// The sink is erased (see `ArchiveSink`) so a failing writer can be
+/// injected in tests: each stage (the three JSON reports, the log
+/// sweep, finalizing) must surface its own failure as an `Internal`
+/// naming the stage, never as a silently truncated archive reported
+/// as success. Production passes the created output `File`; the entry
+/// order and names are the wire contract support tooling reads.
+fn write_archive_entries(
+    mut zip: ArchiveZip,
     options: zip::write::FileOptions<'_, '_, ()>,
     sys_info: &SystemInfoDiagnostic,
     sync_rep: &SyncDiagnosticReport,
@@ -251,21 +265,21 @@ fn write_archive_entries<W: Write + Seek>(
         &mut zip,
         options,
         "system_info.json",
-        sys_info,
+        serde_json::to_vec_pretty(sys_info),
         &mut files_included,
     )?;
     write_json_entry(
         &mut zip,
         options,
         "sync_diagnostics.json",
-        sync_rep,
+        serde_json::to_vec_pretty(sync_rep),
         &mut files_included,
     )?;
     write_json_entry(
         &mut zip,
         options,
         "audit_summary.json",
-        audit_rep,
+        serde_json::to_vec_pretty(audit_rep),
         &mut files_included,
     )?;
     if let Some(dir) = log_dir {
@@ -320,7 +334,7 @@ pub async fn export_diagnostics(
             ))
         })?;
 
-    let zip = zip::ZipWriter::new(file);
+    let zip = zip::ZipWriter::new(Box::new(file) as Box<dyn ArchiveSink>);
     let options = zip::write::FileOptions::<()>::default()
         .compression_method(zip::CompressionMethod::Deflated);
 
@@ -468,6 +482,12 @@ pub fn write_crash_report_entry(
             .map(|s| bounded_sanitized(s, CRASH_META_MAX_CHARS)),
     };
 
+    // Serialize once instead of behind a dead `if let Ok(..)` arm in
+    // each branch: a CrashReport is strings and options only, so
+    // serialization cannot fail; the default is an unreachable guard,
+    // not a path that drops a real crash entry.
+    let json_line = serde_json::to_string(&sanitized_report).unwrap_or_default();
+
     if let Some(dir) = log_dir {
         if let Err(e) = std::fs::create_dir_all(dir) {
             eprintln!("[crash_telemetry] failed to create log directory: {e}");
@@ -482,15 +502,12 @@ pub fn write_crash_report_entry(
             .create(true)
             .append(true)
             .open(&crash_file)
-            && let Ok(json_line) = serde_json::to_string(&sanitized_report)
         {
             let _ = writeln!(file, "{json_line}");
         }
     } else {
         // Fallback: log warning to stderr
-        if let Ok(json_line) = serde_json::to_string(&sanitized_report) {
-            eprintln!("[crash_telemetry] {json_line}");
-        }
+        eprintln!("[crash_telemetry] {json_line}");
     }
 
     Ok(())
@@ -506,9 +523,14 @@ pub async fn record_crash_report(
 
 /// Install global unhandled panic hook that logs sanitized panic reports.
 pub fn install_panic_hook(log_dir: Option<std::path::PathBuf>) {
-    if let Ok(mut guard) = PANIC_LOG_DIR.write() {
-        *guard = log_dir;
-    }
+    // Recover a poisoned lock instead of silently keeping the old
+    // directory: the value is a plain path, so a panic elsewhere
+    // cannot have left it inconsistent, and crash logging must not
+    // stop retargeting for the rest of the process lifetime.
+    let mut guard = PANIC_LOG_DIR
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *guard = log_dir;
 
     if !PANIC_HOOK_INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         let prev_hook = std::panic::take_hook();
@@ -541,7 +563,16 @@ pub fn install_panic_hook(log_dir: Option<std::path::PathBuf>) {
                 shell: None,
             };
 
-            let dir = PANIC_LOG_DIR.read().ok().and_then(|g| g.clone());
+            // try_read, never read: a panic raised while the write
+            // lock is held (retargeting, or a test poisoning the
+            // lock) would otherwise deadlock inside the hook itself.
+            // A contended lock degrades to no directory for this
+            // entry; a poisoned lock still recovers its path.
+            let dir = match PANIC_LOG_DIR.try_read() {
+                Ok(guard) => guard.clone(),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().clone(),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
             let _ = write_crash_report_entry(dir.as_deref(), &report);
 
             prev_hook(panic_info);

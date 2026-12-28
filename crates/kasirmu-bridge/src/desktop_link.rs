@@ -1,11 +1,28 @@
 //! Device-link orchestration (ADR #54 §2.5): bind, start, redirect, consume.
 //!
+//! The app cannot receive Google's redirect itself — embedded webviews are prohibited and
+//! a custom URI scheme is unsupported on Android — so it opens the system browser and
+//! waits on a loopback port: bind, hand the shell a redirect URI, then accept until a
+//! request actually carries the code or the failure reason.
+//!
 //! The loopback listener itself lives in `platform_core::desktop_link`
 //! (std-only platform infrastructure, moved 2026-12-27); it is
 //! re-exported here so `kasirmu_bridge::desktop_link::{LoopbackListener,
 //! LinkCallback, BrowserHandoff}` and the mounted tests resolve
 //! unchanged. This module keeps `link_device`, which couples the
-//! listener to the core desktop-link client and `BridgeError`.
+//! listener to the core desktop-link client and `BridgeError`. The
+//! token-shaped reason shown to the user comes from
+//! `foundation::desktop_link::shown_reason`.
+//!
+//! Key items: [`LoopbackListener`](crate::desktop_link::LoopbackListener) and [`LinkCallback`](crate::desktop_link::LinkCallback).
+//!
+//! Invariants: the query is parsed and never reflected (the failure sentence is chosen from a
+//! fixed list of the server's own reason tokens, so a crafted `link_error` cannot inject markup
+//! into the browser), a request carrying neither parameter — the favicon fetch a browser
+//! makes right after the redirect — is answered and ignored rather than ending the wait, and
+//! a code or reason is accepted only with this flow's state echoed back by the licence
+//! server: any local process can find the ephemeral port, so a callback carrying a foreign
+//! or missing state is refused and the wait continues.
 
 use std::time::Duration;
 
@@ -13,6 +30,11 @@ use std::time::Duration;
 use std::net::SocketAddr;
 
 use crate::error::BridgeError;
+
+// The reason token shown to the user is foundation's pure projection;
+// the listener, callback shape and handoff are platform_core's. The
+// foundation `LinkCallback` is a distinct type and is not imported.
+use foundation::desktop_link::shown_reason;
 
 pub use platform_core::desktop_link::{
     BrowserHandoff, LinkCallback, LoopbackError, LoopbackListener,
@@ -52,24 +74,6 @@ fn spawn_callback_wait(
             .wait_for_callback(timeout)
             .map_err(BridgeError::from)
     })
-}
-
-/// The reason as it may be shown to the wizard. The vocabulary is
-/// the server's own tokens; the value on the wire is whatever
-/// arrived. Echo only a token-shaped reason — anything else
-/// (newlines, markup, a forged log line) is reported as unknown,
-/// keeping the module invariant that the query is never reflected.
-fn shown_reason(reason: &str) -> &str {
-    if !reason.is_empty()
-        && reason.len() <= 64
-        && reason
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        reason
-    } else {
-        "unknown"
-    }
 }
 
 /// The code a completed callback carried, or the refusal the

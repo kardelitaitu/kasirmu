@@ -791,3 +791,38 @@ fn the_last_endpoint_in_each_direction_wins() {
         Some((0x82, Some(0x02)))
     );
 }
+
+#[test]
+fn probe_scales_and_probe_all_are_fail_soft_with_labelled_categories() {
+    // Discovery runs at startup on machines with no POS hardware and on
+    // machines where enumeration itself fails: both wrappers must answer
+    // Ok (empty lets the registry fall back to mocks), and anything they
+    // do return must carry its real category and a wizard label -- never
+    // Other, never a blank label. Holds with or without attached devices.
+    let scales = probe_scales().expect("probe_scales is fail-soft");
+    for scale in &scales {
+        assert_eq!(scale.category, DeviceCategory::Scale, "{scale:?}");
+        assert!(!scale.label.is_empty(), "{scale:?}");
+        assert!(
+            KNOWN_SCALES
+                .iter()
+                .any(|(v, p, _)| *v == scale.vid && *p == scale.pid),
+            "only known scales are offered: {scale:?}"
+        );
+    }
+
+    let all = probe_all().expect("probe_all is fail-soft");
+    for device in &all {
+        assert_ne!(device.category, DeviceCategory::Other, "{device:?}");
+        assert!(!device.label.is_empty(), "{device:?}");
+    }
+    // probe_all includes every scale probe_scales finds on the same bus.
+    for scale in &scales {
+        assert!(
+            all.iter().any(|d| d.vid == scale.vid
+                && d.pid == scale.pid
+                && d.category == DeviceCategory::Scale),
+            "scale missing from probe_all: {scale:?}"
+        );
+    }
+}

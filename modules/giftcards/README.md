@@ -7,7 +7,7 @@ Superseded audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findin
 
 <!-- Audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findings) · verified against HEAD: GiftCard* types live in modules/loyalty/src/models.rs; manifest.json declares giftcards:view/issue/redeem/manage; GiftCardsModule is a lifecycle-only stub (on_load/on_start log 'stub — no handlers registered yet'); Feature::GiftCards flag exists -->
 
-**Status:** Stub (lifecycle only — the domain types now live in `foundation::loyalty`, re-exported through `modules/loyalty`)
+**Status:** Lifecycle stub with a domain surface — `src/models.rs` re-exports the `GiftCard*` types and the pure decision rules from `foundation` (`loyalty` + `gift_card`); the SQL repository and transactional service still live in core
 
 ## Overview
 
@@ -48,16 +48,25 @@ is `ui/src/features/gift-cards/` with `ui/src/api/giftCards.ts`.
 
 ## Currently Owns
 
-Nothing yet — `GiftCardsModule` registers with the kernel, declares its
-dependency on `sales`, and logs its lifecycle transitions.
+The public domain surface: `src/models.rs` re-exports the six `GiftCard*`
+types plus the pure rules (issue/redeem/top-up validation, expiry and
+currency guards, settlement bounds, list-query shape, ledger notes) as
+this vertical's API, and `lib.rs` re-exports the types at the crate root.
+The definitions sit in `foundation` because `kasirmu-core`'s checkout
+settlement redeems a card inside its own transaction and core may not
+depend upward on a business module (ADR-61 / C26). `GiftCardsModule`
+itself still only registers with the kernel, declares its dependency on
+`sales`, and logs its lifecycle transitions; no handlers yet.
 
 ## Promotion Checklist
 
-- [ ] Move the six `GiftCard*` types from `foundation/src/loyalty.rs` into
-      this crate's `models.rs`; re-export from `modules/loyalty` for one release so
-      downstream `use` paths keep compiling (the types already sit outside
-      `loyalty`, so this is now a move from `foundation`, not out of the module)
-- [ ] `repository.rs` — card and transaction tables (namespace: `giftcards_*`)
+- [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure
+      decision rules are re-exported here (definitions in `foundation`, per
+      the tier rule above; moving the definitions into this crate would make
+      core depend upward on a module)
+- [ ] `repository.rs` — card and transaction tables (namespace: `giftcards_*`);
+      blocked on the checkout composition moving above core, since redemption
+      runs inside core's settlement transaction today
 - [ ] `service.rs` — issuance and redemption. Every redeem must debit the card
       and record the sale line **in the same transaction**; a partial redeem
       that debits a card without a matching tender line is a money bug

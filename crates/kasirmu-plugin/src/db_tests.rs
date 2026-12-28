@@ -1089,3 +1089,120 @@ fn validate_sql_still_accepts_prefixed_comma_joins() {
         );
     }
 }
+
+// ── REFERENCES: a foreign key names a table too ─────────────────────
+
+/// A REFERENCES clause names its parent table outside every FROM/JOIN/
+/// INTO/UPDATE/TABLE position the extraction regexes watch, so
+/// CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES sales(id))
+/// passed validation and bound the plugin namespace to a core table:
+/// with foreign-key enforcement on, insert success becomes an existence
+/// oracle over core ids, and the core table gains a dependent the host
+/// schema never declared. The parent must be prefix-checked like any
+/// other table reference, in column-constraint, table-constraint,
+/// schema-qualified and comment-separated shapes alike.
+#[test]
+fn validate_sql_rejects_foreign_table_in_references_clause() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES sales(id))",
+        "CREATE TABLE plugin_test_items (sale_id INTEGER, FOREIGN KEY (sale_id) REFERENCES sales(id))",
+        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES main.sales(id))",
+        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES plugin_test_main.sales(id))",
+        "CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES/**/sales(id))",
+        "CREATE TABLE plugin_test_items (a INTEGER REFERENCES plugin_test_tags(id), b INTEGER REFERENCES sales(id))",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            err.to_string().contains("prefix"),
+            "foreign REFERENCES parent must refuse on prefix: {sql} -> {err}"
+        );
+    }
+}
+
+/// End-to-end: the foreign-key bind must not reach the engine through
+/// the execute path, while a prefixed parent stays legitimate.
+#[test]
+fn references_foreign_parent_does_not_bind_through_execute() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE sales (id INTEGER PRIMARY KEY);")
+        .unwrap();
+    let db = PluginDb::new(conn, "test");
+    let refused =
+        db.execute("CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES sales(id))");
+    assert!(
+        refused.is_err(),
+        "foreign REFERENCES parent must not bind: {refused:?}"
+    );
+    db.execute("CREATE TABLE plugin_test_tags (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.execute(
+        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id) ON DELETE CASCADE)",
+    )
+    .unwrap();
+}
+
+/// Prefixed parents and the word REFERENCES inside a string literal
+/// (data, not a clause) stay legitimate.
+#[test]
+fn validate_sql_still_accepts_prefixed_references() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id))",
+        "CREATE TABLE plugin_test_items (tag_id INTEGER, FOREIGN KEY (tag_id) REFERENCES plugin_test_tags(id) ON UPDATE CASCADE)",
+        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id) ON UPDATE SET NULL ON DELETE NO ACTION)",
+        "CREATE TABLE plugin_test_items (tag_id INTEGER REFERENCES plugin_test_tags(id) ON UPDATE RESTRICT)",
+        "INSERT INTO plugin_test_items (note) VALUES (\u{27}REFERENCES sales\u{27})",
+    ] {
+        assert!(
+            validate_sql(sql, prefix).is_ok(),
+            "prefixed REFERENCES must still pass: {sql} -> {:?}",
+            validate_sql(sql, prefix)
+        );
+    }
+}
+
+// ── ANALYZE: a maintenance verb names tables too ────────────────────
+
+/// ANALYZE sat outside BLOCKED_KEYWORDS while its maintenance siblings
+/// VACUUM and REINDEX were blocked, and it names its table in no
+/// FROM/JOIN/INTO position: `ANALYZE sales` passed validation and
+/// wrote host-owned sqlite_stat1 rows for a core table, and bare
+/// `ANALYZE` gathered statistics over the whole schema. A plugin has
+/// no legitimate statistics maintenance to run, so the verb refuses
+/// outright like VACUUM, in bare, named, prefixed and
+/// comment-separated shapes alike.
+#[test]
+fn validate_sql_rejects_analyze_maintenance_verb() {
+    let prefix = "plugin_test_";
+    for sql in [
+        "ANALYZE",
+        "ANALYZE sales",
+        "ANALYZE plugin_test_items",
+        "ANALYZE/**/sales",
+        "analyze main.sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            err.to_string().contains("ANALYZE"),
+            "ANALYZE must refuse as a blocked keyword: {sql} -> {err}"
+        );
+    }
+}
+
+/// End-to-end: ANALYZE must not reach the engine through the execute
+/// path, while a column merely containing the word stays legitimate
+/// (word-boundary matching, not substring).
+#[test]
+fn analyze_does_not_reach_the_engine_through_execute() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch("CREATE TABLE sales (id INTEGER PRIMARY KEY);")
+        .unwrap();
+    let db = PluginDb::new(conn, "test");
+    assert!(db.execute("ANALYZE sales").is_err());
+    assert!(db.execute("ANALYZE").is_err());
+    db.execute("CREATE TABLE plugin_test_items (analyze_notes TEXT)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_test_items (analyze_notes) VALUES ('x')")
+        .unwrap();
+}

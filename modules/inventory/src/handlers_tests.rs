@@ -693,8 +693,20 @@ fn handler_refuses_a_sale_beyond_available_stock() {
         seed_product(&conn); // COFFEE, qty 10
     }
     let handler = InventoryStockHandler::new(db.clone());
-    let r = handler.handle(&sale_event("COFFEE", 11));
-    assert!(r.is_err(), "overselling must refuse, got: {r:?}");
+    let err = handler
+        .handle(&sale_event("COFFEE", 11))
+        .expect_err("overselling must refuse");
+    // The refusal must be the insufficient-stock validation, not the
+    // schema CHECK (qty >= 0) surfacing as a bare database error: the
+    // operator action for a shortage is counting shelves, and a
+    // constraint message sends them to the database instead. The
+    // unguarded UPDATE used to hit that CHECK first, so this arm of
+    // the handler was unreachable for a stocked product.
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU COFFEE"),
+        "overselling must refuse as insufficient stock, got: {msg}"
+    );
     let conn = db.lock().unwrap();
     let qty: i64 = conn
         .query_row(
@@ -725,8 +737,41 @@ fn handler_refuses_when_a_bom_ingredient_is_short() {
     }
     let handler = InventoryStockHandler::new(db.clone());
     // 2 cakes need 12 COFFEE; only 10 exist.
-    let r = handler.handle(&sale_event("CAKE", 2));
-    assert!(r.is_err(), "a short ingredient must refuse, got: {r:?}");
+    let err = handler
+        .handle(&sale_event("CAKE", 2))
+        .expect_err("a short ingredient must refuse");
+    // Same classification rule as the simple arm, naming the short
+    // ingredient rather than surfacing the schema CHECK.
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU COFFEE"),
+        "a short ingredient must refuse as insufficient stock, got: {msg}"
+    );
+}
+
+/// A known stocked product with no inventory row at all is a
+/// shortage, not an unknown SKU: the unknown-SKU arm skips the line,
+/// so collapsing the two would settle the sale with nothing deducted.
+#[test]
+fn handler_refuses_a_known_product_with_no_stock_row() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p1', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 1))
+        .expect_err("a missing stock row must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU COFFEE"),
+        "a missing stock row must refuse as insufficient stock, got: {msg}"
+    );
 }
 
 /// An unmapped stored product_type still deducts (the deliberate product
@@ -1009,5 +1054,312 @@ fn handler_refuses_when_the_db_lock_is_poisoned() {
     assert!(
         format!("{err:#}").contains("db lock failed"),
         "the refusal must name the lock failure, got: {err:#}"
+    );
+}
+
+/// If the recipe table itself cannot be read (schema drift, a
+/// half-applied migration), the handler must refuse the deduction
+/// rather than fall through to the simple-product arm: deducting
+/// the composite while its ingredients stay untouched is the same
+/// silent stock drift the undecodable-row refusal exists to stop,
+/// one level up. Stock must be exactly where it started.
+#[test]
+fn handler_refuses_when_the_recipe_table_cannot_be_read() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE, qty 10
+        conn.execute_batch("DROP TABLE product_recipes;").unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("an unreadable recipe table must refuse");
+    assert!(
+        format!("{err:#}").contains("deduction failed"),
+        "the refusal must surface as a failed deduction, got: {err:#}"
+    );
+    let conn = db.lock().unwrap();
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id = 'p1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 10, "no stock may move when the recipe read fails");
+}
+
+/// Infrastructure failure must refuse, never settle or skip: if the
+/// product lookup itself cannot be prepared (schema drift, a
+/// half-applied migration), the line is not an unknown SKU — the
+/// unknown-SKU arm skips with `Ok`, so collapsing a prepare failure
+/// into that arm would settle the sale with nothing deducted.
+#[test]
+fn handler_refuses_when_the_product_lookup_cannot_be_prepared() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE products;")
+            .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("an unpreparable product lookup must refuse, not skip");
+    assert!(
+        format!("{err:#}").contains("deduction failed"),
+        "the refusal must surface as a failed deduction, got: {err:#}"
+    );
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "no stock may move when the product lookup cannot run"
+    );
+}
+
+/// Same rule at the deduction write: if the UPDATE cannot even be
+/// prepared (the inventory table is gone), both arms must surface
+/// the infrastructure failure rather than reporting insufficient
+/// stock or settling the sale.
+#[test]
+fn handler_refuses_when_the_deduction_update_cannot_be_prepared() {
+    // Simple-product arm.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE inventory;")
+            .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("an unpreparable deduction must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("deduction failed") && !msg.contains("insufficient stock"),
+        "the refusal must name the infrastructure failure, got: {msg}"
+    );
+
+    // BOM-ingredient arm.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p1', 2);
+             PRAGMA foreign_keys = OFF;
+             DROP TABLE inventory;",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("CAKE", 1))
+        .expect_err("an unpreparable ingredient deduction must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("deduction failed") && !msg.contains("insufficient stock"),
+        "the refusal must name the infrastructure failure, got: {msg}"
+    );
+}
+
+/// A deduction transaction that cannot begin must refuse: the
+/// connection is already inside a transaction (another writer holds
+/// it), so there is no atomic unit to deduct in. Settling anyway
+/// would deduct outside any rollback boundary.
+#[test]
+fn handler_refuses_when_the_transaction_cannot_begin() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch("BEGIN;").unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("a transaction that cannot begin must refuse");
+    assert!(
+        format!("{err:#}").to_lowercase().contains("transaction"),
+        "the refusal must name the transaction failure, got: {err:#}"
+    );
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch("ROLLBACK;").unwrap();
+    }
+    assert_eq!(inventory_qty(&db, "p1"), 10, "no stock may move");
+}
+
+/// Success may only be reported after the deduction commits. A
+/// deferred foreign-key violation planted by a trigger makes the
+/// UPDATE itself succeed and the COMMIT fail — exactly the shape
+/// where swallowing the commit error would report a settled sale
+/// whose deduction then rolled back, silently drifting stock.
+#[test]
+fn handler_refuses_when_the_deduction_cannot_commit() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE commit_fk_parent (id INTEGER PRIMARY KEY);
+             CREATE TABLE commit_fk_child (
+                 pid INTEGER REFERENCES commit_fk_parent(id)
+                     DEFERRABLE INITIALLY DEFERRED
+             );
+             CREATE TRIGGER plant_deferred_fk_violation
+             AFTER UPDATE ON inventory
+             BEGIN INSERT INTO commit_fk_child VALUES (999); END;",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let err = handler
+        .handle(&sale_event("COFFEE", 2))
+        .expect_err("a deduction that cannot commit must refuse");
+    assert!(
+        format!("{err:#}").contains("transaction commit failed"),
+        "the refusal must name the commit failure, got: {err:#}"
+    );
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "a refused commit must roll the deduction back"
+    );
+}
+
+/// A blank SKU is not a sale line identity: `Sku` is trimmed and
+/// non-empty by construction and the checkout producer refuses a
+/// blank line SKU at the door, so a `SaleCompleted` carrying one is
+/// an incoherent event. It must not take the unknown-SKU arm — that
+/// arm exists for a real SKU naming a non-inventory item, and
+/// collapsing the two settles the deduction with nothing deducted
+/// and no signal beyond a log line. Same refusal shape as the
+/// non-positive quantity guard, and the whole transaction rolls
+/// back, including a valid line deducted before the blank one.
+#[test]
+fn handler_refuses_a_blank_sale_line_sku() {
+    for bad_sku in ["", "   "] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_product(&conn); // COFFEE p1, qty 10
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        let err = handler
+            .handle(&sale_event(bad_sku, 2))
+            .expect_err("a blank sale line SKU must refuse, not skip");
+        assert!(
+            format!("{err:#}").contains("must not be empty"),
+            "the refusal must name the blank SKU, got: {err:#}"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p1"),
+            10,
+            "a refused sale must not move stock"
+        );
+    }
+
+    // A blank line after a valid one refuses the whole deduction:
+    // the valid line's decrement rolls back with it.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 3);
+    event
+        .line_items
+        .push(kasirmu_core::events::SaleCompletedLine {
+            sku: "  ".into(),
+            qty: 1,
+            unit_price_minor: 350,
+            tax_minor: 0,
+            tax_rate_id: None,
+        });
+    handler
+        .handle(&event)
+        .expect_err("a blank line must refuse the whole deduction");
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "the valid line must roll back with the refused blank line"
+    );
+}
+
+/// A padded or control-bearing SKU is the same incoherent identity
+/// one step on from blank: `Sku` trims on construction and no
+/// producer pads or embeds a control in an identity it minted, so
+/// `" COFFEE "` / `"COF\tFEE"` can never exact-match the stored
+/// `COFFEE` row. Before this guard such a line took the unknown-SKU
+/// arm and settled with nothing deducted — silent stock drift for a
+/// product that plainly exists. It must refuse (never trim into the
+/// row it almost names), naming the SKU, and roll the whole
+/// deduction back, including a valid line deducted before it.
+/// Interior plain space is deliberately NOT refused: `Sku` permits
+/// it, so a stored SKU carrying one can exact-match and deduct.
+#[test]
+fn handler_refuses_a_padded_or_control_bearing_sale_line_sku() {
+    for bad_sku in [
+        " COFFEE",
+        "COFFEE ",
+        " COFFEE ",
+        "\tCOFFEE",
+        "COF\tFEE",
+        "COF\u{7}FEE",
+    ] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_product(&conn); // COFFEE p1, qty 10
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        let err = handler
+            .handle(&sale_event(bad_sku, 2))
+            .expect_err("a padded/control sale line SKU must refuse, not skip");
+        assert!(
+            format!("{err:#}").contains("sku"),
+            "the refusal must name the garbled SKU field for {bad_sku:?}, got: {err:#}"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p1"),
+            10,
+            "a refused sale for {bad_sku:?} must not move stock"
+        );
+    }
+
+    // A garbled line after a valid one refuses the whole deduction:
+    // the valid line's decrement rolls back with it.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 3);
+    event
+        .line_items
+        .push(kasirmu_core::events::SaleCompletedLine {
+            sku: " COFFEE ".into(),
+            qty: 1,
+            unit_price_minor: 350,
+            tax_minor: 0,
+            tax_rate_id: None,
+        });
+    handler
+        .handle(&event)
+        .expect_err("a padded line must refuse the whole deduction");
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "the valid line must roll back with the refused padded line"
     );
 }

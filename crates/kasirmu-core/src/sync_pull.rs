@@ -44,13 +44,22 @@ pub struct Snapshot {
     #[serde(default)]
     pub(crate) version: u32,
     /// Products to upsert, keyed by `sku`.
-    #[serde(default)]
+    ///
+    /// REQUIRED, deliberately without `#[serde(default)]` — same
+    /// ruling as the baseline flags below and the twin
+    /// `platform_sync::transport::SyncSnapshotResponse`, whose Vec
+    /// fields carry no default. The only producer always emits all
+    /// three section keys, empty arrays included (the cloud
+    /// snapshot handler builds the envelope from `snapshot_all`;
+    /// the OpenAPI schema lists all three as required), so there
+    /// is no partial-envelope shape: an absent section is a
+    /// drifted payload, and defaulting it to empty would apply the
+    /// rest and report success with 0 pulled — indistinguishable
+    /// from a genuinely empty tenant section.
     pub(crate) products: Vec<SnapshotProduct>,
-    /// Tax rates to upsert, keyed by `id`.
-    #[serde(default)]
+    /// Tax rates to upsert, keyed by `id`. REQUIRED — see `products`.
     pub(crate) tax_rates: Vec<SnapshotTaxRate>,
-    /// Users to upsert, keyed by `username`.
-    #[serde(default)]
+    /// Users to upsert, keyed by `username`. REQUIRED — see `products`.
     pub(crate) users: Vec<SnapshotUser>,
 }
 
@@ -78,7 +87,13 @@ pub(crate) struct SnapshotProduct {
     /// ISO-8601 last price-change timestamp; defaults to `now()`.
     price_updated_at: Option<String>,
     /// Whether the product requires serial-number capture at checkout.
-    #[serde(default)]
+    ///
+    /// REQUIRED, deliberately without `#[serde(default)]` — same ruling as
+    /// `SnapshotTaxRate::is_default` and the twin
+    /// `platform_sync::transport::SnapshotProduct`: baseline column
+    /// (`20260813_init.sql:450`), always emitted by both snapshot
+    /// producers, and the upsert overwrites the stored flag, so a
+    /// defaulted `false` would silently drop serial tracking.
     track_serial: bool,
     /// Store scoping for the soft-scoping layer (migration 069/117).
     ///
@@ -103,7 +118,11 @@ pub(crate) struct SnapshotProduct {
     /// Active/sellable status — synced so retirement propagates to every
     /// store. `cost_minor`, `default_supplier_id`, and `popularity_score` are
     /// deliberately absent (local-only, ADR #36 D2 / ADR #37 D4).
-    #[serde(default = "default_true")]
+    ///
+    /// REQUIRED, deliberately without a serde default: baseline column
+    /// (`20260813_init.sql:457`), always emitted by both producers, and
+    /// defaulting to `true` would resurrect a retired product as sellable
+    /// on import, which overwrites the stored flag.
     is_active: bool,
 }
 
@@ -204,17 +223,16 @@ pub(crate) struct SnapshotUser {
     /// FK to `roles.id`.
     pub(crate) role_id: String,
     /// Whether this user can log in.
-    #[serde(default = "default_true")]
+    ///
+    /// REQUIRED, deliberately without a serde default: baseline column
+    /// (`20260813_init.sql:978`), always emitted by both producers, and
+    /// defaulting to `true` would re-enable a disabled operator on
+    /// import, which overwrites the stored flag.
     pub(crate) is_active: bool,
     /// ISO-8601 creation timestamp.
     pub(crate) created_at: Option<String>,
     /// ISO-8601 last-update timestamp.
     pub(crate) updated_at: Option<String>,
-}
-
-/// Default `true` for `is_active` so a missing field means "user is active".
-fn default_true() -> bool {
-    true
 }
 
 /// Fetch a snapshot from the server via `GET /api/sync/snapshot` (async).
@@ -274,9 +292,9 @@ pub async fn fetch_snapshot_from_server(config: &SyncConfig) -> Result<Snapshot,
 ///    is the honest variant, and it is the one every sibling already used.
 /// 2. **No caller branches on the variant.** The only match on the pull
 ///    result that names a variant is `matches!(snapshot, Err(AuthExpired))`
-///    (crates/kasirmu-bridge/src/sync.rs:898); the error is otherwise consumed
+///    (crates/kasirmu-bridge/src/sync.rs:726); the error is otherwise consumed
 ///    by a catch-all `Err(e) => Ok(PullResult { error: Some(e.to_string()), .. })`
-///    (:1000-1006). So the
+///    (:94-100). So the
 ///    variant carries no behaviour for a caller to lose — but the MESSAGE
 ///    does reach an operator through that `to_string()`, which is why the
 ///    wording is now the shared one and not a pull-only second phrasing.

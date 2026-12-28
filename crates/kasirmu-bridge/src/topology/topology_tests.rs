@@ -1418,7 +1418,7 @@ fn wire_with_no_optional_fields() {
 
 /// A stored node or wire without a usable `id` must be refused at load.
 ///
-/// WHY THIS EXISTS. `validate_load_shape` (`semantics.rs:265`) is the ONLY shape gate
+/// WHY THIS EXISTS. `validate_load_shape` (`semantics.rs:194`) is the ONLY shape gate
 /// on the editor's load path -- `commands.rs:223` runs it after
 /// `validate_topology_envelope` and deliberately runs NEITHER the structural gate NOR
 /// the semantic-ownership gate there. It had no test: MEASURED, gutting its helper

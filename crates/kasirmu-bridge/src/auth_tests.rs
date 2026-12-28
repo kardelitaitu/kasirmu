@@ -6181,13 +6181,15 @@ fn s30a_pin_verification_maps_library_faults_to_internal() {
     // A library fault is Internal with the door's exact text —
     // never a mismatch a caller could read as a wrong PIN, and
     // never a pass. Both clean answers pass through untouched.
-    assert!(pin_verification::<&str>(Ok(true)).expect("match"));
-    assert!(!pin_verification::<&str>(Ok(false)).expect("mismatch"));
-    let err =
-        pin_verification(Err("argon2 exploded")).expect_err("a verifier library fault must refuse");
+    assert!(pin_verification(Ok(true)).expect("match"));
+    assert!(!pin_verification(Ok(false)).expect("mismatch"));
+    let err = pin_verification(Err(platform_core::PlatformError::Internal(
+        "argon2 exploded".into(),
+    )))
+    .expect_err("a verifier library fault must refuse");
     assert!(
         matches!(&err, BridgeError::Internal(m)
-            if m.as_str() == "PIN verification failed: argon2 exploded"),
+            if m.as_str() == "PIN verification failed: internal error: argon2 exploded"),
         "got {err:?}"
     );
 }
@@ -6526,7 +6528,7 @@ fn s32a_pin_verification_production_error_type_is_internal() {
             if m.as_str() == "PIN verification failed: internal error: argon2 exploded"),
         "got {err:?}"
     );
-    assert!(pin_verification::<platform_core::PlatformError>(Ok(true)).expect("match"));
+    assert!(pin_verification(Ok(true)).expect("match"));
 }
 
 #[test]
@@ -6600,7 +6602,7 @@ fn s32a_persist_device_registry_encode_fault_writes_nothing() {
     let conn = crate::testing::temp_conn();
     Settings::set(&conn, &device_registry_key("user-owner"), "[\"dev-keep\"]").unwrap();
 
-    persist_device_registry(&conn, "user-owner", &Boom);
+    persist_device_registry(&conn, "user-owner", serde_json::to_string(&Boom));
     assert_eq!(
         read_registered_device_ids(&conn, "user-owner"),
         vec!["dev-keep".to_string()],
@@ -6608,7 +6610,11 @@ fn s32a_persist_device_registry_encode_fault_writes_nothing() {
     );
 
     // The clean payload still persists through the same seam.
-    persist_device_registry(&conn, "user-owner", &vec!["dev-a".to_string()]);
+    persist_device_registry(
+        &conn,
+        "user-owner",
+        serde_json::to_string(&vec!["dev-a".to_string()]),
+    );
     assert_eq!(
         read_registered_device_ids(&conn, "user-owner"),
         vec!["dev-a".to_string()],
@@ -6629,4 +6635,87 @@ fn s32a_replication_refusal_for_a_vanished_user() {
             if m.as_str() == "Authenticated user no longer exists"),
         "got {err:?}"
     );
+}
+
+/// The DB-fault arms behind `create_session`'s org and terminal
+/// derivations and `staff_login`'s role lookup: a broken table is
+/// a Core Db fault that mints nothing, never the Invalid denial a
+/// healthy check produces (unknown organization / unbound terminal
+/// / dangling role) — corruption must not read as refusal.
+#[tokio::test]
+async fn s35c_auth_db_faults_are_core_and_mint_nothing() {
+    // Org lookup faults: not "Unknown organization".
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let app = test_app(conn);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE legal_entities;")
+            .unwrap();
+    }
+    let mut args = slice12b_create_args();
+    args.org_id = Some("org-a".into());
+    let err = create_session(&app.ctx(), &args)
+        .await
+        .expect_err("a faulting org lookup must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "org fault: got {err:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+
+    // Terminal resolution faults: not an unbound-terminal claim
+    // standing as the device identity.
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    let app = test_app(conn);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE terminals;")
+            .unwrap();
+    }
+    let err = create_session(&app.ctx(), &slice12b_create_args())
+        .await
+        .expect_err("a faulting terminal lookup must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "terminal fault: got {err:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
+
+    // Role lookup faults after a correct PIN: not a login with
+    // invented permissions, and not the dangling-role Internal.
+    let app = login_app(None);
+    {
+        let db = app.ctx().lock_global().await;
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE roles;")
+            .unwrap();
+    }
+    let err = staff_login(&app.ctx(), &slice12b_login_args("owner", "1234"))
+        .await
+        .expect_err("a faulting role lookup must refuse the login");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "role fault: got {err:?}"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 0);
 }

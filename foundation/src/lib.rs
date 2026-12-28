@@ -49,7 +49,10 @@ live work.
 //!
 //! This crate is the bottom of the dependency graph, so anything it takes on is taken on by every
 //! other crate. The rule: **pure computation, value types and thin facades are welcome; a database
-//! driver, an async runtime, network or filesystem IO, or a platform service is not.** Two judgement
+//! driver, an async runtime, network IO, or a platform service is not.** One recorded exception:
+//! [`data_paths`] and [`pre_pull_backup`] carry `std`-only filesystem helpers (path policy,
+//! backup rotation) moved down from kasirmu-bridge — no driver, runtime or platform service
+//! rides along, and every caller above the bridge would otherwise duplicate the policy. Two judgement
 //! calls are recorded rather than hidden: `tracing` (a facade that does nothing without a subscriber
 //! installed) arrived with `ProductType::parse_stored_or_default`'s documented warning, and `chrono`
 //! arrived with three sales constructors that stamp `created_at`. Both came in on 2026-09-28 with
@@ -58,23 +61,38 @@ live work.
 //!
 //! # Contents
 //!
+//! - [`audit_dto`] — audit wire DTOs/args, cursor/review/date rules, CSV rows
 //! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
 //! - [`sku`] — [`Sku`] and [`LineId`] identifiers
 //! - [`cart`] — [`Cart`], [`CartLine`], [`CartId`], [`CartError`]
+//! - [`config_validator`] — startup configuration validation (live environment and supplied-map forms)
 //! - [`enums`] — shared enums ([`SaleStatus`], [`PaymentMethod`])
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
+//! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
+//! - [`desktop_link`] — device-link callback shapes, browser pages and redirect parsing
+//! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
+//! - [`rate_limiter`] — sliding-window login PIN rate limiter
 //! - [`topology`] — semantic validation for the topology graph
+//! - [`topology_envelope`] — topology envelope, settings-key and template-name logic
+//! - [`topology_revision`] — topology revision shapes and normalisation rules
+//! - [`sync_dto`] — cloud-sync wire types, settings validation and write plans
+//! - [`sync_wire`] — offline-queue and sync push/pull/auth/memo wire vocabulary (ADR-80)
+//! - [`offline`] — compatibility re-export of the `sync_wire` queue vocabulary, plus `RemoteSyncFailure`
 //! - [`workspace_type`] — workspace vertical keys
+//! - [`regional`] — regional scope chain, market presets and axis validation
+//! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
 //! - [`updater`] — Android update manifest contract and pure update decision
 
 #![deny(unsafe_code)]
 
 pub mod analytics;
 pub mod audit;
+pub mod audit_dto;
 pub mod audit_security;
 pub mod barcode;
+pub mod build_fingerprint;
 pub mod cart;
 pub mod config_validator;
 pub mod constants;
@@ -83,10 +101,13 @@ pub mod contracts;
 pub mod customer;
 pub mod customers_dto;
 pub mod data_dto;
+pub mod data_paths;
+pub mod desktop_link;
 pub mod dto;
 pub mod enums;
 pub mod errors;
 pub mod events;
+pub mod gift_card;
 pub mod inventory;
 pub mod kds;
 pub mod lan_passphrase;
@@ -98,21 +119,27 @@ pub mod offline;
 pub mod offline_dto;
 pub mod percentage;
 pub mod popularity;
+pub mod pre_pull_backup;
 pub mod products_dto;
 pub mod profile;
 pub mod purchase_order;
 pub mod rate_limiter;
 pub mod receipt_code;
 pub mod receipt_format;
+pub mod regional;
 pub mod sales;
 pub mod shift_report;
 pub mod sku;
 pub mod staff_dto;
+pub mod sync_dto;
+pub mod sync_wire;
 pub mod tax;
 pub mod terminal;
 pub mod timezone;
 pub mod topology;
+pub mod topology_envelope;
 pub mod topology_model;
+pub mod topology_revision;
 pub mod updater;
 pub mod validation;
 pub mod webp;
@@ -145,9 +172,10 @@ pub use loyalty::{
 };
 pub use money::{Currency, InvalidCurrencyCode, Money, format_minor};
 pub use percentage::Percentage;
+pub use rate_limiter::{DEFAULT_MAX_TRACKED_USERNAMES, LoginRateLimiter};
 pub use sales::{Refund, RefundLine, Sale, SaleLine, default_version};
 pub use sku::{LineId, Sku};
-pub use tax::{RoundingMode, TaxRate};
+pub use tax::{RoundingMode, TaxRate, TaxRateScope};
 pub use terminal::{Terminal, TerminalId};
 pub use topology::TopologyValidationError;
 pub use validation::{

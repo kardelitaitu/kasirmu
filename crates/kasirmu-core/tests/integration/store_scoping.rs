@@ -349,10 +349,12 @@ fn apply_wire_snapshot<'a>(conn: &'a Connection, json: &'a str) -> kasirmu_core:
 fn snapshot_apply_preserves_store_scoping_end_to_end() {
     let conn = setup();
     let json = r#"{
+        "tax_rates": [],
+        "users": [],
         "products": [
-            {"id": "p-a", "sku": "SKU-A", "name": "Prod A", "price_minor": 100, "currency": "USD", "store_id": "store-a"},
-            {"id": "p-b", "sku": "SKU-B", "name": "Prod B", "price_minor": 200, "currency": "USD", "store_id": "store-b"},
-            {"id": "p-g", "sku": "SKU-G", "name": "Prod Global", "price_minor": 300, "currency": "USD"}
+            {"id": "p-a", "sku": "SKU-A", "name": "Prod A", "price_minor": 100, "currency": "USD", "track_serial": false, "is_active": true, "store_id": "store-a"},
+            {"id": "p-b", "sku": "SKU-B", "name": "Prod B", "price_minor": 200, "currency": "USD", "track_serial": false, "is_active": true, "store_id": "store-b"},
+            {"id": "p-g", "sku": "SKU-G", "name": "Prod Global", "price_minor": 300, "currency": "USD", "track_serial": false, "is_active": true}
         ]
     }"#;
     let s = apply_wire_snapshot(&conn, json);
@@ -390,8 +392,10 @@ fn snapshot_apply_preserves_store_scoping_end_to_end() {
 fn snapshot_with_unknown_store_id_is_rejected_fail_closed() {
     let conn = setup();
     let json = r#"{
+        "tax_rates": [],
+        "users": [],
         "products": [
-            {"id": "p-x", "sku": "SKU-X", "name": "Ghost", "price_minor": 100, "currency": "USD", "store_id": "ghost-store"}
+            {"id": "p-x", "sku": "SKU-X", "name": "Ghost", "price_minor": 100, "currency": "USD", "track_serial": false, "is_active": true, "store_id": "ghost-store"}
         ]
     }"#;
     let s = store(&conn);

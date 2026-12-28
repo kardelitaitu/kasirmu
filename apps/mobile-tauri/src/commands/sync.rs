@@ -83,6 +83,7 @@ use test_seams::*;
 /// Get sync settings resolved from a session token. ADR #7.
 /// SYNC_MANAGE in the bridge twin (see module doc).
 #[command]
+#[specta::specta]
 pub async fn get_sync_settings_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -95,6 +96,7 @@ pub async fn get_sync_settings_scoped(
 
 /// Update sync settings resolved from a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn update_sync_settings_scoped(
     session_token: String,
     args: UpdateSyncSettingsArgs,
@@ -110,6 +112,7 @@ pub async fn update_sync_settings_scoped(
 /// from a session token. ADR #7. Bounded batches with one
 /// auth-refresh retry (bridge body).
 #[command]
+#[specta::specta]
 pub async fn sync_run_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -123,6 +126,7 @@ pub async fn sync_run_scoped(
 /// Request a new JWT API token from the cloud server, resolved from
 /// a session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn request_sync_token_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -136,6 +140,7 @@ pub async fn request_sync_token_scoped(
 /// Read the caller's own sync plan from the server, resolved from a
 /// session token. ADR #7.
 #[command]
+#[specta::specta]
 pub async fn get_sync_plan_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -149,6 +154,7 @@ pub async fn get_sync_plan_scoped(
 /// Test the cloud sync connection by pinging the configured server
 /// (pre-session, no authentication required).
 #[command]
+#[specta::specta]
 pub async fn test_sync_connection(
     state: State<'_, AppState>,
 ) -> Result<sync_client::PingResult, AppError> {
@@ -160,6 +166,7 @@ pub async fn test_sync_connection(
 
 /// Session-scoped variant of `test_sync_connection`.
 #[command]
+#[specta::specta]
 pub async fn test_sync_connection_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -175,6 +182,7 @@ pub async fn test_sync_connection_scoped(
 /// store database and disposes of it after the apply (bridge body);
 /// `db_path` only identifies the legacy backup family.
 #[command]
+#[specta::specta]
 pub async fn sync_pull_scoped(
     session_token: String,
     args: SyncPullArgs,
@@ -190,6 +198,7 @@ pub async fn sync_pull_scoped(
 /// List conflicts flagged for manager review (scoped). Credentials
 /// read from the session's scoped store (ctx policy).
 #[command]
+#[specta::specta]
 pub async fn list_sync_conflicts_scoped(
     session_token: String,
     state: State<'_, AppState>,
@@ -204,6 +213,7 @@ pub async fn list_sync_conflicts_scoped(
 /// Record a manager's decision on a conflict (scoped). Returns
 /// `false` when the row was not open; every other refusal is an `Err`.
 #[command]
+#[specta::specta]
 pub async fn resolve_sync_conflict_scoped(
     session_token: String,
     state: State<'_, AppState>,

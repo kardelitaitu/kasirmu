@@ -109,14 +109,25 @@ impl<'a> InventoryRepository<'a> {
             created_at: row.get(7)?,
             updated_at: row.get(8)?,
             price_updated_at: row.get(9)?,
-            track_serial: row.get::<_, i64>(10).unwrap_or(0) != 0,
+            // Every remaining column propagates its read with `?`, never
+            // `unwrap_or`. `track_serial`/`version`/`cost_minor` are
+            // NOT NULL with schema defaults and the text columns are
+            // nullable (NULL already reads as `None` through
+            // `Option<String>`), so the old defaults never fired for
+            // absence — only for corruption, where each invented a
+            // plausible wrong answer: cost 0 (margin against a free
+            // product), version 1 (the CAS token rewound), serial
+            // tracking off, supplier/brand/rack/notes/unit dropped.
+            // Same ruling as kasirmu-core's `row_to_product`; pinned
+            // column-by-column in repository_tests.rs.
+            track_serial: row.get::<_, i64>(10)? != 0,
             product_type,
-            version: row.get(12).unwrap_or(1),
-            cost_minor: row.get(13).unwrap_or(0),
-            brand: row.get(14).unwrap_or(None),
-            rack_location: row.get(15).unwrap_or(None),
-            notes: row.get(16).unwrap_or(None),
-            unit: row.get(17).unwrap_or(None),
+            version: row.get(12)?,
+            cost_minor: row.get(13)?,
+            brand: row.get(14)?,
+            rack_location: row.get(15)?,
+            notes: row.get(16)?,
+            unit: row.get(17)?,
             // `image_hash` is index 21, NOT 20: the SELECT puts `popularity_score`
             // at 20 and `image_hash` LAST. The pre-fix `row.get(20)` therefore read
             // the popularity score into this field and never touched the real
@@ -139,8 +150,8 @@ impl<'a> InventoryRepository<'a> {
             // read here returns a silently wrong answer either way, so the only safe
             // default is one that cannot claim the product is sellable.
             is_active: row.get::<_, i64>(18)? != 0,
-            default_supplier_id: row.get(19).unwrap_or(None),
-            image_hash: row.get(21).unwrap_or(None),
+            default_supplier_id: row.get(19)?,
+            image_hash: row.get(21)?,
         })
     }
 

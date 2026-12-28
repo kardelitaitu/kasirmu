@@ -62,7 +62,9 @@ impl InventoryStockHandler {
     ///
     /// Returns `Ok(())` if the deduction succeeded (or was skipped — an
     /// unknown SKU, or a non-inventory type carrying no recipe).
-    /// Returns `Err` if a deduction failed (e.g. insufficient stock).
+    /// Returns `Err` if a deduction failed (e.g. insufficient stock),
+    /// or if the line itself is incoherent (blank SKU, non-positive
+    /// quantity) — those never take the unknown-SKU skip.
     fn handle_line(
         &self,
         tx: &rusqlite::Transaction<'_>,
@@ -70,6 +72,36 @@ impl InventoryStockHandler {
         qty: i64,
     ) -> Result<(), InventoryError> {
         use rusqlite::params;
+
+        // A blank SKU is not a sale line identity: `Sku` is trimmed
+        // and non-empty by construction and checkout refuses a blank
+        // line SKU at the door, so one arriving here is an incoherent
+        // event, not a non-inventory item. Refuse before any lookup
+        // rather than taking the unknown-SKU skip below, which would
+        // settle the deduction with nothing deducted.
+        if sku.trim().is_empty() {
+            return Err(InventoryError::validation(
+                "sku",
+                "sale line SKU must not be empty",
+            ));
+        }
+
+        // A padded or control-bearing SKU is the same incoherent
+        // identity one step on: `Sku` trims on construction and no
+        // producer pads or embeds a control in an identity it
+        // minted, so such a spelling can never exact-match the
+        // stored row and would take the unknown-SKU skip below,
+        // settling the deduction with nothing deducted for a
+        // product that exists. Refuse rather than trim it into the
+        // row it almost names. Interior plain space stays allowed:
+        // `Sku` permits it, so a stored SKU carrying one can
+        // exact-match and deduct.
+        if sku.trim() != sku || sku.chars().any(char::is_control) {
+            return Err(InventoryError::validation(
+                "sku",
+                "sale line SKU must not be whitespace-padded or contain control characters",
+            ));
+        }
 
         // A non-positive quantity is not a sale line: deducting it
         // would ADD stock (qty - (-n)) or silently succeed as a
@@ -190,8 +222,13 @@ impl InventoryStockHandler {
             // prepared at each site. The cache is keyed by SQL text and lives on the
             // `Connection`; `Transaction` derefs to its `Connection`, so `tx` reaches
             // the same cache the connection keeps across transactions.
-            let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 RETURNING qty")?;
-            // No row is a shortage; a database error surfaces as itself.
+            let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 AND qty >= ?1 RETURNING qty")?;
+            // The qty guard makes a shortage (or a missing stock row)
+            // return no row, so it refuses as insufficient stock below.
+            // Unguarded, the schema CHECK (qty >= 0) fired first and the
+            // shortage surfaced as a bare database error, leaving the
+            // validation arm unreachable for a stocked product. A real
+            // database error still surfaces as itself.
             let new_qty: Result<i64, rusqlite::Error> =
                 update_stmt.query_row(params![qty, now, &product_id], |r| r.get(0));
             match new_qty {
@@ -237,8 +274,10 @@ impl InventoryStockHandler {
                 // O-M64: same SQL text as the simple-product arm above, so this takes
                 // the already-prepared statement out of the connection's cache instead
                 // of preparing it once per ingredient.
-                let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 RETURNING qty")?;
-                // Same split as the simple arm.
+                let mut update_stmt = tx.prepare_cached("UPDATE inventory SET qty = qty - ?1, updated_at = ?2 WHERE product_id = ?3 AND qty >= ?1 RETURNING qty")?;
+                // Same split as the simple arm: the qty guard routes a
+                // short or missing ingredient row to insufficient stock
+                // instead of the schema CHECK.
                 let new_qty: Result<i64, rusqlite::Error> = update_stmt
                     .query_row(params![deduct_qty, now, &ingredient_product_id], |r| {
                         r.get(0)

@@ -1466,3 +1466,230 @@ describe('EodReportScreen report day (store anchor)', () => {
   });
 });
 
+// ── The printed sheet and the export, for a day that actually had these rows ──
+//
+// The existing print case asserts that printReceiptScoped was CALLED and the CSV
+// cases assert the LABELS. Neither had ever had a day with a receivable collection
+// on it, an over drawer, or a drawer whose difference was never recorded, so the
+// receivable block in the printed body, the signed difference printout and the
+// CSV's receivable row were typed but never rendered.
+describe('EodReportScreen — a printed sheet with a receivable and a drawer that never reconciled (round 239)', () => {
+  const today = new Date().toISOString().slice(0, 10);
+
+  beforeEach(() => {
+    mockEodReportScoped.mockReset();
+    mockListShifts.mockReset();
+    mockPrintReceipt.mockReset();
+    mockCloseShift.mockReset();
+    mockDownloadCsv.mockReset();
+    mockGetPrimaryLocationScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: 'UTC' });
+    mockPrintReceipt.mockResolvedValue(undefined);
+  });
+
+  it('prints the receivable collections block and a signed drawer difference', async () => {
+    mockEodReportScoped.mockResolvedValue(
+      makeEodReport({ receivable_collections_count: 2, receivable_collections_total: 100000 }),
+    );
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        openedAt: today + 'T08:00:00.000Z',
+        closedAt: today + 'T18:00:00.000Z',
+        cashDifferenceMinor: 50000,
+      }),
+      // A drawer that closed without a counted figure: every money cell for it is
+      // a dash, and it must NOT contribute a zero to the totals row.
+      makeShift({
+        id: 'shift-unreconciled',
+        openedAt: today + 'T09:00:00.000Z',
+        closedAt: today + 'T17:00:00.000Z',
+        closingBalanceMinor: null,
+        expectedCashMinor: null,
+        cashDifferenceMinor: null,
+        totalSalesMinor: 0,
+      }),
+    ]);
+    renderScreen();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('Print'));
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('PIUTANG COLLECTIONS');
+    expect(payload.body, 'the receivable row must carry its bundle label').toContain('Piutang Collections');
+    expect(payload.body, 'the count comes from receivable_collections_count').toContain('  2 tx');
+    expect(payload.body, 'the total comes from receivable_collections_total').toContain('Rp 100.000');
+    // A positive difference prints with an explicit sign, so an over is not read as a short.
+    expect(payload.body).toContain('+Rp 50.000');
+    expect(payload.body, 'a drawer with no recorded difference prints a dash').toContain('—');
+  });
+
+  it('exports the receivable row, and the unresolved drawer as a dash', async () => {
+    mockEodReportScoped.mockResolvedValue(
+      makeEodReport({ receivable_collections_count: 2, receivable_collections_total: 100000 }),
+    );
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        openedAt: today + 'T08:00:00.000Z',
+        closedAt: today + 'T18:00:00.000Z',
+        closingBalanceMinor: null,
+        expectedCashMinor: null,
+        cashDifferenceMinor: null,
+      }),
+    ]);
+    renderScreen();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByText('Export CSV'));
+    await waitFor(() => expect(mockDownloadCsv).toHaveBeenCalledTimes(1), { timeout: 2000 });
+
+    const [csv] = mockDownloadCsv.mock.calls[0] as [string, string];
+    expect(csv, 'the export must carry the receivable row the screen shows').toContain(
+      'Piutang Collections,Rp 100.000',
+    );
+    // The null drawer contributes 0 to every total: the reconciliation row is a SUM
+    // of the day's drawers, so a dash there would be a different claim.
+    expect(csv).toContain('Net difference,Rp 0');
+  });
+
+  it('takes the counted-cash hint from the bundle, which masks the currency-aware one', async () => {
+    // EodReportScreen.tsx:1041 carries a currency-aware hint
+    // (minorUnitExponent(currency) > 0 ? 'e.g. 150.00' : 'e.g. 150000'), but it is the
+    // FALLBACK for a missing bundle message: <Localized attrs={{ placeholder: true }}>
+    // overwrites the attribute from eod-close-counted-placeholder, which is a single
+    // static string. So the arm is unreachable while the bundle defines the key, and a
+    // USD store is shown an IDR-shaped hint. Pinned here so the day someone localises
+    // that key (or drops the override) the change is a test change, not a silent one.
+    mockEodReportScoped.mockResolvedValue(makeEodReport({ currency: 'USD' }));
+    mockListShifts.mockResolvedValue([
+      makeShift({ status: 'open', closedAt: null, closingBalanceMinor: null }),
+    ]);
+    renderScreen();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId('eod-close-shift-btn'));
+
+    const input = await screen.findByLabelText('Counted cash in drawer');
+    expect(input.getAttribute('placeholder')).toBe('e.g. 150000');
+  });
+});
+
+// ── A report that omits the optional block, and a drawer that came out over ──
+describe('EodReportScreen — a sparse row and an over drawer (round 222)', () => {
+  beforeEach(() => {
+    mockEodReportScoped.mockReset();
+    mockListShifts.mockReset();
+    mockPrintReceipt.mockReset();
+    mockCloseShift.mockReset();
+    mockDownloadCsv.mockReset();
+    mockGetPrimaryLocationScoped.mockReset();
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-1', timezone: 'UTC' });
+  });
+
+  // The receivable block is optional in the payload: a store that has never taken a
+  // piutang payment sends the fields ABSENT, not zero. Every fixture in the suite
+  // carried both, so the fallbacks on the printed sheet, the CSV and the card had
+  // never been the ones that answered.
+  it('prints and exports a report with no currency and no receivable block', async () => {
+    const sparse = {
+      ...makeEodReport(),
+      currency: undefined,
+      receivable_collections_total: undefined,
+      receivable_collections_count: undefined,
+    } as unknown as EodReport;
+    mockEodReportScoped.mockResolvedValue(sparse);
+    mockListShifts.mockResolvedValue([]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('Print')).toBeTruthy());
+    // No piutang block is offered when the fields are absent.
+    expect(screen.queryByText('Piutang Collections')).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Print'));
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    // USD is the fallback code: the sheet prints the dollar symbol and a real
+    // two-decimal amount rather than a blank currency or bare minor units.
+    expect(payload.body).toContain('$ 5.000,00');
+    expect(payload.body).not.toContain('PIUTANG COLLECTIONS');
+    expect(payload.body).not.toContain('undefined');
+    expect(payload.body).not.toContain('NaN');
+
+    // The CSV writer takes the same path: no piutang row is emitted for a store
+    // whose collections total is absent.
+    await user.click(screen.getByText('Export CSV'));
+    await waitFor(() => expect(mockDownloadCsv).toHaveBeenCalledTimes(1));
+    const [csv] = mockDownloadCsv.mock.calls[0] as [string, string];
+    expect(csv).not.toContain('Piutang');
+  });
+
+  // The count and the total are separate optional fields. A store that recorded a
+  // collection total but no count sends one and not the other, and the two surfaces
+  // answer the missing number differently on purpose: the card counts zero
+  // transactions, the printed line assumes one.
+  it('renders a collection total that carries no count', async () => {
+    mockEodReportScoped.mockResolvedValue(
+      makeEodReport({
+        receivable_collections_total: 5000,
+        receivable_collections_count: undefined,
+      } as unknown as Partial<EodReport>),
+    );
+    mockListShifts.mockResolvedValue([]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('0 transactions')).toBeTruthy());
+    expect(screen.getAllByText('Piutang Collections').length).toBeGreaterThanOrEqual(1);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Print'));
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('1 tx');
+    expect(payload.body).not.toContain('undefined');
+  });
+
+  // A drawer that came out OVER is the mirror of the shortfall the suite already
+  // closed on: the printed line needs a leading +, and the summary card needs the
+  // positive modifier instead of the negative one. A second drawer was never
+  // counted at all, which is the third state of the same cell.
+  it('prints an over drawer with a plus and an uncounted one with a dash', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    mockEodReportScoped.mockResolvedValue(makeEodReport());
+    mockListShifts.mockResolvedValue([
+      makeShift({
+        id: 'shift-over',
+        openedAt: `${today}T08:00:00.000Z`,
+        closedAt: `${today}T18:00:00.000Z`,
+        closingBalanceMinor: 425000,
+        expectedCashMinor: 400000,
+        cashDifferenceMinor: 25000,
+      }),
+      makeShift({
+        id: 'shift-uncounted',
+        openedAt: `${today}T09:00:00.000Z`,
+        closedAt: `${today}T19:00:00.000Z`,
+        closingBalanceMinor: null,
+        expectedCashMinor: null,
+        cashDifferenceMinor: null,
+      }),
+    ]);
+    mockPrintReceipt.mockResolvedValue(undefined);
+    renderScreen();
+
+    await waitFor(() => expect(screen.getByText('Print')).toBeTruthy());
+    // The on-screen reconciliation adds the two drawers up and lands OVER.
+    await waitFor(() => expect(document.querySelector('.eod-report-shift-diff--positive')).not.toBeNull());
+    expect(document.querySelector('.eod-report-shift-diff--negative')).toBeNull();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByText('Print'));
+    await waitFor(() => expect(mockPrintReceipt).toHaveBeenCalledTimes(1));
+    const [, payload] = mockPrintReceipt.mock.calls[0] as [string, { body: string }];
+    expect(payload.body).toContain('+Rp 25.000');
+    expect(payload.body).toContain('—');
+  });
+});

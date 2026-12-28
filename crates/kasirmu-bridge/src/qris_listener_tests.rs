@@ -308,3 +308,24 @@ async fn low15_simulate_scoped_refuses_untrusted_or_unparseable() {
         "got {err:?}"
     );
 }
+
+// ── Slice 35b: both platform status shapes ──────────────────────────
+
+#[test]
+fn s35b_listener_status_names_both_platforms() {
+    // The scoped door answers for the host it runs on, so the Android
+    // shape is pinned here directly: a tablet must report itself
+    // supported/enabled/connected as "android", and a desktop must
+    // report none of the three as "desktop" — never a mix.
+    let android = listener_status(true);
+    assert!(android.is_supported);
+    assert!(android.is_enabled);
+    assert!(android.is_connected);
+    assert_eq!(android.platform, "android");
+
+    let desktop = listener_status(false);
+    assert!(!desktop.is_supported);
+    assert!(!desktop.is_enabled);
+    assert!(!desktop.is_connected);
+    assert_eq!(desktop.platform, "desktop");
+}

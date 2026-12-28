@@ -26,3 +26,8 @@ snow = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+
+[dev-dependencies]
+# Paused-clock handshake stage-timeout tests (noise_tests); feature only,
+# no new crates in the lockfile.
+tokio = { workspace = true, features = ["test-util"] }

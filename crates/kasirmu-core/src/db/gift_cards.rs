@@ -14,6 +14,13 @@ advertises spendable stored value the redeem path will refuse.
 next: the expired-status decision above | perf: N+1 txn fetch in list_gift_cards is bounded at 5/card
 */
 
+use foundation::gift_card::{
+    GiftCardListParam, GiftCardRefusal, SaleSettlementRow, gift_card_list_query, issue_ledger_note,
+    redeem_ledger_note, standalone_redemption_refusal, top_up_ledger_note,
+    validate_card_for_redemption, validate_card_for_top_up, validate_freeze_status,
+    validate_issue_input, validate_redeem_amount, validate_redemption_due, validate_replay_amount,
+    validate_sale_for_redemption, validate_top_up_amount, validate_unfreeze_status,
+};
 use rusqlite::{Transaction, TransactionBehavior, params};
 
 use crate::error::CoreError;
@@ -21,69 +28,27 @@ use crate::gift_card::{
     GiftCard, GiftCardFilter, GiftCardTransaction, GiftCardWithTransactions, IssueGiftCardInput,
     RedeemGiftCardResult,
 };
-use crate::{Currency, format_minor};
 
 use super::Store;
 
-/// Parse a stored currency code for `format_minor`, falling back to USD
-/// (exp 2) if the code is somehow malformed — transaction notes must
-/// never fail to render. Mirrors `export::email_report::format_amount`.
-fn parse_currency(code: &str) -> Currency {
-    code.parse::<Currency>().unwrap_or(Currency(*b"USD"))
-}
-
-/// Refuse when `currency` is supplied and differs from `card_currency`.
-///
-/// The guard both money-writing helpers share. `amount_minor` is a DENOMINATION, not
-/// a value: 5000 is Rp 5.000 on an IDR card and 5.000 KWD on a KWD one, so an amount
-/// quoted in one currency must never be applied to a balance stored in another.
-/// `None` means the caller could not know its currency (tests), and is allowed.
-///
-/// Extracted 2026-10-26 (round 254) from two identical inline blocks: the duplication
-/// put `kasirmu-core` 18 production lines over its size ceiling, and one helper is one
-/// place for the rule to be right.
-fn refuse_currency_mismatch(currency: Option<&str>, card_currency: &str) -> Result<(), CoreError> {
-    match currency {
-        Some(caller_currency) if caller_currency != card_currency => Err(
-            CoreError::CurrencyMismatch(card_currency.to_owned(), caller_currency.to_owned()),
-        ),
-        _ => Ok(()),
+/// Map a pure gift-card refusal onto the core error it has always
+/// surfaced as — same variant, same field, same message.
+impl From<GiftCardRefusal> for CoreError {
+    fn from(refusal: GiftCardRefusal) -> Self {
+        match refusal {
+            GiftCardRefusal::Validation { field, message } => Self::Validation { field, message },
+            GiftCardRefusal::CurrencyMismatch(card, caller) => Self::CurrencyMismatch(card, caller),
+            GiftCardRefusal::MoneyOverflow {
+                left,
+                right,
+                currency,
+            } => Self::MoneyOverflow {
+                left,
+                right,
+                currency,
+            },
+        }
     }
-}
-
-/// Refuse a card whose `expiry_date` has passed.
-///
-/// Shared by `redeem_gift_card` and `top_up_gift_card` (GIFT-CARD-TOPUP-IGNORES-EXPIRY-01):
-/// the two money paths must answer the expiry question identically, or a top-up can
-/// credit a card that the redemption path will never release.
-fn refuse_expired_card(expiry_date: Option<&str>) -> Result<(), CoreError> {
-    if let Some(expiry) = expiry_date
-        && chrono::Utc::now()
-            > chrono::DateTime::parse_from_rfc3339(expiry)
-                .unwrap_or(chrono::DateTime::UNIX_EPOCH.into())
-    {
-        return Err(CoreError::Validation {
-            field: "expiry_date",
-            message: "gift card has expired".into(),
-        });
-    }
-    Ok(())
-}
-
-/// The tenant a local store database holds (one SQLite file per store;
-/// `sales.tenant_id` is stamped 'default' by both checkout doors). A sale
-/// carrying any other tenant is not this database's to settle.
-const LOCAL_TENANT_ID: &str = "default";
-
-/// The sale columns a redemption is bounded by (ADR-82 D2/D3).
-struct SaleSettlementRow {
-    status: String,
-    tenant_id: String,
-    store_id: Option<String>,
-    total_minor: i64,
-    tip_minor: i64,
-    service_charge_minor: i64,
-    currency: String,
 }
 
 /// Map a `gift_cards` row — in the column order every lookup in this module
@@ -110,32 +75,7 @@ impl Store<'_> {
         &self,
         input: IssueGiftCardInput,
     ) -> Result<GiftCardWithTransactions, CoreError> {
-        if input.initial_amount_minor <= 0 {
-            return Err(CoreError::Validation {
-                field: "initial_amount_minor",
-                message: "initial amount must be positive".into(),
-            });
-        }
-        // MONEY-BOUNDS: ceiling twin of the sign guard above — stored
-        // value minted above the ceiling poisons every balance aggregate
-        // (see foundation::money::MAX_MINOR_UNITS).
-        if !foundation::money::minor_within_ceiling(input.initial_amount_minor) {
-            return Err(CoreError::Validation {
-                field: "initial_amount_minor",
-                message: format!(
-                    "initial amount {} exceeds the maximum of {} minor units",
-                    input.initial_amount_minor,
-                    foundation::money::MAX_MINOR_UNITS
-                ),
-            });
-        }
-
-        if input.card_number.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "card_number",
-                message: "card number is required".into(),
-            });
-        }
+        let currency = validate_issue_input(&input)?;
 
         let id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -154,7 +94,7 @@ impl Store<'_> {
                 input.card_number.trim(),
                 amount,
                 amount,
-                input.currency,
+                currency,
                 issued_to,
                 now,
                 input.expiry_date,
@@ -174,11 +114,7 @@ impl Store<'_> {
                 id,
                 amount,
                 amount,
-                format!(
-                    "Issued gift card {} with {}",
-                    input.card_number.trim(),
-                    format_minor(amount, parse_currency(&input.currency)),
-                ),
+                issue_ledger_note(&input.card_number, amount, &currency),
                 now,
             ],
         )?;
@@ -307,82 +243,24 @@ impl Store<'_> {
         &self,
         filter: GiftCardFilter,
     ) -> Result<Vec<GiftCardWithTransactions>, CoreError> {
-        let mut where_clauses: Vec<String> = Vec::new();
-        let mut param_values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
-        let mut param_idx = 1;
-
-        if let Some(ref search) = filter.search {
-            // COR-16: escape LIKE wildcards so user input with literal % or _
-            // does not broaden the match (same pattern as customers.rs/audit.rs).
-            let escaped = search
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            let pattern = format!("%{escaped}%");
-            where_clauses.push(format!(
-                "(g.card_number LIKE ?{param_idx} ESCAPE '\\' OR g.issued_to LIKE ?{param_idx} ESCAPE '\\')"
-            ));
-            param_values.push(Box::new(pattern));
-            param_idx += 1;
-        }
-
-        if let Some(ref status) = filter.status {
-            where_clauses.push(format!("g.status = ?{param_idx}"));
-            param_values.push(Box::new(status.clone()));
-            param_idx += 1;
-        }
-
-        if let Some(ref issued_to) = filter.issued_to {
-            // COR-16: same wildcard escaping as the search filter.
-            let escaped = issued_to
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_");
-            let pattern = format!("%{escaped}%");
-            where_clauses.push(format!("g.issued_to LIKE ?{param_idx} ESCAPE '\\'"));
-            param_values.push(Box::new(pattern));
-            param_idx += 1;
-        }
-
-        if let Some(min_balance) = filter.min_balance {
-            where_clauses.push(format!("g.current_balance_minor >= ?{param_idx}"));
-            param_values.push(Box::new(min_balance));
-        }
-
-        let where_sql = if where_clauses.is_empty() {
-            String::default()
-        } else {
-            format!("WHERE {}", where_clauses.join(" AND "))
-        };
-
-        let sql = format!(
-            "SELECT g.id, g.card_number, g.initial_balance_minor, g.current_balance_minor,
-             g.currency, g.status, g.issued_to, g.issue_date, g.expiry_date, g.created_by, g.updated_at
-             FROM gift_cards g {where_sql} ORDER BY g.updated_at DESC"
-        );
-
-        let mut stmt = self.conn.prepare(&sql)?;
-
+        let query = gift_card_list_query(&filter);
+        let mut stmt = self.conn.prepare(&query.sql)?;
+        let param_values: Vec<Box<dyn rusqlite::types::ToSql>> = query
+            .params
+            .into_iter()
+            .map(|param| match param {
+                GiftCardListParam::Text(text) => Box::new(text) as Box<dyn rusqlite::types::ToSql>,
+                GiftCardListParam::MinBalance(value) => {
+                    Box::new(value) as Box<dyn rusqlite::types::ToSql>
+                }
+            })
+            .collect();
         let param_refs: Vec<&dyn rusqlite::types::ToSql> = param_values
             .iter()
             .map(std::convert::AsRef::as_ref)
             .collect();
         let cards: Vec<GiftCard> = stmt
-            .query_map(param_refs.as_slice(), |row| {
-                Ok(GiftCard {
-                    id: row.get("id")?,
-                    card_number: row.get("card_number")?,
-                    initial_balance_minor: row.get("initial_balance_minor")?,
-                    current_balance_minor: row.get("current_balance_minor")?,
-                    currency: row.get("currency")?,
-                    status: row.get("status")?,
-                    issued_to: row.get("issued_to")?,
-                    issue_date: row.get("issue_date")?,
-                    expiry_date: row.get("expiry_date")?,
-                    created_by: row.get("created_by")?,
-                    updated_at: row.get("updated_at")?,
-                })
-            })?
+            .query_map(param_refs.as_slice(), gift_card_from_row)?
             .map(|r| Ok(r?))
             .collect::<Result<Vec<_>, CoreError>>()?;
 
@@ -519,12 +397,7 @@ impl Store<'_> {
         store_id: Option<&str>,
         actor: &str,
     ) -> Result<RedeemGiftCardResult, CoreError> {
-        if amount_minor <= 0 {
-            return Err(CoreError::Validation {
-                field: "amount_minor",
-                message: "redemption amount must be positive".into(),
-            });
-        }
+        validate_redeem_amount(amount_minor)?;
 
         let Some(card) = Self::gift_card_in_tx(tx, card_number_or_id)? else {
             return Err(CoreError::NotFound {
@@ -533,30 +406,7 @@ impl Store<'_> {
             });
         };
 
-        if card.status != "active" {
-            return Err(CoreError::Validation {
-                field: "status",
-                message: format!("gift card is not active (status: {})", card.status),
-            });
-        }
-
-        // Check expiry.
-        refuse_expired_card(card.expiry_date.as_deref())?;
-
-        // Placed BEFORE the balance and idempotency checks so a mismatch is reported as a
-        // currency error rather than as "insufficient balance" on a card that is in fact
-        // well funded in its own denomination.
-        refuse_currency_mismatch(currency, &card.currency)?;
-
-        if card.current_balance_minor < amount_minor {
-            return Err(CoreError::Validation {
-                field: "current_balance_minor",
-                message: format!(
-                    "insufficient balance: have {}, requested {}",
-                    card.current_balance_minor, amount_minor
-                ),
-            });
-        }
+        validate_card_for_redemption(&card, amount_minor, currency)?;
 
         // Idempotency check: if we already have a redeem txn for this sale + card, return it.
         let existing = tx.query_row(
@@ -598,17 +448,7 @@ impl Store<'_> {
             // (measured: redeem 200, then 300 on the same sale → Ok with the
             // 200 txn, balance unchanged at 800). A replay must carry the same
             // amount; anything else is a distinct intent this key cannot express.
-            if -txn.amount_minor != amount_minor {
-                return Err(CoreError::Validation {
-                    field: "amount_minor",
-                    message: format!(
-                        "gift card already redeemed {} for sale {}; a second redemption of {} is not possible on the same sale",
-                        format_minor(-txn.amount_minor, parse_currency(&card.currency)),
-                        sale_id,
-                        format_minor(amount_minor, parse_currency(&card.currency))
-                    ),
-                });
-            }
+            validate_replay_amount(txn.amount_minor, amount_minor, sale_id, &card.currency)?;
             let updated = Self::gift_card_by_raw_id_in_tx(tx, &card.id)?;
             return Ok(RedeemGiftCardResult {
                 card: updated.unwrap_or(card),
@@ -651,68 +491,22 @@ impl Store<'_> {
             },
         )?;
 
-        if sale_row.tenant_id != LOCAL_TENANT_ID {
-            return Err(CoreError::Validation {
-                field: "tenant_id",
-                message: format!(
-                    "sale {sale_id} belongs to tenant {}, not this store's tenant ({LOCAL_TENANT_ID})",
-                    sale_row.tenant_id
-                ),
-            });
-        }
-
-        // Store scope: a sale stamped with a store must be THIS store's. A NULL
-        // stamp belongs to the local store — rows written before store stamping,
-        // and every row this crate's checkout doors write, leave it unset.
-        if let Some(sale_store) = sale_row.store_id.as_deref() {
-            let this_store = match store_id {
+        // Store scope resolution stays here (it may need the primary-store
+        // lookup); the scope verdict itself is pure.
+        let resolved_store_id = if sale_row.store_id.is_some() {
+            match store_id {
                 Some(explicit) => Some(explicit.to_owned()),
                 None => Self::primary_store_id_in_tx(tx)?,
-            };
-            match this_store.as_deref() {
-                Some(expected) if expected == sale_store => {}
-                Some(expected) => {
-                    return Err(CoreError::Validation {
-                        field: "store_id",
-                        message: format!(
-                            "sale {sale_id} belongs to store {sale_store}, not {expected}"
-                        ),
-                    });
-                }
-                None => {
-                    return Err(CoreError::Validation {
-                        field: "store_id",
-                        message: format!(
-                            "sale {sale_id} is stamped with store {sale_store} and this database \
-                             records no primary store to verify it against"
-                        ),
-                    });
-                }
             }
-        }
-
-        // D2: only a sale that is still open may take a tender. A completed or
-        // voided sale already has a closed payment ledger; adding a tender to it
-        // would rewrite a settled sale's money from outside.
-        if !matches!(sale_row.status.as_str(), "pending" | "active") {
-            return Err(CoreError::Validation {
-                field: "sale_id",
-                message: format!(
-                    "sale {sale_id} is not open for settlement (status: {})",
-                    sale_row.status
-                ),
-            });
-        }
-
-        // The tender is recorded in the SALE's currency, so the card must be
-        // denominated in it: 5000 minor units off an IDR card is Rp 5.000, not
-        // 5.000 KWD of a KWD bill.
-        if sale_row.currency != card.currency {
-            return Err(CoreError::CurrencyMismatch(
-                card.currency.clone(),
-                sale_row.currency.clone(),
-            ));
-        }
+        } else {
+            None
+        };
+        validate_sale_for_redemption(
+            &sale_row,
+            sale_id,
+            &card.currency,
+            resolved_store_id.as_deref(),
+        )?;
 
         // ── D2: the amount due is RE-DERIVED here, never supplied ─────────
         // The ceiling comes from the sale's OWN line items: a stored total can be
@@ -727,43 +521,20 @@ impl Store<'_> {
             params![sale_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
-        let mut ceiling = sale_row.total_minor;
-        if line_rows > 0 {
-            let parts = line_sum
-                .checked_add(line_tax)
-                .and_then(|v| v.checked_add(sale_row.tip_minor))
-                .and_then(|v| v.checked_add(sale_row.service_charge_minor))
-                .ok_or_else(|| CoreError::MoneyOverflow {
-                    left: line_sum,
-                    right: line_tax,
-                    currency: sale_row.currency.clone(),
-                })?;
-            ceiling = ceiling.min(parts);
-        }
-
         let already_tendered: i64 = tx.query_row(
             "SELECT COALESCE(SUM(amount_minor), 0) FROM payments WHERE sale_id = ?1",
             params![sale_id],
             |row| row.get(0),
         )?;
-        let due = ceiling - already_tendered;
-        if due <= 0 {
-            return Err(CoreError::Validation {
-                field: "sale_id",
-                message: format!(
-                    "sale {sale_id} has no amount due: total {} against {} already tendered",
-                    sale_row.total_minor, already_tendered
-                ),
-            });
-        }
-        if amount_minor > due {
-            return Err(CoreError::Validation {
-                field: "amount_minor",
-                message: format!(
-                    "redemption of {amount_minor} exceeds the amount due on sale {sale_id} ({due})"
-                ),
-            });
-        }
+        validate_redemption_due(
+            amount_minor,
+            &sale_row,
+            sale_id,
+            line_rows,
+            line_sum,
+            line_tax,
+            already_tendered,
+        )?;
 
         let txn_id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -813,11 +584,7 @@ impl Store<'_> {
                 sale_id,
                 -amount_minor,
                 balance_after,
-                format!(
-                    "Redeemed {} on sale {}",
-                    format_minor(amount_minor, parse_currency(&card.currency)),
-                    sale_id
-                ),
+                redeem_ledger_note(amount_minor, &card.currency, sale_id),
                 now,
             ],
         )?;
@@ -867,11 +634,7 @@ impl Store<'_> {
                 txn_type: "redeem".into(),
                 amount_minor: -amount_minor,
                 balance_after_minor: balance_after,
-                notes: format!(
-                    "Redeemed {} on sale {}",
-                    format_minor(amount_minor, parse_currency(&card.currency)),
-                    sale_id
-                ),
+                notes: redeem_ledger_note(amount_minor, &card.currency, sale_id),
                 created_at: now,
             },
         })
@@ -899,12 +662,7 @@ impl Store<'_> {
         actor: &str,
     ) -> Result<RedeemGiftCardResult, CoreError> {
         let _ = (card_number_or_id, amount_minor, sale_id, currency, actor);
-        Err(CoreError::Validation {
-            field: "sale_id",
-            message: "gift cards are redeemed inside the sale's settlement transaction (ADR-82); \
-                      tender the card at checkout instead of redeeming it against a sale id"
-                .into(),
-        })
+        Err(standalone_redemption_refusal().into())
     }
 
     /// Top up a gift card with additional funds.
@@ -918,24 +676,7 @@ impl Store<'_> {
         amount_minor: i64,
         currency: Option<&str>,
     ) -> Result<GiftCardWithTransactions, CoreError> {
-        if amount_minor <= 0 {
-            return Err(CoreError::Validation {
-                field: "amount_minor",
-                message: "top-up amount must be positive".into(),
-            });
-        }
-        // MONEY-BOUNDS: same ceiling as issue — a top-up is the other
-        // door that mints stored value (see
-        // foundation::money::MAX_MINOR_UNITS).
-        if !foundation::money::minor_within_ceiling(amount_minor) {
-            return Err(CoreError::Validation {
-                field: "amount_minor",
-                message: format!(
-                    "top-up amount {amount_minor} exceeds the maximum of {} minor units",
-                    foundation::money::MAX_MINOR_UNITS
-                ),
-            });
-        }
+        validate_top_up_amount(amount_minor)?;
 
         let Some(card) = self.get_gift_card(card_number_or_id)? else {
             return Err(CoreError::NotFound {
@@ -944,22 +685,7 @@ impl Store<'_> {
             });
         };
 
-        if card.status != "active" && card.status != "frozen" {
-            return Err(CoreError::Validation {
-                field: "status",
-                message: format!("cannot top-up card with status: {}", card.status),
-            });
-        }
-
-        // GIFT-CARD-TOPUP-IGNORES-EXPIRY-01: the redemption path refuses an expired
-        // card, so crediting one here would take money onto a balance that path will
-        // never release. Same check, same field, placed before the currency check for
-        // the same reason the status check is.
-        refuse_expired_card(card.expiry_date.as_deref())?;
-
-        // After the status check, so a frozen card in the wrong currency still reports
-        // its status rather than the currency.
-        refuse_currency_mismatch(currency, &card.currency)?;
+        validate_card_for_top_up(&card, currency)?;
 
         let txn_id = uuid::Uuid::now_v7().to_string();
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -1010,11 +736,7 @@ impl Store<'_> {
                 card.id,
                 amount_minor,
                 balance_after,
-                format!(
-                    "Top-up of {} on card {}",
-                    format_minor(amount_minor, parse_currency(&card.currency)),
-                    card.card_number
-                ),
+                top_up_ledger_note(amount_minor, &card.currency, &card.card_number),
                 now,
             ],
         )?;
@@ -1065,12 +787,7 @@ impl Store<'_> {
             });
         };
 
-        if card.status != "active" {
-            return Err(CoreError::Validation {
-                field: "status",
-                message: format!("cannot freeze card with status: {}", card.status),
-            });
-        }
+        validate_freeze_status(&card.status)?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
@@ -1122,12 +839,7 @@ impl Store<'_> {
             });
         };
 
-        if card.status != "frozen" {
-            return Err(CoreError::Validation {
-                field: "status",
-                message: format!("card is not frozen (status: {})", card.status),
-            });
-        }
+        validate_unfreeze_status(&card.status)?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 

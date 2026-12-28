@@ -24,7 +24,7 @@
 //! writes; the `SettingsUpdated` publish on scoped writes. The scoped
 //! enqueue queue rides `BridgeCtx::settings_enqueue`
 //! (`GlobalQueue`, tenant = the session's store id): the tablet's
-//! background sync daemon (`setup_daemons.rs`, 30s tick plus wakeup
+//! background sync daemon (`setup_daemons.rs`, canonical tick plus wakeup
 //! nudge) drains the GLOBAL queue, so settings replication items are
 //! offered there for the daemon to push.
 

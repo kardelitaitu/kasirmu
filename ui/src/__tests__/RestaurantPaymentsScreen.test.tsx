@@ -1876,3 +1876,114 @@ describe('RestaurantPaymentsScreen — parameter hydration and stale-session gua
     expect(onBack).not.toHaveBeenCalled();
   });
 });
+
+// ── Half-configured gateways (round 246) ─────────────────────────────────────
+//
+// Every gateway fixture in this file is either EMPTY or COMPLETE. The hydration
+// blocks read each key behind its own `if (p.key)`, so a bag carrying one key and
+// not the others had never been loaded — and the two credential buttons had only
+// ever been pressed with both fields filled.
+describe('RestaurantPaymentsScreen — half-configured gateways (round 246)', () => {
+  const railOf = (code: string, label: string, parameters: string, isEnabled = true) => ({
+    rail_code: code,
+    label,
+    is_enabled: isEnabled,
+    parameters,
+    scope: 'entity' as const,
+  });
+
+  const expandCard = async (user: { click: (el: Element) => Promise<void> }, id: string) => {
+    const button = screen.getByTestId('payment-card-expand-' + id);
+    if (button.getAttribute('aria-expanded') !== 'true') await user.click(button);
+  };
+
+  it('loads a Midtrans bag that carries only a merchant id, and still asks for keys', async () => {
+    mocks.getMethods.mockResolvedValue([
+      railOf('cash', 'Cash', '{}'),
+      railOf('qris', 'QRIS', '{}'),
+      railOf('card', 'Card', '{}', false),
+      railOf('midtrans', 'Midtrans', JSON.stringify({ merchantId: 'M-3' })),
+      railOf('stripe', 'Stripe', '{}'),
+    ]);
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    await renderScreen();
+    await screen.findByTestId('payment-card-midtrans');
+
+    await expandCard(user, 'midtrans');
+    // The one key that IS in the bag reached the field; the three that are not
+    // stayed empty rather than inheriting a neighbour's value.
+    expect(screen.getByTestId('midtrans-merchant-id-input')).toHaveValue('M-3');
+    expect(screen.getByTestId('midtrans-client-key-input')).toHaveValue('');
+    expect(screen.getByTestId('midtrans-server-key-input')).toHaveValue('');
+
+    await user.click(screen.getByTestId('midtrans-test-api-btn'));
+    expect(screen.getByText('Please enter Client Key and Server Key')).toBeInTheDocument();
+  });
+
+  it('loads a Stripe bag that carries only a publishable key, and asks for the secret', async () => {
+    mocks.getMethods.mockResolvedValue([
+      railOf('cash', 'Cash', '{}'),
+      railOf('qris', 'QRIS', '{}'),
+      railOf('card', 'Card', '{}', false),
+      railOf('midtrans', 'Midtrans', '{}'),
+      railOf('stripe', 'Stripe', JSON.stringify({ publishableKey: 'pk-3' })),
+    ]);
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    await renderScreen();
+    await screen.findByTestId('payment-card-stripe');
+
+    await expandCard(user, 'stripe');
+    expect(screen.getByTestId('stripe-pub-key-input')).toHaveValue('pk-3');
+    expect(screen.getByTestId('stripe-sec-key-input')).toHaveValue('');
+
+    await user.click(screen.getByTestId('stripe-verify-keys-btn'));
+    expect(screen.getByText('Please enter Publishable Key and Secret Key')).toBeInTheDocument();
+  });
+
+  it('reports a terminal that is not ready instead of a green test', async () => {
+    mocks.localPrefsEdc = EDC_TERMINALS[0]!.id;
+    mocks.edcStatus.mockResolvedValue({ status: 'offline' });
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    await renderScreen();
+    await screen.findByTestId('payment-card-card');
+
+    // The button only exists once a terminal is selected, so this is the only
+    // state from which Test Connection can run at all.
+    await expandCard(user, 'card');
+    await user.click(screen.getByTestId('edc-test-connection-btn'));
+
+    expect(await screen.findByText('Test Connection: OFFLINE')).toBeInTheDocument();
+    expect(mocks.edcStatus).toHaveBeenCalledWith('tok-1', EDC_TERMINALS[0]!.id);
+  });
+  it('lets a stored gateway config with one key win, and leaves the rest empty', async () => {
+    // The gateway row is read AFTER the rail bag and only exists for a configured
+    // provider, so its own partial payload is a second place the `if (p.key)` guards
+    // run — the complete-config fixture was the only one that had ever been loaded.
+    mocks.getMethods.mockResolvedValue([
+      railOf('cash', 'Cash', '{}'),
+      railOf('qris', 'QRIS', '{}'),
+      railOf('card', 'Card', '{}', false),
+      railOf('midtrans', 'Midtrans', '{}'),
+      railOf('stripe', 'Stripe', '{}'),
+    ]);
+    mocks.getGateway.mockImplementation((_token: string, code: string) =>
+      Promise.resolve(
+        code === 'midtrans'
+          ? { isActive: true, configJson: JSON.stringify({ merchantId: 'M-4' }) }
+          : { isActive: true, configJson: JSON.stringify({ publishableKey: 'pk-4' }) },
+      ),
+    );
+    const user = await import('@testing-library/user-event').then((m) => m.default);
+    await renderScreen();
+    await screen.findByTestId('payment-card-midtrans');
+
+    await expandCard(user, 'midtrans');
+    expect(screen.getByTestId('midtrans-merchant-id-input')).toHaveValue('M-4');
+    expect(screen.getByTestId('midtrans-client-key-input')).toHaveValue('');
+    expect(screen.getByTestId('midtrans-server-key-input')).toHaveValue('');
+
+    await expandCard(user, 'stripe');
+    expect(screen.getByTestId('stripe-pub-key-input')).toHaveValue('pk-4');
+    expect(screen.getByTestId('stripe-sec-key-input')).toHaveValue('');
+  });
+});

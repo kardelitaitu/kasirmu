@@ -86,7 +86,7 @@ fn void_sale_args_deserialize_frontend_camelcase() {
 #[test]
 fn void_sale_scoped_args_deserialize_frontend_camelcase() {
     // Exact payload shape the frontend sends for the scoped variant
-    // (ui/src/api/sales.ts:413 -> { args: { saleId, reason } }).
+    // (ui/src/api/sales.ts:415-416 -> { args: { saleId, reason } }).
     let json = r##"{"saleId":"s1","reason":"Wrong item"}"##;
     let args: VoidSaleScopedArgs = serde_json::from_str(json)
         .expect("VoidSaleScopedArgs must accept the frontend's camelCase payload");
@@ -212,4 +212,45 @@ async fn low15_void_scoped_refusals() {
         assert!(matches!(err, BridgeError::Core { .. }), "got {err:?}");
         assert_eq!(low15_sale_status(&tb, sale_id), status);
     }
+}
+
+// ── slice 35e: poisoned store lock ───────────────────────────────────
+
+/// A poisoned store-db lock is an Internal fault naming the arm, not
+/// a panic and not a silent success: the void must not be applied
+/// (or reported applied) when the store connection cannot be taken.
+#[tokio::test]
+async fn s35e_void_scoped_poisoned_store_lock_is_internal() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_VOID)
+        .await;
+    low15_seed_sale(&tb, "s35e-sale-control", "active");
+    low15_seed_sale(&tb, "s35e-sale-poisoned", "active");
+    let ctx = tb.ctx();
+    let args = |sale_id: &str| VoidSaleScopedArgs {
+        sale_id: sale_id.into(),
+        reason: "s35e poison probe".into(),
+    };
+
+    // Control: the same door voids before the poison.
+    let sale = void_sale_scoped(&ctx, &token, &args("s35e-sale-control"))
+        .await
+        .unwrap();
+    assert_eq!(sale.status, kasirmu_core::SaleStatus::Voided);
+
+    let store_conn = tb.db_manager().open_store("store-pin").unwrap();
+    let poisoner = std::thread::spawn(move || {
+        let _guard = store_conn.lock().unwrap();
+        panic!("poison the store lock for the test");
+    });
+    assert!(poisoner.join().is_err());
+
+    let err = void_sale_scoped(&ctx, &token, &args("s35e-sale-poisoned"))
+        .await
+        .expect_err("a poisoned store lock must refuse the void");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg) if msg.contains("store db lock")),
+        "poisoned lock must refuse Internal naming the arm: {err:?}"
+    );
 }

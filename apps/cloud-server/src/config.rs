@@ -408,7 +408,13 @@ impl CloudServerConfig {
     /// # Validation
     ///
     /// * `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL` to be set.
-    /// * `OZ_API_PORT` must parse as a valid `u16`.
+    /// * `OZ_SYNC_REDIRECT_URL`, when set and non-blank, must be an
+    ///   http(s) URL with a host and no credentials; a malformed value
+    ///   refuses the boot instead of stranding clients on a migration
+    ///   target they will refuse to follow.
+    /// * `OZ_API_PORT` / `OZ_SMTP_PORT`, when set and non-blank, must be
+    ///   usable ports (1-65535); a malformed value refuses the boot
+    ///   instead of silently substituting the default.
     /// * `OZ_ADMIN_KEY` is treated as unset when empty (Docker passes `""`
     ///   for absent host variables). It is REQUIRED in every environment
     ///   (ADR-83 D1): a boot without it fails unless `OZ_ALLOW_OPEN_MINT=1`
@@ -483,15 +489,13 @@ impl CloudServerConfig {
         master_key: Result<bool, kasirmu_core::crypto::MasterKeyError>,
     ) -> Result<Self, String> {
         let redirect_only = env_bool_via(&lookup, "OZ_REDIRECT_ONLY");
-        let sync_redirect_url = lookup("OZ_SYNC_REDIRECT_URL");
+        let sync_redirect_url = parse_sync_redirect_url(lookup("OZ_SYNC_REDIRECT_URL"))?;
 
         if redirect_only && sync_redirect_url.is_none() {
             return Err("OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL to be set".into());
         }
 
-        let port: u16 = lookup("OZ_API_PORT")
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(3099);
+        let port = parse_port_via(&lookup, "OZ_API_PORT", 3099)?;
 
         let log_format = match lookup("OZ_LOG_FORMAT").as_deref() {
             Some("json") => LogFormat::Json,
@@ -513,11 +517,12 @@ impl CloudServerConfig {
         let allow_rls_unenforced = env_bool_via(&lookup, "OZ_ALLOW_RLS_UNENFORCED")
             || env_bool_via(&lookup, "OZ_ALLOW_INERT_RLS");
 
-        // An empty string must not enable key gating: `docker compose`
-        // passes `OZ_ADMIN_KEY` through as `""` when the host variable
-        // is absent.
-        let admin_key = lookup("OZ_ADMIN_KEY").filter(|k| !k.is_empty());
-        let api_secret = lookup("OZ_API_SECRET").filter(|s| !s.is_empty());
+        // An empty or whitespace-only string must not enable key
+        // gating: `docker compose` passes `OZ_ADMIN_KEY` through as
+        // `""` when the host variable is absent, and a padded blank
+        // would otherwise count as a configured (guessable) key.
+        let admin_key = parse_credential(lookup("OZ_ADMIN_KEY"));
+        let api_secret = parse_credential(lookup("OZ_API_SECRET"));
 
         let database_url = lookup("DATABASE_URL");
         // Program state lives under var/ so the repo root stays clean and
@@ -531,10 +536,9 @@ impl CloudServerConfig {
         // Schema application is on by default; only an explicit `0`/`false`/
         // `off` disables it (the opposite of `env_bool`, where unset means
         // false). `OZ_APPLY_SCHEMA=0` is the post-cutover deployment shape.
-        let apply_schema = !matches!(
-            lookup("OZ_APPLY_SCHEMA").as_deref().map_or("1", str::trim),
-            "0" | "false" | "FALSE" | "off" | "OFF"
-        );
+        let apply_schema = lookup("OZ_APPLY_SCHEMA")
+            .as_deref()
+            .is_none_or(|v| !is_env_false_spelling(v));
 
         validate_production(production, api_secret.as_deref(), admin_key.as_deref())?;
         // ADR-83: the admin key is mandatory independent of OZ_PRODUCTION.
@@ -563,9 +567,7 @@ impl CloudServerConfig {
         let smtp_host = lookup("OZ_SMTP_HOST")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        let smtp_port: u16 = lookup("OZ_SMTP_PORT")
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(587);
+        let smtp_port = parse_port_via(&lookup, "OZ_SMTP_PORT", 587)?;
         let smtp_user = lookup("OZ_SMTP_USER")
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -591,11 +593,11 @@ impl CloudServerConfig {
             log_format,
             redirect_only,
             sync_redirect_url,
-            stripe_webhook_secret: lookup("STRIPE_WEBHOOK_SECRET"),
+            stripe_webhook_secret: parse_credential(lookup("STRIPE_WEBHOOK_SECRET")),
             stripe_pro_price_ids: parse_price_id_list(lookup("STRIPE_PRO_PRICE_IDS")),
-            square_webhook_signature_key: lookup("SQUARE_WEBHOOK_SIGNATURE_KEY"),
+            square_webhook_signature_key: parse_credential(lookup("SQUARE_WEBHOOK_SIGNATURE_KEY")),
             square_webhook_url: lookup("SQUARE_WEBHOOK_URL"),
-            midtrans_server_key: lookup("MIDTRANS_SERVER_KEY").filter(|k| !k.is_empty()),
+            midtrans_server_key: parse_credential(lookup("MIDTRANS_SERVER_KEY")),
             midtrans_sandbox: env_bool_via(&lookup, "MIDTRANS_SANDBOX"),
             midtrans_qris_acquirer,
             production,
@@ -659,8 +661,104 @@ fn parse_sync_min_app_version(raw: Option<String>) -> Result<Option<String>, Str
     Ok(Some(v))
 }
 
+/// Parse a TCP port variable from an injectable lookup.
+///
+/// Unset or blank (the Docker/compose shape for an absent host variable)
+/// yields `default`, and surrounding whitespace is stripped, matching the
+/// other string settings in this file. Anything else present must be a
+/// usable port: a value that does not parse, is out of range, or is `0`
+/// refuses the boot naming the variable. Silently substituting the
+/// default instead would bind (or send mail to) a port the operator did
+/// not choose while the process reports healthy — the same typo class
+/// `parse_sync_min_app_version` already refuses. The core config
+/// validator only warns on a normal boot, so the refusal lives here,
+/// where the port is resolved. Privileged ports (< 1024) stay legal:
+/// binding one is a deployment choice, not a typo.
+fn parse_port_via(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &str,
+    default: u16,
+) -> Result<u16, String> {
+    let Some(raw) = lookup(name) else {
+        return Ok(default);
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(default);
+    }
+    match raw.parse::<u16>() {
+        Ok(port) if port > 0 => Ok(port),
+        _ => Err(format!(
+            "{name} must be a port number between 1 and 65535, got {raw:?}; \
+             refusing to boot on a substituted default"
+        )),
+    }
+}
+
+/// Parse `OZ_SYNC_REDIRECT_URL`: blank/unset is absent (`None`, the
+/// Docker/compose shape for an unset host variable); surrounding
+/// whitespace is stripped, matching the other string settings in this
+/// file. Anything else present must be a target a sync client will
+/// actually follow — an absolute http(s) URL with a host and no
+/// embedded credentials. A relative, non-http(s), hostless or
+/// credential-bearing value refuses the boot naming the variable:
+/// accepting it would boot a healthy-looking server whose
+/// `server_migrated` redirect every client refuses, stranding
+/// terminals on the old server with no error anywhere. The value is
+/// never echoed in the error, because the credential-bearing shape
+/// would leak its password into the startup log. Plain http stays
+/// legal: whether a migration may downgrade transport is the
+/// client's policy call, and loopback/LAN deployments use it.
+fn parse_sync_redirect_url(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(value) = raw.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let refuse = |reason: &str| {
+        Err(format!(
+            "OZ_SYNC_REDIRECT_URL {reason}; refusing to boot with a migration \
+             target clients will not follow"
+        ))
+    };
+    let Ok(url) = reqwest::Url::parse(&value) else {
+        return refuse("must be an absolute URL like https://new.example.com");
+    };
+    if url.scheme() != "http" && url.scheme() != "https" {
+        return refuse("must use http or https");
+    }
+    if url.host_str().is_none_or(|host| host.is_empty()) {
+        return refuse("must name a host");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return refuse("must not carry credentials");
+    }
+    Ok(Some(value))
+}
+
 fn env_bool_via(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> bool {
-    lookup(name).is_some_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "on" | "ON"))
+    lookup(name).is_some_and(|v| is_env_true_spelling(&v))
+}
+
+/// The truthy boolean vocabulary, normalised the way every other string
+/// setting in this file already is: surrounding whitespace (the CRLF
+/// `.env` / compose shape) is stripped and case is folded, so
+/// `OZ_PRODUCTION=" True\r"` is still production. Without this the
+/// protective booleans fail OPEN on a padded value — production drops
+/// its secret/TLS requirements, plan gating opens, the Midtrans
+/// sandbox switch goes live — while the process reports healthy. The
+/// vocabulary itself is unchanged (`1`/`true`/`on` only): normalising
+/// the spelling the operator wrote is not widening what counts.
+fn is_env_true_spelling(raw: &str) -> bool {
+    let v = raw.trim();
+    v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on")
+}
+
+/// The falsy counterpart for the one inverted boolean
+/// (`OZ_APPLY_SCHEMA`, where only an explicit off disables): same
+/// trim/case normalisation, so a padded `False` still disables schema
+/// application on a post-cutover deployment instead of re-applying it.
+fn is_env_false_spelling(raw: &str) -> bool {
+    let v = raw.trim();
+    v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off")
 }
 
 /// Normalise the raw `MIDTRANS_QRIS_ACQUIRER` value into an acquirer override.
@@ -693,6 +791,27 @@ fn parse_price_id_list(raw: Option<String>) -> Vec<String> {
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// Normalise a credential env value (`OZ_ADMIN_KEY`, `OZ_API_SECRET`,
+/// the Stripe/Square webhook secrets, `MIDTRANS_SERVER_KEY`).
+///
+/// Unset, empty and whitespace-only all map to `None` — absent, the
+/// fail-closed state every consumer already handles (boot refusal for
+/// the admin key and the production API secret, "not configured"
+/// refusal for webhook verification). Surrounding whitespace is
+/// stripped from a configured value, matching every other string
+/// setting in this file: credentials arrive through CRLF `.env` files
+/// and compose `environment:` entries, and a padded value can never
+/// match what it is compared against — HTTP header values arrive
+/// trimmed, so a CRLF-tailed admin key locks the operator out, and a
+/// padded webhook secret fails every provider signature check. A
+/// whitespace-only value is worse than absent: it passed the ADR-83
+/// mandatory-admin-key and production-secret gates with a guessable
+/// run of spaces as the actual credential. Inner spaces belong to
+/// the value and survive; no case folding.
+fn parse_credential(raw: Option<String>) -> Option<String> {
+    raw.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 fn parse_qris_acquirer(raw: Option<String>) -> Option<String> {

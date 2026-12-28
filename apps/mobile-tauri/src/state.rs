@@ -73,6 +73,7 @@ use kasirmu_hal::DriverRegistry;
 use kasirmu_plugin::PluginManager;
 use platform_core::StoreDatabaseManager;
 use platform_kernel::Kernel;
+use platform_sync::daemon::SyncDaemon;
 
 use crate::error::AppError;
 
@@ -179,16 +180,14 @@ pub struct AppState {
     /// simply invalidates outstanding tickets.
     pub picker_ticket_secret: Vec<u8>,
 
-    /// Notifier for the inline sync daemon event-triggered wakeup (SYNC-EW).
-    ///
-    /// Calling [`tokio::sync::Notify::notify_one`] on this causes the inline
-    /// sync daemon (spawned in `lib.rs`) to debounce and run a sync cycle
-    /// immediately. Wired here so Tauri commands (e.g. `complete_sale_scoped`)
-    /// can fire it without reaching into the daemon's closure.
-    pub sync_wakeup: Arc<tokio::sync::Notify>,
-
-    /// Current memory pressure level reported by the Android OS (0 = none, 5 = moderate, 10 = low, 15 = critical, 80 = complete).
-    pub memory_pressure_level: Arc<std::sync::atomic::AtomicU8>,
+    /// Canonical background sync daemon (`platform-sync`), push-only
+    /// on the tablet: pull stays disabled until its own decision/soak
+    /// (first-pull replay into the global DB, scoped-vs-global
+    /// settings split). Commands nudge it via
+    /// [`SyncDaemon::nudge`] (SYNC-EW) and the Android trim-memory
+    /// door reports through its shared memory-pressure gate, so the
+    /// wakeup and pressure signals have exactly one owner.
+    pub sync_daemon: SyncDaemon,
 }
 
 impl AppState {
@@ -230,9 +229,15 @@ impl AppState {
             topology_apply_lock: Mutex::new(()),
             db_manager,
             picker_ticket_secret: new_picker_ticket_secret(),
-            sync_wakeup: Arc::new(tokio::sync::Notify::new()),
-            memory_pressure_level: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            sync_daemon: Self::new_sync_daemon(),
         })
+    }
+
+    /// The tablet's daemon configuration, shared by the production
+    /// and test constructors so a test state can never drift into a
+    /// pull-enabled daemon the shell does not run.
+    fn new_sync_daemon() -> SyncDaemon {
+        SyncDaemon::new().with_pull_enabled(false)
     }
 
     /// Resolve an opaque session token to its [`SessionContext`].
@@ -673,7 +678,7 @@ impl AppState {
             topology_apply_lock: &self.topology_apply_lock,
             debug_upgrade: false,
             // The tablet background sync daemon (setup_daemons.rs) drains
-            // the GLOBAL queue on its 30s tick / wakeup nudge, so scoped
+            // the GLOBAL queue on its canonical tick / wakeup nudge, so scoped
             // settings writes offer their replication items there (tenant
             // = the session's store id), like the desktop shell.
             settings_enqueue: kasirmu_bridge::ctx::SettingsEnqueueTarget::GlobalQueue,
@@ -747,8 +752,7 @@ impl AppState {
                 kasirmu_core::migrations::ALL,
             ),
             picker_ticket_secret: b"test-picker-ticket-secret".to_vec(),
-            sync_wakeup: Arc::new(tokio::sync::Notify::new()),
-            memory_pressure_level: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            sync_daemon: Self::new_sync_daemon(),
         }
     }
 

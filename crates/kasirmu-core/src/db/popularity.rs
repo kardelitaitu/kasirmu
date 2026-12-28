@@ -34,6 +34,10 @@ use crate::popularity::{DayCount, compute_score, decayed_sum, total_events};
 
 use super::Store;
 use super::reports::{check_date_bound, parse_utc_offset};
+/// Pure trend row shape, granularity set and bucket-key parser live in
+/// `foundation::popularity` since the core-ceiling extraction;
+/// re-exported so `db::popularity::…` paths are unchanged.
+pub use foundation::popularity::{CategoryTrendPoint, TREND_GRANULARITIES, parse_period_start};
 /// Report row types live in `kasirmu-export` since the 2026-12-25
 /// policy-E extraction; re-exported so `db::reports::…` paths are unchanged.
 pub use kasirmu_export::rows::{CategoryForecastRow, CategoryPopularityRow, CategoryTopProduct};
@@ -58,29 +62,6 @@ type ProductSignals = (String, Option<String>, f64, f64, f64, f64, f64, f64);
 /// A category's forecast input: name + chronological (period date, units).
 type ForecastSeries = (Option<String>, Vec<(chrono::NaiveDate, f64)>);
 
-/// One (period, category) point of the popularity trend series.
-#[derive(Debug, Clone, serde::Serialize, specta::Type)]
-pub struct CategoryTrendPoint {
-    /// Period bucket start: `YYYY-MM-DD` (daily/weekly) or `YYYY-MM` (monthly).
-    pub period_start: String,
-    /// Category id; empty string for uncategorized products.
-    pub category_id: String,
-    /// Category name; `None` for uncategorized (the UI localizes the label).
-    pub category_name: Option<String>,
-    /// Period popularity score — the ADR #37 blend evaluated over the
-    /// period's raw signals, smoothed toward the cached category means, so
-    /// the series is on the same scale as the current `popularity_score`.
-    pub score: f64,
-    /// Units sold in the period (completed sales).
-    pub units_sold: i64,
-    /// Distinct transactions in the period (breadth input).
-    pub distinct_transactions: i64,
-    /// Acted-upon searches in the period.
-    pub searches: i64,
-    /// Edit events in the period.
-    pub edits: i64,
-}
-
 /// Days between an ISO date and today; out-of-range becomes `i64::MAX` so the
 /// formula window filters it out.
 fn days_ago(day: &str) -> i64 {
@@ -95,26 +76,6 @@ fn days_ago(day: &str) -> i64 {
 
 fn window_modifier() -> String {
     format!("-{} days", crate::popularity::WINDOW_DAYS)
-}
-
-/// Parse a trend bucket key into a date: `YYYY-MM-DD` for the daily and
-/// weekly buckets, `YYYY-MM` for the monthly one (anchored to the first of
-/// the month).
-///
-/// The per-period unit series only needs the periods in chronological order,
-/// but the key must still parse or the point is dropped from the series — a
-/// monthly key fed to the day parser alone silently empties the series and
-/// every monthly forecast collapses to zero.
-///
-/// Shared with the Postgres mirror (`apps/cloud-server`,
-/// `email_pg::popularity`) so the two implementations cannot drift on which
-/// bucket-key shapes the trend can emit.
-pub fn parse_period_start(period_start: &str) -> Option<chrono::NaiveDate> {
-    chrono::NaiveDate::parse_from_str(period_start, "%Y-%m-%d")
-        .ok()
-        .or_else(|| {
-            chrono::NaiveDate::parse_from_str(&format!("{period_start}-01"), "%Y-%m-%d").ok()
-        })
 }
 
 /// Cache a raw `settings` value (JSON or number string) inside an open
@@ -137,9 +98,6 @@ fn write_setting_in_tx(
     )?;
     Ok(())
 }
-
-/// Accepted granularities for [`Store::category_popularity_trend`].
-pub const TREND_GRANULARITIES: [&str; 3] = ["daily", "weekly", "monthly"];
 
 impl Store<'_> {
     /// Next-period demand forecast per top category (simple linear fit).

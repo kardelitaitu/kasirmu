@@ -58,6 +58,7 @@ import argparse
 from types import SimpleNamespace
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -431,6 +432,54 @@ def _report(entries: dict[str, tuple[int, int]]) -> dict:
     }
 
 
+def suggestions(report: dict, floors: dict[str, float],
+                excludes: dict[str, tuple[str, ...]] | None = None) -> list[tuple[str, float, float, float]]:
+    """Floor raises the measurement supports: measured - 2.0, floored to 0.1.
+
+    Floors are a RATCHET two points below what the suite has already proven,
+    never a target (see the manifest's own _measurement_protocol), so this mode
+    never proposes a LOWERING and never proposes a value that is not at least a
+    tenth of a point above the current floor: a crate that has slipped is the
+    GRADER's business, not this one's.
+
+    Returns (crate, floor, proposed, measured) rows, one per crate that earned
+    a raise, sorted by crate name.
+    """
+    excludes = excludes or {}
+    out: list[tuple[str, float, float, float]] = []
+    for crate in sorted(floors):
+        prefix = CRATE_PREFIXES.get(crate)
+        if prefix is None:
+            continue
+        measured = crate_line_pct(report, prefix, excludes.get(crate, ()))
+        if measured is None:
+            continue
+        pct = measured[0]
+        proposed = math.floor((pct - 2.0) * 10 + 1e-9) / 10
+        if proposed > floors[crate]:
+            out.append((crate, floors[crate], proposed, pct))
+    return out
+
+
+def _self_test_suggest_cases(expect) -> None:
+    """--suggest in both directions: a crate two points clear earns a raise, a
+    crate at or below its floor earns nothing, and the one-decimal rounding never
+    lands ON the current floor (which would be a no-op row)."""
+    report = _report({
+        "crates/kasirmu-core/src/a.rs": (100, 100),
+        "crates/kasirmu-bridge/src/b.rs": (91, 100),
+    })
+    floors = {"kasirmu-core": 90.4, "kasirmu-bridge": 97.9}
+    rows = suggestions(report, floors)
+    expect("suggest: a 100% crate raises its floor to measured-2 (98.0)",
+           rows == [("kasirmu-core", 90.4, 98.0, 100.0)])
+    expect("suggest: a crate below its floor earns NOTHING (no lowering)",
+           all(r[0] != "kasirmu-bridge" for r in rows))
+    tiny = _report({"crates/kasirmu-core/src/a.rs": (924, 1000)})
+    expect("suggest: 92.4% against a 90.4 floor proposes exactly the floor -> silence",
+           suggestions(tiny, {"kasirmu-core": 90.4}) == [])
+
+
 def _self_test_grade_cases(expect) -> None:
     floors = {"foundation": 97.0, "platform-sync": 66.0}
 
@@ -746,6 +795,7 @@ def self_test(*, _ladder_owner=None) -> int:
             failures.append(label)
 
     _self_test_grade_cases(expect)
+    _self_test_suggest_cases(expect)
     _self_test_manifest_cases(expect)
     _self_test_shim_cases(expect)
     shell = 0
@@ -1182,6 +1232,8 @@ def _parse_main_args(argv, root):
                     help="llvm-cov JSON report to grade (default: <root>/coverage-probe.json)")
     ap.add_argument("--floors", type=Path, default=None,
                     help="floors manifest (default: <root>/scripts/coverage-floors.json)")
+    ap.add_argument("--suggest", action="store_true",
+                    help="print the floor raises the report supports, then exit 0")
     ap.add_argument("--self-test", action="store_true",
                     help="prove the gate fires in both directions, then exit")
     ns = ap.parse_args(argv)
@@ -1205,6 +1257,24 @@ def _load_floors_and_exemptions(floors_path: Path):
               file=sys.stderr)
         return None
     return floors, exemptions
+
+def _suggest(ns, floors: dict) -> int:
+    """--suggest: print the floor raises the report supports (RAISES only)."""
+    try:
+        report = json.loads(ns.json.read_text())
+    except (OSError, ValueError) as e:
+        print(f"FAIL  cannot read the report {ns.json}: {e}", file=sys.stderr)
+        return 1
+    rows = suggestions(report, floors, {})
+    if not rows:
+        print("coverage floors --suggest: nothing to raise "
+              "(every crate is within 2.0 points of its floor).")
+        return 0
+    print("ratchet candidates (measured - 2.0, floored to 0.1; RAISES only):")
+    for crate, floor, proposed, measured in rows:
+        print(f"  raise  {crate:28s} {floor:5.1f} -> {proposed:5.1f}"
+              f"   (measured {measured:.1f}%)")
+    return 0
 
 
 def _workspace_gate_ok(base: Path, floors: dict, exemptions: dict) -> bool:
@@ -1306,6 +1376,8 @@ def main(argv=None, root=None) -> int:
     if loaded is None:
         return 1
     floors, exemptions = loaded
+    if ns.suggest:
+        return _suggest(ns, floors)
     if not _workspace_gate_ok(base, floors, exemptions):
         return 1
     excludes = _shell_excludes(base, floors)

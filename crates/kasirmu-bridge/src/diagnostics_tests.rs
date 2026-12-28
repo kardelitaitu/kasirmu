@@ -1,6 +1,30 @@
 use super::*;
 use crate::testing::TestBridge;
 
+/// Serializes the tests that install the process-global panic hook
+/// and retarget PANIC_LOG_DIR: under a shared-process runner
+/// (libtest, as llvm-cov drives it) they would otherwise retarget
+/// each other mid-panic. Nextest process isolation makes the lock
+/// uncontended there.
+static PANIC_HOOK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn panic_hook_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    PANIC_HOOK_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The crash entry carrying the marker, ignoring entries from other
+/// tests panicking concurrently in the same process while the hook
+/// points at this test's directory.
+fn crash_entry_for(content: &str, marker: &str) -> CrashReport {
+    let line = content
+        .lines()
+        .find(|line| line.contains(marker))
+        .unwrap_or_else(|| panic!("no crash entry carrying {marker:?} in: {content}"));
+    serde_json::from_str(line).unwrap()
+}
+
 #[test]
 fn test_sanitize_log_text_redacts_tokens_and_passwords() {
     let raw = r#"
@@ -1187,9 +1211,11 @@ fn off15_crash_report_tolerates_crash_file_being_a_directory() {
 /// thread, and re-installing with a new directory retargets later
 /// panics without stacking a second hook. Nextest runs each test in
 /// its own process, so the process-global hook cannot leak into a
-/// neighbouring test; the hook is still removed before returning.
+/// neighbouring test; the shared-process runner is handled by
+/// PANIC_HOOK_TEST_LOCK plus marker-filtered entries.
 #[test]
 fn off15_panic_hook_records_sanitized_crash_and_retargets() {
+    let _hook_guard = panic_hook_test_guard();
     let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-panic-hook");
     let first = scratch.path().join("first");
     let second = scratch.path().join("second");
@@ -1207,7 +1233,7 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
         !content.contains("panicsecret"),
         "panic secret leaked: {content}"
     );
-    let decoded: CrashReport = serde_json::from_str(content.lines().next().unwrap()).unwrap();
+    let decoded = crash_entry_for(&content, "off15 boom");
     assert_eq!(decoded.kind, "panic");
     assert!(
         decoded.message.contains("off15-panicker"),
@@ -1226,13 +1252,18 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
     let second_content = std::fs::read_to_string(second.join("crash_telemetry.log"))
         .expect("retargeted hook must write to the new directory");
     assert!(second_content.contains("off15 second boom"));
+    let first_content = std::fs::read_to_string(first.join("crash_telemetry.log")).unwrap();
     assert_eq!(
-        std::fs::read_to_string(first.join("crash_telemetry.log"))
-            .unwrap()
+        first_content
             .lines()
+            .filter(|line| line.contains("off15 boom"))
             .count(),
         1,
         "re-install must not stack a second hook"
+    );
+    assert!(
+        !first_content.contains("off15 second boom"),
+        "retargeted panic must not land in the first directory"
     );
 
     // A `String` payload (the `panic!("{}", ..)` shape) is recorded
@@ -1247,8 +1278,7 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
         !second_content.contains("off15stringsecret"),
         "string-payload secret leaked: {second_content}"
     );
-    let decoded: CrashReport =
-        serde_json::from_str(second_content.lines().nth(1).unwrap()).unwrap();
+    let decoded = crash_entry_for(&second_content, "off15 string boom");
     assert!(
         decoded
             .message
@@ -1264,8 +1294,10 @@ fn off15_panic_hook_records_sanitized_crash_and_retargets() {
     let handle = std::thread::spawn(|| std::panic::panic_any(42_i32));
     assert!(handle.join().is_err());
 
-    // Remove our hook so a shared-process runner is left clean.
-    let _ = std::panic::take_hook();
+    // The hook itself stays installed (install is once-only via
+    // PANIC_HOOK_INSTALLED, so taking it would silently disable
+    // crash logging for every later test in this process); the
+    // None directory above leaves it writing nowhere.
 }
 
 // ── slice 28a: archive fault arms, second-stage DB failures, panic payload ──
@@ -1373,7 +1405,7 @@ fn s28a_archive_write_failure_names_its_stage_at_every_budget() {
     let mut stages = std::collections::BTreeSet::new();
     let mut succeeded_at = None;
     for budget in (0..4096usize).step_by(8) {
-        let zip = zip::ZipWriter::new(BudgetWriter::new(budget));
+        let zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(budget)) as Box<dyn ArchiveSink>);
         match write_archive_entries(zip, options, &sys_info, &sync_rep, &audit_rep, Some(&logs)) {
             Ok(files) => {
                 assert_eq!(
@@ -1426,10 +1458,17 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
     }
     let options = zip::write::FileOptions::<()>::default();
 
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut zip =
+        zip::ZipWriter::new(Box::new(std::io::Cursor::new(Vec::new())) as Box<dyn ArchiveSink>);
     let mut files = Vec::new();
-    let err = write_json_entry(&mut zip, options, "bad.json", &Unserializable, &mut files)
-        .expect_err("an unserializable value must refuse");
+    let err = write_json_entry(
+        &mut zip,
+        options,
+        "bad.json",
+        serde_json::to_vec_pretty(&Unserializable),
+        &mut files,
+    )
+    .expect_err("an unserializable value must refuse");
     assert!(
         matches!(&err, BridgeError::Internal(m) if m.contains("serializing bad.json")),
         "{err:?}"
@@ -1440,7 +1479,7 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
         &mut zip,
         options,
         "dup.json",
-        &serde_json::json!({"a": 1}),
+        serde_json::to_vec_pretty(&serde_json::json!({"a": 1})),
         &mut files,
     )
     .unwrap();
@@ -1448,7 +1487,7 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
         &mut zip,
         options,
         "dup.json",
-        &serde_json::json!({"a": 2}),
+        serde_json::to_vec_pretty(&serde_json::json!({"a": 2})),
         &mut files,
     )
     .expect_err("a duplicate entry name must refuse");
@@ -1465,13 +1504,13 @@ fn s28a_write_json_entry_refuses_unserializable_duplicate_and_dead_sink() {
     // A sink with room for the local header but not the entry body:
     // the payload is large enough that the writer cannot buffer it
     // whole and defer the failure to finalize time.
-    let mut zip = zip::ZipWriter::new(BudgetWriter::new(1_000));
+    let mut zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(1_000)) as Box<dyn ArchiveSink>);
     let mut files = Vec::new();
     let err = write_json_entry(
         &mut zip,
         options.compression_method(zip::CompressionMethod::Stored),
         "body.json",
-        &serde_json::json!({"payload": "x".repeat(100_000)}),
+        serde_json::to_vec_pretty(&serde_json::json!({"payload": "x".repeat(100_000)})),
         &mut files,
     )
     .expect_err("a dead sink must refuse");
@@ -1497,7 +1536,8 @@ fn s28a_add_log_entries_duplicate_app_log_refuses_crash_log_skips() {
     let options = zip::write::FileOptions::<()>::default();
 
     // Pre-start the newest app log's entry: the sweep must refuse.
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut zip =
+        zip::ZipWriter::new(Box::new(std::io::Cursor::new(Vec::new())) as Box<dyn ArchiveSink>);
     zip.start_file::<&str, ()>("logs/app-1.log", options)
         .unwrap();
     let mut files = Vec::new();
@@ -1511,7 +1551,8 @@ fn s28a_add_log_entries_duplicate_app_log_refuses_crash_log_skips() {
     // Pre-start only the crash entry (not recorded in `files`, so the
     // always-include step still attempts it): the three app logs pack
     // and the crash duplicate is skipped without failing the export.
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut zip =
+        zip::ZipWriter::new(Box::new(std::io::Cursor::new(Vec::new())) as Box<dyn ArchiveSink>);
     zip.start_file::<&str, ()>("logs/crash_telemetry.log", options)
         .unwrap();
     let mut files = Vec::new();
@@ -1627,4 +1668,163 @@ async fn s34a_export_reports_zero_storage_when_volume_is_unmeasurable() {
     assert_eq!(sys["storageAvailableBytes"], 0);
     assert_eq!(sys["storageTotalBytes"], 0);
     assert_eq!(sys["isLowSpace"], true);
+}
+
+// ── slice 35a: remaining diagnostics fault arms ─────────────────────
+//
+// The residue was the failure-row decode arms the s28a sweep had not
+// reached (id/action/created_at; retry_count and status were pinned),
+// the log-content write error (the budget sweep failed at start-file
+// or finalize, never mid-write, because a small deflated log buffers),
+// and the panic hook's poisoned-lock fallthrough, which silently
+// stopped retargeting the crash directory forever.
+
+/// A failed-queue row whose id, action or created_at does not decode
+/// must fail the export (DIAG-FAILOPEN-01): serialising it with an
+/// empty substitute would hand support a failure list that names no
+/// real failure.
+#[tokio::test]
+async fn s35a_export_fails_on_undecodable_failure_row_fields() {
+    for (label, ddl) in [
+        (
+            "failure id decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (id BLOB, action TEXT, status TEXT, \
+                                         retry_count INTEGER, created_at TEXT); \
+             INSERT INTO offline_queue VALUES \
+                 (x'80', 'complete_sale', 'failed', 1, '2026-01-01T00:00:00Z');",
+        ),
+        (
+            "failure action decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (id TEXT, action BLOB, status TEXT, \
+                                         retry_count INTEGER, created_at TEXT); \
+             INSERT INTO offline_queue VALUES \
+                 ('q1', x'80', 'failed', 1, '2026-01-01T00:00:00Z');",
+        ),
+        (
+            "failure created_at decode",
+            "DROP TABLE offline_queue; \
+             CREATE TABLE offline_queue (id TEXT, action TEXT, status TEXT, \
+                                         retry_count INTEGER, created_at BLOB); \
+             INSERT INTO offline_queue VALUES \
+                 ('q1', 'complete_sale', 'failed', 1, x'80');",
+        ),
+    ] {
+        let bridge = diagnostics_state();
+        let token = mint(&bridge, "user-owner", "role-owner");
+        {
+            let ctx = bridge.ctx();
+            let db = ctx.lock_global().await;
+            db.execute_batch(ddl).unwrap();
+        }
+        let (result, _dir, _scratch) = call_export(&bridge, &token).await;
+        let err = result.expect_err(&format!("{label}: a failed decode must fail the export"));
+        assert!(
+            matches!(err, BridgeError::Core { .. }),
+            "{label}: the decode failure must surface as Core, got {err:?}"
+        );
+    }
+}
+
+/// A sink that dies while a log entry's bytes are being written (not
+/// at start-file, not at finalize) refuses the sweep as `Internal`
+/// naming the stage, and the half-written log is not recorded as
+/// packed. Stored compression plus a large log keeps the writer from
+/// buffering the entry whole and deferring the failure.
+#[test]
+fn s35a_add_log_entries_refuses_when_the_log_write_fails_mid_entry() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-logwrite");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_log(&logs, "app-1.log", &"x".repeat(100_000), 10);
+    let options =
+        zip::write::FileOptions::<()>::default().compression_method(zip::CompressionMethod::Stored);
+
+    let mut zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(1_000)) as Box<dyn ArchiveSink>);
+    let mut files = Vec::new();
+    let err = add_log_entries(&mut zip, options, &logs, &mut files)
+        .expect_err("a dead sink mid-log must refuse the sweep");
+    assert!(
+        matches!(&err, BridgeError::Internal(m) if m.contains("writing log content")),
+        "{err:?}"
+    );
+    assert!(
+        files.is_empty(),
+        "the half-written log is not packed: {files:?}"
+    );
+}
+
+/// A poisoned crash-directory lock must not disable crash logging:
+/// retargeting recovers the lock and the next panic still lands in
+/// the new directory. Nextest runs each test in its own process, so
+/// the poisoned static cannot leak into a neighbouring test; the
+/// recovery itself is what keeps a shared-process runner working.
+#[test]
+fn s35a_panic_hook_retargets_after_the_log_dir_lock_is_poisoned() {
+    let _hook_guard = panic_hook_test_guard();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-panic-poison");
+    let dir = scratch.path().join("crashes");
+
+    let handle = std::thread::spawn(|| {
+        let _guard = PANIC_LOG_DIR.write().unwrap();
+        panic!("s35a poison the crash directory lock");
+    });
+    assert!(handle.join().is_err(), "the poisoning thread must panic");
+    assert!(
+        PANIC_LOG_DIR.read().is_err(),
+        "the lock must actually be poisoned for this test to prove anything"
+    );
+
+    install_panic_hook(Some(dir.clone()));
+    let handle = std::thread::Builder::new()
+        .name("s35a-poison-panicker".into())
+        .spawn(|| panic!("s35a boom after poison"))
+        .unwrap();
+    assert!(handle.join().is_err(), "the thread must have panicked");
+
+    let content = std::fs::read_to_string(dir.join("crash_telemetry.log"))
+        .expect("a poisoned lock must not lose the crash entry");
+    let decoded = crash_entry_for(&content, "s35a boom after poison");
+    assert_eq!(decoded.kind, "panic");
+    assert!(
+        decoded.message.contains("s35a boom after poison"),
+        "the recorded message must be the panic payload: {}",
+        decoded.message
+    );
+
+    // Leave the hook installed with no directory, as the off15
+    // hook test does: install is once-only, so taking the hook
+    // would disable crash logging for later tests in-process.
+    install_panic_hook(None);
+}
+
+// ── slice 36: remaining non-design residue ─────────────────────────
+//
+// The slice-35 measurement left diagnostics.rs with two counted
+// uncovered lines and no uncovered DA entry: generic-instantiation
+// accounting across the archive writers' sink and payload types.
+// The writers now take one erased sink and pre-encoded JSON, and
+// packing three logs through the budget sink pins the newest-first
+// log order on that path.
+
+#[test]
+fn s36_add_log_entries_budget_sink_packs_newest_logs_first() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-bridge-diag-budget-sort");
+    let logs = scratch.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    write_log(&logs, "app-old.log", "oldest", 30);
+    write_log(&logs, "app-new.log", "newest", 10);
+    write_log(&logs, "app-mid.log", "middle", 20);
+    let options = zip::write::FileOptions::<()>::default();
+
+    let mut zip = zip::ZipWriter::new(Box::new(BudgetWriter::new(100_000)) as Box<dyn ArchiveSink>);
+    let mut files = Vec::new();
+    add_log_entries(&mut zip, options, &logs, &mut files)
+        .expect("a fitting budget packs the log sweep");
+    assert_eq!(
+        files,
+        vec!["logs/app-new.log", "logs/app-mid.log", "logs/app-old.log"],
+        "the budget sink packs logs newest first"
+    );
 }

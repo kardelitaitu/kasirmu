@@ -1315,3 +1315,45 @@ async fn s29d_update_line_difference_overflow_refuses_and_preserves_line() {
         .unwrap();
     assert_eq!(lines[0].difference, 3);
 }
+
+/// The product-existence query itself faulting (products table
+/// gone) is a Core Db fault, never the Invalid "was not found" a
+/// healthy lookup gives an unknown SKU: a stock-taker must be able
+/// to tell a broken store database from a typo, and no line may be
+/// written on the fault.
+#[tokio::test]
+async fn s35c_add_count_line_product_query_fault_is_core_not_not_found() {
+    let (bridge, count_id, _line_id) = bridge_with_line().await;
+    {
+        let store_conn = bridge.db_manager().open_store("s1").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE products;")
+            .unwrap();
+    }
+    let err = add_count_line_scoped(
+        &bridge.ctx(),
+        "tok",
+        AddCountLineArgs {
+            count_id: count_id.clone(),
+            sku: "WG-001".into(),
+            product_name: "Widget".into(),
+            expected_qty: 1,
+        },
+    )
+    .await
+    .expect_err("a faulting product lookup must refuse");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "got {err:?}"
+    );
+    let lines = get_count_lines_scoped(&bridge.ctx(), "tok", &count_id)
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 1, "the faulted add wrote no line");
+}

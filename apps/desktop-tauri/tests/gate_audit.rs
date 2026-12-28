@@ -57,6 +57,10 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // desktop_link gates nothing yet, both without a census update.
     ("avatars", 1, &["STAFF_UPDATE"]),
     ("desktop_link", 0, &[]),
+    // The shared foreign-tenant guard extracted from both shells' link
+    // doors: it judges the recorded tenant binding, not a staff session,
+    // so it gates no permission key by construction.
+    ("desktop_link_guard", 0, &[]),
     ("branding", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 0 -> 1 in 428694f9c "fix(browser): gate open_product_images_scoped with
     // PRODUCTS_READ (BR-S4)" -- the image browser is no longer ungated.
@@ -231,8 +235,9 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // get_hardware_fingerprint_scoped, check_license_status_scoped,
     // get_license_status_scoped) gained SETTINGS_READ gates beside the
     // three pre-existing SETTINGS_EDIT mutation gates (renew/pause/resume).
-    // test_auth_connection_scoped stays session-only, so 7 is the whole
-    // module; the desktop shell shim gates nothing.
+    // Key set widens deliberately: reads were session-only, now
+    // permissioned. test_auth_connection_scoped stays session-only, so 7
+    // is the whole module; the desktop shell shim gates nothing.
     ("license", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
@@ -483,10 +488,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // keeps its own top-level `registration_gate_debt.generated` row.
     ("tests", 0, &[]),
     ("topology", 6, &["AUDIT_VIEW", "TOPOLOGY_WRITE"]),
-    // Bridge `updater_guard` is the shared self-update trust-boundary guards
-    // extracted from the tablet shell in e808ef168: no commands, no gate
-    // calls (the tablet shell keeps the session checks). Pinned 0 so the
-    // absence is recorded, not inferred.
+    // Bridge `updater_guard` (e808ef168) is the shared self-update
+    // trust-boundary guard: pure URL/digest trust predicates extracted
+    // from the tablet updater. No commands, no gate calls (the tablet
+    // shell keeps the session checks, pinned under tablet `updater`).
+    // Pinned 0 so the absence is recorded, not inferred.
     ("updater_guard", 0, &[]),
     ("void", 1, &["SALES_VOID"]),
     // 8 -> 9: one more gate call, same key set.
@@ -636,11 +642,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("products_images", 0, &[]),
     ("promotions", 0, &[]),
     ("purchasing", 0, &[]),
-    // Tablet QRIS doors delegate to the bridge bodies, which carry the
-    // SALES_PROCESS gate (crates/kasirmu-bridge/src/qris_auto.rs and
-    // qris_listener.rs); the only shell-side gated call left is opening
-    // the Android listener settings. Pin reviewed at the PR #167 census
-    // repair -- the gate moved, it did not disappear.
+    // a604cfc09/8181f9e9c delegated the tablet QRIS bodies to the bridge
+    // (crates/kasirmu-bridge/src/qris_auto.rs and qris_listener.rs), which
+    // carry the SALES_PROCESS gates, pinned under the desktop rows
+    // (qris_auto 1, qris_listener 3). The tablet census sees only the
+    // shell root: auto gates 0 locally, and the listener keeps the
+    // open-settings gate (1, same key). Pin reviewed at the PR #167
+    // census repair -- the gate moved, it did not disappear.
     ("qris_auto", 0, &[]),
     ("qris_listener", 1, &["SALES_PROCESS"]),
     ("receipt_format", 2, &["SETTINGS_EDIT"]),
@@ -697,11 +705,19 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
             "TABLES_EDIT",
         ],
     ),
-    // 2026-09-29: re-measured. The tablet tax module carries 8 gate calls
+    // 2026-09-29: re-measured. The tablet tax module carried 8 gate calls
     // (:96,:346,:372,:446 SETTINGS_READ and :141,:230,:314,:412 SETTINGS_EDIT);
     // the count was pinned at 1, which matched neither the reads nor the writes.
     // 8 -> 9: one more settings gate call in the tablet module.
-    ("tax", 9, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    //
+    // 2026-12-28 (49db8c44f): the tablet bodies now DELEGATE to
+    // `kasirmu_bridge::tax` (ADR #49), so this module no longer contains a gate
+    // CALL -- it hands the session to `BridgeCtx::require_session_permission` /
+    // `require_permission_for_session_resource` inside the bridge. The gates are
+    // still counted: the bridge root is censused with BRIDGE_GATES, which is
+    // where the tax rows now appear. The tablet row is `0, &[]` as bookkeeping,
+    // not as a lost review signal.
+    ("tax", 0, &[]),
     // No `testing` row: testing.rs was renamed to testing_tests.rs
     // (cfg(test)-only vocabulary for the tablet fixtures), and the census
     // skips every `*_tests` stem — a pin row for it would name a module
@@ -1404,7 +1420,7 @@ fn raw_permission_literals_reports_a_string_literal_argument() {
 /// walker's real behaviour on the shape it was written for, and the next one
 /// pins the shape the tree actually uses. Neither is a claim that the brace
 /// branch is LOAD-BEARING: test bodies are also excluded by FILENAME, since
-/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:780)
+/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:982)
 /// before this function is ever called. Recording the redundancy so nobody
 /// "removes the dead branch" without knowing what else depends on it.
 #[test]

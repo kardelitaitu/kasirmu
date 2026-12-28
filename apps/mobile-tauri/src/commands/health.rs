@@ -265,10 +265,10 @@ pub async fn record_crash_report(
 
 /// Clamp a reported trim level to Android's maximum
 /// (`TRIM_MEMORY_COMPLETE`, 80). The door is unauthenticated — the OS
-/// event arrives through the renderer, possibly pre-session — and the
-/// sync daemon decays the level by 5 per skipped cycle, so an
-/// unclamped 255 would starve background sync far longer than any real
-/// trim event warrants (gate-debt batch 2).
+/// event arrives through the renderer, possibly pre-session — so an
+/// unclamped 255 must not gate background sync beyond what any real
+/// trim event warrants (gate-debt batch 2). The daemon gate clamps
+/// again on report; this keeps the door's own contract explicit.
 pub(crate) fn clamped_memory_pressure(level: u8) -> u8 {
     level.min(80)
 }
@@ -276,18 +276,19 @@ pub(crate) fn clamped_memory_pressure(level: u8) -> u8 {
 #[command]
 /// Dispatched when Android OS reports memory pressure (onTrimMemory / onLowMemory).
 ///
-/// Levels >= 10 (`TRIM_MEMORY_RUNNING_LOW` or higher) cause background sync
-/// to back off, conserving process memory and thread pool resources for cashier checkout.
+/// Levels >= 40 (`TRIM_MEMORY_BACKGROUND` or higher) cause background
+/// sync to skip ticks, conserving process memory for cashier checkout;
+/// the reported level halves every 60s with no fresher report, so a
+/// stale trim event cannot wedge sync. Below 40 the cashier is active
+/// and the queue keeps draining.
 #[specta::specta]
 pub async fn notify_memory_pressure(
     level: u8,
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<(), AppError> {
     let level = clamped_memory_pressure(level);
-    state
-        .memory_pressure_level
-        .store(level, std::sync::atomic::Ordering::Relaxed);
-    if level >= 10 {
+    state.sync_daemon.report_memory_pressure(level);
+    if level >= platform_sync::daemon::MEMORY_PRESSURE_THRESHOLD {
         tracing::warn!(
             level,
             "Android memory pressure notification received; background sync backed off"

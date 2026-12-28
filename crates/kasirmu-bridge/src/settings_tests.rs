@@ -5487,3 +5487,125 @@ fn s34e_enqueue_refusal_warn_names_key_and_policy_never_the_value() {
         pending[0].payload
     );
 }
+
+// ── slice 35e: credit-sale projection fault ──────────────────────────
+
+/// A completed credit sale whose stored total is not an integer (a
+/// hand-edited or corrupt row: SQLite affinity keeps the text) faults
+/// the whole listing as Core/Db instead of reporting the sale with a
+/// defaulted or coerced total — a receivables list that silently
+/// invents an amount owed is worse than one that refuses.
+#[test]
+fn s35e_credit_sale_with_unreadable_total_faults_the_listing() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, customer_id, created_at, updated_at)
+           VALUES ('s35e-good', 25000, 'IDR', 1, 'completed', NULL, NULL, '2026-01-01', '2026-01-01');
+         INSERT INTO payments (id, sale_id, method, gateway_reference, amount_minor, currency, created_at)
+           VALUES ('s35e-pay-good', 's35e-good', 'credit', NULL, 25000, 'IDR', '2026-01-01');",
+    )
+    .expect("seeding a readable completed credit sale");
+    let rows = run_list_credit_sales(&conn).expect("the readable listing resolves");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].total_minor, 25000);
+
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, user_id, customer_id, created_at, updated_at)
+           VALUES ('s35e-corrupt', 'not-a-number', 'IDR', 1, 'completed', NULL, NULL, '2026-01-02', '2026-01-02');
+         INSERT INTO payments (id, sale_id, method, gateway_reference, amount_minor, currency, created_at)
+           VALUES ('s35e-pay-corrupt', 's35e-corrupt', 'credit', NULL, 10000, 'IDR', '2026-01-02');",
+    )
+    .expect("seeding a corrupt completed credit sale");
+    // The corrupt row really is stored as text, or this proves nothing.
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(total_minor) FROM sales WHERE id = 's35e-corrupt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "text", "fixture must be genuinely unreadable");
+
+    let err = run_list_credit_sales(&conn)
+        .expect_err("an unreadable credit total must fault the listing");
+    assert!(
+        matches!(
+            &err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::Db,
+                ..
+            }
+        ),
+        "unreadable row must fault as Core/Db, not a partial list: {err:?}"
+    );
+}
+
+/// The settings CORE fault doors: a broken settings table faults the
+/// receipt/store reads and the smtp merge (single and batch) as Core
+/// instead of answering defaults or storing the passwordless blob
+/// verbatim, and a broken audit table faults a write whose value
+/// already landed rather than reporting a clean save with no audit
+/// row. None of these may read as "not configured".
+#[test]
+fn s35e_settings_core_fault_doors_are_core_not_defaults() {
+    let blob = r#"{"host":"smtp.new.com","port":465,"username":null,"password":null,"from":"b@c.com","use_tls":true}"#;
+
+    // Broken settings table: reads and both smtp-merge doors fault.
+    let conn = fresh_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE settings;")
+        .unwrap();
+    assert!(
+        matches!(
+            run_get_receipt_settings(&conn),
+            Err(BridgeError::Core { .. })
+        ),
+        "receipt settings over a broken table must fault, not default"
+    );
+    assert!(
+        matches!(run_get_store_settings(&conn), Err(BridgeError::Core { .. })),
+        "store settings over a broken table must fault, not default"
+    );
+    assert!(
+        matches!(
+            run_set_setting(&conn, SMTP_CONFIG_SETTINGS_KEY, blob, "term-35e"),
+            Err(BridgeError::Core { .. })
+        ),
+        "the smtp merge must fault when the stored blob cannot be read"
+    );
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        let entries = HashMap::from([(SMTP_CONFIG_SETTINGS_KEY.to_string(), blob.to_string())]);
+        assert!(
+            matches!(
+                run_set_settings_batch(&tx, &entries, "term-35e"),
+                Err(BridgeError::Core { .. })
+            ),
+            "the batch smtp merge must fault when the stored blob cannot be read"
+        );
+    }
+
+    // Broken audit table: the single write faults after landing, the
+    // batch write faults inside the caller's transaction (which the
+    // caller then rolls back, so nothing lands).
+    let conn = fresh_conn();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_log;")
+        .unwrap();
+    assert!(
+        matches!(
+            run_set_setting(&conn, "store.name", "Faulty", "term-35e"),
+            Err(BridgeError::Core { .. })
+        ),
+        "a write with no audit row must not report a clean save"
+    );
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        let entries = HashMap::from([("store.name".to_string(), "Faulty".to_string())]);
+        assert!(
+            matches!(
+                run_set_settings_batch(&tx, &entries, "term-35e"),
+                Err(BridgeError::Core { .. })
+            ),
+            "a batch write with no audit row must fault in-transaction"
+        );
+    }
+}

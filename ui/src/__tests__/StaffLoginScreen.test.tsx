@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeAll, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FluentBundle, FluentResource } from '@fluent/bundle';
 import { LocalizationProvider, ReactLocalization } from '@fluent/react';
@@ -23,9 +23,15 @@ vi.mock('@/api/staff', () => ({
   checkUsername: vi.fn(() => Promise.resolve({ proceed: true })),
 }));
 
+// A mutable session so the persist effect (which only runs once a session exists)
+// can be reached: the suite otherwise always renders signed-out.
+const authState = vi.hoisted(() => ({
+  session: null as null | { display_name?: string; username?: string },
+}));
+
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({
-    session: null,
+    session: authState.session,
     loading: false,
     error: null,
     login: mockLogin,
@@ -449,5 +455,82 @@ describe('StaffLoginScreen CSS integrity', () => {
       'Empty :focus-visible blocks let the browser default blue outline show through. ' +
       `Found ${emptyRules.length} empty rule(s): ${emptyRules.join('; ')}`,
     ).toHaveLength(0);
+  });
+});
+
+describe('StaffLoginScreen -- the recent list and the pad limits (round 227)', () => {
+  it('rewrites the recent list once a session exists, even from a corrupt one', async () => {
+    // The stored list is NOT an array: the persist effect must still replace it
+    // rather than throw away the sign-in it just recorded.
+    localStorage.setItem('kasirmu-recent-cashiers', JSON.stringify({ junk: true }));
+    authState.session = { display_name: 'Admin One' };
+    const user = userEvent.setup();
+    renderScreen();
+
+    await user.type(screen.getByRole('textbox', { name: /username/i }), 'admin');
+    await user.click(screen.getByRole('button', { name: /next/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.staff-login-pin-wrap')).toBeTruthy();
+    });
+    const pinPad = document.querySelector('.staff-login-pin-wrap')!;
+    await user.click(pinPad);
+    await user.keyboard('1234');
+    await waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem('kasirmu-recent-cashiers')!);
+      expect(stored[0]).toEqual({ username: 'admin', displayName: 'Admin One' });
+    });
+    authState.session = null;
+  });
+
+  it('falls back to the owner account when every stored entry is unusable', async () => {
+    // A list that IS an array but maps to nothing: the screen must still offer a
+    // way in rather than rendering an empty prompt.
+    localStorage.setItem('kasirmu-recent-cashiers', JSON.stringify([{ nope: 1 }]));
+    renderScreen();
+    expect(await screen.findByText('Owner')).toBeInTheDocument();
+  });
+
+  it('stops the pad at its maximum length and refuses a short submit', async () => {
+    // No remembered length for this account, so the pad never auto-submits and the
+    // digit ceiling and the minimum are the only rules left.
+    localStorage.clear();
+    const user = userEvent.setup();
+    renderScreen();
+
+    await user.type(screen.getByRole('textbox', { name: /username/i }), 'nobody');
+    await user.click(screen.getByRole('button', { name: /next/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.staff-login-pin-wrap')).toBeTruthy();
+    });
+    const pinPad = document.querySelector('.staff-login-pin-wrap')!;
+    await user.click(pinPad);
+    await user.keyboard('12345678');
+    expect(document.querySelectorAll('.staff-login-pin-dot--filled')).toHaveLength(8);
+    // A ninth press is dropped: the pad is full, not overfull.
+    await user.keyboard('9');
+    expect(document.querySelectorAll('.staff-login-pin-dot--filled')).toHaveLength(8);
+
+    // And below the minimum nothing is submitted, by pad, Enter or the button.
+    await user.keyboard('{Backspace}{Backspace}{Backspace}{Backspace}{Backspace}');
+    expect(document.querySelectorAll('.staff-login-pin-dot--filled')).toHaveLength(3);
+    await user.keyboard('{Enter}');
+    fireEvent.click(screen.getByTestId('staff-login-confirm'));
+    expect(mockLogin).not.toHaveBeenCalled();
+  });
+  it('submits a complete PIN from the keyboard alone', async () => {
+    // With no remembered length the pad never submits itself, so Enter is the only
+    // keyboard route to attemptLogin and it must honour the same floor.
+    localStorage.clear();
+    const user = userEvent.setup();
+    renderScreen();
+    await user.type(screen.getByRole('textbox', { name: /username/i }), 'nobody');
+    await user.click(screen.getByRole('button', { name: /next/i }));
+    await waitFor(() => {
+      expect(document.querySelector('.staff-login-pin-wrap')).toBeTruthy();
+    });
+    const pinPad = document.querySelector('.staff-login-pin-wrap')!;
+    await user.click(pinPad);
+    await user.keyboard('4321{Enter}');
+    await waitFor(() => expect(mockLogin).toHaveBeenCalledWith('nobody', '4321'));
   });
 });

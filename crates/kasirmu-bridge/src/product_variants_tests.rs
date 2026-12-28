@@ -756,3 +756,75 @@ fn s33d_variant_dto_maps_every_field_and_corrupt_currency_falls_back() {
     assert_eq!(price.minor_units, 42);
     assert_eq!(price.currency, "USD", "non-UTF8 currency falls back");
 }
+
+// ── Slice 35d: barcode-absent update + duplicate-barcode refusal ────
+//
+// The slice-34 ranking left product_variants.rs one line short: the
+// closing brace of the update door's barcode arm, reached only by an
+// update that omits `barcode` entirely (every pinned update that got
+// that far carried one — clear, valid, or invalid). The store-write
+// fault arm beside it was likewise unreached.
+
+#[tokio::test]
+async fn s35d_update_without_barcode_preserves_it_and_duplicate_barcode_refuses() {
+    let bridge = crate::testing::TestBridge::new();
+    slice7_seed_parent(&bridge);
+    let create = bridge.token_granting(permissions::PRODUCTS_CREATE).await;
+    let read = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    let update = bridge.token_granting(permissions::PRODUCTS_UPDATE).await;
+    let ctx = bridge.ctx();
+
+    create_scoped(&ctx, &create, &slice7_create_args())
+        .await
+        .unwrap();
+    let mut second = slice7_create_args();
+    second.sku = "TEA-BLACK".into();
+    second.name = "Black".into();
+    second.barcode = Some("4006381333931".into());
+    create_scoped(&ctx, &create, &second).await.unwrap();
+
+    // Omitting `barcode` means "leave it", exactly as omitting the
+    // other optional fields does — it must not clear the stored code
+    // the way an explicit empty string does.
+    let mut rename = s29d_update_args("TEA-GREEN");
+    rename.name = Some("Green Renamed".into());
+    update_scoped(&ctx, &update, &rename).await.unwrap();
+    let after = get_scoped(&ctx, "TEA-GREEN", &read)
+        .await
+        .unwrap()
+        .expect("the variant survives its rename");
+    assert_eq!(after.name, "Green Renamed");
+    assert_eq!(
+        after.barcode.as_deref(),
+        Some("5901234123457"),
+        "an omitted barcode must preserve the stored barcode"
+    );
+
+    // Stealing the other variant's barcode refuses at the store
+    // write (unique index), and neither row moves: the name in the
+    // same payload must not stick behind the refusal.
+    let mut steal = s29d_update_args("TEA-GREEN");
+    steal.name = Some("Should Not Stick".into());
+    steal.barcode = Some("4006381333931".into());
+    let err = update_scoped(&ctx, &update, &steal)
+        .await
+        .expect_err("a duplicate barcode must refuse the update");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "duplicate barcode must fault as Core: {err:?}"
+    );
+    let after = get_scoped(&ctx, "TEA-GREEN", &read)
+        .await
+        .unwrap()
+        .expect("the variant survives the refused update");
+    assert_eq!(
+        after.name, "Green Renamed",
+        "the refused rename must not stick"
+    );
+    assert_eq!(after.barcode.as_deref(), Some("5901234123457"));
+    let other = get_scoped(&ctx, "TEA-BLACK", &read)
+        .await
+        .unwrap()
+        .expect("the other variant is untouched");
+    assert_eq!(other.barcode.as_deref(), Some("4006381333931"));
+}

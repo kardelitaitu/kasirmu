@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { screen, waitFor, act, fireEvent } from '@testing-library/react';
+import { screen, waitFor, act, fireEvent, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 // renderWithProviders* (not renderWithFluentSync): the reprint button now reports a
 // failed print through the toast context, so the screen needs a ToastProvider.
@@ -2427,5 +2427,305 @@ describe('SalesHistoryScreen invoice refusals (round 172)', () => {
 
     expect(await screen.findByText('Please sign in again to continue')).toBeInTheDocument();
     expect(mockIssueTaxInvoiceScoped).not.toHaveBeenCalled();
+  });
+});
+
+// ── The two detail generation counters (round 207) ────────────────────
+//
+// After round 196 these were the last REACHABLE dark statements in the screen:
+// `if (gen !== detailGenRef.current) return;` at :619 (the cached re-open) and :663
+// (the uncached open). The other dark lines there are guards whose buttons only
+// render WITH a detail, or a switch `default` over a closed union — dead by
+// construction. These two are not: they exist for a real till gesture. The operator
+// taps sale A, the read is slow, and they tap sale B. A's late answer (or A's
+// refunds and margins) must not land on B's drawer.
+describe('SalesHistoryScreen detail generation guards (round 207)', () => {
+  beforeEach(() => {
+    wsToken.current = 'session-1';
+    mockIsManager.current = true;
+    mockPermissions.current = undefined;
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+  });
+  afterEach(() => {
+    wsToken.current = 'session-1';
+    mockIsManager.current = true;
+    mockPermissions.current = undefined;
+  });
+
+  /** The sale the operator opens SECOND — a different line so the drawer is tellable. */
+  const detailB: SaleDetail = {
+    ...sampleDetail,
+    id: 'sale-002-aaaa-bbbb-cccc-ddddefff',
+    lines: [
+      {
+        ...sampleDetail.lines[0]!,
+        id: 'line-b',
+        sale_id: 'sale-002-aaaa-bbbb-cccc-ddddefff',
+        sku: 'SKU-002',
+      },
+    ],
+  };
+
+  it('drops the sale read that lands after the operator opened a different sale', async () => {
+    const user = userEvent.setup();
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockListRefunds.mockResolvedValue([]);
+
+    let releaseFirst: (v: SaleDetail) => void = () => {};
+    const heldRead = new Promise<SaleDetail>((resolve) => {
+      releaseFirst = resolve;
+    });
+    mockGetSaleScoped
+      .mockImplementationOnce(() => heldRead)
+      .mockImplementationOnce(() => Promise.resolve(detailB));
+
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBe(3));
+
+    // Sale A: the read never answers yet.
+    await user.click(screen.getAllByText('View')[0]!);
+    // Sale B, opened while A is still in flight.
+    await user.click(screen.getAllByText('View')[1]!);
+    expect(await screen.findByText('SKU-002')).toBeInTheDocument();
+
+    // A's trio finally resolves — after B owns the drawer.
+    await act(async () => {
+      releaseFirst(sampleDetail);
+      await heldRead;
+    });
+
+    await waitFor(() => expect(screen.getByText('SKU-002')).toBeInTheDocument());
+    expect(screen.queryByText('SKU-001')).toBeNull();
+  });
+
+  it('does not paint the cached sale refunds onto the sale opened after it', async () => {
+    const user = userEvent.setup();
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+
+    const staleRefund = {
+      id: 'refund-a',
+      sale_id: sampleDetail.id,
+      total: { minor_units: 12000, currency: 'IDR' },
+      reason: 'Stale refund A',
+      note: '',
+      processed_by: 'user-1',
+      created_at: '2026-07-07T12:00:00.000Z',
+      lines: [],
+    };
+    let releaseRefunds: (v: unknown[]) => void = () => {};
+    const heldRefunds = new Promise<unknown[]>((resolve) => {
+      releaseRefunds = resolve;
+    });
+    mockListRefunds
+      // 1. the first (uncached) open of sale A
+      .mockResolvedValueOnce([])
+      // 2. the cached re-open of sale A — held open
+      .mockImplementationOnce(() => heldRefunds)
+      // 3. the open of sale B
+      .mockResolvedValue([]);
+
+    // The cached re-open must not read the sale again either: this queue is exactly
+    // two reads, so a cache miss would hand B's detail to A.
+    mockGetSaleScoped.mockResolvedValueOnce(sampleDetail).mockResolvedValue(detailB);
+
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBe(3));
+
+    await user.click(screen.getAllByText('View')[0]!);
+    await screen.findByText('SKU-001');
+
+    // Re-open sale A: this is the CACHED branch (:615-624), where the refunds read is
+    // the only await before the generation check.
+    await user.click(screen.getAllByText('View')[0]!);
+    // While those refunds are in flight, the operator opens sale B.
+    await user.click(screen.getAllByText('View')[1]!);
+    expect(await screen.findByText('SKU-002')).toBeInTheDocument();
+
+    await act(async () => {
+      releaseRefunds([staleRefund]);
+      await heldRefunds;
+    });
+
+    await waitFor(() => expect(screen.getByText('SKU-002')).toBeInTheDocument());
+    expect(screen.queryByText('Stale refund A')).toBeNull();
+    // The cached arm returned BEFORE the margin refresh: margins were read for the
+    // first open of A and for B — never for the stale cached re-open.
+    expect(mockGetSaleLineMargins).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ── Sparse detail rows (round 238) ──────────────────────────────────
+// The detail fixture every case above shares (sampleDetail) supplies EVERY
+// optional field of the sale and of its lines, so the ?? fallbacks in the
+// detail dialog -- subtotal, taxTotal, serviceCharge, tip, tendered, unit price,
+// line total, margin percent, modifier choice -- never ran their right arm.
+// These cases render the shapes the backend can legally produce.
+describe('SalesHistoryScreen — a detail with optional fields absent (round 238)', () => {
+  beforeEach(() => {
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    mockListRefunds.mockResolvedValue([]);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+  });
+
+  async function openFirstSale() {
+    const user = userEvent.setup();
+    const view = renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View').length).toBeGreaterThan(0));
+    await user.click(screen.getAllByText('View')[0]!);
+    await waitFor(() => expect(screen.getByText('Sale Detail')).toBeInTheDocument());
+    return { user, view };
+  }
+
+  it('falls back to the total, hides empty money rows and prints an unpriced line', async () => {
+    const saleId = sampleSales[0]!.id;
+    const sparse = {
+      id: saleId, status: 'completed', createdAt: '2026-07-07T10:00:00.000Z',
+      total: { minor_units: 50000, currency: 'IDR' },
+      lineCount: 2, paymentMethod: 'cash', userId: 'user-1',
+      // Absent: subtotal, taxTotal, serviceChargeMinor, tipMinor, discountPercent,
+      // discountLabel, tenderedMinor, fakturPajak, statutoryNumber.
+      displayCode: 'R-9', taxEstimateNote: null, refundedQtyByLine: {},
+      lines: [
+        {
+          id: 'line-1', sale_id: saleId, sku: 'SKU-1', qty: 2,
+          unit_price: null, line_total: null, line_position: 1,
+          // A line that carries tax while the sale total carries none: the Tax
+          // column is per LINE, so its header must still appear.
+          tax_amount: { minor_units: 1100, currency: 'IDR' }, tax_rate_id: null,
+          tax_breakdown_json: null, serial_number: null, course: null,
+          // A modifier with no choice -- the pill prints its name.
+          modifiers_json: JSON.stringify([{ name: 'Extra shot' }]),
+        },
+        {
+          id: 'line-2', sale_id: saleId, sku: 'SKU-2', qty: 1,
+          unit_price: { minor_units: 1000, currency: 'IDR' },
+          line_total: null, line_position: 2,
+          tax_amount: { minor_units: 0, currency: 'IDR' }, tax_rate_id: null,
+          tax_breakdown_json: null, serial_number: null, course: null,
+          modifiers_json: '[]',
+        },
+      ],
+    } as unknown as SaleDetail;
+    mockGetSaleScoped.mockResolvedValue(sparse);
+    const { view } = await openFirstSale();
+    const inDialog = within(screen.getByRole('dialog'));
+
+    // No subtotal -> the TOTAL stands in for it (not a blank, not NaN).
+    expect(inDialog.getAllByText(/subtotal/i).length).toBeGreaterThan(0);
+    // No taxTotal / serviceCharge / tip / tendered -> those rows do not exist.
+    expect(inDialog.queryByText(/service charge/i)).toBeNull();
+    expect(inDialog.queryByText(/^tip/i)).toBeNull();
+    expect(inDialog.queryByText(/tendered/i)).toBeNull();
+    // A per-line tax column exists because line-1 carries tax.
+    expect(inDialog.getByText(/^tax/i)).toBeInTheDocument();
+    // The unpriced line prints an em dash where its unit price would be, and the
+    // modifier pill falls back to the modifier name.
+    expect(inDialog.getByText('Extra shot')).toBeInTheDocument();
+    expect(inDialog.getAllByText('—').length).toBeGreaterThan(0);
+    view.unmount();
+  });
+
+  it('shows the discount percentage when the sale carries no discount label', async () => {
+    mockGetSaleScoped.mockResolvedValue({
+      ...sampleDetail,
+      subtotal: { minor_units: 100000, currency: 'IDR' },
+      total: { minor_units: 70000, currency: 'IDR' },
+      taxTotal: null,
+      discountLabel: null,
+      discountPercent: 30,
+      tenderedMinor: 0,
+    } as unknown as SaleDetail);
+    const { view } = await openFirstSale();
+    const inDialog = within(screen.getByRole('dialog'));
+
+    expect(inDialog.getByText('(30%)')).toBeInTheDocument();
+    // tenderedMinor 0 is a sale with no tender recorded, not a cash sale.
+    expect(inDialog.queryByText(/tendered/i)).toBeNull();
+    view.unmount();
+  });
+
+  it('fills all three margin cells for a line the margin read skipped', async () => {
+    const twoLines = {
+      ...sampleDetail,
+      lines: [
+        sampleDetail.lines[0],
+        {
+          ...sampleDetail.lines[0]!,
+          id: 'line-2', sku: 'SKU-2', qty: 1,
+          // No price snapshot on the line: the margin columns then format in the
+          // SALE's currency rather than the line's.
+          unit_price: null,
+          line_total: null,
+        },
+      ],
+    } as unknown as SaleDetail;
+    mockGetSaleScoped.mockResolvedValue(twoLines);
+    // The margin report names ONE of the two lines: the other must still fill
+    // Cost, Margin and Margin % so the row keeps the header width.
+    mockGetSaleLineMargins.mockResolvedValue([
+      { sale_line_id: 'line-2', unit_cost_minor: 800, margin_minor: 200, margin_percent: null },
+    ]);
+    const { view } = await openFirstSale();
+    await waitFor(() => expect(within(screen.getByRole('dialog')).getAllByText('Cost').length).toBeGreaterThan(0));
+    const inDialog = within(screen.getByRole('dialog'));
+
+    // Line-1 is absent from the read: three em dashes.
+    expect(inDialog.getAllByText('—').length).toBeGreaterThanOrEqual(3);
+    // Line-2 has a margin row with no percentage: prints 0.0%, not NaN%.
+    expect(inDialog.getByText('0.0%')).toBeInTheDocument();
+    view.unmount();
+  });
+});
+
+// ── Two columns the fixtures never produced ──
+describe('SalesHistoryScreen — the cashier id in the search, and a sale with a display code (round 242)', () => {
+  beforeEach(() => {
+    mockPermissions.current = undefined;
+    mockListStaff.mockResolvedValue(sampleStaff);
+    mockGetSaleLineMargins.mockResolvedValue([]);
+  });
+
+  // The text search matches the CASHIER's id as well as the receipt code, the faktur
+  // number, the payment method and the raw id. Every search case in the suite typed a
+  // receipt fragment or a payment word, so this arm had never matched anything.
+  it('finds a sale by the cashier id typed into the search box', async () => {
+    mockListSalesScoped.mockResolvedValue({ sales: sampleSales, salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(3));
+
+    const search = screen.getAllByRole('textbox')[0]!;
+    fireEvent.change(search, { target: { value: 'user-2' } });
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(1));
+    // user-2 owns sale-002 only, and 'user-2' appears nowhere else in the list.
+    expect(document.querySelector('.sales-history-row-wrap')!.textContent).toContain('Bob');
+  });
+
+  // A sale WITH a display code prints the code and then its raw id beneath it; every
+  // fixture in the suite carries no displayCode, so the sub-line had never rendered.
+  it('prints the receipt code above its raw id when the sale has a display code', async () => {
+    mockListSalesScoped.mockResolvedValue({
+      sales: [{ ...sampleSales[0]!, displayCode: 'TRX-0013' }],
+      salesHistoryCapped: false,
+    });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getByText('TRX-0013')).toBeInTheDocument());
+    expect(screen.getByText(/ID: sale-001/)).toBeInTheDocument();
+  });
+
+  // A sale that records no cashier at all. The search must read its missing user id as
+  // an empty string rather than throwing on it -- every fixture in the suite carried one.
+  it('searches a sale that records no cashier without throwing', async () => {
+    const { userId: _omitted, ...noCashier } = sampleSales[0]!;
+    mockListSalesScoped.mockResolvedValue({ sales: [noCashier], salesHistoryCapped: false });
+    renderWithProvidersSync(<SalesHistoryScreen />, salesFtl, sharedFtl);
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(1));
+
+    fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'cash' } });
+    // The payment method still matches, so the row survives; the user-id read is skipped.
+    await waitFor(() => expect(screen.getAllByText('View')).toHaveLength(1));
+    fireEvent.change(screen.getAllByRole('textbox')[0]!, { target: { value: 'alice' } });
+    await waitFor(() => expect(screen.queryAllByText('View')).toHaveLength(0));
   });
 });

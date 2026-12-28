@@ -1,0 +1,1116 @@
+//! Unit tests for the tax-rate command DTOs and pure bodies.
+//!
+//! Moved from `kasirmu_bridge::tax_tests` with the bodies (bridge
+//! ceiling bank, 2026-12-28); the bridge keeps the scoped-door tests
+//! and the wrapper error-mapping pin. `temp_conn` mirrors the bridge
+//! harness fixture: a fully migrated store DB with the provisioned
+//! baseline seeded. Error assertions name the `CoreError` variants the
+//! bridge maps onto `BridgeError::Core`.
+
+use super::*;
+use kasirmu_core::db::Store;
+use kasirmu_core::migrations;
+
+fn temp_conn() -> rusqlite::Connection {
+    let conn = migrations::fresh_db();
+    migrations::seed_provisioned_baseline(&conn);
+    conn
+}
+
+fn create_args(name: &str, rate_bps: i64) -> CreateTaxRateArgs {
+    CreateTaxRateArgs {
+        name: name.into(),
+        rate_bps,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+    }
+}
+
+fn update_args(id: &str, name: &str, rate_bps: i64) -> UpdateTaxRateArgs {
+    UpdateTaxRateArgs {
+        id: id.into(),
+        name: name.into(),
+        rate_bps,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+    }
+}
+
+// ── TaxRateDto ──────────────────────────────────────────────────────
+
+#[test]
+fn tax_rate_dto_debug() {
+    let dto = TaxRateDto {
+        id: "t1".into(),
+        name: "VAT".into(),
+        rate_bps: 1100,
+        is_default: true,
+        is_inclusive: false,
+        display_rate: "11.00%".into(),
+        created_at: "2025-01-01".into(),
+        updated_at: "2025-01-01".into(),
+        scope: None,
+        window: None,
+    };
+    let d = format!("{dto:?}");
+    assert!(d.contains("VAT"));
+    assert!(d.contains("1100"));
+}
+
+#[test]
+fn tax_rate_dto_serialize() {
+    let dto = TaxRateDto {
+        id: "t2".into(),
+        name: "GST".into(),
+        rate_bps: 1000,
+        is_default: false,
+        is_inclusive: true,
+        display_rate: "10.00%".into(),
+        created_at: "2025-02-01".into(),
+        updated_at: "2025-02-01".into(),
+        scope: None,
+        window: None,
+    };
+    let json = serde_json::to_value(&dto).unwrap();
+    assert_eq!(json["name"], "GST");
+    assert_eq!(json["is_inclusive"].as_bool(), Some(true));
+}
+
+// ── CreateTaxRateArgs ───────────────────────────────────────────────
+
+#[test]
+fn create_tax_rate_args_deserialize_camel_case() {
+    // Wire contract is camelCase (frontend sends rateBps/isDefault/...).
+    let json = r##"{"name":"VAT","rateBps":1100,"isDefault":true,"isInclusive":false}"##;
+    let args: CreateTaxRateArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.name, "VAT");
+    assert_eq!(args.rate_bps, 1100);
+    assert!(args.is_default);
+    assert!(!args.is_inclusive);
+}
+
+#[test]
+fn create_tax_rate_args_debug() {
+    let args = CreateTaxRateArgs {
+        name: "T".into(),
+        rate_bps: 500,
+        is_default: false,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+    };
+    let d = format!("{args:?}");
+    assert!(d.contains('T'));
+}
+
+// ── UpdateTaxRateArgs ───────────────────────────────────────────────
+
+#[test]
+fn update_tax_rate_args_deserialize_camel_case() {
+    let json =
+        r##"{"id":"t1","name":"VAT Updated","rateBps":1200,"isDefault":false,"isInclusive":true}"##;
+    let args: UpdateTaxRateArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.id, "t1");
+    assert_eq!(args.rate_bps, 1200);
+    assert!(args.is_inclusive);
+}
+
+#[test]
+fn update_tax_rate_args_debug() {
+    let args = UpdateTaxRateArgs {
+        id: "x".into(),
+        name: "N".into(),
+        rate_bps: 0,
+        is_default: true,
+        is_inclusive: false,
+        legal_entity_id: None,
+        location_id: None,
+        effective_from: None,
+        effective_to: None,
+    };
+    let d = format!("{args:?}");
+    assert!(d.contains('N'));
+}
+
+// ── SetCategoryTaxRatesArgs ─────────────────────────────────────────
+
+#[test]
+fn set_category_tax_rates_args_deserialize() {
+    let json = r##"{"category_id":"cat1","tax_rate_ids":["t1","t2"]}"##;
+    let args: SetCategoryTaxRatesArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.category_id, "cat1");
+    assert_eq!(args.tax_rate_ids, vec!["t1", "t2"]);
+}
+
+#[test]
+fn set_category_tax_rates_args_deserialize_empty() {
+    let json = r##"{"category_id":"cat2","tax_rate_ids":[]}"##;
+    let args: SetCategoryTaxRatesArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.tax_rate_ids, Vec::<String>::new());
+}
+
+#[test]
+fn set_category_tax_rates_args_debug() {
+    let args = SetCategoryTaxRatesArgs {
+        category_id: "c".into(),
+        tax_rate_ids: vec!["t1".into()],
+    };
+    let d = format!("{args:?}");
+    assert!(d.contains('c'));
+}
+
+// ── CategoryTaxRateRow ──────────────────────────────────────────────
+
+#[test]
+fn category_tax_rate_row_debug() {
+    let row = CategoryTaxRateRow {
+        category_id: "cat1".into(),
+        tax_rate_ids: vec!["t1".into()],
+    };
+    let d = format!("{row:?}");
+    assert!(d.contains("cat1"));
+}
+
+#[test]
+fn category_tax_rate_row_serialize() {
+    let row = CategoryTaxRateRow {
+        category_id: "cat2".into(),
+        tax_rate_ids: vec![],
+    };
+    let json = serde_json::to_value(&row).unwrap();
+    assert_eq!(json["category_id"], "cat2");
+    assert_eq!(
+        json["tax_rate_ids"].as_array().unwrap(),
+        &Vec::<serde_json::Value>::new()
+    );
+}
+
+// -- scoped tax authoring + DTO join (B1, Option B side-channel) ------
+
+#[test]
+fn create_tax_rate_args_deserialize_scope_fields() {
+    let json = r##"{"name":"PBJT","rateBps":1100,"isDefault":false,"isInclusive":false,"legalEntityId":"ent-1","effectiveFrom":"2026-01-01","effectiveTo":"2026-12-31"}"##;
+    let args: CreateTaxRateArgs = serde_json::from_str(json).unwrap();
+    assert_eq!(args.legal_entity_id.as_deref(), Some("ent-1"));
+    assert!(args.location_id.is_none());
+    assert_eq!(args.effective_from.as_deref(), Some("2026-01-01"));
+    assert_eq!(args.effective_to.as_deref(), Some("2026-12-31"));
+}
+
+#[test]
+fn create_tax_rate_args_without_scope_fields_stay_none() {
+    // Legacy callers send no scope keys; they must keep working unchanged.
+    let json = r##"{"name":"VAT","rateBps":1100,"isDefault":true,"isInclusive":false}"##;
+    let args: CreateTaxRateArgs = serde_json::from_str(json).unwrap();
+    assert!(
+        args.legal_entity_id.is_none()
+            && args.location_id.is_none()
+            && args.effective_from.is_none()
+            && args.effective_to.is_none()
+    );
+}
+
+#[test]
+fn scoped_create_round_trips_scope_and_window() {
+    let conn = temp_conn();
+    // The migration seed provides location 'default' and (20260908
+    // backfill) the entity 'default:default-legal-entity' the scope
+    // target validation checks against.
+    let created = run_create_tax_rate(
+        &conn,
+        &CreateTaxRateArgs {
+            name: "PBJT Loc".into(),
+            rate_bps: 1100,
+            is_default: false,
+            is_inclusive: false,
+            legal_entity_id: None,
+            location_id: Some("default".into()),
+            effective_from: Some("2026-01-01".into()),
+            effective_to: Some("2026-12-31".into()),
+        },
+    )
+    .unwrap();
+    let scope = created.scope.as_ref().expect("scoped create carries scope");
+    assert_eq!(scope.scope, "location");
+    assert_eq!(scope.location_id.as_deref(), Some("default"));
+    let window = created.window.as_ref().unwrap();
+    assert_eq!(window.effective_from.as_deref(), Some("2026-01-01"));
+    assert_eq!(window.effective_to.as_deref(), Some("2026-12-31"));
+    // The stored row agrees with the DTO (the core scoped fn round-trips).
+    let store = Store::new(&conn);
+    let stored = store
+        .tax_rate_scope(&created.id)
+        .unwrap()
+        .expect("active scoped row carries a scope");
+    assert!(matches!(
+        stored,
+        kasirmu_core::db::tax::TaxRateScope::Location(_)
+    ));
+}
+
+#[test]
+fn create_tax_rate_args_reject_both_scope_targets() {
+    let conn = temp_conn();
+    let err = run_create_tax_rate(
+        &conn,
+        &CreateTaxRateArgs {
+            name: "Bad".into(),
+            rate_bps: 100,
+            is_default: false,
+            is_inclusive: false,
+            legal_entity_id: Some("ent-1".into()),
+            location_id: Some("default".into()),
+            effective_from: None,
+            effective_to: None,
+        },
+    )
+    .unwrap_err();
+    match err {
+        CoreError::Validation { message, .. } => {
+            assert!(message.contains("mutually exclusive"), "got: {message}");
+        }
+        other => panic!("expected a typed validation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn legacy_create_without_scope_fields_writes_the_global_arm() {
+    let conn = temp_conn();
+    let created = run_create_tax_rate(
+        &conn,
+        &CreateTaxRateArgs {
+            name: "VAT".into(),
+            rate_bps: 500,
+            is_default: true,
+            is_inclusive: false,
+            legal_entity_id: None,
+            location_id: None,
+            effective_from: None,
+            effective_to: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(created.scope.as_ref().unwrap().scope, "global");
+    assert!(created.window.as_ref().unwrap().effective_from.is_none());
+}
+
+#[test]
+fn list_tax_rates_dto_joins_scope_and_window() {
+    let conn = temp_conn();
+    run_create_tax_rate(
+        &conn,
+        &CreateTaxRateArgs {
+            name: "Ent".into(),
+            rate_bps: 900,
+            is_default: false,
+            is_inclusive: false,
+            legal_entity_id: Some("default:default-legal-entity".into()),
+            location_id: None,
+            effective_from: Some("2026-02-01".into()),
+            effective_to: None,
+        },
+    )
+    .unwrap();
+    run_create_tax_rate(
+        &conn,
+        &CreateTaxRateArgs {
+            name: "Glob".into(),
+            rate_bps: 100,
+            is_default: false,
+            is_inclusive: false,
+            legal_entity_id: None,
+            location_id: None,
+            effective_from: None,
+            effective_to: None,
+        },
+    )
+    .unwrap();
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 2);
+    let ent = rows.iter().find(|r| r.name == "Ent").unwrap();
+    assert_eq!(ent.scope.as_ref().unwrap().scope, "legal_entity");
+    assert_eq!(
+        ent.scope.as_ref().unwrap().legal_entity_id.as_deref(),
+        Some("default:default-legal-entity")
+    );
+    assert_eq!(
+        ent.window.as_ref().unwrap().effective_from.as_deref(),
+        Some("2026-02-01")
+    );
+    let glob = rows.iter().find(|r| r.name == "Glob").unwrap();
+    assert_eq!(glob.scope.as_ref().unwrap().scope, "global");
+    assert!(glob.window.as_ref().unwrap().effective_from.is_none());
+}
+
+#[test]
+fn scoped_update_moves_tier_and_window() {
+    let conn = temp_conn();
+    let created = run_create_tax_rate(
+        &conn,
+        &CreateTaxRateArgs {
+            name: "Loc".into(),
+            rate_bps: 700,
+            is_default: false,
+            is_inclusive: false,
+            legal_entity_id: None,
+            location_id: Some("default".into()),
+            effective_from: None,
+            effective_to: None,
+        },
+    )
+    .unwrap();
+    // Tier move: location -> legal entity. The vacated location tier's
+    // default silently empties (documented F1 surfacing debt).
+    let updated = run_update_tax_rate(
+        &conn,
+        &UpdateTaxRateArgs {
+            id: created.id.clone(),
+            name: "Loc moved".into(),
+            rate_bps: 800,
+            is_default: false,
+            is_inclusive: false,
+            legal_entity_id: Some("default:default-legal-entity".into()),
+            location_id: None,
+            effective_from: Some("2026-03-01".into()),
+            effective_to: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(updated.scope.as_ref().unwrap().scope, "legal_entity");
+    assert_eq!(
+        updated.window.as_ref().unwrap().effective_from.as_deref(),
+        Some("2026-03-01")
+    );
+    let store = Store::new(&conn);
+    let stored = store
+        .tax_rate_scope(&created.id)
+        .unwrap()
+        .expect("row still active");
+    assert!(matches!(
+        stored,
+        kasirmu_core::db::tax::TaxRateScope::LegalEntity(_)
+    ));
+}
+
+// ── E1-5: statutory rounding-mode read surface ────────────────────────
+
+/// The exact seeding of the core alphabet pin: truncate / half_up / ''
+/// (the 20260929 CHECK constrains the column to this alphabet).
+fn seed_rounding_rows(conn: &rusqlite::Connection) {
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, rounding_mode) VALUES
+         ('r-trunc', 'Trunc', 1000, 'truncate'),
+         ('r-half', 'Half', 1000, 'half_up'),
+         ('r-plain', 'Plain', 1000, '')",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn run_list_tax_rate_rounding_modes_maps_the_statutory_alphabet() {
+    // E1-5 over the E1-2 door: the two statutory spellings map to their
+    // modes; '' and unknown ids read as None (the preference applies —
+    // unknown and absent read identically, so the batch read is never a
+    // second failure mode beside the resolver that produced the ids).
+    let conn = temp_conn();
+    seed_rounding_rows(&conn);
+    let modes =
+        run_list_tax_rate_rounding_modes(&conn, &["r-trunc", "r-half", "r-plain", "r-ghost"])
+            .unwrap();
+    assert_eq!(
+        modes.get("r-trunc"),
+        Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate)),
+    );
+    assert_eq!(
+        modes.get("r-half"),
+        Some(&Some(kasirmu_core::tax_rate::RoundingMode::HalfUp)),
+    );
+    assert_eq!(
+        modes.get("r-plain"),
+        Some(&None),
+        "'' = the preference applies"
+    );
+    assert_eq!(
+        modes.get("r-ghost"),
+        Some(&None),
+        "unknown id = the preference applies"
+    );
+}
+
+#[test]
+fn run_list_tax_rate_rounding_modes_ignores_archived_rows() {
+    // Archived rows must not leak a directive: is_active = 0 reads as
+    // "the preference applies", exactly like the core door's contract.
+    let conn = temp_conn();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, rounding_mode, is_active)
+         VALUES ('r-arch', 'Archived', 1000, 'truncate', 0)",
+        [],
+    )
+    .unwrap();
+    let modes = run_list_tax_rate_rounding_modes(&conn, &["r-arch"]).unwrap();
+    assert_eq!(
+        modes.get("r-arch"),
+        Some(&None),
+        "archived rows must not leak a directive",
+    );
+}
+
+/// A blank, padded, or control-bearing rate id in the batch faults
+/// as a typed `Validation` naming `rate_ids`, refusing the whole
+/// batch: without the boundary check a garbled spelling of a rate
+/// that DOES carry a statutory directive reads as `None` ("the
+/// preference applies"), silently dropping the directive that
+/// outranks the preference. A well-formed unknown id keeps the
+/// documented batch contract (`None`), so the refusal is only for
+/// spellings that could never name a row.
+#[test]
+fn run_list_tax_rate_rounding_modes_refuses_garbled_ids() {
+    let conn = temp_conn();
+    seed_rounding_rows(&conn);
+    let garbled = [
+        String::new(),
+        "   ".into(),
+        " r-trunc ".into(),
+        "r-trunc\u{7}".into(),
+        "r-trunc\n".into(),
+    ];
+    for id in &garbled {
+        for batch in [vec![id.as_str()], vec!["r-half", id.as_str()]] {
+            match run_list_tax_rate_rounding_modes(&conn, &batch) {
+                Err(CoreError::Validation { field, .. }) => {
+                    assert_eq!(
+                        field, "rate_ids",
+                        "rounding refusal must name the garbled field"
+                    );
+                }
+                other => {
+                    panic!("expected Validation on rate_ids for batch {batch:?}, got {other:?}")
+                }
+            }
+        }
+    }
+    // The well-formed unknown contract is unchanged, and the real
+    // directive still reads through after every refusal.
+    let modes = run_list_tax_rate_rounding_modes(&conn, &["r-trunc", "r-ghost"]).unwrap();
+    assert_eq!(
+        modes.get("r-trunc"),
+        Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate)),
+    );
+    assert_eq!(modes.get("r-ghost"), Some(&None));
+}
+
+#[test]
+fn rounding_mode_wire_is_the_core_serde_snake_case() {
+    // The IPC value IS the core enum's serde snake_case name, passed
+    // through verbatim; null = preference. The ui contract test pins the
+    // JS half of this contract; this pins the Rust half.
+    assert_eq!(
+        serde_json::to_value(kasirmu_core::tax_rate::RoundingMode::HalfUp).unwrap(),
+        serde_json::json!("half_up"),
+    );
+    assert_eq!(
+        serde_json::to_value(kasirmu_core::tax_rate::RoundingMode::Truncate).unwrap(),
+        serde_json::json!("truncate"),
+    );
+    let map = run_list_tax_rate_rounding_modes(&temp_conn(), &["r-none"]).unwrap();
+    assert_eq!(
+        serde_json::to_value(map).unwrap(),
+        serde_json::json!({ "r-none": null }),
+    );
+}
+
+#[test]
+fn tax_rate_dependency_counts_wire_is_the_key_the_delete_guard_reads() {
+    // The whole point of these counts is the delete confirmations on the tax
+    // configuration screen, and the load-bearing read is that screen's own
+    // `disabled={(pendingDeleteCounts?.sale_lines ?? 0) > 0}` guard.
+    // The key it names is declared at `ui/src/api/tax.ts:114` as `sale_lines`,
+    // but this type carried `#[serde(rename_all = "camelCase")]`, so the wire
+    // said `saleLines` and the guard read `undefined`. `undefined > 0` is
+    // `false`, so a rate referenced by historical sale lines was offered for
+    // deletion with no warning and a live Confirm button.
+    //
+    // Nothing caught it because the failure is one-directional and quiet:
+    // `products` and `categories` are single words, so they are spelled the
+    // same in either convention and only the third key moved; the dev-mock
+    // (`ui/src/dev-mock/handlers/catalog.ts:609`) answers `sale_lines`, so the
+    // screen looked right in mock mode; and the backend refuses the delete
+    // anyway (`crates/kasirmu-core/src/db/tax/rates.rs:359`), so no data was ever
+    // lost — the loss was the warning. And `saleLines` appears ZERO times in
+    // the repository, i.e. no consumer on the emitted side existed to break.
+    //
+    // Pinned against the renderer's declaration rather than against this file's
+    // own derives, which is the mistake that let it ship.
+    let dto = TaxRateDependencyCountsDto {
+        products: 1,
+        categories: 2,
+        sale_lines: 3,
+    };
+    let value = serde_json::to_value(&dto).unwrap();
+    let keys = value
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    assert_eq!(
+        keys, "categories,products,sale_lines",
+        "the dependency-counts wire drifted from ui/src/api/tax.ts:114"
+    );
+    assert_eq!(value["sale_lines"], serde_json::json!(3));
+    assert!(
+        value.get("saleLines").is_none(),
+        "the camelCase alias nobody reads must not be emitted"
+    );
+}
+
+// ── slice 34a: window-only routing, unassigned categories ───────────
+
+/// Window args alone (no scope ids) still route to the tier-scoped
+/// write under the tenant-global arm: the window is stored, not
+/// dropped by the legacy global-arm path.
+#[test]
+fn s34a_window_only_create_and_update_keep_the_window() {
+    let conn = temp_conn();
+    let mut create = create_args("Windowed VAT", 1100);
+    create.effective_from = Some("2026-01-01".into());
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+    assert_eq!(created.scope.as_ref().unwrap().scope, "global");
+    let window = created.window.as_ref().unwrap();
+    assert_eq!(window.effective_from.as_deref(), Some("2026-01-01"));
+    assert!(window.effective_to.is_none());
+
+    let mut update = update_args(&created.id, "Windowed VAT 2", 1200);
+    update.effective_to = Some("2027-01-01".into());
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    assert_eq!(updated.scope.as_ref().unwrap().scope, "global");
+    let window = updated.window.as_ref().unwrap();
+    assert!(window.effective_from.is_none());
+    assert_eq!(window.effective_to.as_deref(), Some("2027-01-01"));
+
+    // The stored row agrees: the list join reports the same window.
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].window.as_ref().unwrap().effective_to.as_deref(),
+        Some("2027-01-01")
+    );
+}
+
+/// A category with no tax assignment is omitted from the category
+/// list (not reported with an empty rate list), while an assigned
+/// neighbour is reported with exactly its rates.
+#[test]
+fn s34a_unassigned_category_is_omitted_from_category_rates() {
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+    store
+        .create_category("cat-assigned", "Assigned", "#000000", "tag")
+        .unwrap();
+    store
+        .create_category("cat-bare", "Bare", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    store
+        .set_category_tax_rates("cat-assigned", std::slice::from_ref(&rate.id))
+        .unwrap();
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "only the assigned category is reported");
+    assert_eq!(rows[0].category_id, "cat-assigned");
+    assert_eq!(rows[0].tax_rate_ids, vec![rate.id]);
+}
+
+// ── slice 35e: scoped-update refusal propagation ─────────────────────
+
+/// A tier-scoped UPDATE that the core refuses (an inverted validity
+/// window, or a rate id that does not exist) faults typed and
+/// leaves the stored rate untouched — the scoped arm must not
+/// swallow the refusal into an Ok DTO carrying
+/// the requested (unwritten) values.
+#[test]
+fn s35e_scoped_update_refusals_fault_and_preserve_the_rate() {
+    let conn = temp_conn();
+    let seed = run_create_tax_rate(&conn, &create_args("Seed", 1100)).unwrap();
+
+    // Inverted window on the scoped arm.
+    let mut inverted = update_args(&seed.id, "Inverted", 1200);
+    inverted.effective_from = Some("2027-01-01".into());
+    inverted.effective_to = Some("2026-01-01".into());
+    let err = run_update_tax_rate(&conn, &inverted)
+        .expect_err("an inverted window must refuse the scoped update");
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "inverted-window refusal must fault as Validation: {err:?}"
+    );
+
+    // Window args route a missing id to the scoped arm too: not-found
+    // there is a Core fault, not a fabricated row.
+    let mut missing = update_args("s35e-no-such-rate", "Ghost", 100);
+    missing.effective_from = Some("2026-01-01".into());
+    let err = run_update_tax_rate(&conn, &missing)
+        .expect_err("a missing rate must refuse the scoped update");
+    assert!(
+        matches!(err, CoreError::NotFound { .. }),
+        "missing-rate refusal must fault as NotFound: {err:?}"
+    );
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no ghost rate was written");
+    assert_eq!((rows[0].name.as_str(), rows[0].rate_bps), ("Seed", 1100));
+    assert!(
+        rows[0]
+            .window
+            .as_ref()
+            .is_some_and(|w| w.effective_from.is_none() && w.effective_to.is_none()),
+        "the refused window was not stored"
+    );
+}
+
+// ── Legacy update arm + delete / dependency counts / category set ───
+
+/// The all-absent update keeps the legacy global-arm write (the
+/// create-side twin is `legacy_create_without_scope_fields_*` above).
+#[test]
+fn legacy_update_without_scope_fields_writes_the_global_arm() {
+    let conn = temp_conn();
+    let created = run_create_tax_rate(&conn, &create_args("VAT", 500)).unwrap();
+    let updated = run_update_tax_rate(&conn, &update_args(&created.id, "VAT 2", 600)).unwrap();
+    assert_eq!((updated.name.as_str(), updated.rate_bps), ("VAT 2", 600));
+    assert_eq!(updated.scope.as_ref().unwrap().scope, "global");
+    assert!(updated.window.as_ref().unwrap().effective_from.is_none());
+}
+
+/// Category assignment, dependency counts and delete round-trip over
+/// the pure bodies the scoped doors delegate to.
+#[test]
+fn category_set_counts_and_delete_round_trip() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tax_rate_ids, vec![rate.id.clone()]);
+
+    let counts = run_tax_rate_dependency_counts(&conn, &rate.id).unwrap();
+    assert_eq!(
+        (counts.products, counts.categories, counts.sale_lines),
+        (0, 1, 0)
+    );
+    // An unknown id refuses as a typed `NotFound` rather than
+    // reading all-zero, which would mask a real rate's
+    // dependencies from the delete-confirmation guard.
+    assert!(matches!(
+        run_tax_rate_dependency_counts(&conn, "no-such-rate"),
+        Err(CoreError::NotFound { .. })
+    ));
+
+    // An unknown rate id refuses the category set, leaving the
+    // assignment above untouched.
+    assert!(
+        run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: "cat-1".into(),
+                tax_rate_ids: vec!["no-such-rate".into()],
+            },
+        )
+        .is_err()
+    );
+    assert_eq!(
+        run_list_category_tax_rates(&conn).unwrap()[0].tax_rate_ids,
+        vec![rate.id.clone()]
+    );
+
+    run_delete_tax_rate(&conn, &rate.id).unwrap();
+    assert!(run_list_tax_rates(&conn).unwrap().is_empty());
+    assert!(matches!(
+        run_delete_tax_rate(&conn, &rate.id),
+        Err(CoreError::NotFound { .. })
+    ));
+}
+
+// ── Create-side refusal matrix ──────────────────────────────────────
+
+/// Garbled create input faults as a typed `Validation` naming the
+/// field, on both arms, and writes nothing: a blank name, a rate
+/// outside the bounded bps range, a blank or padded scope id (a
+/// present-but-blank id is not "unscoped", and a padded id is not
+/// trimmed into the seeded `default` location), and a blank or
+/// padded window date (present routes to the scoped arm, where the
+/// strict business-date parse refuses it rather than reading it as
+/// "no lower bound").
+#[test]
+fn create_refusals_fault_as_validation_and_write_nothing() {
+    let conn = temp_conn();
+    let refuse = |args: &CreateTaxRateArgs, field: &str| {
+        let err = run_create_tax_rate(&conn, args).expect_err("garbled create input must refuse");
+        match err {
+            CoreError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on {field}, got {other:?}"),
+        }
+    };
+
+    refuse(&create_args("   ", 1100), "name");
+    refuse(&create_args("Neg", -1), "rate_bps");
+    // One past the core's MAX_TAX_RATE_BPS bound (1_000_000).
+    refuse(&create_args("Huge", 1_000_001), "rate_bps");
+
+    // The scoped arm validates the same invariants, not just scope.
+    let mut scoped_neg = create_args("ScopedNeg", -1);
+    scoped_neg.location_id = Some("default".into());
+    refuse(&scoped_neg, "rate_bps");
+
+    let mut blank_loc = create_args("BlankLoc", 1100);
+    blank_loc.location_id = Some("  ".into());
+    refuse(&blank_loc, "location_id");
+
+    let mut padded_loc = create_args("PaddedLoc", 1100);
+    padded_loc.location_id = Some(" default ".into());
+    refuse(&padded_loc, "location_id");
+
+    let mut blank_ent = create_args("BlankEnt", 1100);
+    blank_ent.legal_entity_id = Some(String::new());
+    refuse(&blank_ent, "legal_entity_id");
+
+    let mut blank_from = create_args("BlankFrom", 1100);
+    blank_from.effective_from = Some(String::new());
+    refuse(&blank_from, "effective_from");
+
+    let mut padded_from = create_args("PaddedFrom", 1100);
+    padded_from.effective_from = Some(" 2026-01-01".into());
+    refuse(&padded_from, "effective_from");
+
+    assert!(
+        run_list_tax_rates(&conn).unwrap().is_empty(),
+        "no refused create wrote a rate"
+    );
+}
+
+// ── Update-side refusal matrix ──────────────────────────────────────
+
+/// Garbled update input faults as a typed `Validation` naming the
+/// field, on both arms, and preserves the stored rate: a blank or
+/// padded rate id (a padded spelling of a real id is not trimmed
+/// into that row), a blank name, a rate outside the bounded bps
+/// range, both scope targets at once, a blank or padded scope id,
+/// and a blank or padded window date.
+#[test]
+fn update_refusals_fault_as_validation_and_preserve_the_rate() {
+    let conn = temp_conn();
+    let seed = run_create_tax_rate(&conn, &create_args("Seed", 1100)).unwrap();
+    let refuse = |args: &UpdateTaxRateArgs, field: &str| {
+        let err = run_update_tax_rate(&conn, args).expect_err("garbled update input must refuse");
+        match err {
+            CoreError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on {field}, got {other:?}"),
+        }
+    };
+
+    refuse(&update_args("", "Renamed", 1200), "id");
+    refuse(&update_args("   ", "Renamed", 1200), "id");
+    refuse(
+        &update_args(&format!(" {} ", seed.id), "Renamed", 1200),
+        "id",
+    );
+
+    refuse(&update_args(&seed.id, "   ", 1200), "name");
+    refuse(&update_args(&seed.id, "Neg", -1), "rate_bps");
+    // One past the core's MAX_TAX_RATE_BPS bound (1_000_000).
+    refuse(&update_args(&seed.id, "Huge", 1_000_001), "rate_bps");
+
+    // The scoped arm validates the same invariants, not just scope.
+    let mut scoped_neg = update_args(&seed.id, "ScopedNeg", -1);
+    scoped_neg.location_id = Some("default".into());
+    refuse(&scoped_neg, "rate_bps");
+
+    let mut both = update_args(&seed.id, "Both", 1200);
+    both.legal_entity_id = Some("default:default-legal-entity".into());
+    both.location_id = Some("default".into());
+    refuse(&both, "legal_entity_id");
+
+    let mut blank_loc = update_args(&seed.id, "BlankLoc", 1200);
+    blank_loc.location_id = Some("  ".into());
+    refuse(&blank_loc, "location_id");
+
+    let mut padded_loc = update_args(&seed.id, "PaddedLoc", 1200);
+    padded_loc.location_id = Some(" default ".into());
+    refuse(&padded_loc, "location_id");
+
+    let mut blank_ent = update_args(&seed.id, "BlankEnt", 1200);
+    blank_ent.legal_entity_id = Some(String::new());
+    refuse(&blank_ent, "legal_entity_id");
+
+    let mut padded_ent = update_args(&seed.id, "PaddedEnt", 1200);
+    padded_ent.legal_entity_id = Some(" default:default-legal-entity ".into());
+    refuse(&padded_ent, "legal_entity_id");
+
+    let mut blank_from = update_args(&seed.id, "BlankFrom", 1200);
+    blank_from.effective_from = Some(String::new());
+    refuse(&blank_from, "effective_from");
+
+    let mut blank_to = update_args(&seed.id, "BlankTo", 1200);
+    blank_to.effective_to = Some("  ".into());
+    refuse(&blank_to, "effective_to");
+
+    let mut padded_to = update_args(&seed.id, "PaddedTo", 1200);
+    padded_to.effective_to = Some("2027-01-01 ".into());
+    refuse(&padded_to, "effective_to");
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no refused update wrote a rate");
+    assert_eq!((rows[0].name.as_str(), rows[0].rate_bps), ("Seed", 1100));
+    assert_eq!(rows[0].scope.as_ref().unwrap().scope, "global");
+    assert!(
+        rows[0]
+            .window
+            .as_ref()
+            .is_some_and(|w| w.effective_from.is_none() && w.effective_to.is_none()),
+        "the refused window was not stored"
+    );
+}
+
+// ── Category-rate id refusal matrix ─────────────────────────────────
+
+/// A blank or padded category id, or a blank or padded rate id in
+/// the assignment list, faults as a typed `Validation` naming the
+/// field and writes nothing: the existing assignment survives every
+/// refusal and no orphan junction row is left under a garbled
+/// category spelling.
+#[test]
+fn category_rate_garbled_ids_fault_as_validation_and_write_nothing() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+
+    let refuse = |category_id: &str, tax_rate_ids: Vec<String>, field: &str| {
+        let err = run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: category_id.into(),
+                tax_rate_ids,
+            },
+        )
+        .expect_err("garbled category-rate input must refuse");
+        match err {
+            CoreError::Validation { field: got, .. } => {
+                assert_eq!(got, field, "refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on {field}, got {other:?}"),
+        }
+    };
+
+    refuse("", vec![rate.id.clone()], "category_id");
+    refuse("   ", vec![rate.id.clone()], "category_id");
+    refuse(" cat-1 ", vec![rate.id.clone()], "category_id");
+    refuse("cat-1", vec![String::new()], "tax_rate_ids");
+    refuse("cat-1", vec!["  ".into()], "tax_rate_ids");
+    refuse("cat-1", vec![format!(" {} ", rate.id)], "tax_rate_ids");
+    // One garbled id refuses the whole set, valid neighbour included.
+    refuse(
+        "cat-1",
+        vec![rate.id.clone(), String::new()],
+        "tax_rate_ids",
+    );
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no garbled category was assigned");
+    assert_eq!(rows[0].category_id, "cat-1");
+    assert_eq!(rows[0].tax_rate_ids, vec![rate.id]);
+    let orphans: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM category_taxes WHERE category_id != 'cat-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "no orphan junction row was written");
+}
+
+// ── Unknown-category existence refusal ───────────────────────────────
+
+/// A well-formed but nonexistent category id faults as a typed
+/// `NotFound` naming the category, with rates assigned or with an
+/// empty list alike, and writes nothing: without the existence
+/// check the rates arm surfaces a bare foreign-key `Db` error and
+/// the empty arm silently succeeds (a clear of a category that
+/// does not exist reads as done), while the seeded neighbour's
+/// assignment must survive both refusals untouched.
+#[test]
+fn category_rate_unknown_category_faults_as_not_found_and_writes_nothing() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+
+    for tax_rate_ids in [vec![rate.id.clone()], Vec::new()] {
+        let err = run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: "cat-ghost".into(),
+                tax_rate_ids,
+            },
+        )
+        .expect_err("an unknown category must refuse the assignment");
+        match err {
+            CoreError::NotFound { entity, id } => {
+                assert_eq!(entity, "category", "refusal must name the missing entity");
+                assert_eq!(id, "cat-ghost", "refusal must name the missing id");
+            }
+            other => panic!("expected NotFound on category, got {other:?}"),
+        }
+    }
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no ghost category was assigned");
+    assert_eq!(rows[0].category_id, "cat-1");
+    assert_eq!(rows[0].tax_rate_ids, vec![rate.id]);
+    let orphans: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM category_taxes WHERE category_id != 'cat-1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "no orphan junction row was written");
+}
+
+// ── Delete-side / dependency-count id refusal matrix ────────────────
+
+/// A blank, padded, or control-bearing rate id faults as a typed
+/// `Validation` naming `id` on BOTH the delete door and the
+/// dependency-count query, and a well-formed but unknown id faults
+/// as a typed `NotFound` naming the tax rate on both: without the
+/// boundary check the delete door answers garbled ids with
+/// `NotFound` (indistinguishable from a genuinely missing row) and
+/// the counts query silently reads all-zero, so a garbled spelling
+/// of a rate that DOES have dependencies masks them from the
+/// delete-confirmation guard. The seeded rate and its category
+/// assignment must survive every refusal untouched.
+#[test]
+fn delete_and_counts_garbled_or_unknown_ids_refuse_and_preserve_the_rate() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+
+    let garbled = [
+        String::new(),
+        "   ".into(),
+        format!(" {} ", rate.id),
+        format!("{}\u{7}", rate.id),
+        format!("{}\n", rate.id),
+    ];
+    for id in &garbled {
+        match run_delete_tax_rate(&conn, id) {
+            Err(CoreError::Validation { field, .. }) => {
+                assert_eq!(field, "id", "delete refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on id for delete of {id:?}, got {other:?}"),
+        }
+        match run_tax_rate_dependency_counts(&conn, id) {
+            Err(CoreError::Validation { field, .. }) => {
+                assert_eq!(field, "id", "counts refusal must name the garbled field");
+            }
+            other => panic!("expected Validation on id for counts of {id:?}, got {other:?}"),
+        }
+    }
+
+    for (door, err) in [
+        (
+            "delete",
+            run_delete_tax_rate(&conn, "no-such-rate").unwrap_err(),
+        ),
+        (
+            "counts",
+            run_tax_rate_dependency_counts(&conn, "no-such-rate").unwrap_err(),
+        ),
+    ] {
+        match err {
+            CoreError::NotFound { entity, id } => {
+                assert_eq!(entity, "tax_rate", "{door} refusal must name the entity");
+                assert_eq!(
+                    id, "no-such-rate",
+                    "{door} refusal must name the missing id"
+                );
+            }
+            other => panic!("expected NotFound on tax_rate for {door}, got {other:?}"),
+        }
+    }
+
+    // Seed preservation: the rate is still listed, its assignment is
+    // intact, and its real counts still read through the same door.
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1, "no refused delete archived the rate");
+    assert_eq!(rows[0].id, rate.id);
+    let counts = run_tax_rate_dependency_counts(&conn, &rate.id).unwrap();
+    assert_eq!(
+        (counts.products, counts.categories, counts.sale_lines),
+        (0, 1, 0),
+        "the real dependency was not masked or detached"
+    );
+    let orphans: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM category_taxes WHERE tax_rate_id != ?1",
+            rusqlite::params![rate.id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "no orphan junction row was written");
+}

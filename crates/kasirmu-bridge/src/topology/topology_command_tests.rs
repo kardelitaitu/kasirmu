@@ -4432,3 +4432,121 @@ async fn s34b_save_registries_faults_never_reach_the_save() {
         assert!(!ran.get());
     }
 }
+
+// ── Slice 35b: Apply stores the exact fingerprint and envelope ──────
+
+#[tokio::test]
+async fn s35b_apply_ledger_and_envelope_carry_the_serialised_payloads() {
+    // The fingerprint and desired envelope are serialised under a
+    // stated cannot-fail invariant. What must never drift is WHICH
+    // payloads Apply serialises: the ledger entry a replay is judged
+    // against must be the fingerprint of this exact request, and the
+    // stored diagram must be the envelope of this exact graph at the
+    // committed revision.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+
+    let applied = slice8_apply(
+        &ctx,
+        &writer,
+        vec![],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "s35b-ledger-envelope",
+        None,
+    )
+    .await
+    .expect("apply must commit");
+    assert_eq!(applied.revision, 1);
+
+    let expected_fingerprint =
+        topology_apply_fingerprint("store-pin", None, 0, &[], &[], &[], &nodes, &[], &[]).unwrap();
+    let ledger_raw = {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::get(
+            &db,
+            &topology_apply_request_key("s35b-ledger-envelope").unwrap(),
+        )
+        .unwrap()
+        .expect("the Apply must leave its request ledger entry")
+    };
+    let ledger: Value = serde_json::from_str(&ledger_raw).unwrap();
+    assert_eq!(ledger["revision"], 1);
+    assert_eq!(
+        ledger["fingerprint"], expected_fingerprint,
+        "the ledger must bind the replay to this exact request"
+    );
+
+    let stored_raw = {
+        let db = ctx.db.lock().await;
+        kasirmu_core::Settings::get(&db, TOPOLOGY_SETTING_KEY)
+            .unwrap()
+            .expect("the Apply must store its diagram envelope")
+    };
+    assert_eq!(
+        stored_raw,
+        topology_envelope_json(&nodes, &[], 1, &[]).unwrap(),
+        "the stored diagram must be this graph at the committed revision"
+    );
+}
+
+#[tokio::test]
+async fn s35b_recovery_journal_carries_the_desired_envelope() {
+    // The desired envelope's only durable home before the save is
+    // the recovery journal: after a crash, recovery compares the
+    // stored diagram against exactly this string to decide whether
+    // the deploy committed. It must be this graph at the NEXT
+    // revision, byte for byte — a wrong revision there would make
+    // recovery compensate a deploy that actually landed.
+    let bridge = crate::testing::TestBridge::new();
+    let writer = slice8_writer(&bridge).await;
+    let ctx = bridge.ctx();
+    let nodes = vec![slice8_branch_node("default")];
+    {
+        let conn = ctx.db.lock().await;
+        conn.execute_batch(&format!(
+            "CREATE TRIGGER s35b_block_journal_clear
+             BEFORE DELETE ON settings
+             WHEN OLD.key = '{TOPOLOGY_APPLY_RECOVERY_KEY}'
+             BEGIN SELECT RAISE(ABORT, 's35b journal clear blocked'); END;"
+        ))
+        .unwrap();
+    }
+    // A duplicate creation rolls the CRUD batch back; the journal
+    // clear then fails on the trigger, leaving the journal readable.
+    let err = slice8_apply(
+        &ctx,
+        &writer,
+        vec![slice19c_creation("default-admin")],
+        vec![],
+        vec![],
+        nodes.clone(),
+        None,
+        0,
+        "s35b-journal-envelope",
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, BridgeError::Internal(ref m)
+            if m.contains("recovery journal could not be cleared")),
+        "got {err:?}"
+    );
+
+    let journal_raw = slice19c_recovery_journal(&ctx)
+        .await
+        .expect("the uncleared journal must still be there");
+    let journal: Value = serde_json::from_str(&journal_raw).unwrap();
+    assert_eq!(
+        journal["desired_topology"],
+        topology_envelope_json(&nodes, &[], 1, &[]).unwrap(),
+        "the journal must carry this graph at the next revision"
+    );
+    assert_eq!(journal["previous_topology"], Value::Null);
+}

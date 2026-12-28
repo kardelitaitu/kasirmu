@@ -245,6 +245,41 @@ fn revoke_session(sessions: &RwLock<HashMap<String, SessionContext>>, token: &st
     }
 }
 
+/// Evict `token` iff it is still present and still expired under the
+/// write lock, clearing its revalidation stamp with it.
+///
+/// The double-check is the point: between `resolve_session`'s read
+/// and this write lock another thread may have removed the session
+/// or refreshed it (a re-login under the same token), and neither
+/// may be evicted by the stale expiry verdict — a refreshed session
+/// stays live for its next resolve, and an already-gone one is not
+/// an error. The caller still answers `InvalidSession` for THIS
+/// resolve either way, because the token it read was expired. A
+/// poisoned map faults as `Internal` through [`write_sessions`],
+/// never as `InvalidSession`. Split out of `resolve_session`
+/// because the refreshed/gone arms are a race no fixture can
+/// schedule through the public door; naming the door makes the
+/// double-check directly testable.
+fn evict_expired_session(
+    sessions: &RwLock<HashMap<String, SessionContext>>,
+    db_identity: usize,
+    token: &str,
+) -> Result<(), BridgeError> {
+    let mut store = write_sessions(sessions)?;
+    if let Some(ctx) = store.get(token)
+        && ctx.is_expired()
+    {
+        store.remove(token);
+        lock_poison_recovering(&ACCOUNT_REVALIDATION).remove(&(db_identity, token.to_owned()));
+        // Masked, not raw: this fires on ordinary use of a stale token,
+        // and a session token is a bearer credential — anyone who reads
+        // it off a console or a support capture can act as that session
+        // without knowing the PIN.
+        tracing::info!(token = %mask_token(token), "session expired — removed from store");
+    }
+    Ok(())
+}
+
 /// Log a failed event-bus publish, the only trace it leaves.
 ///
 /// Publishing is fire-and-forget for a command, so the result is
@@ -335,21 +370,7 @@ impl<'a> BridgeCtx<'a> {
         }
 
         // Slow path: expired session — acquire write lock to remove it.
-        let mut store = write_sessions(self.sessions)?;
-
-        // Double-check: another thread may have already removed or refreshed it.
-        if let Some(ctx) = store.get(token)
-            && ctx.is_expired()
-        {
-            store.remove(token);
-            lock_poison_recovering(&ACCOUNT_REVALIDATION)
-                .remove(&(self.db_identity(), token.to_owned()));
-            // Masked, not raw: this fires on ordinary use of a stale token,
-            // and a session token is a bearer credential — anyone who reads
-            // it off a console or a support capture can act as that session
-            // without knowing the PIN.
-            tracing::info!(token = %mask_token(token), "session expired — removed from store");
-        }
+        evict_expired_session(self.sessions, self.db_identity(), token)?;
 
         Err(BridgeError::InvalidSession)
     }

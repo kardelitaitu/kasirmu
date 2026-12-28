@@ -252,6 +252,7 @@ const BLOCKED_KEYWORDS: &[&str] = &[
     "DETACH",
     "VACUUM",
     "REINDEX",
+    "ANALYZE",
     "GRANT",
     "REVOKE",
     "ALTER SYSTEM",
@@ -684,18 +685,25 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     let update_re = UPDATE_RE.get_or_init(|| sql_regex(UPDATE_PATTERN));
     for cap in update_re.captures_iter(sql) {
         let tbl = cap[1].to_string();
-        // An UPSERT tail reads `... ON CONFLICT (...) DO UPDATE SET a = ...`:
-        // the word after UPDATE there is the SET keyword, not a table, and
-        // capturing it false-rejects every upsert. Only the DO-prefixed form
-        // is skipped, so `UPDATE set SET ...` still names its table.
-        if tbl.eq_ignore_ascii_case("SET") {
+        // Two UPDATEs name no table. An UPSERT tail reads
+        // `... ON CONFLICT (...) DO UPDATE SET a = ...`: the word after
+        // UPDATE there is the SET keyword, and capturing it false-rejects
+        // every upsert. A foreign-key action reads `ON UPDATE CASCADE`
+        // (or SET NULL / NO ACTION / RESTRICT): the word after UPDATE is
+        // the action, and capturing it false-rejects every such FK.
+        // Only the DO-/ON-prefixed forms are skipped, so a statement
+        // opening `UPDATE set SET ...` still names its table.
+        {
             // INVARIANT: captures_iter yields a Captures whose group 0 is
             // always the whole match, so get(0) cannot be None.
             let before = sql[..cap.get(0).expect("whole match").start()].trim_end();
             let prev_word_start = before
                 .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .map_or(0, |i| i + 1);
-            if before[prev_word_start..].eq_ignore_ascii_case("DO") {
+            let prev = &before[prev_word_start..];
+            if prev.eq_ignore_ascii_case("ON")
+                || (tbl.eq_ignore_ascii_case("SET") && prev.eq_ignore_ascii_case("DO"))
+            {
                 continue;
             }
         }
@@ -743,11 +751,46 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     // FROM/JOIN clause names every depth-0 comma operand instead.
     extract_comma_joined_tables(sql, &cte_names, &mut tables);
 
+    // Pattern 10: REFERENCES <table>. A foreign-key clause names its
+    // parent outside every keyword position above, so
+    // `CREATE TABLE plugin_test_items (sale_id INTEGER REFERENCES
+    // sales(id))` named only the new table and bound the plugin
+    // namespace to a core table unchecked.
+    extract_references_tables(sql, &cte_names, &mut tables);
+
     // Remove duplicates while preserving order
     let mut seen = std::collections::HashSet::new();
     tables.retain(|t| seen.insert(t.clone()));
 
     tables
+}
+
+/// Name every foreign-key parent a REFERENCES clause binds, column-
+/// constraint and table-constraint forms alike. Lexical scan skipping
+/// string literals (the word REFERENCES inside a value is data, not a
+/// clause); the operand goes through `push_table_operand`, so a
+/// schema-qualified parent records both names like a FROM operand.
+fn extract_references_tables(sql: &str, cte_names: &[String], tables: &mut Vec<String>) {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b if is_ident_start(b) => {
+                let end = ident_end(bytes, i);
+                if sql[i..end].eq_ignore_ascii_case("REFERENCES") {
+                    let start = skip_ws(bytes, end);
+                    if start < bytes.len() && is_ident_start(bytes[start]) {
+                        let table_end = ident_end(bytes, start);
+                        i = push_table_operand(sql, start, table_end, cte_names, tables);
+                        continue;
+                    }
+                }
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
 }
 
 /// Name every table a FROM/JOIN clause comma-joins, including the ones

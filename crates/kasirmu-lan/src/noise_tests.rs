@@ -1395,3 +1395,265 @@ fn pinned_peers_hex_reports_the_folded_set_for_the_startup_log() {
         "duplicates fold, order is kept, hex is lowercase"
     );
 }
+
+// -- Handshake stage timeouts (stalled peer, paused clock) ------------
+
+/// A duplex end that goes silent once a byte budget is spent: writes
+/// past `write_budget` (or reads past `read_budget`) pend forever, the
+/// way a peer that stopped reading / stopped sending mid-handshake
+/// presents. `None` is an unlimited budget. Budgets are chosen on frame
+/// boundaries (selector 1 byte, salt frame 20, msg1 frame 52), so the
+/// stall lands exactly on the stage under test.
+struct StallStream {
+    inner: tokio::io::DuplexStream,
+    write_budget: Option<usize>,
+    read_budget: Option<usize>,
+}
+
+impl StallStream {
+    fn new(
+        inner: tokio::io::DuplexStream,
+        write_budget: Option<usize>,
+        read_budget: Option<usize>,
+    ) -> Self {
+        Self {
+            inner,
+            write_budget,
+            read_budget,
+        }
+    }
+}
+
+impl tokio::io::AsyncRead for StallStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        if self.read_budget == Some(0) {
+            return std::task::Poll::Pending;
+        }
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = result
+            && let Some(budget) = &mut self.read_budget
+        {
+            *budget = budget.saturating_sub(buf.filled().len() - before);
+        }
+        result
+    }
+}
+
+impl tokio::io::AsyncWrite for StallStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let allowed = match self.write_budget {
+            Some(0) => return std::task::Poll::Pending,
+            Some(budget) => budget.min(buf.len()),
+            None => buf.len(),
+        };
+        let result = std::pin::Pin::new(&mut self.inner).poll_write(cx, &buf[..allowed]);
+        if let std::task::Poll::Ready(Ok(written)) = result
+            && let Some(budget) = &mut self.write_budget
+        {
+            *budget = budget.saturating_sub(written);
+        }
+        result
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Every handshake stage is bounded: a peer that stalls at `stage`
+/// surfaces as `TimedOut` naming that stage, never as a hang and never
+/// as a session. The paused clock makes the 5s bound instant.
+fn assert_stage_timeout<T>(result: std::io::Result<T>, stage: &str) {
+    match result {
+        Ok(_) => panic!("stalled {stage} must time out, got Ok"),
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::TimedOut, "{stage}: got {e}");
+            assert_eq!(
+                e.to_string(),
+                format!("noise handshake {stage} timed out"),
+                "the stalled stage must be named for the peer log"
+            );
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn v2_responder_stalled_stages_time_out_by_name() {
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let host = std::sync::Arc::new(host);
+    let tablet =
+        PskV2Config::from_stored(V2_PASS, &host.salt_hex(), &fresh_secret_hex()).expect("tablet");
+
+    // Salt announcement write stalls (peer never reads).
+    let (_client, server) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(server, Some(0), None);
+    assert_stage_timeout(
+        noise_handshake_responder_v2(&mut stall, &host).await,
+        "v2 salt write",
+    );
+
+    // Msg2 write stalls after a genuine msg1.
+    let (mut client, server) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(server, Some(20), None);
+    let host2 = std::sync::Arc::clone(&host);
+    let responder =
+        tokio::spawn(async move { noise_handshake_responder_v2(&mut stall, &host2).await });
+    let _salt = read_frame(&mut client).await.expect("salt announcement");
+    let mut hs = v2_initiator_state(&tablet).expect("initiator state");
+    let mut buf = vec![0u8; NOISE_MAX_FRAME];
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut client, &buf[..n]).await.unwrap();
+    assert_stage_timeout(responder.await.unwrap(), "v2 msg2 write");
+
+    // Msg3 never arrives after a genuine msg1/msg2 exchange.
+    let (mut client, server) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(server, None, Some(52));
+    let host3 = std::sync::Arc::clone(&host);
+    let responder =
+        tokio::spawn(async move { noise_handshake_responder_v2(&mut stall, &host3).await });
+    let _salt = read_frame(&mut client).await.expect("salt announcement");
+    let mut hs = v2_initiator_state(&tablet).expect("initiator state");
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut client, &buf[..n]).await.unwrap();
+    let _msg2 = read_frame(&mut client).await.expect("msg2");
+    assert_stage_timeout(responder.await.unwrap(), "v2 msg3 read");
+}
+
+#[tokio::test(start_paused = true)]
+async fn v2_initiator_stalled_stages_time_out_by_name() {
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let tablet =
+        PskV2Config::from_stored(V2_PASS, &host.salt_hex(), &fresh_secret_hex()).expect("tablet");
+    let tablet = std::sync::Arc::new(tablet);
+
+    // Selector write stalls, both initiator shapes.
+    let (_server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, Some(0), None);
+    assert_stage_timeout(
+        noise_handshake_initiator_v2(&mut stall, &tablet).await,
+        "v2 selector write",
+    );
+    let (_server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, Some(0), None);
+    assert_stage_timeout(
+        noise_handshake_initiator_v2_passphrase(&mut stall, V2_PASS, &fresh_secret_hex(), None)
+            .await,
+        "v2 selector write",
+    );
+
+    // Msg1 write stalls after the selector and salt announcement.
+    let (mut server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, Some(1), None);
+    let tablet2 = std::sync::Arc::clone(&tablet);
+    let initiator =
+        tokio::spawn(async move { noise_handshake_initiator_v2(&mut stall, &tablet2).await });
+    let mut sel = [0u8; 1];
+    server.read_exact(&mut sel).await.unwrap();
+    write_frame(&mut server, &host.material.salt).await.unwrap();
+    assert_stage_timeout(initiator.await.unwrap(), "v2 msg1 write");
+
+    // Msg2 never arrives after a genuine msg1.
+    let (mut server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, None, Some(20));
+    let tablet3 = std::sync::Arc::clone(&tablet);
+    let initiator =
+        tokio::spawn(async move { noise_handshake_initiator_v2(&mut stall, &tablet3).await });
+    server.read_exact(&mut sel).await.unwrap();
+    write_frame(&mut server, &host.material.salt).await.unwrap();
+    let _msg1 = read_frame(&mut server).await.expect("msg1");
+    assert_stage_timeout(initiator.await.unwrap(), "v2 msg2 read");
+
+    // Msg3 write stalls after a genuine msg2.
+    let (mut server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, Some(53), None);
+    let tablet4 = std::sync::Arc::clone(&tablet);
+    let initiator =
+        tokio::spawn(async move { noise_handshake_initiator_v2(&mut stall, &tablet4).await });
+    server.read_exact(&mut sel).await.unwrap();
+    write_frame(&mut server, &host.material.salt).await.unwrap();
+    let msg1 = read_frame(&mut server).await.expect("msg1");
+    let mut hs = v2_responder_state(&host).expect("responder state");
+    let mut buf = vec![0u8; NOISE_MAX_FRAME];
+    hs.read_message(&msg1, &mut buf).unwrap();
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut server, &buf[..n]).await.unwrap();
+    assert_stage_timeout(initiator.await.unwrap(), "v2 msg3 write");
+}
+
+#[tokio::test(start_paused = true)]
+async fn v1_handshake_stalled_stages_time_out_by_name() {
+    // Responder: msg2 write stalls after a genuine msg1.
+    let (mut client, server) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(server, Some(0), None);
+    let responder = tokio::spawn(async move { noise_handshake_responder(&mut stall, PSK).await });
+    let mut hs = snow_initiator(PSK);
+    let mut buf = vec![0u8; NOISE_MAX_FRAME];
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut client, &buf[..n]).await.unwrap();
+    assert_stage_timeout(responder.await.unwrap(), "msg2 write");
+
+    // Responder: msg3 never arrives after a genuine msg1/msg2.
+    let (mut client, server) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(server, None, Some(52));
+    let responder = tokio::spawn(async move { noise_handshake_responder(&mut stall, PSK).await });
+    let mut hs = snow_initiator(PSK);
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut client, &buf[..n]).await.unwrap();
+    let _msg2 = read_frame(&mut client).await.expect("msg2");
+    assert_stage_timeout(responder.await.unwrap(), "msg3 read");
+
+    // Initiator: selector write stalls.
+    let (_server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, Some(0), None);
+    assert_stage_timeout(
+        noise_handshake_initiator(&mut stall, PSK).await,
+        "selector write",
+    );
+
+    // Initiator: msg1 write stalls after the selector.
+    let (mut server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, Some(1), None);
+    let initiator = tokio::spawn(async move { noise_handshake_initiator(&mut stall, PSK).await });
+    let mut sel = [0u8; 1];
+    server.read_exact(&mut sel).await.unwrap();
+    assert_stage_timeout(initiator.await.unwrap(), "msg1 write");
+
+    // Initiator: msg2 never arrives after a genuine msg1.
+    let (mut server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, None, Some(0));
+    let initiator = tokio::spawn(async move { noise_handshake_initiator(&mut stall, PSK).await });
+    server.read_exact(&mut sel).await.unwrap();
+    let _msg1 = read_frame(&mut server).await.expect("msg1");
+    assert_stage_timeout(initiator.await.unwrap(), "msg2 read");
+
+    // Initiator: msg3 write stalls after a genuine msg2.
+    let (mut server, client) = tokio::io::duplex(8192);
+    let mut stall = StallStream::new(client, Some(53), None);
+    let initiator = tokio::spawn(async move { noise_handshake_initiator(&mut stall, PSK).await });
+    server.read_exact(&mut sel).await.unwrap();
+    let msg1 = read_frame(&mut server).await.expect("msg1");
+    let mut hs = snow_responder(PSK);
+    hs.read_message(&msg1, &mut buf).unwrap();
+    let n = hs.write_message(&[], &mut buf).unwrap();
+    write_frame(&mut server, &buf[..n]).await.unwrap();
+    assert_stage_timeout(initiator.await.unwrap(), "msg3 write");
+}

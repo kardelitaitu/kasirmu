@@ -2349,3 +2349,18 @@ async fn oversized_plain_discovery_line_drops_the_peer() {
         .unwrap();
     drop(tx);
 }
+
+/// The predicate alone is not the contract: `run()` itself must refuse
+/// to serve a non-loopback bind without a usable PSK, returning
+/// promptly instead of binding an unauthenticated cleartext event
+/// stream. A regression here hangs (serving), so the timeout is the
+/// assertion.
+#[tokio::test]
+async fn forwarder_run_refuses_non_loopback_without_usable_psk() {
+    for psk in [None, Some(String::new()), Some(" \t ".to_string())] {
+        let forwarder = LanEventForwarder::new("0.0.0.0:0".to_string(), psk);
+        tokio::time::timeout(std::time::Duration::from_secs(5), forwarder.run())
+            .await
+            .expect("run() must refuse a non-loopback bind without a usable PSK, not serve it");
+    }
+}

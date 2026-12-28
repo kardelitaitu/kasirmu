@@ -566,6 +566,10 @@ pub async fn apply_topology_diff(
     let topology_key = topology_setting_key(branch_id.as_deref())?;
     let request_key = topology_apply_request_key(&request_id)?;
     let resolved_issue_keys = resolved_issue_keys.unwrap_or_default();
+    // INVARIANT: the fingerprint payload is plain JSON data (values,
+    // strings, numbers) and cannot fail to serialise — the same fact
+    // `topology_json_bytes` documents in semantics.rs. Stating it here
+    // replaces an error arm no Apply could ever take.
     let request_fingerprint = topology_apply_fingerprint(
         &session.store_id,
         branch_id.as_deref(),
@@ -576,7 +580,8 @@ pub async fn apply_topology_diff(
         &diagram_nodes,
         &diagram_wires,
         &resolved_issue_keys,
-    )?;
+    )
+    .expect("topology fingerprint payload is plain JSON data and cannot fail to serialise");
 
     // The diagram's Branch Location determines which store owns the workspace
     // instances — this may differ from the session's store (e.g. the admin
@@ -744,12 +749,15 @@ pub async fn apply_topology_diff(
         let global_db = ctx.db.lock().await;
         kasirmu_core::Settings::get(&global_db, &topology_key)?
     };
+    // INVARIANT: as with the fingerprint above, the envelope payload
+    // is plain JSON data and cannot fail to serialise.
     let desired_topology = topology_envelope_json(
         &diagram_nodes,
         &diagram_wires,
         base_revision.saturating_add(1),
         &resolved_issue_keys,
-    )?;
+    )
+    .expect("topology envelope payload is plain JSON data and cannot fail to serialise");
 
     // Snapshot all pre-existing rows that a later compensation may need to restore.
     let workspace_snapshot = snapshot_workspace_rows(

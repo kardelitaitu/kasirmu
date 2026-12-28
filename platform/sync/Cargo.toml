@@ -27,17 +27,36 @@ reqwest = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 rand = { workspace = true }
-tokio-postgres = { workspace = true }
-deadpool-postgres = { workspace = true }
-tokio-postgres-rustls = { workspace = true }
-rustls = { workspace = true }
-rustls-native-certs = { workspace = true }
+tokio-postgres = { workspace = true, optional = true }
+deadpool-postgres = { workspace = true, optional = true }
+tokio-postgres-rustls = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
 
 [features]
+# Postgres stack (pg_daemon/pg_transport) is opt-in so consumers that only
+# need the queue/CRDT/HTTP transport (cloud-server, fuzz, future
+# bridge/mobile shells) do not inherit tokio-postgres/deadpool/rustls.
+# Desktop enables it: apps/desktop-tauri/Cargo.toml.
+pg = [
+    "dep:tokio-postgres",
+    "dep:deadpool-postgres",
+    "dep:tokio-postgres-rustls",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+]
 slow-tests = []
 # No-op feature (R15, owner 2026-09-20) — the same idiom as `slow-tests`, for
 # the PG arms. See apps/cloud-server/Cargo.toml for what it buys.
 pg-tests = []
+
+# Needs PgTransport + tokio-postgres directly; without `pg` the target is
+# skipped instead of failing to compile. CI runs it with --features pg
+# (.github/workflows/dev-ci.yml, PG sync integration step).
+[[test]]
+name = "pg_integration"
+path = "tests/pg_integration.rs"
+required-features = ["pg"]
 
 [dev-dependencies]
 axum = { workspace = true }

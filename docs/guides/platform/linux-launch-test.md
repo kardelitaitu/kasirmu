@@ -344,9 +344,9 @@ cargo tauri dev
 ### Application Logs
 
 **The app writes a log FILE; it does not rely on stderr.** Since 2026-09-29 the desktop shell
-initialises `try_init_with_file_or_stdout` from its `setup` closure
-(`apps/desktop-tauri/src/app_setup.rs:32`) and writes a rolling file sink at the path that
-`app_log_dir` resolves (`apps/desktop-tauri/src/app_setup.rs:48`).
+initialises `try_init_with_file_or_stdout` in `init_logging_and_panic_hook`
+(`apps/desktop-tauri/src/app_setup.rs:64`) and writes a rolling file sink at the path that
+`app_log_dir` resolves (`apps/desktop-tauri/src/app_setup.rs:52`).
 
 On Linux that is **`~/.local/share/mu.kasir.app/logs/`** — the XDG local data dir plus the
 bundle identifier `mu.kasir.app` (`apps/desktop-tauri/tauri.conf.json:5`). The same directory
@@ -357,8 +357,8 @@ is what `ops/packaging/README.md:49` names for per-user app data.
 ls -lt ~/.local/share/mu.kasir.app/logs/ | head
 
 # Hourly files named kasirmu.YYYY-MM-DD-HH, no extension (tracing_appender::rolling::hourly,
-# crates/kasirmu-logging/src/lib.rs:382), 30 days kept (the retention argument at
-# apps/desktop-tauri/src/lib.rs:160), plus the crash-telemetry files the panic hook writes
+# crates/kasirmu-logging/src/lib.rs:629), 30 days kept (the retention argument at
+# apps/desktop-tauri/src/app_setup.rs:64), plus the crash-telemetry files the panic hook writes
 grep -iE "error|panic|fail|segfault" ~/.local/share/mu.kasir.app/logs/kasirmu.$(date +%Y-%m-%d)-*
 
 # Only when the log directory cannot be created does it fall back to STDOUT — and it says so
@@ -392,7 +392,7 @@ journalctl --user -u kasirmu-app --since "5 minutes ago" --no-pager
 
 `RUST_LOG` is read at initialisation and parsed as an `EnvFilter`; an unset or unparseable value
 falls back to `info` with a one-line warning rather than failing (`filter_for`,
-`crates/kasirmu-logging/src/lib.rs:226`). It applies to the file sink too, so raising the level
+`crates/kasirmu-logging/src/lib.rs:252`). It applies to the file sink too, so raising the level
 changes what lands in `~/.local/share/mu.kasir.app/logs/`, not just what you see in a terminal.
 
 ```bash

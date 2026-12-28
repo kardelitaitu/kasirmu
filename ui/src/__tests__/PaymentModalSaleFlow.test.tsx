@@ -15,7 +15,7 @@ import { ToastProvider } from '@/components/Toast';
 import { useWorkspaceScope } from '@/contexts/WorkspaceContext';
 import salesFtl from '@/locales/sales.ftl?raw';
 import PaymentModal from '@/features/sales/PaymentModal';
-import type { Money, CartLine, Sku, LineId } from '@/types/domain';
+import type { Money, CartLine, Sku, LineId, CourseId } from '@/types/domain';
 
 /**
  * Render with Fluent + Toast providers.
@@ -5785,5 +5785,154 @@ describe('PaymentModal — a tender stopped by the terminal it moved to', () => 
       consoleError.mockRestore();
       restore();
     }
+  });
+});
+
+// ── The open-bill record: what a parked tab actually remembers (round 245) ──
+//
+// `holdCartScoped` receives a `cart_data` JSON whose shape decides what the tab
+// can be resumed with. Every field below is conditional in the builder, so a
+// fixture that had none of them (every existing open-bill case) left the spreads
+// dark: the tab was saved, and nothing pinned WHICH fields reached it.
+describe('PaymentModal — the open bill record (round 245)', () => {
+  const openBillArgs = async () => {
+    const call = invokeMock.mock.calls.find(([cmd]) => cmd === 'hold_cart_scoped');
+    expect(call, 'the tab was never saved').toBeTruthy();
+    return (call as unknown as [string, { args: Record<string, unknown> }])[1].args;
+  };
+
+  it('keeps the kitchen assignment, the charges and the deduction location of a dine-in tab', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[
+          lineItem({
+            courseId: 'main' as CourseId,
+            coursingStatus: 'fired',
+            modifiers: [
+              { groupId: 'g1', groupName: 'Spice', modifierId: 'm1', modifierName: 'Extra hot', priceMinor: 0 },
+            ],
+            note: 'no sugar',
+            dispatchedQty: 1,
+          }),
+        ]}
+        total={usd(700)}
+        discountPercent={10}
+        discountLabel="Member"
+        tipPercent={10}
+        serviceChargeEnabled
+        serviceChargePercent={5}
+        cartTaxMinor={500}
+        tableNumber="Table 7"
+        orderType="dine_in"
+        deductionLocationId="loc-2"
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /open bill/i }));
+    const nameInput = document.getElementById('payment-customer-input') as HTMLInputElement;
+    await userEvent.type(nameInput, 'Ayu');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    const args = await openBillArgs();
+    const record = JSON.parse(args["cart_data"] as string);
+
+    // The line keeps the coursing, the modifier, the note and the dispatch count,
+    // so a resumed tab still knows what the kitchen was told.
+    expect(record.lines[0]).toMatchObject({
+      sku: 'COFFEE',
+      courseId: 'main',
+      coursingStatus: 'fired',
+      note: 'no sugar',
+      dispatchedQty: 1,
+      modifiers: [
+        { groupId: 'g1', groupName: 'Spice', modifierId: 'm1', modifierName: 'Extra hot', priceMinor: 0 },
+      ],
+    });
+    // The charges are stored as PERCENTS, not amounts: resume recomputes them.
+    expect(record).toMatchObject({
+      discountPercent: 10,
+      discountLabel: 'Member',
+      tipPercent: 10,
+      serviceChargeEnabled: true,
+      serviceChargePercent: 5,
+      includedTaxMinor: 500,
+      tableNumber: 'Table 7',
+      customerName: 'Ayu',
+      orderType: 'dine_in',
+    });
+    // The bill's own columns: identity, type, and where the stock is deducted.
+    expect(args).toMatchObject({
+      bill_type: 'open_bill',
+      customer_name: 'Ayu',
+      deduction_location_id: 'loc-2',
+      item_count: 1,
+    });
+    expect(String(args["label"])).toContain('Table 7');
+  });
+
+  it('drops a stray table number from a takeaway tab, and needs a name to save one', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        tableNumber="T99"
+        orderType="takeaway"
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /open bill/i }));
+    // A table is not an identity a takeaway may claim, so the tab has none yet.
+    expect(screen.getByTestId('settle-button')).toBeDisabled();
+    const nameInput = document.getElementById('payment-customer-input') as HTMLInputElement;
+    await userEvent.type(nameInput, 'Budi');
+    await waitFor(() => expect(screen.getByTestId('settle-button')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    const args = await openBillArgs();
+    const record = JSON.parse(args["cart_data"] as string);
+    // The stray number is dropped rather than persisted beside orderType 'takeaway'.
+    expect(record).not.toHaveProperty('tableNumber');
+    expect(record.customerName).toBe('Budi');
+    expect(args["customer_name"]).toBe('Budi');
+  });
+
+  it('names a dine-in tab by its table when the cashier typed no customer', async () => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        tableNumber="Table 12"
+        orderType="dine_in"
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(await screen.findByRole('radio', { name: /open bill/i }));
+    // Dine-in: the table alone is a usable identity, so Complete stays reachable.
+    await waitFor(() => expect(screen.getByTestId('settle-button')).toBeEnabled());
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    const args = await openBillArgs();
+    const record = JSON.parse(args["cart_data"] as string);
+    expect(record.tableNumber).toBe('Table 12');
+    // No name key at all, rather than an empty string on the record.
+    expect(record).not.toHaveProperty('customerName');
+    // The bill's own customer column falls back to the table, bare (no "Table Table").
+    expect(args["customer_name"]).toBe('Table 12');
+    expect(String(args["label"])).toContain('Table 12');
   });
 });

@@ -1488,3 +1488,230 @@ describe('SalesReportScreen', () => {
     await waitFor(() => expect(mockGetTopProducts).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), 10, expect.any(String), 'revenue'));
   });
 });
+
+// ── Sparse rows, an empty till hour, and stale answers (round 237) ──────
+// Every fixture in the block above supplies EVERY optional key of every row, so
+// the ?? fallbacks and the REP-06 stale-response guards stayed dark while the
+// statements around them ran. This block renders shapes the backend can
+// legally produce: a row with a column missing, an hour with no sales, and two
+// requests in flight where the OLDER one answers last.
+describe('SalesReportScreen — sparse rows and stale answers (round 237)', () => {
+  beforeEach(() => {
+    mockGetDailyRevenue.mockResolvedValue([buildDailyRevenue()]);
+    mockGetTopProducts.mockResolvedValue([]);
+    mockGetHourlyHeatmap.mockResolvedValue([]);
+    mockGetCategoryBreakdown.mockResolvedValue([]);
+    mockGetCategoryPopularity.mockResolvedValue([]);
+    mockGetCategoryPopularityTrend.mockResolvedValue([]);
+    mockGetCategoryForecast.mockResolvedValue([]);
+    mockGetPrimaryLocationScoped.mockResolvedValue({ id: 'store-a', name: 'Store A', timezone: null });
+    mockPrintSalesReceipt.mockResolvedValue(undefined);
+  });
+
+  it('renders top products whose optional columns are absent', async () => {
+    // A row keyed by neither product_id nor currency, and a loss-maker whose
+    // gross_margin_percent the backend could not compute.
+    mockGetTopProducts.mockResolvedValue([
+      { name: 'Latte', total_qty: 3, total_minor: 900, cogs_minor: 300, gross_profit_minor: 600 },
+      { name: 'Mocha', total_qty: 1, total_minor: 500, cogs_minor: 700, gross_profit_minor: -200 },
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Latte')).toBeTruthy());
+
+    // No currency column -> the row is formatted in the PERIOD's currency.
+    expect(screen.getByText('$9.00')).toBeTruthy();
+    // No gross_margin_percent -> 0.0%, not NaN%.
+    expect(screen.getAllByText('0.0%')).toHaveLength(2);
+    expect(document.querySelectorAll('.sales-report-top-negative')).toHaveLength(1);
+    expect(document.querySelector('.sales-report-top-negative')!.textContent).toBe('-$2.00');
+  });
+
+  it('splits the category pies by currency, pushing into a bucket and opening one', async () => {
+    mockGetCategoryBreakdown.mockResolvedValue([
+      buildCategory({ category_name: 'Beverages', total_minor: 300000 }),
+      buildCategory({ category_name: 'Food', total_minor: 150000 }),
+      buildCategory({ category_name: 'Kopi', currency: 'IDR', total_minor: 5000000 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('sales-report-category-USD')).toBeTruthy());
+
+    // Two rows in one currency is the arm that PUSHES into an existing bucket;
+    // the third row in another currency is the arm that opens a new one.
+    expect(screen.getByTestId('sales-report-category-IDR')).toBeTruthy();
+    expect(document.querySelectorAll('[data-testid^="sales-report-category-"]')).toHaveLength(2);
+    expect(screen.getByTestId('sales-report-category-USD').textContent).toContain('USD');
+    expect(screen.getAllByTestId('pie')).toHaveLength(2);
+  });
+
+  it('renders a popularity row with no id, no ratio and no top sellers', async () => {
+    mockGetCategoryPopularity.mockResolvedValue([
+      { category_name: 'Unknown', product_count: 2, top_products: [] },
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Unknown')).toBeTruthy());
+    expect(screen.getByText('0.0×')).toBeTruthy();
+    expect(screen.getByText('—')).toBeTruthy();
+  });
+
+  it('renders a forecast row with no id, no average and no trend', async () => {
+    mockGetCategoryForecast.mockResolvedValue([
+      { category_name: 'Drinks', forecast_units: 18 },
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Drinks')).toBeTruthy());
+    const trend = document.querySelector('.sales-report-forecast-up');
+    expect(trend).toBeTruthy();
+    expect(trend!.textContent).toContain('▲ 0.0');
+    // recent_avg_units absent -> 0.0, not NaN.
+    expect(screen.getByText('0.0')).toBeTruthy();
+  });
+
+  it('labels a trend series the backend never named', async () => {
+    // Two points in ONE period: the first opens the period row and the second
+    // finds it already open, which is the second arm of the period bucket.
+    mockGetCategoryPopularityTrend.mockResolvedValue([
+      { period_start: '2026-07-01', category_id: 'cat-x', units_sold: 2, distinct_transactions: 1, searches: 0, edits: 0 },
+      { period_start: '2026-07-01', category_id: 'cat-drinks', category_name: 'Drinks', units_sold: 4, distinct_transactions: 3, searches: 1, edits: 0 },
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByTestId('line-chart')).toBeTruthy());
+    const keys = screen.getAllByTestId('line').map((n) => n.getAttribute('data-key'));
+    expect(keys).toContain('Uncategorized');
+    expect(keys).toContain('Drinks');
+  });
+
+  it('formats an empty heatmap cell in the display currency', async () => {
+    mockGetHourlyHeatmap.mockResolvedValue([
+      buildHeatmap({ currency: 'IDR', day_of_week: 1, hour: 10, total_minor: 2500000, sale_count: 3 }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByRole('grid', { name: 'Hourly heatmap' })).toBeTruthy());
+    const booked = document.querySelector('[aria-label^="Mon 10:00"]');
+    expect(booked!.getAttribute('aria-label')).toContain('IDR');
+    // The empty arm used to hardcode a dollar amount on an IDR till.
+    const empty = document.querySelector('[aria-label^="Mon 11:00"]');
+    expect(empty!.getAttribute('aria-label')).toContain('$0.00 (0 orders)');
+  });
+
+  it('shows falling revenue and order deltas against the previous period', async () => {
+    // Both reads go through the SAME reader: the mount is the current period,
+    // the compare toggle is the previous one.
+    let reads = 0;
+    mockGetDailyRevenue.mockImplementation(() => {
+      reads += 1;
+      return Promise.resolve(reads === 1
+        ? [buildDailyRevenue({ total_minor: 100000, sale_count: 10 })]
+        : [buildDailyRevenue({ total_minor: 200000, sale_count: 40, date: '2026-06-01' })]);
+    });
+    renderScreen();
+    await waitFor(() => expect(screen.getByText(/\$1,000\.00/)).toBeTruthy());
+    await userEvent.click(screen.getByRole('button', { name: 'Compare to previous period' }));
+    await waitFor(() => expect(document.querySelectorAll('.comparison-delta--negative')).toHaveLength(2));
+    const deltas = [...document.querySelectorAll('.comparison-delta--negative')].map((n) => n.textContent ?? '');
+    expect(deltas[0]).toContain('▼');
+    expect(deltas[0]).toContain('50.0%');
+    expect(deltas[1]).toContain('75.0%');
+  });
+
+  it('exports the period key the current view actually carries', async () => {
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const blobs: Blob[] = [];
+    URL.createObjectURL = vi.fn((blob: Blob) => { blobs.push(blob); return 'blob:test'; }) as unknown as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn() as unknown as typeof URL.revokeObjectURL;
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    mockGetWeeklyRevenue.mockResolvedValue([buildWeeklyRevenue({ week_start: '2026-06-29' })]);
+    mockGetMonthlyRevenue.mockResolvedValue([buildMonthlyRevenue({ month: '2026-06' })]);
+    const readBlob = (blob: Blob) => new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blob);
+    });
+    try {
+      renderScreen();
+      await waitFor(() => expect(screen.getByTestId('bar-chart')).toBeTruthy());
+
+      await userEvent.click(screen.getByRole('radio', { name: /weekly/i }));
+      await waitFor(() => expect(screen.getByText(/\$5,000\.00/)).toBeTruthy());
+      await userEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+      const weekly = await readBlob(blobs[0]!);
+      expect(weekly).toContain('2026-06-29');
+      expect(weekly).not.toContain('undefined');
+
+      await userEvent.click(screen.getByRole('radio', { name: /monthly/i }));
+      await waitFor(() => expect(screen.getByText(/\$20,000\.00/)).toBeTruthy());
+      await userEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
+      const monthly = await readBlob(blobs[1]!);
+      expect(monthly).toContain('2026-06');
+      expect(monthly).not.toContain('undefined');
+    } finally {
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      clickSpy.mockRestore();
+    }
+  });
+
+  // REP-06's failure arms: a rejection that arrives AFTER a newer request was
+  // issued must not paint the error banner, and its finally must not clear the
+  // loading flag of the newer one.
+  it('ignores a failure from a request a newer one superseded', async () => {
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    mockGetDailyRevenue.mockImplementation(() => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }));
+    renderScreen();
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]!.resolve([buildDailyRevenue({ total_minor: 100000 })]);
+    await waitFor(() => expect(screen.getByText(/\$1,000\.00/)).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-05-01' } });
+    await waitFor(() => expect(pending).toHaveLength(2));
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-04-01' } });
+    await waitFor(() => expect(pending).toHaveLength(3));
+    pending[2]!.resolve([buildDailyRevenue({ total_minor: 424242 })]);
+    await waitFor(() => expect(screen.getByText(/\$4,242\.42/)).toBeTruthy());
+
+    pending[1]!.reject(new Error('superseded read failed'));
+    await waitFor(() => expect(screen.getByTestId('bar-chart')).toBeTruthy());
+    expect(screen.queryByText('An error occurred')).toBeNull();
+    expect(screen.getByText(/\$4,242\.42/)).toBeTruthy();
+  });
+
+  // The previous-period pair has its own generation guard: a stale answer must
+  // not overwrite the current comparison, and a stale failure must not clear it.
+  it('keeps the newest previous-period answer when older reads land late', async () => {
+    const pending: Array<{ resolve: (v: unknown) => void; reject: (e: unknown) => void }> = [];
+    mockGetDailyRevenue.mockImplementation(() => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject });
+    }));
+    renderScreen();
+    await waitFor(() => expect(pending).toHaveLength(1));
+    pending[0]!.resolve([buildDailyRevenue({ total_minor: 100000, sale_count: 10 })]);
+    await waitFor(() => expect(screen.getByText(/\$1,000\.00/)).toBeTruthy());
+
+    // Compare on: the previous-period read for the first window stays open.
+    await userEvent.click(screen.getByRole('button', { name: 'Compare to previous period' }));
+    await waitFor(() => expect(pending).toHaveLength(2));
+
+    // Two more windows, each issuing a current AND a previous-period read.
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-05-01' } });
+    await waitFor(() => expect(pending).toHaveLength(4));
+    fireEvent.change(screen.getByLabelText('Start date'), { target: { value: '2026-04-01' } });
+    await waitFor(() => expect(pending).toHaveLength(6));
+
+    // The current and previous answers of the LAST window are the pair that counts.
+    pending[4]!.resolve([buildDailyRevenue({ total_minor: 100000, sale_count: 10 })]);
+    pending[5]!.resolve([buildDailyRevenue({ total_minor: 500000, sale_count: 50, date: '2026-03-01' })]);
+    await waitFor(() => expect(screen.getByText(/vs \$5,000\.00/)).toBeTruthy());
+
+    // A stale previous-period ANSWER (window two) and a stale FAILURE (window
+    // one) both arrive last.
+    pending[3]!.resolve([buildDailyRevenue({ total_minor: 999999, sale_count: 99 })]);
+    pending[1]!.reject(new Error('superseded previous period failed'));
+
+    await waitFor(() => expect(screen.getByText(/vs \$5,000\.00/)).toBeTruthy());
+    expect(screen.queryByText(/vs \$9,999\.99/)).toBeNull();
+    expect(screen.queryByText('An error occurred')).toBeNull();
+  });
+});

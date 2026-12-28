@@ -295,3 +295,178 @@ fn lan_client_config_debug_redacts_secrets() {
     assert!(!rendered.contains("static-secret-canary"), "{rendered}");
     assert!(rendered.contains("[redacted]"), "{rendered}");
 }
+
+#[tokio::test]
+async fn first_seen_unpinned_peer_is_reported_once_per_device_key() {
+    // Pin enrolment wiring: the forwarder reports a handshake-proven
+    // unpinned device key through the callback exactly once, so the
+    // shell can persist it as pending; the same terminal reconnecting
+    // with its stable static key must not re-report (or flood the
+    // pending list), while still being served.
+    let port = 19184;
+    let bind_addr = format!("127.0.0.1:{port}");
+    let psk = "secret-enrolment";
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let sink = Arc::clone(&seen);
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec!["noise-psk-v2".into()],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
+        .with_discovery(serde_json::to_string(&discover).unwrap())
+        .with_first_seen_peer_callback(Arc::new(move |key_hex, peer_addr| {
+            sink.lock()
+                .expect("enrolment recorder lock")
+                .push((key_hex, peer_addr));
+        }));
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let static_secret = PskV2Config::fresh_static_secret_hex().unwrap();
+    for attempt in 1..=2 {
+        let config = LanClientConfig {
+            server_addr: bind_addr.clone(),
+            psk: Some(psk.into()),
+            noise_static_secret_hex: Some(static_secret.clone()),
+            device_id: Some("tablet-enrol".into()),
+            station_ids: vec![],
+            want_queue: false,
+            want_tables: false,
+        };
+        let (client_handle, mut event_rx) = start_lan_client(config);
+        let first = timeout(Duration::from_secs(5), event_rx.recv())
+            .await
+            .expect("timed out waiting for discovery")
+            .expect("channel error");
+        assert!(
+            matches!(first, LanEvent::Discovery(_)),
+            "attempt {attempt}: unpinned peer is still served, got {first:?}"
+        );
+        client_handle.stop();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let reported = seen.lock().expect("enrolment recorder lock").clone();
+        assert_eq!(
+            reported.len(),
+            1,
+            "attempt {attempt}: device key must be reported exactly once, got {reported:?}"
+        );
+        let (key_hex, peer_addr) = &reported[0];
+        assert_eq!(key_hex.len(), 64, "reported key is 32-byte hex: {key_hex}");
+        assert!(
+            key_hex.chars().all(|c| c.is_ascii_hexdigit()),
+            "reported key is hex: {key_hex}"
+        );
+        assert!(
+            peer_addr.starts_with("127.0.0.1:"),
+            "reported peer addr: {peer_addr}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn lan_client_retries_after_refused_connect_until_server_appears() {
+    // The forwarder is usually started after the tablet: early dials are
+    // refused, and the client must keep backing off and redialling rather
+    // than giving up, then complete discovery once the server appears.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener); // nothing listening: dials are refused
+
+    let config = LanClientConfig {
+        server_addr: addr.clone(),
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-early".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, mut event_rx) = start_lan_client(config);
+    // Let several dials fail (backoff 200ms, 400ms, ...) before serving.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    let (stream, _) = timeout(Duration::from_secs(3), listener.accept())
+        .await
+        .expect("client never redialled after refused connects")
+        .unwrap();
+    let mut reader = tokio::io::BufReader::new(stream);
+    let mut line = String::new();
+    {
+        use tokio::io::AsyncBufReadExt;
+        timeout(Duration::from_secs(3), reader.read_line(&mut line))
+            .await
+            .expect("discover line timed out")
+            .unwrap();
+    }
+    assert!(
+        line.contains("\"op\":\"discover\""),
+        "discover line: {line}"
+    );
+    assert!(line.contains("tablet-early"), "discover line: {line}");
+
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec![],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    {
+        use tokio::io::AsyncWriteExt;
+        reader
+            .get_mut()
+            .write_all(format!("{}\n", serde_json::to_string(&discover).unwrap()).as_bytes())
+            .await
+            .unwrap();
+    }
+    let first = timeout(Duration::from_secs(3), event_rx.recv())
+        .await
+        .expect("timed out waiting for discovery after retry")
+        .expect("channel error");
+    assert!(
+        matches!(first, LanEvent::Discovery(_)),
+        "expected discovery after retry, got {first:?}"
+    );
+    handle.stop();
+}
+
+#[tokio::test]
+async fn lan_client_stops_promptly_when_shutdown_lands_during_backoff() {
+    // Shutdown must interrupt the reconnect backoff sleep, not wait it
+    // out: with the server down the backoff grows to seconds, and a
+    // stop() that only took effect after the sleep would keep the
+    // client task (and its event channel) alive that long.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    drop(listener);
+
+    let config = LanClientConfig {
+        server_addr: addr,
+        psk: None,
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-down".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (handle, mut event_rx) = start_lan_client(config);
+    // Refused dials at ~0/0.2/0.6/1.4/3.0s; at 3.5s the client is inside
+    // the 3.2s backoff sleep, with ~2.7s of it left.
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    handle.stop();
+    let closed = timeout(Duration::from_secs(1), event_rx.recv()).await;
+    assert!(
+        matches!(closed, Ok(Err(broadcast::error::RecvError::Closed))),
+        "client task must end promptly on shutdown during backoff, got {closed:?}"
+    );
+}

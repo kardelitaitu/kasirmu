@@ -1093,3 +1093,110 @@ describe('RetailModals — every panel closes, and every control it owns is wire
     expect(openShiftClose).toHaveBeenCalledTimes(quickReturnClose.mock.calls.length);
   });
 });
+
+// ── The keys a panel does NOT own, and the exit class while it leaves ──
+//
+// Every overlay guards Escape with its own onKeyDown. The suites had only ever
+// fired Escape at them, so the else side of every guard -- the whole point of a
+// guard, that every OTHER key is ignored -- had never run. And only the clear-cart
+// panel had been rendered mid-exit, so the '--exiting' class was asserted for one
+// panel out of six.
+describe('RetailModals — a key that is not Escape, and the class a leaving panel wears (round 239)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('ignores a non-Escape key on every panel, and closes nothing', async () => {
+    const open = makeExitAnim({ shouldRender: true });
+    const props = {
+      ...defaultProps,
+      shift: {
+        ...defaultProps.shift,
+        openShiftExit: open,
+        closeShiftExit: makeExitAnim({ shouldRender: true }),
+        shiftSummaryExit: makeExitAnim({ shouldRender: true }),
+        closedShiftSummary: {
+          id: 'shift-9', userId: 'user-1', terminalId: null,
+          openedAt: '2025-07-07T08:00:00.000Z', closedAt: '2025-07-07T18:00:00.000Z',
+          openingBalanceMinor: 100000, closingBalanceMinor: 400000,
+          expectedCashMinor: 350000, cashDifferenceMinor: 50000,
+          totalSalesMinor: 500000, totalCashMinor: 250000, totalCardMinor: 250000,
+          totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0, totalPayoutsMinor: 0,
+          notes: '', status: 'closed',
+          createdAt: '2025-07-07T08:00:00.000Z', updatedAt: '2025-07-07T18:00:00.000Z',
+        },
+      },
+      discount: { ...defaultProps.discount, exit: makeExitAnim({ shouldRender: true }) },
+      customer: { ...defaultProps.customer, exit: makeExitAnim({ shouldRender: true }) },
+      qtyPicker: { ...defaultProps.qtyPicker, exit: makeExitAnim({ shouldRender: true }) },
+      heldCarts: { ...defaultProps.heldCarts, exit: makeExitAnim({ shouldRender: true }) },
+      credit: { ...defaultProps.credit, exit: makeExitAnim({ shouldRender: true }) },
+      quickReturn: { ...defaultProps.quickReturn, exit: makeExitAnim({ shouldRender: true }) },
+      clearConfirm: { ...defaultProps.clearConfirm, exit: makeExitAnim({ shouldRender: true }), lineCount: 2 },
+      deleteHeldCartConfirm: { ...defaultProps.deleteHeldCartConfirm, exit: makeExitAnim({ shouldRender: true }), label: 'Table 4' },
+      shortcuts: { ...defaultProps.shortcuts, exit: makeExitAnim({ shouldRender: true }) },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    const panels = Array.from(document.querySelectorAll('[role="dialog"]'));
+    expect(panels.length, 'every panel is open at once, so none may be skipped').toBeGreaterThanOrEqual(10);
+    for (const panel of panels) {
+      // Tab is the key MOST likely to be read as navigation: a guard that closed the
+      // panel on any key would dismiss it on the first Tab a keyboard user pressed.
+      fireEvent.keyDown(panel, { key: 'Tab' });
+    }
+
+    const closers = [
+      props.shift.openShiftExit.requestClose,
+      props.shift.closeShiftExit.requestClose,
+      props.shift.shiftSummaryExit.requestClose,
+      props.discount.exit.requestClose,
+      props.customer.exit.requestClose,
+      props.qtyPicker.exit.requestClose,
+      props.heldCarts.exit.requestClose,
+      props.credit.exit.requestClose,
+      props.quickReturn.exit.requestClose,
+      props.clearConfirm.exit.requestClose,
+      props.deleteHeldCartConfirm.exit.requestClose,
+      props.shortcuts.exit.requestClose,
+    ];
+    for (const closer of closers) expect(closer).not.toHaveBeenCalled();
+  });
+
+  it('wears the exiting class on every panel that is mid-close', async () => {
+    const props = {
+      ...defaultProps,
+      shift: {
+        ...defaultProps.shift,
+        // The close-shift panel renders only with a shift open; without one the overlay
+        // this case is about is not in the tree at all.
+        activeShift: {
+          id: 'shift-7', userId: 'user-1', terminalId: null,
+          openedAt: '2025-07-07T08:00:00.000Z', closedAt: null,
+          openingBalanceMinor: 100000, closingBalanceMinor: null,
+          expectedCashMinor: null, cashDifferenceMinor: null,
+          totalSalesMinor: 500000, totalCashMinor: 0, totalCardMinor: 0,
+          totalOtherMinor: 0, totalVoidsMinor: 0, totalRefundsMinor: 0, totalPayoutsMinor: 0,
+          notes: '', status: 'open',
+          createdAt: '2025-07-07T08:00:00.000Z', updatedAt: '2025-07-07T08:00:00.000Z',
+        },
+        closeShiftExit: makeExitAnim({ shouldRender: true, exiting: true }),
+      },
+      credit: { ...defaultProps.credit, exit: makeExitAnim({ shouldRender: true, exiting: true }) },
+      heldCarts: { ...defaultProps.heldCarts, exit: makeExitAnim({ shouldRender: true, exiting: true }) },
+      deleteHeldCartConfirm: { ...defaultProps.deleteHeldCartConfirm, exit: makeExitAnim({ shouldRender: true, exiting: true }), label: 'Table 4' },
+    };
+    await renderWithFluent(<RetailModals {...props} />);
+
+    // The overlay keeps rendering for the animation's duration, so it must carry the
+    // modifier that fades it -- without it the panel snaps away at full opacity.
+    expect(document.querySelector('.retail-shift-overlay--exiting')).not.toBeNull();
+    expect(document.querySelector('.retail-shift-modal--exiting')).not.toBeNull();
+    expect(document.querySelector('.retail-credit-overlay--exiting')).not.toBeNull();
+    expect(document.querySelector('.retail-credit-modal--exiting')).not.toBeNull();
+    expect(document.querySelector('.retail-held-carts-overlay--exiting')).not.toBeNull();
+    expect(document.querySelector('.retail-held-carts-modal--exiting')).not.toBeNull();
+    expect(document.querySelectorAll('.retail-clear-overlay--exiting').length).toBeGreaterThanOrEqual(1);
+    expect(document.querySelectorAll('.retail-clear-modal--exiting').length).toBeGreaterThanOrEqual(1);
+  });
+});

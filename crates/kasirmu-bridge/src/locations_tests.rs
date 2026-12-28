@@ -1302,3 +1302,327 @@ async fn s29e_broken_global_db_is_core_not_none_for_primary_location() {
         "a broken global DB must fault as Core, not read as no primary: {result:?}"
     );
 }
+
+// ── Slice 35d: subscription, resource-gate and code-read fault doors ──
+//
+// The slice-34 ranking left locations.rs one line short, with the
+// uncovered regions clustered on fault arms no pin had reached: the
+// missing/forged subscription refusals on create, the ADR #47 resource
+// gate on set-primary/delete/ticket-prefix (only update was pinned),
+// and the DTO code-read fault on every door except list.
+
+#[tokio::test]
+async fn s35d_create_location_missing_and_forged_subscription_refuse_and_write_nothing() {
+    // Missing row: a store whose tenant_subscription row is gone must
+    // refuse Internal naming the missing row — never fall through to a
+    // quota decision made without a subscription, and never write the
+    // profile or its store database behind the refusal.
+    let (tb, read, edit) = slice13_bridge_seeded();
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "DELETE FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    let err = create_location_profile_scoped(&tb.ctx(), &edit, &slice13_create_args("loc-s35d"))
+        .await
+        .expect_err("a missing subscription row must refuse the create");
+    assert!(
+        matches!(&err, BridgeError::Internal(msg)
+            if msg.contains("default tenant subscription not found")),
+        "missing subscription must refuse Internal naming the row: {err:?}"
+    );
+    assert!(
+        !tb.ctx().db_manager.store_db_exists("loc-s35d"),
+        "no store database may be created behind the refusal"
+    );
+    assert!(
+        !list_locations_scoped(&tb.ctx(), &read)
+            .await
+            .unwrap()
+            .iter()
+            .any(|l| l.id == "loc-s35d"),
+        "no profile row may be written behind the refusal"
+    );
+
+    // Forged row: a signature that does not verify refuses as Core
+    // before the quota gate can read a tier off the row.
+    let (tb, read, edit) = slice13_bridge_seeded();
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE tenant_subscription SET signature = 's35d-forged' \
+             WHERE tenant_id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    let err = create_location_profile_scoped(&tb.ctx(), &edit, &slice13_create_args("loc-s35d"))
+        .await
+        .expect_err("a forged subscription signature must refuse the create");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "forged signature must refuse as Core: {err:?}"
+    );
+    assert!(!tb.ctx().db_manager.store_db_exists("loc-s35d"));
+    assert!(
+        !list_locations_scoped(&tb.ctx(), &read)
+            .await
+            .unwrap()
+            .iter()
+            .any(|l| l.id == "loc-s35d"),
+        "no profile row may be written behind the forged-row refusal"
+    );
+}
+
+#[tokio::test]
+async fn s35d_manager_of_other_location_denied_set_primary_delete_and_ticket_prefix() {
+    // ADR #47 on the three location-named writes the update pin does
+    // not reach: a manager assigned to loc-a holds settings:edit, so
+    // only the resource gate can deny these — and the denial must
+    // leave the primary flag and the stored prefix untouched.
+    let conn = crate::testing::temp_conn();
+    seed_location_scoped_manager(&conn, "loc-a");
+    let tb = TestBridge::new().with_conn(conn);
+    manager_session(&tb, "mgr-tok");
+    {
+        let store_conn = tb.db_manager().open_store("default").unwrap();
+        let db = store_conn.lock().unwrap();
+        db.execute(
+            "UPDATE locations SET ticket_prefix = 'KEEP' WHERE id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    let ctx = tb.ctx();
+    for (door, result) in [
+        (
+            "set_primary",
+            set_primary_location_scoped(&ctx, "mgr-tok", "loc-b")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "delete",
+            delete_location_profile_scoped(&ctx, "mgr-tok", "loc-b").await,
+        ),
+        (
+            "set_ticket_prefix",
+            set_location_ticket_prefix_scoped(&ctx, "mgr-tok", "loc-b", "HACK")
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} for another manager's location must deny: {result:?}"
+        );
+    }
+    let store_conn = tb.db_manager().open_store("default").unwrap();
+    let db = store_conn.lock().unwrap();
+    let (is_primary, prefix): (i64, String) = db
+        .query_row(
+            "SELECT is_primary, ticket_prefix FROM locations WHERE id = 'default'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(is_primary, 1, "the primary flag must not move");
+    assert_eq!(prefix, "KEEP", "the stored prefix must not move");
+}
+
+#[tokio::test]
+async fn s35d_unreadable_location_code_faults_every_dto_door() {
+    // A corrupt (non-integer) index_id makes the Base62 code read
+    // fault while the profile row itself still reads. Every door that
+    // enriches a DTO must surface that fault as Core — a blank code
+    // would be indistinguishable from a location never assigned one.
+    // The list door already has this pin; these are its twins.
+    let (tb, read, edit) = slice13_bridge_seeded();
+    slice13_seed_second(&tb, "loc-s35d");
+    {
+        // The unscoped primary read talks to the GLOBAL database.
+        let db = tb.ctx().lock_global().await;
+        db.execute(
+            "UPDATE locations SET index_id = 's35d-corrupt-global' WHERE id = 'default'",
+            [],
+        )
+        .unwrap();
+    }
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE locations SET index_id = 's35d-corrupt' WHERE id = 'default'",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE locations SET index_id = 's35d-corrupt-2' WHERE id = 'loc-s35d'",
+            [],
+        )
+        .unwrap();
+    }
+    let ctx = tb.ctx();
+    for (door, result) in [
+        (
+            "get_primary_location",
+            get_primary_location(&ctx).await.map(|_| ()),
+        ),
+        (
+            "get_location_profile_scoped",
+            get_location_profile_scoped(&ctx, &read, "default")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "get_primary_location_scoped",
+            get_primary_location_scoped(&ctx, &read).await.map(|_| ()),
+        ),
+        (
+            "update_location_profile_scoped",
+            update_location_profile_scoped(
+                &ctx,
+                &edit,
+                &slice13_update_args("default", "Renamed", "Asia/Jakarta"),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "set_primary_location_scoped",
+            set_primary_location_scoped(&ctx, &edit, "loc-s35d")
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "{door} over an unreadable code must fault as Core, not blank it: {result:?}"
+        );
+    }
+    // The two write doors report the enrichment fault after their
+    // write lands; both writes are idempotent, so a retry once the
+    // code is repaired converges instead of compounding. Pin that
+    // the writes landed rather than pretending they were refused.
+    let conn = tb.db_manager().open_store("default").unwrap();
+    let db = conn.lock().unwrap();
+    let (name, primary_id): (String, String) = (
+        db.query_row(
+            "SELECT name FROM locations WHERE id = 'default'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap(),
+        db.query_row("SELECT id FROM locations WHERE is_primary = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap(),
+    );
+    assert_eq!(name, "Renamed", "the update write landed before the fault");
+    assert_eq!(
+        primary_id, "loc-s35d",
+        "the promotion landed before the fault"
+    );
+}
+
+#[tokio::test]
+async fn s35d_create_location_code_read_fault_after_insert_refuses_not_blank_code() {
+    // The create door's DTO enrichment runs after the insert, under
+    // the same store lock, so the only writer that can corrupt the
+    // freshly allocated index_id in between is one already inside
+    // the database — modelled here with a trigger, the same fault
+    // injection the dropped-table pins use. The door must fault as
+    // Core rather than answer a created location with a blank code.
+    let (tb, _read, edit) = slice13_bridge_seeded();
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s35d_corrupt_index AFTER INSERT ON locations \
+             WHEN NEW.id = 'loc-s35d-create' \
+             BEGIN UPDATE locations SET index_id = 's35d-corrupt' \
+             WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+    }
+    let result =
+        create_location_profile_scoped(&tb.ctx(), &edit, &slice13_create_args("loc-s35d-create"))
+            .await;
+    let conn = tb.db_manager().open_store("default").unwrap();
+    let rows: i64 = {
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM locations WHERE id = 'loc-s35d-create'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    if !seeded_row_reaches_a_paid_tier() {
+        // Release profile: the Free quota refuses before the insert,
+        // so the trigger never fires and no row exists.
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "release Free quota must refuse the create: {result:?}"
+        );
+        assert_eq!(rows, 0, "quota refusal writes no row");
+        return;
+    }
+    assert!(
+        matches!(result, Err(BridgeError::Core { .. })),
+        "a code that cannot be read after insert must fault as Core: {result:?}"
+    );
+    assert_eq!(
+        rows, 1,
+        "the insert landed; the fault is the enrichment, reported not hidden"
+    );
+}
+
+#[tokio::test]
+async fn s35d_ticket_prefix_read_back_fault_refuses_not_a_guessed_prefix() {
+    // The set door returns the prefix AS STORED by reading it back.
+    // If that read faults — here a trigger rewrites the column to a
+    // blob the String read cannot decode, standing in for a corrupt
+    // stored value — the door must fault as Core rather than echo
+    // the caller's spelling as if it were stored.
+    let (tb, read, edit) = slice13_bridge_seeded();
+    let ctx = tb.ctx();
+    assert_eq!(
+        set_location_ticket_prefix_scoped(&ctx, &edit, "default", " keep ")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("KEEP"),
+        "control: the stored prefix is normalized and read back"
+    );
+    {
+        let conn = tb.db_manager().open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER s35d_blob_prefix AFTER UPDATE OF ticket_prefix \
+             ON locations WHEN NEW.id = 'default' \
+             BEGIN UPDATE locations SET ticket_prefix = X'FFFE' \
+             WHERE id = NEW.id; END;",
+        )
+        .unwrap();
+    }
+    let err = set_location_ticket_prefix_scoped(&ctx, &edit, "default", "NEW")
+        .await
+        .expect_err("an unreadable stored prefix must refuse, not echo the input");
+    assert!(
+        matches!(err, BridgeError::Core { .. }),
+        "read-back fault must surface as Core: {err:?}"
+    );
+    assert!(
+        matches!(
+            get_location_ticket_prefix_scoped(&ctx, &read, "default").await,
+            Err(BridgeError::Core { .. })
+        ),
+        "the corrupt stored prefix must not read back as a guessed value"
+    );
+}

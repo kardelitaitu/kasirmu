@@ -17,23 +17,22 @@
 // their doors (92240ba7e): neither shell registers them, so reads
 // go through the scoped twins and a missing session token rejects
 // at the call site instead of invoking a session-free door. The
-// receipt-print door is collected on desktop (generated/desktop.ts);
-// the tablet registers the same name hand-written with the identical
-// bridge DTO, so the generated call works on both shells. Other print
-// commands stay hand-invoked.
+// receipt-print door is collected on BOTH shells with the identical
+// bridge DTO (verified type-identical in the generated bindings);
+// its wrapper routes through the tablet bindings
+// (generated/tablet.ts), which works on the desktop shell too.
 
 import { loggedInvoke } from '@/utils/logged-invoke';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type { CartId, Money } from '@/types/domain';
 import { commands } from './generated/tablet';
-import { commands as desktopCommands } from './generated/desktop';
 import type {
   LineItemDto_Deserialize,
   MoneyDto_Deserialize,
   PaymentDto_Deserialize,
   PrintSalesReceiptArgs_Deserialize,
   PrintSalesReceiptResult as GeneratedPrintSalesReceiptResult,
-} from './generated/desktop';
+} from './generated/tablet';
 import type {
   AddLineArgs_Deserialize,
   DailySummaryRow as GeneratedDailySummaryRow,
@@ -557,7 +556,7 @@ export const exportEodReportScoped = (sessionToken: string): Promise<EodReport> 
 // ── Receipt Printing ──────────────────────────────────────────────
 //
 // Specta migration: the print DTOs are generated from Rust
-// (generated/desktop.ts; see the header note). `PrintSalesReceiptArgs`
+// (generated/tablet.ts; see the header note). `PrintSalesReceiptArgs`
 // keeps the preview-only fields (`isInvoice`, `statutoryNumber`,
 // `customerTaxId`) and the `documentKind` narrowing as a documented
 // UI-side intersection — the Rust DTO carries none of the three, so
@@ -594,7 +593,7 @@ export type PrintSalesReceiptResult = GeneratedPrintSalesReceiptResult;
 export const printSalesReceipt = (
   sessionToken: string,
   args: PrintSalesReceiptArgs,
-): Promise<PrintSalesReceiptResult> => desktopCommands.printSalesReceiptScoped(sessionToken, args as PrintSalesReceiptArgs_Deserialize);
+): Promise<PrintSalesReceiptResult> => commands.printSalesReceiptScoped(sessionToken, args as PrintSalesReceiptArgs_Deserialize);
 
 /** Issue a formal statutory Tax Invoice for a sale in the store resolved from a session token. */
 export const issueTaxInvoiceScoped = (sessionToken: string, saleId: string): Promise<string> =>

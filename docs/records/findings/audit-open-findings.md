@@ -15488,14 +15488,14 @@ phase-2 write-failure path re-queues without loss.
   own `extend_from_slice` calls, so formatting is unaffected.
 - **Proof:** `receipt_neutralises_control_bytes_in_user_text` (`receipt_tests.rs`) counts
   `GS V` pairs — 1 (the receipt's own cut) after the fix, 2 before (mutation `if true`).
-- **Residual (registered, not fixed):** `usb_printer.rs:107` drops `write_bulk`'s byte count
-  (a short transfer reports `Ok`); `tcp_printer.rs:101` retries the whole payload after a
-  partial write (duplicate receipt / double drawer kick, first error lost);
-  `traits/printer.rs:84` default `get_status` always returns healthy, so the paper-empty /
-  cover-open refusal can only fire against a mock; `receipt.rs:388`
-  `DecimalSeparator::None` truncates each field while the total is unrounded (printed lines
-  stop summing to the printed total); no `ESC t` codepage means the column separator is 3x
-  wide and non-ASCII is mojibake; per-field currency with no cross-check.
+- **Residual:** three items registered here have since closed — the USB short write
+  (`USB-SHORT-WRITE-REPORTED-OK-01`, `0d4516d72`; over-acknowledgement also refused,
+  `d44d43df0`), the TCP whole-payload replay (`TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`,
+  `2eebee7c8`), and `DecimalSeparator::None` truncation (fields now round half-up,
+  `51e6aebf5`). Still registered, not fixed: `traits/printer.rs:84` default `get_status`
+  always returns healthy, so the paper-empty / cover-open refusal can only fire against a
+  mock; no `ESC t` codepage means the column separator is 3x wide and non-ASCII is
+  mojibake; per-field currency with no cross-check.
 
 ## `QRIS-CHARGE-WITHOUT-CURRENCY-GUARD-01` — FIXED
 
@@ -15596,10 +15596,10 @@ phase-2 write-failure path re-queues without loss.
   4-byte transfers must arrive whole), `a_transfer_that_acknowledges_nothing_is_a_stall_not_a_success`,
   and `a_vanished_device_mid_transfer_maps_to_disconnected`; mutating the loop to a single
   `if` fails the first two. kasirmu-hal 447 green.
-- **Residual (registered, not fixed):** `tcp_printer.rs:101` still retries the WHOLE payload
-  after a partial write (partial receipt plus a full duplicate, and the first error is
-  lost); the default `get_status` (`traits/printer.rs:84`) still reports every USB/serial/TCP
-  printer as healthy, so the paper-empty guard can only fire against a mock.
+- **Residual:** the TCP whole-payload replay registered here has since closed
+  (`TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01`, `2eebee7c8`). Still registered, not fixed: the
+  default `get_status` (`traits/printer.rs:84`) reports every USB/serial/TCP printer as
+  healthy, so the paper-empty guard can only fire against a mock.
 
 ## `TCP-PARTIAL-WRITE-REPLAYS-PAYLOAD-01` — FIXED
 

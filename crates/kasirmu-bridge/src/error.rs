@@ -75,6 +75,60 @@ impl From<foundation::ValidationError> for BridgeError {
     }
 }
 
+impl From<foundation::data_paths::DataPathError> for BridgeError {
+    fn from(e: foundation::data_paths::DataPathError) -> Self {
+        // Arm-for-arm: traversal and mid-write faults stay Internal,
+        // caller-named refusals stay Invalid — the wire shape the
+        // helpers produced before they moved to foundation.
+        match e {
+            foundation::data_paths::DataPathError::Invalid(message) => Self::Invalid(message),
+            foundation::data_paths::DataPathError::Internal(message) => Self::Internal(message),
+        }
+    }
+}
+
+impl From<foundation::sync_dto::SyncSettingsError> for BridgeError {
+    fn from(e: foundation::sync_dto::SyncSettingsError) -> Self {
+        // The one Invalid arm maps onto the same-named variant with
+        // the message byte-for-byte — the wire shape the sync
+        // settings helpers produced before they moved to foundation.
+        match e {
+            foundation::sync_dto::SyncSettingsError::Invalid(message) => Self::Invalid(message),
+        }
+    }
+}
+
+impl From<foundation::topology_envelope::TopologyEnvelopeError> for BridgeError {
+    fn from(e: foundation::topology_envelope::TopologyEnvelopeError) -> Self {
+        // Arm-for-arm: caller-named refusals stay Invalid, corrupt stored
+        // payloads stay Internal, and the structured validation shape is
+        // rebuilt field-for-field — the wire shape the topology helpers
+        // produced before they moved to foundation.
+        use foundation::topology_envelope::TopologyEnvelopeError as E;
+        match e {
+            E::Invalid(message) => Self::Invalid(message),
+            E::Internal(message) => Self::Internal(message),
+            E::Validation(v) => Self::TopologyValidation {
+                code: v.code,
+                node_id: v.node_id,
+                wire_id: v.wire_id,
+                port_id: v.port_id,
+                message: v.message,
+            },
+        }
+    }
+}
+
+impl From<foundation::audit_dto::AuditInputError> for BridgeError {
+    fn from(e: foundation::audit_dto::AuditInputError) -> Self {
+        // The one arm is the caller-named input refusal the audit
+        // helpers produced before they moved to foundation.
+        match e {
+            foundation::audit_dto::AuditInputError::Invalid(message) => Self::Invalid(message),
+        }
+    }
+}
+
 impl From<kasirmu_core::CoreError> for BridgeError {
     fn from(e: kasirmu_core::CoreError) -> Self {
         Self::Core {

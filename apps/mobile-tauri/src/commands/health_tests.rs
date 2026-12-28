@@ -165,10 +165,9 @@ async fn resolve_device_id_caches_in_app_state() {
 #[test]
 fn memory_pressure_level_is_clamped_to_the_android_maximum() {
     // Gate-debt batch 2: the door is unauthenticated (OS trim event via
-    // the renderer, possibly pre-session), and the sync daemon decays
-    // the level by 5 per skipped 30s cycle — an unclamped 255 would
-    // starve background sync for ~25 minutes per call. Android's
-    // highest trim level is TRIM_MEMORY_COMPLETE (80).
+    // the renderer, possibly pre-session), so an unclamped 255 must not
+    // gate background sync beyond a real trim event. Android's highest
+    // trim level is TRIM_MEMORY_COMPLETE (80).
     assert_eq!(clamped_memory_pressure(0), 0);
     assert_eq!(clamped_memory_pressure(15), 15);
     assert_eq!(clamped_memory_pressure(80), 80);
@@ -177,24 +176,20 @@ fn memory_pressure_level_is_clamped_to_the_android_maximum() {
 
 #[tokio::test]
 async fn notify_memory_pressure_updates_state() {
+    // The door reports onto the sync daemon's shared gate — the one
+    // signal the run loop reads. Below the threshold (40) sync keeps
+    // draining; at/above it ticks skip until the level decays.
     let state = crate::state::AppState::for_test();
-    assert_eq!(
-        state
-            .memory_pressure_level
-            .load(std::sync::atomic::Ordering::Relaxed),
-        0
-    );
+    let gate = state.sync_daemon.memory_pressure_gate();
+    assert_eq!(gate.effective_level(), 0);
+    assert!(!gate.is_pressured());
 
-    // Simulate memory pressure level 15 (TRIM_MEMORY_RUNNING_CRITICAL)
-    state
-        .memory_pressure_level
-        .store(15, std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(
-        state
-            .memory_pressure_level
-            .load(std::sync::atomic::Ordering::Relaxed),
-        15
-    );
+    state.sync_daemon.report_memory_pressure(15);
+    assert_eq!(gate.effective_level(), 15);
+    assert!(!gate.is_pressured(), "RUNNING_CRITICAL must not gate sync");
+
+    state.sync_daemon.report_memory_pressure(40);
+    assert!(gate.is_pressured(), "BACKGROUND must gate sync");
 }
 
 // ── version_scoped (ADR #7) ──────────────────────────────────────

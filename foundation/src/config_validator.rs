@@ -3,15 +3,20 @@ last audited 25-07-26 by RSA-Agent (kasirmu-core slice A)
 crate: foundation (moved from kasirmu-core 2026-12-27) | status: SAFE | lint: CLEAN
 findings: collect-all-failures design, testable inner function. COR-3 FIXED
 2026-10-04: both URL-embedding messages now redact userinfo before the
-string is built - redact_url(db_url) at :121 (DATABASE_URL scheme mismatch)
-and redact_url(redis_url) at :210 (REDIS_URL), so a user:password@ in
+string is built - redact_url(db_url) at :148 (DATABASE_URL scheme mismatch)
+and redact_url(redis_url) at :237 (REDIS_URL), so a user:password@ in
 either URL can no longer reach the retained log. redact_url collapses the
 userinfo section to [redacted] and truncates an unrecognised scheme to 80
 chars; pinned by redact_url_removes_userinfo / redact_url_no_userinfo_passthrough
 in config_validator_tests.rs.
 next: none | perf: N/A
 */
-//! Startup configuration validator.
+//! Startup configuration validator — moved from `kasirmu-core`
+//! (both branches extracted it to this tier: 2026-12-27 / 2026-12-28).
+//! [`validate_config_with`] is the pure, collect-all-failures check over a
+//! caller-supplied map; [`validate_config`] is the live-environment entry
+//! point over it. `kasirmu-core` re-exports this module, so
+//! `kasirmu_core::config_validator::…` call sites are unchanged.
 //!
 //! Validates environment variables and configuration at application startup
 //! with structured, operator-friendly error messages. Catches misconfigurations
@@ -63,6 +68,10 @@ impl fmt::Display for ConfigValidationError {
 /// This function is designed to be called at startup — it collects *all*
 /// failures rather than short-circuiting on the first one, so the operator
 /// can fix everything in one pass.
+///
+/// # Errors
+///
+/// Returns every [`ConfigValidationError`] found, in check order.
 pub fn validate_config() -> Result<(), Vec<ConfigValidationError>> {
     let vars: HashMap<String, String> = std::env::vars().collect();
     validate_config_inner(&vars)

@@ -17,10 +17,11 @@ vi.mock('@/api/purchasing', () => ({
 }));
 
 import SuppliersScreen from '@/features/purchasing/SuppliersScreen';
-import { listSuppliers, createSupplier } from '@/api/purchasing';
+import { listSuppliers, createSupplier, updateSupplier } from '@/api/purchasing';
 
 const mockListSuppliers = listSuppliers as ReturnType<typeof vi.fn>;
 const mockCreateSupplier = createSupplier as ReturnType<typeof vi.fn>;
+const mockUpdateSupplier = updateSupplier as ReturnType<typeof vi.fn>;
 
 // Inline FTL for keys not in the bundle yet.
 const supplierFtl = `
@@ -345,5 +346,46 @@ describe('SuppliersScreen', () => {
     clickButton(/add supplier/i);
 
     expect(screen.getByRole('button', { name: /create/i })).toBeDisabled();
+  });
+});
+
+// ── The UPDATE path, with every optional field blank ──
+//
+// The suite only ever saved an EDIT through a row whose optional columns were
+// populated, so the six `if (form.x.trim()) args.x = ...` guards had only ever run
+// their consequent: the payload a store sends when it clears a contact field was
+// never asserted. And every fixture row had a contact, a phone and an email, so the
+// three `|| '—'` cells were never rendered either.
+describe('SuppliersScreen — an edit that blanks the optional columns (round 240)', () => {
+  it('sends only what is filled in, and prints a dash for what is not', async () => {
+    const blank = {
+      id: 'sup-3', code: 'SUP003', name: 'Bare Vendor',
+      contact_person: '', phone: '', email: '',
+      address: '', tax_id: '', payment_terms: '', notes: '',
+      status: 'active', created_at: '2026-03-01', updated_at: '2026-03-01',
+    };
+    mockListSuppliers.mockResolvedValue([blank]);
+    renderWithFluentSync(<SuppliersScreen />, purchasingFtl, sharedFtl, supplierFtl);
+
+    await waitFor(() => expect(screen.getByText('SUP003')).toBeInTheDocument());
+    const row = screen.getByText('SUP003').closest('tr') as HTMLElement;
+    // Contact, phone and email each fall back to an em dash rather than a blank cell.
+    expect(row.querySelectorAll('.suppliers-cell-contact, .suppliers-cell-phone, .suppliers-cell-email').length).toBe(3);
+    expect(row.textContent).toContain('\u2014');
+
+    clickButton(/edit/i);
+    const nameInput = document.getElementById('supplier-field-name') as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: 'Bare Vendor Renamed' } });
+    clickButton(/update/i);
+
+    await waitFor(() => expect(mockUpdateSupplier).toHaveBeenCalledTimes(1));
+    const [token, args] = mockUpdateSupplier.mock.calls[0] as [string, Record<string, unknown>];
+    expect(token).toBe('tok-test');
+    // toEqual, not toMatchObject: an empty string field must be ABSENT, not sent as ''.
+    expect(args).toEqual({
+      id: 'sup-3',
+      code: 'SUP003',
+      name: 'Bare Vendor Renamed',
+    });
   });
 });

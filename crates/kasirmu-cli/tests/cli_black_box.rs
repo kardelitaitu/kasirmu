@@ -1238,6 +1238,44 @@ fn db_status_reports_the_migration_state() {
 }
 
 #[test]
+fn db_status_applied_never_exceeds_the_registry_total() {
+    // A store last migrated by a NEWER build carries ledger ids this
+    // build registry does not know. `migrate --check` counts applied as
+    // registry-minus-pending; `db status` counted raw ledger rows, so
+    // the two diagnostics disagreed and status reported more applied
+    // migrations than exist (applied > total, pending 0).
+    let store = Store::new();
+    assert_eq!(code(&store.migrate()), 0);
+
+    let conn = rusqlite::Connection::open(store.db_path()).unwrap();
+    conn.execute(
+        "INSERT INTO schema_migrations (id) VALUES (?1)",
+        ["9999_from_a_newer_build"],
+    )
+    .unwrap();
+    drop(conn);
+
+    let check = store.run(&["migrate", "--check", "--format", "json"]);
+    assert_eq!(code(&check), 0, "stderr: {}", stderr(&check));
+    let check: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+
+    let out = store.run(&["db", "status", "--format", "json"]);
+    assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let migrations = &value["migrations"];
+    assert_eq!(migrations["pending"], 0);
+    assert_eq!(
+        migrations["applied"], migrations["total"],
+        "applied must not exceed the registry total: {migrations}"
+    );
+    assert_eq!(
+        migrations["applied"], check["applied"],
+        "db status and migrate --check must agree on applied"
+    );
+    assert_eq!(migrations["total"], check["total"]);
+}
+
+#[test]
 fn db_check_is_clean_on_a_migrated_store() {
     let store = Store::new();
     assert_eq!(code(&store.migrate()), 0);

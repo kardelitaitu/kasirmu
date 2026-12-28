@@ -31,13 +31,13 @@ pub struct MessageVisitor<'a>(
 
 /// Whether a field name looks like it carries a credential.
 ///
-/// Matched on `_`-separated segments so `api_token` and
-/// `refresh_token` redact while `token_count` -- a count, not a
-/// credential -- does not... it does: `token` is a segment there too.
-/// That false positive is accepted deliberately: redacting a count is
-/// a cosmetic loss, printing a token is a leak, and the segment rule
-/// stays predictable. (`shipping` does not match: segments, not
-/// substrings.)
+/// Matched on segments -- `_`-separated or camelCase humps -- so
+/// `api_token`, `refresh_token`, `accessToken` and `clientSecret` all
+/// redact while `token_count` -- a count, not a credential -- does
+/// not... it does: `token` is a segment there too. That false positive
+/// is accepted deliberately: redacting a count is a cosmetic loss,
+/// printing a token is a leak, and the segment rule stays predictable.
+/// (`shipping` does not match: segments, not substrings.)
 fn is_credential_field(name: &str) -> bool {
     const SEGMENTS: &[&str] = &[
         "password",
@@ -50,10 +50,32 @@ fn is_credential_field(name: &str) -> bool {
         "credentials",
         "pin",
     ];
-    name.split('_')
-        .any(|segment| SEGMENTS.contains(&segment.to_ascii_lowercase().as_str()))
+    // Split on `_` and on a lowercase/digit -> uppercase hump, so the
+    // camelCase spellings JSON APIs use segment like the snake_case
+    // ones: `accessToken` is `access` + `Token`, not one unknown word
+    // that slips past the list above.
+    let mut segment = String::new();
+    let mut segments: Vec<String> = Vec::new();
+    let mut previous_was_lower_or_digit = false;
+    for ch in name.chars() {
+        if ch == '_' {
+            segments.push(std::mem::take(&mut segment));
+            previous_was_lower_or_digit = false;
+        } else {
+            if ch.is_ascii_uppercase() && previous_was_lower_or_digit {
+                segments.push(std::mem::take(&mut segment));
+            }
+            segment.push(ch.to_ascii_lowercase());
+            previous_was_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        }
+    }
+    segments.push(segment);
+    segments
+        .iter()
+        .any(|segment| SEGMENTS.contains(&segment.as_str()))
         || name.eq_ignore_ascii_case("api_key")
         || name.eq_ignore_ascii_case("private_key")
+        || name.eq_ignore_ascii_case("privateKey")
 }
 
 /// Append `value` with control characters escaped (`\n`, `\r`, `\t`,

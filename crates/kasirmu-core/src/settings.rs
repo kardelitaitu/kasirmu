@@ -566,10 +566,7 @@ impl Settings {
     /// operation fails (a database or platform-internal error).
     pub fn get_tax_rounding_mode(conn: &Connection) -> Result<RoundingMode, CoreError> {
         let val = platform_core::settings::Settings::get_tax_rounding_mode(conn)?;
-        Ok(match val.as_str() {
-            "truncate" => RoundingMode::Truncate,
-            _ => RoundingMode::HalfUp,
-        })
+        Ok(RoundingMode::from_wire_or_default(&val))
     }
 
     /// Set the tax rounding mode for the store.
@@ -579,12 +576,9 @@ impl Settings {
     /// Returns [`CoreError::Platform`] if the underlying settings-table
     /// operation fails (a database or platform-internal error).
     pub fn set_tax_rounding_mode(conn: &Connection, mode: RoundingMode) -> Result<(), CoreError> {
-        let val = match mode {
-            RoundingMode::Truncate => "truncate",
-            RoundingMode::HalfUp => "half_up",
-        };
         Ok(platform_core::settings::Settings::set_tax_rounding_mode(
-            conn, val,
+            conn,
+            mode.wire_name(),
         )?)
     }
 
@@ -599,15 +593,11 @@ impl Settings {
     /// `"truncate"`. Returns [`CoreError::Platform`] if the underlying
     /// settings-table write fails.
     pub fn set_tax_rounding_mode_str(conn: &Connection, val: &str) -> Result<(), CoreError> {
-        let mode = match val {
-            "half_up" => RoundingMode::HalfUp,
-            "truncate" => RoundingMode::Truncate,
-            other => {
-                return Err(CoreError::Validation {
-                    field: "rounding_mode",
-                    message: format!("invalid tax rounding mode: {other}"),
-                });
-            }
+        let Some(mode) = RoundingMode::parse_wire(val) else {
+            return Err(CoreError::Validation {
+                field: "rounding_mode",
+                message: format!("invalid tax rounding mode: {val}"),
+            });
         };
         Self::set_tax_rounding_mode(conn, mode)
     }

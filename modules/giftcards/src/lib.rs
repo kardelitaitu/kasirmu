@@ -11,31 +11,41 @@ next: none (promote GiftCard types when built; the MSL-10 pin-redaction note is 
 //! units, partial redemption against a sale, and per-card transaction
 //! history.
 //!
-//! Key types: [`GiftCardsModule`] (kernel lifecycle), [`GiftCardsError`].
+//! Key types: [`GiftCardsModule`] (kernel lifecycle), [`GiftCardsError`],
+//! and the [`models`] domain surface.
 //!
 //! ## Stub status
 //!
-//! This is a **stub**, and it exists to correct a misplaced ownership: the
-//! `GiftCard`, `GiftCardFilter`, `GiftCardTransaction`,
-//! `GiftCardWithTransactions`, `IssueGiftCardInput`, and
-//! `RedeemGiftCardResult` types are currently re-exported from
-//! `modules/loyalty`, which is a different vertical (points and tiers, not
-//! stored-value instruments). Those types move here when the stub is
-//! promoted. The `gift-cards` feature flag already gates the capability.
+//! The lifecycle is still a **stub** (hooks log, no handlers), but the
+//! domain surface is no longer empty: [`models`] re-exports the
+//! `GiftCard*` types and the pure decision rules (issue/redeem/top-up
+//! validation, settlement bounds, list-query shape) as this vertical's
+//! public API. The definitions live in `foundation`, not here, for the
+//! tier reason ADR-61 / C26 recorded — `kasirmu-core`'s checkout
+//! settlement redeems a card inside its own transaction and core may not
+//! depend upward on a business module — so this crate is the owning
+//! surface over a lower-tier definition, exactly as `modules/loyalty`
+//! re-exports the same types today. The `gift-cards` feature flag gates
+//! the capability.
 //!
-//! Promotion path — see `modules/README.md`:
-//! 1. Move the `GiftCard*` types from `modules/loyalty/src/models.rs` into
-//!    this crate's `models.rs`, re-exporting from loyalty for one release.
-//! 2. Move card tables and queries into `repository.rs`.
-//! 3. Put issuance and redemption in `service.rs` inside a single
+//! Remaining promotion path — see `modules/README.md`:
+//! 1. Move card tables and queries into `repository.rs` once the checkout
+//!    composition sits above core (today the SQL lives in core's
+//!    `db/gift_cards.rs`, inside the settlement transaction).
+//! 2. Put issuance and redemption in `service.rs` inside a single
 //!    transaction so a partial redeem can never leave a card debited
 //!    without a matching sale line.
 
 #![deny(unsafe_code)]
 
 pub mod error;
+pub mod models;
 
 pub use error::GiftCardsError;
+pub use models::{
+    GiftCard, GiftCardFilter, GiftCardRefusal, GiftCardTransaction, GiftCardWithTransactions,
+    IssueGiftCardInput, RedeemGiftCardResult,
+};
 
 use foundation::contracts::{Module, ModuleId, ModuleResult};
 use tracing::info;

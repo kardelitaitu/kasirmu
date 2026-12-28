@@ -21,6 +21,7 @@ import * as settingsApi from '@/api/settings';
 import * as salesApi from '@/api/sales';
 import * as productsApi from '@/api/products';
 import * as kdsApi from '@/api/kds';
+import * as localPaymentApi from '@/api/local-payment';
 
 import type * as HardwareModule from '@/api/hardware';
 import * as hardwareApi from '@/api/hardware';
@@ -5424,6 +5425,67 @@ describe('PosScreen — provisioned tender presets', () => {
       'a zero or negative denomination became a shortcut',
     ).toBeNull();
   });
+
+  it("prefers the Cash rail's own presets over the currency ladder", async () => {
+    // The rail read is the till's HIGHEST-precedence source (PosScreen.tsx:1883-1895)
+    // and no suite had ever configured a cash rail: every quick-tender assertion in
+    // this file came from the ladder below it. Seeded through the same write the
+    // payments screen uses, so the read path exercised here is the real one.
+    await localPaymentApi.setLocalPaymentMethodsScoped('mock-session-token', 'loc-1', [
+      {
+        rail_code: 'cash',
+        label: 'Cash',
+        is_enabled: true,
+        parameters: JSON.stringify({ presets: ['25', '500'] }),
+      },
+    ]);
+    try {
+      vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation((() => Promise.resolve({
+        sku: 'ITEM-001',
+        name: 'Test Item',
+        category: 'Test',
+        price: { minor_units: 700, currency: 'USD' },
+        barcode: 'BARCODE-001',
+        in_stock: true,
+        stock_qty: 100,
+        tax_rate_ids: [],
+        product_type: 'standard',
+        created_at: '',
+        price_updated_at: '',
+      })) as never);
+      const user = userEvent.setup();
+      await renderPosScreenWithShift();
+      await act(async () => { mockedBarcode.triggerScan('BARCODE-001'); });
+      await waitFor(() => {
+        expect(document.querySelectorAll('[data-testid="cart-panel-line-item"]').length).toBe(1);
+      });
+
+      await user.click(screen.getByRole('button', { name: /^charge the customer$/i }));
+      await screen.findByTestId('settle-button', {}, { timeout: 5000 });
+
+      // 25 and 500 are NOT in the USD ladder (5, 10, 20, 50, 100), so their
+      // presence proves the rail won; 10 being ABSENT proves it did not merely
+      // merge into the ladder.
+      // The rails arrive from their own effect, so the first render of the payment
+      // panel can still show the ladder: wait for the rail-derived button rather
+      // than sampling it the frame after settle-button mounts.
+      await screen.findByRole(
+        'button',
+        { name: /tender 25\.00/i },
+        { timeout: 5000 },
+      );
+      expect(
+        screen.getByRole('button', { name: /tender 500\.00/i }),
+        'the second cash rail preset was not offered',
+      ).toBeTruthy();
+      expect(
+        screen.queryByRole('button', { name: /tender 10\.00/i }),
+        'the currency ladder leaked through a configured cash rail',
+      ).toBeNull();
+    } finally {
+      await localPaymentApi.setLocalPaymentMethodsScoped('mock-session-token', 'loc-1', []);
+    }
+  });
 });
 
 // ── The restaurant chrome's own doors ────────────────────────────────────
@@ -5626,4 +5688,147 @@ describe('PosScreen — Escape closes the sub-screens it opened', () => {
     await waitFor(() => expect(document.querySelector('.pos-cart-panel')).not.toBeNull());
     expect(document.querySelector('[data-testid="restaurant-menu-editor-header"]')).toBeNull();
   });
+
+
+});
+
+// ── Round 244: the three seams a seeded draft and a scan can reach ────
+describe('PosScreen — draft seams and the shift gate on Charge', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(settingsApi.getSettingScoped).mockReset();
+    vi.mocked(settingsApi.getSettingScoped).mockImplementation(() => Promise.resolve(null));
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockReset();
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockImplementation(((_token: string,
+      code: string) => mockLookupByBarcode(code)) as never);
+    // The same three defaults the main describe installs, for the reason its block
+    // records: a vi.mock factory's vi.fn() keeps its implementation across cases.
+    vi.mocked(salesApi.listOpenBillsScoped).mockReset().mockResolvedValue([]);
+    vi.mocked(salesApi.getHeldCartScoped).mockReset().mockResolvedValue(null);
+    vi.mocked(salesApi.printSalesReceipt).mockReset().mockResolvedValue({ printed: true });
+    localStorage.clear();
+    mockedBarcode.reset();
+    wsState.sessionToken = 'mock-session-token';
+    wsState.activeWorkspace = 'store-pos';
+    wsState.scopeTypeKey = 'store-pos';
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // ── Round 244: two seams a seeded draft and a scan can reach ────────
+
+  it('files a scanned product with no category as Uncategorised', async () => {
+    await renderPosScreenWithShift();
+
+    // The barcode DTO's category is optional; the mapper backfills it so a line never
+    // reaches the draft (or a printed ticket) carrying `undefined` as its section.
+    vi.mocked(productsApi.lookupByBarcodeScoped).mockResolvedValueOnce({
+      sku: 'ITEM-NOCAT',
+      name: 'Unlabelled Loaf',
+      category: null,
+      price: { minor_units: 900, currency: 'USD' },
+      barcode: 'BARCODE-NOCAT',
+      in_stock: true,
+      stock_qty: 4,
+      tax_rate_ids: [],
+      product_type: 'standard',
+      created_at: '',
+      price_updated_at: '',
+    } as never);
+
+    await act(async () => {
+      mockedBarcode.triggerScan('BARCODE-NOCAT');
+    });
+    await waitFor(() => expect(screen.getByText('Unlabelled Loaf')).toBeInTheDocument());
+
+    await waitFor(() => {
+      const stored = localStorage.getItem(`pos-active-draft:${STORE_ID}`);
+      expect(stored).not.toBeNull();
+      const parsed = JSON.parse(stored as string) as { lines: Array<{ category?: string }> };
+      expect(parsed.lines[0]?.category).toBe('Uncategorised');
+    });
+  });
+
+  it('keeps a restored line note when the draft is rewritten', async () => {
+    localStorage.setItem(
+      `pos-active-draft:${STORE_ID}`,
+      JSON.stringify({
+        lines: [{
+          sku: 'NOTE-1',
+          name: 'Spicy Noodles',
+          category: 'Main',
+          qty: 1,
+          unit_price: { minor_units: 1500, currency: 'IDR' },
+          note: 'extra spicy',
+        }],
+      }),
+    );
+
+    await renderWithProviders(
+      <PosScreen />,
+      salesFtl,
+      productsFtl,
+      inventoryFtl,
+      settingsFtl,
+      testCoreFtl,
+    );
+    await waitFor(() => expect(screen.getByText('Spicy Noodles')).toBeInTheDocument());
+
+    // The persist effect re-serialises the whole cart on every change; a line note has
+    // to ride along or a crash recovers the dish without the instruction the kitchen
+    // needs.
+    await waitFor(() => {
+      const parsed = JSON.parse(
+        localStorage.getItem(`pos-active-draft:${STORE_ID}`) as string,
+      ) as { lines: Array<{ note?: string }> };
+      expect(parsed.lines[0]?.note).toBe('extra spicy');
+    });
+  });
+
+  it('re-persists the live cart when the OS trims memory', async () => {
+    localStorage.setItem(
+      `pos-active-draft:${STORE_ID}`,
+      JSON.stringify({
+        lines: [{
+          sku: 'TRIM-1',
+          name: 'Trim Test Tea',
+          category: 'Drinks',
+          qty: 2,
+          unit_price: { minor_units: 800, currency: 'IDR' },
+          note: 'no sugar',
+        }],
+      }),
+    );
+    await renderWithProviders(
+      <PosScreen />,
+      salesFtl,
+      productsFtl,
+      inventoryFtl,
+      settingsFtl,
+      testCoreFtl,
+    );
+    await waitFor(() => expect(screen.getByText('Trim Test Tea')).toBeInTheDocument());
+    // Let the listener rebind to the cart-bearing render before the OS callback.
+    await act(async () => { await Promise.resolve(); });
+
+    // The whole point of the handler: the draft must exist on disk at the moment the
+    // process is killed. Delete it first, so nothing but the handler can restore it.
+    localStorage.removeItem(`pos-active-draft:${STORE_ID}`);
+    act(() => {
+      window.dispatchEvent(new CustomEvent('kasirmu:trimMemory'));
+    });
+
+    await waitFor(() => {
+      const stored = localStorage.getItem(`pos-active-draft:${STORE_ID}`);
+      expect(stored, 'the trim handler did not re-persist the live cart').not.toBeNull();
+      const parsed = JSON.parse(stored as string) as {
+        lines: Array<{ sku?: string; note?: string }>;
+      };
+      expect(parsed.lines[0]?.sku).toBe('TRIM-1');
+      expect(parsed.lines[0]?.note).toBe('no sugar');
+    });
+  });
+
 });

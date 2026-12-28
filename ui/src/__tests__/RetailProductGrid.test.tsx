@@ -54,32 +54,43 @@ function makeCategory(overrides: Partial<CategoryDto> = {}): CategoryDto {
 
 const defaultColumns: readonly RetailColumn[] = RETAIL_COLUMN_DEFAULTS;
 
-function makeData(overrides: Partial<ProductGridData> = {}): ProductGridData {
-  const productsLoading = overrides.productsLoading ?? false;
-  const categoriesLoading = overrides.categoriesLoading ?? false;
-  const isLoading = productsLoading || categoriesLoading;
-  const categories = isLoading ? [] : (overrides.categories ?? [makeCategory()]);
+// Default grid data, built fresh per call so tests never share product,
+// category or label-map instances. Overrides merge over this table; an
+// explicit undefined keeps the default (the ?? semantics the per-field
+// defaults this replaced had), while null/false/0/'' overrides are kept.
+function defaultData(): ProductGridData {
   return {
-    productsLoading,
-    categoriesLoading,
-    categories,
-    activeCategory: overrides.activeCategory ?? null,
-    searchQuery: overrides.searchQuery ?? '',
-    filteredProducts: overrides.filteredProducts ?? [makeProduct()],
-    pagedProducts: overrides.pagedProducts ?? [makeProduct()],
-    totalPages: overrides.totalPages ?? 1,
-    productPage: overrides.productPage ?? 0,
-    sortField: overrides.sortField ?? 'name',
-    sortOrder: overrides.sortOrder ?? 'asc',
-    allLabel: overrides.allLabel ?? 'All',
-    catLabels: overrides.catLabels ?? new Map([['cat-1', 'Test Category']]),
-    skuInput: overrides.skuInput ?? '',
-    weighTarget: overrides.weighTarget ?? null,
-    filterLowStock: overrides.filterLowStock ?? false,
-    visibleColumns: overrides.visibleColumns ?? defaultColumns,
-    hideInactive: overrides.hideInactive ?? false,
-    viewMode: overrides.viewMode ?? 'text',
+    productsLoading: false,
+    categoriesLoading: false,
+    categories: [makeCategory()],
+    activeCategory: null,
+    searchQuery: '',
+    filteredProducts: [makeProduct()],
+    pagedProducts: [makeProduct()],
+    totalPages: 1,
+    productPage: 0,
+    sortField: 'name',
+    sortOrder: 'asc',
+    allLabel: 'All',
+    catLabels: new Map([['cat-1', 'Test Category']]),
+    skuInput: '',
+    weighTarget: null,
+    filterLowStock: false,
+    visibleColumns: defaultColumns,
+    hideInactive: false,
+    viewMode: 'text',
   };
+}
+
+function makeData(overrides: Partial<ProductGridData> = {}): ProductGridData {
+  const defined = Object.fromEntries(
+    Object.entries(overrides).filter(([, value]) => value !== undefined),
+  );
+  const data = Object.assign(defaultData(), defined);
+  // While either side loads, the grid shows no category tabs at all,
+  // even if the caller supplied categories.
+  if (data.productsLoading || data.categoriesLoading) data.categories = [];
+  return data;
 }
 
 function makeActions(): ProductGridActions {
@@ -890,5 +901,64 @@ describe('RetailProductGrid', () => {
       // IDR format uses "Rp 10.000" (space after Rp, dots for thousands)
       expect(screen.getByText((c: string) => c.includes('Rp') && c.includes('10.000'))).toBeInTheDocument();
     });
+  });
+});
+
+describe('RetailProductGrid -- a skeleton with every column, and the two toggles', () => {
+  const allColumns: readonly RetailColumn[] = [
+    'sku', 'barcode', 'category', 'brand', 'name', 'rack', 'stock', 'price', 'notes',
+  ];
+
+  it('draws a skeleton column for every visible column, not only the defaults', async () => {
+    await renderWithFluent(
+      <RetailProductGrid {...makeProps({ data: { productsLoading: true, visibleColumns: allColumns } })} />,
+    );
+    // The defaults are sku/stock/name/price, so a shop that switched on barcode, category,
+    // brand, rack and notes used to get a skeleton narrower than the table it replaces.
+    expect(document.querySelectorAll('th.retail-col-barcode')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-category')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-brand')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-rack')).toHaveLength(1);
+    expect(document.querySelectorAll('th.retail-col-notes')).toHaveLength(1);
+    expect(document.querySelectorAll('td.retail-col-notes').length).toBeGreaterThan(0);
+  });
+
+  it('marks the popularity sort with an arrow in both directions', async () => {
+    await renderWithFluent(
+      <RetailProductGrid {...makeProps({ data: { sortField: 'popularity', sortOrder: 'asc' } })} />,
+    );
+    expect(screen.getByText('\u25b2', { exact: false })).toBeInTheDocument();
+
+    await renderWithFluent(
+      <RetailProductGrid {...makeProps({ data: { sortField: 'popularity', sortOrder: 'desc' } })} />,
+    );
+    expect(screen.getByText('\u25bc', { exact: false })).toBeInTheDocument();
+  });
+
+  it('asks for the other view mode from either side of the toggle', async () => {
+    const textActions = makeActions();
+    await renderWithFluent(<RetailProductGrid {...makeProps({ data: { viewMode: 'text' }, actions: textActions })} />);
+    fireEvent.click(screen.getByTitle('Show products as a text table'));
+    expect(textActions.onSetViewMode).toHaveBeenCalledWith('grid');
+
+    const gridActions = makeActions();
+    await renderWithFluent(<RetailProductGrid {...makeProps({ data: { viewMode: 'grid' }, actions: gridActions })} />);
+    fireEvent.click(screen.getByTitle('Show products as an image grid'));
+    expect(gridActions.onSetViewMode).toHaveBeenCalledWith('text');
+  });
+
+  it('labels a category tab from the category itself when there is no label row', async () => {
+    await renderWithFluent(
+      <RetailProductGrid
+        {...makeProps({
+          data: {
+            categories: [makeCategory({ id: 'cat-9', name: 'Belum Berlabel' })],
+            catLabels: new Map(), // no label row for this category
+            activeCategory: null,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByRole('tab', { name: /Belum Berlabel/ })).toBeInTheDocument();
   });
 });

@@ -747,7 +747,9 @@ impl PinVerifier for Argon2PinVerifier {
 /// production verifier answers `Ok(false)` for every malformed
 /// hash, so no stored row can drive it today, and the arm must
 /// stay pinned against the day the library gains a real failure.
-fn pin_verification<E: std::fmt::Display>(result: Result<bool, E>) -> Result<bool, BridgeError> {
+fn pin_verification(
+    result: Result<bool, platform_core::PlatformError>,
+) -> Result<bool, BridgeError> {
     result.map_err(|e| BridgeError::Internal(format!("PIN verification failed: {e}")))
 }
 
@@ -813,18 +815,22 @@ fn issue_device_id(conn: &rusqlite::Connection, user_id: &str) -> String {
         let excess = ids.len() - MAX_REGISTERED_DEVICE_IDS;
         ids.drain(0..excess);
     }
-    persist_device_registry(conn, user_id, &ids);
+    persist_device_registry(conn, user_id, serde_json::to_string(&ids));
     minted
 }
 
 /// Persist the device registry, best-effort: an encode fault or a
 /// write fault warns and drops, leaving whatever registry was stored
 /// before untouched, so the login that issued the id still succeeds.
-/// Generic over the payload so the encode-fault arm is reachable in a
-/// test — a `Vec<String>` cannot fail to serialize, and the arm must
-/// stay pinned against a payload that one day can.
-fn persist_device_registry<T: Serialize>(conn: &rusqlite::Connection, user_id: &str, ids: &T) {
-    match serde_json::to_string(ids) {
+/// The encoded result is passed in so the encode-fault arm is
+/// reachable in a test — a `Vec<String>` cannot fail to serialize,
+/// and the arm must stay pinned against a payload that one day can.
+fn persist_device_registry(
+    conn: &rusqlite::Connection,
+    user_id: &str,
+    encoded: Result<String, serde_json::Error>,
+) {
+    match encoded {
         Ok(value) => {
             if let Err(e) = Settings::set_batch(conn, &[(device_registry_key(user_id), value)]) {
                 tracing::warn!(error = %e, "could not persist the issued device id");

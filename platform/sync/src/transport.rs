@@ -111,7 +111,12 @@ pub struct SnapshotProduct {
     #[serde(default)]
     pub price_updated_at: Option<String>,
     /// Serial-number tracking flag.
-    #[serde(default)]
+    ///
+    /// REQUIRED, deliberately without `#[serde(default)]` — same ruling
+    /// as `SnapshotTaxRate::is_default`: baseline column
+    /// (`20260813_init.sql:450`), always emitted by both snapshot
+    /// producers, and the import overwrites the stored flag, so a
+    /// defaulted `false` would silently drop serial tracking.
     pub track_serial: bool,
     /// Store scoping for the soft-scoping layer (migration 069/117).
     ///
@@ -136,12 +141,12 @@ pub struct SnapshotProduct {
     /// Active/sellable status (synced so retirement propagates).
     /// `cost_minor`, `default_supplier_id`, and `popularity_score` are
     /// deliberately absent — local-only (ADR #36 D2, ADR #37 D4).
-    #[serde(default = "default_snapshot_is_active")]
+    ///
+    /// REQUIRED, deliberately without a serde default: baseline column
+    /// (`20260813_init.sql:457`), always emitted by both producers,
+    /// and defaulting to `true` would resurrect a retired product as
+    /// sellable on import, which overwrites the stored flag.
     pub is_active: bool,
-}
-
-fn default_snapshot_is_active() -> bool {
-    true
 }
 
 impl Default for SnapshotProduct {
@@ -252,7 +257,11 @@ pub struct SnapshotUser {
     /// Role foreign key.
     pub role_id: String,
     /// Whether the user can log in.
-    #[serde(default)]
+    ///
+    /// REQUIRED, deliberately without `#[serde(default)]`: baseline
+    /// column (`20260813_init.sql:978`), always emitted by both
+    /// producers, and defaulting to `false` would lock an active
+    /// operator out on import, which overwrites the stored flag.
     pub is_active: bool,
     /// ISO-8601 creation timestamp.
     #[serde(default)]

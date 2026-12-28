@@ -230,10 +230,11 @@ fn for_test_defaults_are_the_safe_headless_ones() {
     assert!(state.scanner_cancel.try_lock().unwrap().is_none());
     assert!(state.terminal_id.try_lock().unwrap().is_none());
     assert!(state.plugins.try_lock().unwrap().is_none());
+    // Push-only until pull gets its own decision/soak, and no stale
+    // memory-pressure report gating the first ticks.
+    assert!(!state.sync_daemon.pull_enabled());
     assert_eq!(
-        state
-            .memory_pressure_level
-            .load(std::sync::atomic::Ordering::SeqCst),
+        state.sync_daemon.memory_pressure_gate().effective_level(),
         0
     );
     // The test secret is a known constant and must stay test-only: the

@@ -2439,7 +2439,7 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 /// them at the ingest door drops no working traffic: sync_server_url's five writers
 /// are crates/kasirmu-bridge/src/sync.rs:198, apps/mobile-tauri/src/commands/sync.rs:106
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:725 and platform/sync/src/daemon_tick.rs:392,
+/// crates/kasirmu-core/src/sync_auth.rs:672 and platform/sync/src/daemon_tick.rs:392,
 /// none of which calls Store::enqueue_settings_update_superseding
 /// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
@@ -5247,6 +5247,150 @@ fn a_remote_refund_line_money_above_the_sold_line_ceiling_is_refused() {
         "expected Validation on refund_line.line_minor, got {err:?}"
     );
     assert_eq!(refunds_row_count(&store, "refund-line-ceiling"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Overflow audit (2026-12-27): the cumulative money cap adds the new
+/// refund total to the already-refunded SUM. A prior row near
+/// `i64::MAX` (a corrupt or divergent writer's row) plus any positive
+/// total must quarantine as a permanent Validation, never wrap past
+/// the cap and apply.
+#[test]
+fn a_remote_refund_total_overflowing_the_cumulative_cap_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-total-overflow", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note,
+                                  processed_by, created_at, tenant_id)
+             VALUES ('refund-prior-huge', 'sale-total-overflow', ?1, 'USD', 'damaged', '',
+                     'user-1', '2026-01-01T00:00:00.000Z', 'default')",
+            rusqlite::params![i64::MAX - 5],
+        )
+        .unwrap();
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-total-overflow", "sale-total-overflow", 10),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("a cumulative refund total past i64::MAX must refuse, not wrap");
+    assert!(
+        matches!(&err, CoreError::Validation { field, message }
+            if *field == "total" && message.contains("overflow")),
+        "expected Validation overflow on total, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-total-overflow"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Overflow audit (2026-12-27): claimed line money is aggregated per
+/// sale line before the pro-rata ceiling check. Two lines each
+/// claiming `i64::MAX` must quarantine as a permanent Validation;
+/// a wrapped (negative) aggregate would slip under the ceiling and
+/// the poison lines would be inserted verbatim.
+#[test]
+fn a_remote_refund_with_overflowing_line_money_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-line-money-overflow", 2);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let payload = format!(
+        concat!(
+            "{{\"id\":\"refund-line-money-overflow\",\"sale_id\":\"sale-line-money-overflow\",",
+            "\"total_minor\":0,\"currency\":\"USD\",\"reason\":\"damaged\",\"note\":\"\",",
+            "\"processed_by\":\"user-1\",\"created_at\":\"2026-01-02T00:00:00.000Z\",",
+            "\"lines\":[",
+            "{{\"id\":\"rl-money-a\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":1,\"unit_minor\":0,\"line_minor\":{max},\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}},",
+            "{{\"id\":\"rl-money-b\",\"sale_line_id\":\"sl-1\",\"sku\":\"COFFEE\",",
+            "\"qty\":1,\"unit_minor\":0,\"line_minor\":{max},\"currency\":\"USD\",",
+            "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
+        ),
+        max = i64::MAX
+    );
+    let remote = OfflineQueueItem::new("refund_sale", payload);
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("overflowing claimed line money must refuse, not wrap under the ceiling");
+    assert!(
+        matches!(&err, CoreError::Validation { field, message }
+            if *field == "refund_line.line_minor" && message.contains("overflow")),
+        "expected Validation overflow on refund_line.line_minor, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-line-money-overflow"), 0);
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        49,
+        "a refused refund must not credit stock"
+    );
+}
+
+/// Overflow audit (2026-12-27): the per-line quantity cap adds the
+/// requested units to the already-refunded SUM. A prior refund line
+/// carrying `i64::MAX` units plus one more requested unit must
+/// quarantine as a permanent Validation, never wrap negative and
+/// pass under the sold quantity.
+#[test]
+fn a_remote_refund_qty_overflowing_the_already_refunded_sum_refuses() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-qty-sum-overflow", 1);
+    deduct_one_coffee(&store);
+    store
+        .conn()
+        .execute(
+            "INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note,
+                                  processed_by, created_at, tenant_id)
+             VALUES ('refund-prior-qty', 'sale-qty-sum-overflow', 0, 'USD', 'damaged', '',
+                     'user-1', '2026-01-01T00:00:00.000Z', 'default')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty,
+                                       unit_minor, line_minor, currency, created_at)
+             VALUES ('rl-prior-qty', 'refund-prior-qty', 'sl-1', 'COFFEE', ?1,
+                     0, 0, 'USD', '2026-01-01T00:00:00.000Z')",
+            rusqlite::params![i64::MAX],
+        )
+        .unwrap();
+    let queue = SyncQueue::new();
+
+    let remote = OfflineQueueItem::new(
+        "refund_sale",
+        refund_payload_with_total("refund-qty-sum-overflow", "sale-qty-sum-overflow", 0),
+    );
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("already-refunded qty plus one more must refuse, not wrap");
+    assert!(
+        matches!(&err, CoreError::Validation { field, message }
+            if *field == "refund_line.qty" && message.contains("overflow")),
+        "expected Validation overflow on refund_line.qty, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-qty-sum-overflow"), 0);
     assert_eq!(
         inventory_qty(&store, "COFFEE"),
         49,
@@ -8403,4 +8547,381 @@ fn apply_remote_legacy_payment_inserts_once_and_absent_sale_is_noop() {
         "a garbled payment payload must refuse"
     );
     assert_eq!(payments_row_count(&store), 1);
+}
+
+#[test]
+fn apply_remote_atomic_refuses_a_blank_or_padded_envelope_id() {
+    // The envelope id keys BOTH the applied receipt and the
+    // dead-letter row. A blank id therefore does not name this
+    // delivery: the first blank-id item receipts under "", and a
+    // second, distinct blank-id item is then read as its redelivery
+    // and silently skipped while the anchor advances past it. A
+    // padded id is the same drift one spelling over -- no producer
+    // pads the id it minted. Refuse before either ledger is probed,
+    // and record nothing under the unusable identity: a dead-letter
+    // row keyed "" would poison every later blank-id item into a
+    // silent skip. The refusal stays loud (the daemon retains its
+    // anchor) until the corrupt remote row is fixed.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for raw_id in ["", "   ", " remote-blank-id", "remote-blank-id "] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded envelope id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "id {raw_id:?} must refuse naming the id field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "id {raw_id:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "id {raw_id:?} must not leave an applied receipt"
+        );
+        assert!(
+            !store.is_remote_failure_dead_lettered(raw_id).unwrap(),
+            "id {raw_id:?} must not leave a dead-letter row keying later items"
+        );
+    }
+}
+
+#[test]
+fn apply_remote_atomic_refuses_a_blank_or_padded_origin_terminal_id() {
+    // The origin gate is an exact string match against this
+    // install's sync_terminal_id, and the PG pull's self-origin
+    // filter is the same exact match in SQL. A padded copy of THIS
+    // terminal's id (" term-this ") therefore misses both gates:
+    // the item this terminal originated -- whose stock effect
+    // already landed here before push -- is pulled back and
+    // applied a second time. A blank origin is the same drift
+    // (the domain invariant is None or a real id; the PG mapping
+    // already reads "" as unknown, so a blank reaching the queue
+    // came from a lane that never normalised it). No producer pads
+    // or blanks the id it stamped, so refuse before any ledger is
+    // probed instead of laundering the identity by trimming --
+    // the refusal dead-letters visibly at the daemon, and the
+    // corrupt remote row is the operator's to fix.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    Settings::set(store.conn(), "sync_terminal_id", "term-this").unwrap();
+    let queue = SyncQueue::new();
+
+    for (raw_origin, raw_id) in [
+        (" term-this", "remote-origin-pad-left"),
+        ("term-this ", "remote-origin-pad-right"),
+        (" term-other ", "remote-origin-pad-other"),
+        ("   ", "remote-origin-blank"),
+        ("", "remote-origin-empty"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            origin_terminal_id: Some(raw_origin.into()),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded origin must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "origin_terminal_id"),
+            "origin {raw_origin:?} must refuse naming the origin field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "origin {raw_origin:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "origin {raw_origin:?} must not leave an applied receipt"
+        );
+    }
+}
+
+#[test]
+fn apply_remote_atomic_refuses_a_blank_or_padded_tenant_or_sale_id() {
+    // The remaining envelope identities are exact-match keys too.
+    // tenant_id is compared verbatim against the pull's expected
+    // tenant (itself trimmed), and producers refuse a blank/padded
+    // tenant at enqueue -- so a blank tenant names no store, and a
+    // padded one is corrupt drift that, on an install with no
+    // expected tenant to compare against, would apply another
+    // store's mutation into this catalog under the local tenant.
+    // sale_id is the O-M04 point-probe identity: a padded copy
+    // misses the exact probe that dedupes the sale, and a blank
+    // one names no sale at all (None is the no-sale case). No
+    // producer pads or blanks either id it stamped; refuse before
+    // any ledger is probed instead of trimming the identity into
+    // one that matches.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (raw_tenant, raw_id) in [
+        (" tenant-1", "remote-tenant-pad-left"),
+        ("tenant-1 ", "remote-tenant-pad-right"),
+        ("   ", "remote-tenant-blank"),
+        ("", "remote-tenant-empty"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            tenant_id: raw_tenant.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded tenant must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tenant_id"),
+            "tenant {raw_tenant:?} must refuse naming the tenant field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "tenant {raw_tenant:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "tenant {raw_tenant:?} must not leave an applied receipt"
+        );
+    }
+
+    for (raw_sale, raw_id) in [
+        (" sale-1", "remote-sale-pad-left"),
+        ("sale-1 ", "remote-sale-pad-right"),
+        ("   ", "remote-sale-blank"),
+        ("", "remote-sale-empty"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            sale_id: Some(raw_sale.into()),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a blank/padded sale id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+            "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "sale {raw_sale:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "sale {raw_sale:?} must not leave an applied receipt"
+        );
+    }
+}
+
+#[test]
+fn apply_remote_atomic_refuses_control_characters_in_tenant_or_sale_id() {
+    // Trimming only catches control characters at the edges (tab and
+    // newline are whitespace); interior ones sail through the blank /
+    // padded gate verbatim. A tenant or sale identity carrying NUL,
+    // newline, carriage return, tab, another C0 control, or DEL names
+    // no store or sale any producer minted: it misses the exact-match
+    // expected-tenant comparison and sale point probe, aliases in
+    // logs and ledger keys that truncate or split on the control, and
+    // on an install with no expected tenant it would apply under the
+    // local tenant anyway. Refuse before any ledger is probed, naming
+    // the field, instead of applying under an unusable identity.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (raw_tenant, raw_id) in [
+        ("tenant\0-1", "remote-tenant-nul"),
+        ("tenant\n-1", "remote-tenant-newline"),
+        ("tenant\r-1", "remote-tenant-cr"),
+        ("tenant\t-1", "remote-tenant-tab"),
+        ("tenant\u{7}-1", "remote-tenant-bel"),
+        ("tenant\u{7f}-1", "remote-tenant-del"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            tenant_id: raw_tenant.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a control-bearing tenant must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tenant_id"),
+            "tenant {raw_tenant:?} must refuse naming the tenant field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "tenant {raw_tenant:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "tenant {raw_tenant:?} must not leave an applied receipt"
+        );
+    }
+
+    for (raw_sale, raw_id) in [
+        ("sale\0-1", "remote-sale-nul"),
+        ("sale\n-1", "remote-sale-newline"),
+        ("sale\t-1", "remote-sale-tab"),
+        ("sale\u{7f}-1", "remote-sale-del"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            sale_id: Some(raw_sale.into()),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a control-bearing sale id must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+            "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "sale {raw_sale:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "sale {raw_sale:?} must not leave an applied receipt"
+        );
+    }
+}
+
+#[test]
+fn apply_remote_atomic_refuses_interior_whitespace_in_envelope_identities() {
+    // Trimming only catches whitespace at the edges; an interior space
+    // sails through the blank / padded / control gate verbatim. No
+    // producer mints such an identity: envelope and sale ids are UUID
+    // v7, the origin is a terminal-row UUID (or legacy UUID), and the
+    // tenant is "default", a charset-restricted store id, or a
+    // server-issued license tenant. A space-bearing copy therefore
+    // names no store, sale, delivery, or terminal any producer
+    // minted: it misses the exact-match expected-tenant comparison,
+    // sale point probe, receipt ledger, and origin gate, and on an
+    // install with no expected tenant it would apply under the local
+    // tenant anyway. Refuse before any ledger is probed, naming the
+    // field, instead of trimming it into an identity it is not.
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    for (raw_tenant, raw_id) in [
+        ("ten ant", "remote-tenant-space"),
+        ("tenant\u{a0}1", "remote-tenant-nbsp"),
+    ] {
+        let remote = OfflineQueueItem {
+            id: raw_id.into(),
+            action: "stock.adjusted".into(),
+            payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+            tenant_id: raw_tenant.into(),
+            ..OfflineQueueItem::new("stock.adjusted", "{}")
+        };
+        let err = queue
+            .apply_remote_atomic(&store, &remote)
+            .expect_err("a space-bearing tenant must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "tenant_id"),
+            "tenant {raw_tenant:?} must refuse naming the tenant field, got: {err:?}"
+        );
+        assert_eq!(
+            inventory_qty(&store, "COFFEE"),
+            50,
+            "tenant {raw_tenant:?} must not apply its mutation"
+        );
+        assert!(
+            !store.is_remote_item_applied(raw_id).unwrap(),
+            "tenant {raw_tenant:?} must not leave an applied receipt"
+        );
+    }
+
+    let (raw_sale, raw_id) = ("sale 1", "remote-sale-space");
+    let remote = OfflineQueueItem {
+        id: raw_id.into(),
+        action: "stock.adjusted".into(),
+        payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+        sale_id: Some(raw_sale.into()),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
+    };
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a space-bearing sale id must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "sale_id"),
+        "sale {raw_sale:?} must refuse naming the sale field, got: {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        50,
+        "sale {raw_sale:?} must not apply its mutation"
+    );
+    assert!(
+        !store.is_remote_item_applied(raw_id).unwrap(),
+        "sale {raw_sale:?} must not leave an applied receipt"
+    );
+
+    // The shared helper covers the other two exact-match identities
+    // the same way: a space-bearing envelope id or origin terminal.
+    let remote = OfflineQueueItem {
+        id: "remote item 1".into(),
+        action: "stock.adjusted".into(),
+        payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
+    };
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a space-bearing envelope id must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+        "envelope id must refuse naming the id field, got: {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    assert!(!store.is_remote_item_applied("remote item 1").unwrap());
+
+    let remote = OfflineQueueItem {
+        id: "remote-origin-space".into(),
+        action: "stock.adjusted".into(),
+        payload: r#"{"sku":"COFFEE","delta":5}"#.into(),
+        origin_terminal_id: Some("terminal 1".into()),
+        ..OfflineQueueItem::new("stock.adjusted", "{}")
+    };
+    let err = queue
+        .apply_remote_atomic(&store, &remote)
+        .expect_err("a space-bearing origin must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "origin_terminal_id"),
+        "origin must refuse naming the origin field, got: {err:?}"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+    assert!(!store.is_remote_item_applied("remote-origin-space").unwrap());
 }

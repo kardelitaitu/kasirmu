@@ -9,18 +9,23 @@ fn setup(db: &rusqlite::Connection) -> Store<'_> {
     Store::new(db)
 }
 
+/// A transport error is not a per-item verdict: the live async callers map it
+/// through `undelivered_batch`, which reports the error without counting any
+/// item as failed (so nothing is marked terminally `failed`).
 #[test]
-fn sync_pending_empty_queue() {
-    let store_db = migrations::fresh_db();
-    let store = setup(&store_db);
-    let config = SyncConfig {
-        server_url: "http://localhost:3099".into(),
-        api_key: None,
-    };
-    let result = sync_pending(&store, &config).unwrap();
+fn undelivered_batch_reports_error_without_failures() {
+    let result = undelivered_batch(&SyncHttpError::Network("connection refused".into()));
     assert_eq!(result.synced, 0);
-    assert_eq!(result.failed, 0);
-    assert!(result.error.is_none());
+    assert_eq!(result.failed, 0, "a transport error is not a verdict");
+    assert!(!result.plan_required);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("connection refused")),
+        "the transport error must still be reported: {:?}",
+        result.error
+    );
 }
 
 #[test]
@@ -29,96 +34,6 @@ fn sync_config_from_settings_disabled() {
     let store = setup(&store_db);
     let config = SyncConfig::from_settings(&store).unwrap();
     assert!(config.is_none());
-}
-
-#[test]
-fn sync_pending_marks_items_synced() {
-    let store_db = migrations::fresh_db();
-    let store = setup(&store_db);
-    let _item = store
-        .enqueue_offline("complete_sale", r#"{"test": true}"#)
-        .unwrap();
-
-    let config = SyncConfig {
-        server_url: "http://localhost:3099".into(),
-        api_key: None,
-    };
-    // No server running locally — sync should fail with a transport error.
-    //
-    // This case used to assert `failed == 1` and `status == Failed`. That was
-    // the destructive policy: `failed` is TERMINAL for a push item (nothing
-    // writes `status = 'pending'` again anywhere in the repo), so recording a
-    // transport error as a verdict stranded the queued sale forever. The
-    // daemon never did this, and neither does the plan-gate arm above. See
-    // `sync_pending_keeps_items_pending_on_a_transport_error`.
-    let result = sync_pending(&store, &config).unwrap();
-    assert_eq!(result.synced, 0);
-    assert_eq!(result.failed, 0, "a transport error is not a verdict");
-    assert!(result.error.is_some(), "should report a network error");
-
-    // The item stays in the retry set, and is never labelled a failure.
-    let pending = store.list_pending_offline().unwrap();
-    assert_eq!(pending.len(), 1, "item stays pending for the next cycle");
-    let all = store.list_all_offline().unwrap();
-    assert_eq!(all.len(), 1, "item still in queue");
-    assert_eq!(
-        all[0].status,
-        crate::offline::OfflineQueueStatus::Pending,
-        "a dropped connection must not mark the item failed"
-    );
-}
-
-/// ADR sync-plan-gating: the legacy blocking path must ALSO treat a
-/// 403 plan_required as a gated state — items stay `pending` (never
-/// marked failed) so they sync automatically after an upgrade.
-#[cfg(feature = "sync-http")]
-#[test]
-fn sync_pending_plan_required_keeps_items_pending() {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0_u8; 8192];
-        let _ = stream.read(&mut buffer).unwrap();
-        let body = r#"{"error":"plan_required"}"#;
-        let response = format!(
-            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let _ = stream.write_all(response.as_bytes());
-    });
-
-    let store_db = migrations::fresh_db();
-    let store = setup(&store_db);
-    store
-        .enqueue_offline("complete_sale", r#"{"id":"blocking-plan-gate"}"#)
-        .unwrap();
-    let config = SyncConfig {
-        server_url: format!("http://127.0.0.1:{port}"),
-        api_key: Some("test-jwt".into()),
-    };
-
-    let result = sync_pending(&store, &config).unwrap();
-    server.join().unwrap();
-
-    assert!(result.plan_required, "must flag plan_required");
-    assert_eq!(result.synced, 0);
-    assert_eq!(result.failed, 0, "a plan gate is not a failure");
-
-    // The item stays pending — no mark_all_failed.
-    let pending = store.list_pending_offline().unwrap();
-    assert_eq!(pending.len(), 1, "plan-gated item must stay pending");
-    let all = store.list_all_offline().unwrap();
-    assert_eq!(all.len(), 1);
-    assert_eq!(
-        all[0].status,
-        crate::offline::OfflineQueueStatus::Pending,
-        "never marked failed on a plan gate"
-    );
 }
 
 /// ADR sync-plan-gating: fetch_tenant_plan reads the caller's own plan
@@ -191,39 +106,6 @@ fn fetch_tenant_plan_reports_server_error() {
 
     assert!(!result.ok);
     assert_eq!(result.plan, None);
-}
-
-#[test]
-fn sync_pending_multiple_items() {
-    let store_db = migrations::fresh_db();
-    let store = setup(&store_db);
-    store
-        .enqueue_offline("complete_sale", r#"{"id":1}"#)
-        .unwrap();
-    store
-        .enqueue_offline("complete_sale", r#"{"id":2}"#)
-        .unwrap();
-
-    let config = SyncConfig {
-        server_url: "http://localhost:3099".into(),
-        api_key: None,
-    };
-    let result = sync_pending(&store, &config).unwrap();
-    // No server running — the batch cannot be delivered, so it reports an
-    // error and leaves BOTH items pending for the next cycle (see
-    // `sync_pending_keeps_items_pending_on_a_transport_error`). Counting them
-    // as failures would mark the whole queue terminal on one dropped packet.
-    assert_eq!(result.synced, 0);
-    assert_eq!(
-        result.failed, 0,
-        "a transport error is not a per-item verdict"
-    );
-    assert!(result.error.is_some(), "should report a network error");
-    assert_eq!(
-        store.list_pending_offline().unwrap().len(),
-        2,
-        "both items must remain retryable"
-    );
 }
 
 #[test]
@@ -488,6 +370,8 @@ fn snapshot_user_without_pin_hash_deserializes() {
     // A snapshot user row with NO pin_hash field is the normal
     // contract and must deserialize cleanly.
     let json = r#"{
+        "products": [],
+        "tax_rates": [],
         "users": [{
             "id": "u1",
             "username": "alice",
@@ -507,6 +391,8 @@ fn snapshot_user_with_pin_hash_is_rejected() {
     // must fail loudly instead of silently importing credential
     // material into the local users table.
     let json = r#"{
+        "products": [],
+        "tax_rates": [],
         "users": [{
             "id": "u1",
             "username": "alice",
@@ -826,7 +712,7 @@ fn pull_lands_a_scoped_rate_and_the_branch_prices_only_its_location() {
     seed_scope(&store, "ent-a", "loc-jkt");
     let result = pull(
         &store,
-        r#"{"tax_rates": [
+        r#"{"products": [], "users": [], "tax_rates": [
             {"id": "r-global", "name": "Global VAT", "rate_bps": 1000,
              "is_default": true, "is_inclusive": false},
             {"id": "r-jkt", "name": "Jakarta", "rate_bps": 1100,
@@ -888,7 +774,7 @@ fn pull_lands_a_legacy_payload_as_the_tenant_global_row() {
         // The flags are supplied because they are REQUIRED and always were present on
         // the wire (they are baseline columns, `20260813_init.sql:885,888`); omitting
         // them here would have tested the wrong absence.
-        r#"{"tax_rates": [{"id": "r-old", "name": "Old shape", "rate_bps": 825, "is_default": true, "is_inclusive": false}]}"#,
+        r#"{"products": [], "users": [], "tax_rates": [{"id": "r-old", "name": "Old shape", "rate_bps": 825, "is_default": true, "is_inclusive": false}]}"#,
     );
     assert_eq!(result.tax_rates_pulled, 1);
     assert_eq!(stored_scope(&store, "r-old"), (None, None, None, None));
@@ -913,7 +799,7 @@ fn pull_refuses_a_scoped_rate_whose_target_is_absent_locally() {
     seed_scope(&store, "ent-a", "loc-a");
     let result = pull(
         &store,
-        r#"{"tax_rates": [
+        r#"{"products": [], "users": [], "tax_rates": [
             {"id": "r-ghost", "name": "Ghost scope", "rate_bps": 1500,
              "is_default": false, "is_inclusive": false, "location_id": "loc-ghost"},
             {"id": "r-both", "name": "Ambiguous", "rate_bps": 1600,
@@ -967,7 +853,7 @@ fn pull_clears_a_stale_scope_when_the_server_row_is_unscoped() {
         &store,
         // The subject is the SCOPE clearing; the flags are required and always
         // travelled (baseline columns), so they are supplied rather than omitted.
-        r#"{"tax_rates": [{"id": "r-x", "name": "Now global", "rate_bps": 1100, "is_default": false, "is_inclusive": false}]}"#,
+        r#"{"products": [], "users": [], "tax_rates": [{"id": "r-x", "name": "Now global", "rate_bps": 1100, "is_default": false, "is_inclusive": false}]}"#,
     );
     assert_eq!(
         stored_scope(&store, "r-x"),
@@ -1012,20 +898,12 @@ fn push_outcomes_without_http_fails_loudly() {
     );
 }
 
-/// Both entry points to the one disabled capability share one decision.
+/// The async push entry point shares the one disabled-capability decision.
 ///
-/// `send_items_to_server` (async) and `send_items_to_server_blocking` are two
-/// doors to the same missing capability, so they MUST agree — they do so by
-/// construction here, both delegating to `push_outcomes_without_http`. This
-/// asserts the shared decision is an error and that the async entry point's
-/// disabled form is a thin delegate, rather than asserting the two bodies
-/// separately (which would be the copy the delegation exists to prevent).
-///
-/// The blocking entry point is private, so this pins the contract at the
-/// shared function plus the async stub's own text — the strongest assertion
-/// reachable from a default-feature test run.
+/// This asserts the shared decision is an error and that the async entry
+/// point's disabled form is a thin delegate, rather than reimplementing it.
 #[test]
-fn both_push_entry_points_share_the_disabled_decision() {
+fn async_push_entry_point_shares_the_disabled_decision() {
     let err = push_outcomes_without_http().expect_err("the shared decision must be an error");
     assert!(matches!(err, SyncHttpError::Client(_)));
 
@@ -1245,62 +1123,6 @@ fn probe_auth_reports_unauthenticated_without_a_key() {
     let health = rt.block_on(probe_sync_auth("https://license.kasir.mu", Some("")));
     assert_eq!(health, SyncAuthHealth::Unauthenticated);
 }
-/// A TRANSPORT error is not a verdict on the item, so it must not be recorded
-/// as one.
-///
-/// `mark_all_failed` sets `status = 'failed'`, and nothing in this repo ever
-/// writes `status = 'pending'` again (verified: no `SET status = 'pending'`
-/// exists anywhere). `list_pending_offline` selects `status = 'pending'` only,
-/// so a `failed` push item is terminal: the queued sale never reaches the cloud
-/// again, silently. Two other places in this crate already say so in prose —
-/// `apply_sync_outcomes` ("push-side `failed` items have no requeue path") and
-/// the SQLite daemon ("push-side failed items are terminal (no requeue)").
-///
-/// The daemon therefore leaves items `pending` on a transport error
-/// (`daemon_tick.rs:107` -> `(0, Some(retry_err.to_string()))` and its
-/// `Err(e)` arm at `:291`), and the plan-gate arm here does the same on purpose
-/// ("a plan gate is not a failure"). A dropped connection, a 502 from a
-/// restarting container, or a build with `sync-http` compiled out are the SAME
-/// kind of transient condition and must not destroy the queue.
-#[test]
-fn sync_pending_keeps_items_pending_on_a_transport_error() {
-    let store_db = migrations::fresh_db();
-    let store = setup(&store_db);
-    store
-        .enqueue_offline("complete_sale", r#"{"id":"transient"}"#)
-        .unwrap();
-
-    // Nothing is listening on this port: a pure transport failure.
-    let config = SyncConfig {
-        server_url: "http://localhost:3099".into(),
-        api_key: None,
-    };
-    let result = sync_pending(&store, &config).unwrap();
-
-    assert_eq!(result.synced, 0);
-    assert!(
-        result.error.is_some(),
-        "the transport error must still be reported"
-    );
-
-    // The load-bearing assertion: the item is still reachable by the next
-    // retry cycle.
-    let pending = store.list_pending_offline().unwrap();
-    assert_eq!(
-        pending.len(),
-        1,
-        "a transient transport error must leave the item PENDING, not failed: \
-         `failed` is terminal here (nothing writes status back to 'pending'), so \
-         marking it failed loses the queued sale permanently"
-    );
-    let all = store.list_all_offline().unwrap();
-    assert_eq!(
-        all[0].status,
-        crate::offline::OfflineQueueStatus::Pending,
-        "a dropped connection is not a verdict on the item"
-    );
-}
-
 // ── Bounded response bodies (parser hardening) ──────────────────────
 //
 // A sync server (or a proxy/compromised peer in front of one) must not be

@@ -1,0 +1,295 @@
+//! Tests for the pure gift-card decision logic extracted from core's
+//! `db/gift_cards.rs`. Messages and check order are pinned verbatim:
+//! they are the wire-visible refusals the core door has always returned.
+
+use super::*;
+
+fn card(status: &str, balance: i64, currency: &str) -> GiftCard {
+    GiftCard {
+        id: "card-1".into(),
+        card_number: "GC-1".into(),
+        initial_balance_minor: balance,
+        current_balance_minor: balance,
+        currency: currency.into(),
+        status: status.into(),
+        issued_to: String::new(),
+        issue_date: "2026-01-01T00:00:00.000Z".into(),
+        expiry_date: None,
+        created_by: None,
+        updated_at: "2026-01-01T00:00:00.000Z".into(),
+    }
+}
+
+fn issue(amount: i64, number: &str, currency: &str) -> IssueGiftCardInput {
+    IssueGiftCardInput {
+        card_number: number.into(),
+        initial_amount_minor: amount,
+        currency: currency.into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    }
+}
+
+fn sale() -> SaleSettlementRow {
+    SaleSettlementRow {
+        status: "pending".into(),
+        tenant_id: LOCAL_TENANT_ID.into(),
+        store_id: None,
+        total_minor: 10_000,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        currency: "IDR".into(),
+    }
+}
+
+fn validation(err: GiftCardRefusal) -> (&'static str, String) {
+    match err {
+        GiftCardRefusal::Validation { field, message } => (field, message),
+        other => panic!("expected validation refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn issue_validation_order_and_canonical_currency() {
+    assert_eq!(
+        validation(validate_issue_input(&issue(0, "GC-1", "IDR")).unwrap_err()),
+        (
+            "initial_amount_minor",
+            "initial amount must be positive".into()
+        )
+    );
+    let (field, message) =
+        validation(validate_issue_input(&issue(MAX_MINOR_UNITS + 1, "GC-1", "IDR")).unwrap_err());
+    assert_eq!(field, "initial_amount_minor");
+    assert!(message.contains("exceeds the maximum"), "{message}");
+    assert_eq!(
+        validation(validate_issue_input(&issue(100, "  ", "IDR")).unwrap_err()).0,
+        "card_number"
+    );
+    // Garbled codes are refused, never minted; a lower-case code is
+    // canonicalised so later doors string-compare equal.
+    for bad in ["", "ID", "I1R"] {
+        let (field, message) =
+            validation(validate_issue_input(&issue(100, "GC-1", bad)).unwrap_err());
+        assert_eq!(field, "currency", "{bad:?}");
+        assert!(message.contains("3-letter ISO-4217"), "{message}");
+    }
+    assert_eq!(
+        validate_issue_input(&issue(100, "GC-1", " IDR ")).unwrap(),
+        "IDR"
+    );
+    assert_eq!(
+        validate_issue_input(&issue(100, "GC-1", "idr")).unwrap(),
+        "IDR"
+    );
+}
+
+#[test]
+fn amount_validation_messages() {
+    assert_eq!(
+        validation(validate_redeem_amount(0).unwrap_err()).1,
+        "redemption amount must be positive"
+    );
+    assert_eq!(
+        validation(validate_top_up_amount(-1).unwrap_err()).1,
+        "top-up amount must be positive"
+    );
+    let (field, message) = validation(validate_top_up_amount(MAX_MINOR_UNITS + 1).unwrap_err());
+    assert_eq!(field, "amount_minor");
+    assert!(message.starts_with("top-up amount "), "{message}");
+    assert!(validate_redeem_amount(1).is_ok());
+    assert!(validate_top_up_amount(MAX_MINOR_UNITS).is_ok());
+}
+
+#[test]
+fn currency_mismatch_and_expiry_fail_safe() {
+    assert!(refuse_currency_mismatch(None, "IDR").is_ok());
+    assert!(refuse_currency_mismatch(Some("IDR"), "IDR").is_ok());
+    assert_eq!(
+        refuse_currency_mismatch(Some("USD"), "IDR").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into())
+    );
+    let now = chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(refuse_expired_card_at(None, now).is_ok());
+    assert!(refuse_expired_card_at(Some("2027-01-01T00:00:00Z"), now).is_ok());
+    assert_eq!(
+        validation(refuse_expired_card_at(Some("2026-01-01T00:00:00Z"), now).unwrap_err()),
+        ("expiry_date", "gift card has expired".into())
+    );
+    // Unparseable stored expiry fails safe as expired.
+    assert!(refuse_expired_card_at(Some("not-a-date"), now).is_err());
+}
+
+#[test]
+fn card_validation_door_order() {
+    // Status before currency; currency before balance.
+    let frozen = card("frozen", 0, "IDR");
+    assert_eq!(
+        validation(validate_card_for_redemption(&frozen, 100, Some("USD")).unwrap_err()).0,
+        "status"
+    );
+    let poor = card("active", 50, "IDR");
+    assert_eq!(
+        validate_card_for_redemption(&poor, 100, Some("USD")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into())
+    );
+    assert_eq!(
+        validation(validate_card_for_redemption(&poor, 100, Some("IDR")).unwrap_err()).1,
+        "insufficient balance: have 50, requested 100"
+    );
+    assert!(validate_card_for_redemption(&poor, 50, None).is_ok());
+
+    // Top-up accepts frozen, refuses redeemed; status before currency.
+    assert!(validate_card_for_top_up(&frozen, Some("IDR")).is_ok());
+    let redeemed = card("redeemed", 0, "IDR");
+    assert_eq!(
+        validation(validate_card_for_top_up(&redeemed, Some("USD")).unwrap_err()).1,
+        "cannot top-up card with status: redeemed"
+    );
+}
+
+#[test]
+fn replay_amount_must_match() {
+    assert!(validate_replay_amount(-200, 200, "sale-1", "IDR").is_ok());
+    let (field, message) =
+        validation(validate_replay_amount(-200, 300, "sale-1", "IDR").unwrap_err());
+    assert_eq!(field, "amount_minor");
+    assert!(message.contains("already redeemed"), "{message}");
+    assert!(message.contains("sale-1"), "{message}");
+}
+
+#[test]
+fn sale_scope_checks_in_order() {
+    let mut row = sale();
+    assert!(validate_sale_for_redemption(&row, "s1", "IDR", None).is_ok());
+
+    row.tenant_id = "other".into();
+    assert_eq!(
+        validation(validate_sale_for_redemption(&row, "s1", "IDR", None).unwrap_err()).0,
+        "tenant_id"
+    );
+    row.tenant_id = LOCAL_TENANT_ID.into();
+
+    row.store_id = Some("store-a".into());
+    assert!(validate_sale_for_redemption(&row, "s1", "IDR", Some("store-a")).is_ok());
+    assert_eq!(
+        validation(validate_sale_for_redemption(&row, "s1", "IDR", Some("store-b")).unwrap_err()).0,
+        "store_id"
+    );
+    let (_, message) =
+        validation(validate_sale_for_redemption(&row, "s1", "IDR", None).unwrap_err());
+    assert!(message.contains("no primary store"), "{message}");
+    row.store_id = None;
+
+    row.status = "completed".into();
+    assert_eq!(
+        validation(validate_sale_for_redemption(&row, "s1", "IDR", None).unwrap_err()).1,
+        "sale s1 is not open for settlement (status: completed)"
+    );
+    row.status = "active".into();
+
+    assert_eq!(
+        validate_sale_for_redemption(&row, "s1", "USD", None).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("USD".into(), "IDR".into())
+    );
+}
+
+#[test]
+fn redemption_due_is_rederived_from_lines() {
+    let mut row = sale();
+    // No line rows: stored total is the ceiling.
+    assert_eq!(
+        validate_redemption_due(4_000, &row, "s1", 0, 0, 0, 6_000).unwrap(),
+        4_000
+    );
+    // Lines below the stored total cap the due (discounts).
+    assert_eq!(
+        validate_redemption_due(6_500, &row, "s1", 2, 6_000, 500, 0).unwrap(),
+        6_500
+    );
+    // Tip and service charge join the line sum before the min.
+    row.tip_minor = 1_000;
+    row.service_charge_minor = 500;
+    assert_eq!(
+        validate_redemption_due(8_000, &row, "s1", 2, 6_000, 500, 0).unwrap(),
+        8_000
+    );
+    // Nothing due, and over-due, refuse with the historical messages.
+    assert_eq!(
+        validation(validate_redemption_due(1, &row, "s1", 0, 0, 0, 10_000).unwrap_err()).1,
+        "sale s1 has no amount due: total 10000 against 10000 already tendered"
+    );
+    assert_eq!(
+        validation(validate_redemption_due(10_001, &row, "s1", 0, 0, 0, 0).unwrap_err()).1,
+        "redemption of 10001 exceeds the amount due on sale s1 (10000)"
+    );
+    // Overflow in the line sum is a money-overflow refusal.
+    assert_eq!(
+        validate_redemption_due(1, &row, "s1", 1, i64::MAX, 1, 0).unwrap_err(),
+        GiftCardRefusal::MoneyOverflow {
+            left: i64::MAX,
+            right: 1,
+            currency: "IDR".into(),
+        }
+    );
+}
+
+#[test]
+fn freeze_unfreeze_and_standalone_refusals() {
+    assert!(validate_freeze_status("active").is_ok());
+    assert_eq!(
+        validation(validate_freeze_status("frozen").unwrap_err()).1,
+        "cannot freeze card with status: frozen"
+    );
+    assert!(validate_unfreeze_status("frozen").is_ok());
+    assert_eq!(
+        validation(validate_unfreeze_status("active").unwrap_err()).1,
+        "card is not frozen (status: active)"
+    );
+    let (field, message) = validation(standalone_redemption_refusal());
+    assert_eq!(field, "sale_id");
+    assert!(message.contains("ADR-82"), "{message}");
+}
+
+#[test]
+fn ledger_notes_and_currency_fallback() {
+    assert_eq!(parse_currency_or_usd("IDR").to_string(), "IDR");
+    assert_eq!(parse_currency_or_usd("garbage!").to_string(), "USD");
+    assert!(issue_ledger_note(" GC-1 ", 5_000, "IDR").starts_with("Issued gift card GC-1 with "));
+    assert!(redeem_ledger_note(5_000, "IDR", "s1").ends_with(" on sale s1"));
+    assert!(top_up_ledger_note(5_000, "IDR", "GC-1").ends_with(" on card GC-1"));
+}
+
+#[test]
+fn list_query_shapes_and_escaping() {
+    let empty = gift_card_list_query(&GiftCardFilter::default());
+    assert!(!empty.sql.contains("WHERE"), "{}", empty.sql);
+    assert_eq!(empty.params, []);
+
+    let full = gift_card_list_query(&GiftCardFilter {
+        search: Some("50%_\\".into()),
+        status: Some("active".into()),
+        issued_to: Some("cust".into()),
+        min_balance: Some(5_000),
+    });
+    assert!(full.sql.contains("g.card_number LIKE ?1"), "{}", full.sql);
+    assert!(full.sql.contains("g.status = ?2"), "{}", full.sql);
+    assert!(full.sql.contains("g.issued_to LIKE ?3"), "{}", full.sql);
+    assert!(
+        full.sql.contains("g.current_balance_minor >= ?4"),
+        "{}",
+        full.sql
+    );
+    assert_eq!(
+        full.params,
+        vec![
+            GiftCardListParam::Text("%50\\%\\_\\\\%".into()),
+            GiftCardListParam::Text("active".into()),
+            GiftCardListParam::Text("%cust%".into()),
+            GiftCardListParam::MinBalance(5_000),
+        ]
+    );
+}

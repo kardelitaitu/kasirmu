@@ -164,6 +164,20 @@ fn resolve_bundle_currency(
     }
 }
 
+/// The currency code one bundle item is priced in, as text.
+///
+/// A catalog row reaches here through `Currency`'s parser, which
+/// admits only three ASCII letters, so the decode cannot fail on
+/// that path today; the field is public bytes, though, and a
+/// non-UTF-8 value must refuse as an internal fault rather than be
+/// lossy-rendered into a code no cart would match. Split out so
+/// the refusal arm is pinned directly instead of dead in place.
+fn bundle_item_currency(currency: kasirmu_core::Currency) -> Result<String, BridgeError> {
+    std::str::from_utf8(&currency.0)
+        .map(str::to_owned)
+        .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))
+}
+
 /// Create a new bundle (scoped).
 pub async fn create_bundle_scoped(
     ctx: &BridgeCtx<'_>,
@@ -187,11 +201,7 @@ pub async fn create_bundle_scoped(
         let product = store.get_product(&item.sku)?.ok_or_else(|| {
             BridgeError::Invalid(format!("bundle item {} is not in the catalog", item.sku))
         })?;
-        item_currencies.push(
-            std::str::from_utf8(&product.product.price.currency.0)
-                .map_err(|e| BridgeError::Internal(format!("invalid currency: {e}")))?
-                .to_string(),
-        );
+        item_currencies.push(bundle_item_currency(product.product.price.currency)?);
     }
     let currency = resolve_bundle_currency(args.currency.as_deref(), &item_currencies)?;
 

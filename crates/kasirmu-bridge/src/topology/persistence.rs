@@ -12,6 +12,11 @@
 //! bodies reach - db, db_manager, apply_lock - following the precedent this
 //! file sets with `validate_apply_gate`, which already took
 //! `&[&Connection]`. Desktop adapters supply the parts.
+//!
+//! The pure settings-key, runtime-plan and template-name helpers live in
+//! `foundation::topology_envelope`; this module keeps re-exports and
+//! error-converting wrappers at the old paths, plus every database-backed
+//! save/load/recovery body.
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -29,137 +34,38 @@ use super::model::*;
 use super::revisions::*;
 use super::semantics::*;
 
-/// Resolve the branch-scoped runtime plan key paired with a topology key.
+/// Resolve the branch-scoped runtime plan key paired with a topology key;
+/// pure body in `foundation::topology_envelope`.
 pub fn topology_runtime_setting_key(topology_key: &str) -> Result<String, BridgeError> {
-    if topology_key == TOPOLOGY_SETTING_KEY {
-        return Ok(TOPOLOGY_RUNTIME_SETTING_KEY.to_owned());
-    }
-    let prefix = format!("{TOPOLOGY_SETTING_KEY}/");
-    let branch_id = topology_key
-        .strip_prefix(&prefix)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| BridgeError::Internal("invalid topology setting key".into()))?;
-    Ok(format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{branch_id}"))
+    foundation::topology_envelope::topology_runtime_setting_key(topology_key).map_err(Into::into)
 }
 
-/// Compile operational semantic wires into the runtime routing artifact.
-///
-/// Location ownership edges stay in the diagram contract; operational edges
-/// are copied into a branch-scoped manifest consumed by runtime adapters. The
-/// manifest deliberately keeps stable instance IDs and semantic port fields,
-/// never display names or canvas coordinates.
-pub fn compile_topology_runtime_plan(
-    nodes: &[Value],
-    wires: &[Value],
-    branch_id: Option<String>,
-) -> Value {
-    let node_ids: std::collections::HashSet<&str> = nodes
-        .iter()
-        .filter_map(|node| value_string(node, "id"))
-        .collect();
-    let node_by_id: std::collections::HashMap<&str, &Value> = nodes
-        .iter()
-        .filter_map(|node| value_string(node, "id").map(|id| (id, node)))
-        .collect();
-    let routes: Vec<Value> = wires
-        .iter()
-        .filter(|wire| value_string(wire, "relationship_type") != Some("location"))
-        .filter(|wire| {
-            node_ids.contains(value_string(wire, "from_node_id").unwrap_or_default())
-                && node_ids.contains(value_string(wire, "to_node_id").unwrap_or_default())
-        })
-        .map(|wire| {
-            serde_json::json!({
-                "wire_id": value_string(wire, "id").unwrap_or_default(),
-                "source_instance_id": value_string(wire, "from_node_id").unwrap_or_default(),
-                "target_instance_id": value_string(wire, "to_node_id").unwrap_or_default(),
-                "from_port_id": value_string(wire, "from_port_id").unwrap_or_default(),
-                "to_port_id": value_string(wire, "to_port_id").unwrap_or_default(),
-                "relationship_type": value_string(wire, "relationship_type").unwrap_or_default(),
-                "target_node_kind": value_string(
-                    node_by_id
-                        .get(value_string(wire, "to_node_id").unwrap_or_default())
-                        .copied()
-                        .unwrap_or(&Value::Null),
-                    "type",
-                ).unwrap_or_default(),
-            })
-        })
-        .collect();
-    serde_json::json!({
-        "schema_version": TOPOLOGY_SCHEMA_VERSION,
-        "branch_id": branch_id,
-        "routes": routes,
-    })
-}
+/// Compile operational semantic wires into the runtime routing artifact;
+/// pure body in `foundation::topology_envelope`.
+pub use foundation::topology_envelope::compile_topology_runtime_plan;
 
-/// Resolve the settings key for one branch topology.
-///
-/// The unscoped key remains the compatibility path for legacy callers. New
-/// branch-aware callers always use a separate key, so one branch can never
-/// overwrite another branch's diagram.
+/// Resolve the settings key for one branch topology; pure body in
+/// `foundation::topology_envelope`.
 pub fn topology_setting_key(branch_id: Option<&str>) -> Result<String, BridgeError> {
-    let Some(branch_id) = branch_id else {
-        return Ok(TOPOLOGY_SETTING_KEY.to_owned());
-    };
-    if branch_id.trim().is_empty()
-        || branch_id.len() > 200
-        || branch_id.chars().any(|ch| ch.is_control() || ch == '/')
-    {
-        return Err(BridgeError::Invalid(
-            "topology branch id contains invalid characters".into(),
-        ));
-    }
-    Ok(format!("{TOPOLOGY_SETTING_KEY}/{branch_id}"))
+    foundation::topology_envelope::topology_setting_key(branch_id).map_err(Into::into)
 }
 
-/// Validate a merchant-supplied template name and return its stored form.
-///
-/// The name becomes a segment of the settings key, so it is checked the way
-/// [`topology_setting_key`] checks a branch id rather than the way a display
-/// label is checked: trimmed, non-empty, bounded in length, and free of
-/// separators that would let one template forge a key outside the template
-/// namespace. Whitespace inside a name is kept — "Weekend Setup" is a fine
-/// template name.
+/// Validate a merchant-supplied template name and return its stored form;
+/// pure body in `foundation::topology_envelope`.
 pub fn normalize_template_name(raw: &str) -> Result<String, BridgeError> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err(BridgeError::Invalid("template name is empty".into()));
-    }
-    if name.chars().count() > MAX_TEMPLATE_NAME_CHARS {
-        return Err(BridgeError::Invalid(format!(
-            "template name exceeds {MAX_TEMPLATE_NAME_CHARS} characters"
-        )));
-    }
-    if name
-        .chars()
-        .any(|ch| ch.is_control() || ch == '/' || ch == '\\')
-    {
-        return Err(BridgeError::Invalid(
-            "template name contains invalid characters".into(),
-        ));
-    }
-    Ok(name.to_owned())
+    foundation::topology_envelope::normalize_template_name(raw).map_err(Into::into)
 }
 
 /// Settings key for one template under one branch's topology key.
-pub fn template_setting_key(topology_key: &str, name: &str) -> String {
-    format!("{topology_key}/{TOPOLOGY_TEMPLATE_SEGMENT}/{name}")
-}
+pub use foundation::topology_envelope::template_setting_key;
 
 /// Shared prefix of every template under one branch's topology key.
-pub fn template_key_prefix(topology_key: &str) -> String {
-    format!("{topology_key}/{TOPOLOGY_TEMPLATE_SEGMENT}/")
-}
+pub use foundation::topology_envelope::template_key_prefix;
 
 /// Serialize one persistence payload, naming a fault as the Internal
-/// error it is. The three call sites serialize a `Value` or a plain
-/// struct, which cannot fail in practice; one helper keeps the fault
-/// arm real, identical, and pinnable with a serializer that does fail,
-/// instead of three unreachable closures drifting apart.
+/// error it is; pure body in `foundation::topology_envelope`.
 pub(super) fn serialize_json<T: Serialize>(value: &T, what: &str) -> Result<String, BridgeError> {
-    serde_json::to_string(value)
-        .map_err(|e| BridgeError::Internal(format!("serialize {what}: {e}")))
+    foundation::topology_envelope::serialize_json(value, what).map_err(Into::into)
 }
 
 /// Save a diagram template. `payload` is the serialized canvas, opaque to the
@@ -242,17 +148,9 @@ pub fn template_delete(
     Ok(kasirmu_core::Settings::remove(conn, &key)?)
 }
 
-/// Sort template names for the list. Case-insensitive with a case-sensitive
-/// tiebreak so "café", "Café" and "apple" land in the order a merchant reads
-/// them, deterministically, on every platform.
-pub fn sort_template_names(mut names: Vec<String>) -> Vec<String> {
-    names.sort_by(|a, b| {
-        a.to_lowercase()
-            .cmp(&b.to_lowercase())
-            .then_with(|| a.cmp(b))
-    });
-    names
-}
+/// Sort template names for the list; pure body in
+/// `foundation::topology_envelope`.
+pub use foundation::topology_envelope::sort_template_names;
 
 /// Save a versioned topology envelope under a settings key.
 ///

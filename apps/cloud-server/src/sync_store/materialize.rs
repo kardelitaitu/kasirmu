@@ -252,8 +252,20 @@ pub(crate) struct DerivedTotals {
 pub(crate) enum RederiveError {
     /// Currency is not a 3-letter ISO-4217 code.
     InvalidCurrency(String),
-    /// Sale id is empty/blank; it is the idempotency key, so it must exist.
+    /// Sale id is empty or bears whitespace; it is the idempotency
+    /// key verbatim, so a padded id would materialize beside (or
+    /// miss) the real sale instead of naming it.
     BlankSaleId,
+    /// A refund identity (`id`, or a line's `id` / `sale_line_id`) is
+    /// empty or bears whitespace; each is a row/idempotency key
+    /// verbatim, so a padded id would materialize beside (or miss)
+    /// the real refund, line, or sale line instead of naming it.
+    InvalidIdentity {
+        /// Which identity field (`id`, `lines.id`, `lines.sale_line_id`).
+        field: &'static str,
+        /// Line index, when the identity is per-line.
+        line: Option<usize>,
+    },
     /// A line has qty ≤ 0 (producer emits ≥ 1; zero hides a lost key).
     NonPositiveQty {
         /// Index of the offending line.
@@ -312,7 +324,16 @@ impl std::fmt::Display for RederiveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidCurrency(code) => write!(f, "invalid currency code {code:?}"),
-            Self::BlankSaleId => f.write_str("blank sale_id"),
+            Self::BlankSaleId => f.write_str("sale_id must be non-blank without whitespace"),
+            Self::InvalidIdentity { field, line } => match line {
+                Some(line) => {
+                    write!(
+                        f,
+                        "line {line} {field} must be non-blank without whitespace"
+                    )
+                }
+                None => write!(f, "{field} must be non-blank without whitespace"),
+            },
             Self::NonPositiveQty { line, qty } => {
                 write!(f, "line {line} has non-positive qty {qty}")
             }
@@ -350,11 +371,68 @@ impl std::fmt::Display for RederiveError {
 
 impl std::error::Error for RederiveError {}
 
+/// The sale identity rule, shared by the complete/refund/void arms:
+/// non-blank and whitespace-free, never trimmed into a sale the
+/// payload did not name (same rule as QRIS sale and location
+/// identities). The id reaches the materializer verbatim as the
+/// idempotency / netting / status-flip key, so `" sale-1 "` would
+/// materialize a second sale beside `sale-1`, net a refund against a
+/// phantom, or void nothing while reporting success.
+fn check_sale_id(sale_id: &str) -> Result<(), RederiveError> {
+    if sale_id.is_empty() || sale_id.chars().any(char::is_whitespace) {
+        return Err(RederiveError::BlankSaleId);
+    }
+    Ok(())
+}
+
+/// The refund identity rule: same non-blank, whitespace-free shape
+/// as [`check_sale_id`], for the refund's own id (its idempotency
+/// key) and each line's `id` / `sale_line_id` (row keys verbatim).
+/// A padded refund id would materialize a second refund beside the
+/// real one, a padded line id a phantom line, and a padded
+/// `sale_line_id` would miss the sale line it claims to refund.
+fn check_refund_identity(
+    field: &'static str,
+    line: Option<usize>,
+    id: &str,
+) -> Result<(), RederiveError> {
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return Err(RederiveError::InvalidIdentity { field, line });
+    }
+    Ok(())
+}
+
+/// Validate a parsed [`RefundSalePayload`] before materialize. Today
+/// this is the identity rules ([`check_sale_id`] plus
+/// [`check_refund_identity`] over the refund and line ids);
+/// money/line re-derivation lands with the slice-3 dispatch wiring
+/// and belongs here, so no caller can materialize a refund this
+/// seat refused.
+pub(crate) fn validate_refund_sale_payload(
+    payload: &RefundSalePayload,
+) -> Result<(), RederiveError> {
+    check_sale_id(&payload.sale_id)?;
+    check_refund_identity("id", None, &payload.id)?;
+    for (line, item) in payload.lines.iter().enumerate() {
+        check_refund_identity("lines.id", Some(line), &item.id)?;
+        check_refund_identity("lines.sale_line_id", Some(line), &item.sale_line_id)?;
+    }
+    Ok(())
+}
+
+/// Validate a parsed [`VoidSalePayload`] before materialize: the
+/// sale id is the whole effect, so the identity rule is the whole
+/// validation.
+pub(crate) fn validate_void_sale_payload(payload: &VoidSalePayload) -> Result<(), RederiveError> {
+    check_sale_id(&payload.sale_id)
+}
+
 /// Re-derive a `complete_sale` payload's totals from its lines and refuse
 /// anything unprovable (G1#10).
 ///
 /// Rules: currency must parse as ISO-4217 (canonicalized uppercase);
-/// `sale_id` non-blank; every qty > 0; no negative money anywhere;
+/// `sale_id` non-blank and whitespace-free ([`check_sale_id`]); every
+/// qty > 0; no negative money anywhere;
 /// checked arithmetic throughout. Then, by shape:
 ///
 /// - Enriched (money block present, ARCH-01 D-A): EXACT re-derivation —
@@ -380,9 +458,7 @@ pub(crate) fn rederive_sale_totals(
         .currency
         .parse()
         .map_err(|_| RederiveError::InvalidCurrency(payload.currency.clone()))?;
-    if payload.sale_id.trim().is_empty() {
-        return Err(RederiveError::BlankSaleId);
-    }
+    check_sale_id(&payload.sale_id)?;
     if payload.total_minor < 0 {
         return Err(RederiveError::NegativeAmount {
             field: "total_minor",
@@ -590,6 +666,11 @@ pub(crate) enum LocationPayloadError {
     Malformed(String),
     /// A required string field is present but blank.
     BlankField(&'static str),
+    /// The location id is empty or bears whitespace: the cloud row id
+    /// is `{tenant}:{id}` verbatim, so a padded id would materialize a
+    /// second row beside the real location (double-counting quota)
+    /// and a padded delete would miss the real row.
+    InvalidId,
     /// A timestamp field does not parse as RFC 3339.
     InvalidTimestamp(&'static str),
     /// `currency` is present but not a 3-letter ISO-4217 code.
@@ -601,6 +682,7 @@ impl std::fmt::Display for LocationPayloadError {
         match self {
             Self::Malformed(e) => write!(f, "malformed location payload: {e}"),
             Self::BlankField(field) => write!(f, "blank location {field}"),
+            Self::InvalidId => f.write_str("location id must be non-blank without whitespace"),
             Self::InvalidTimestamp(field) => {
                 write!(f, "location {field} is not an RFC 3339 timestamp")
             }
@@ -632,14 +714,22 @@ fn check_stamp(field: &'static str, stamp: &str) -> Result<(), LocationPayloadEr
     Ok(())
 }
 
-/// Validate a parsed [`LocationPayload`]: non-blank identity/name,
-/// parseable stamps, and a real currency when one is claimed.
+/// The location identity rule, shared by upsert and delete: non-blank
+/// and whitespace-free, never trimmed into a location the payload did
+/// not name (same rule as QRIS sale identities).
+fn check_location_id(id: &str) -> Result<(), LocationPayloadError> {
+    if id.is_empty() || id.chars().any(char::is_whitespace) {
+        return Err(LocationPayloadError::InvalidId);
+    }
+    Ok(())
+}
+
+/// Validate a parsed [`LocationPayload`]: whitespace-free identity,
+/// non-blank name, parseable stamps, and a real currency when claimed.
 pub(crate) fn validate_location_payload(
     payload: &LocationPayload,
 ) -> Result<(), LocationPayloadError> {
-    if payload.id.trim().is_empty() {
-        return Err(LocationPayloadError::BlankField("id"));
-    }
+    check_location_id(&payload.id)?;
     if payload.name.trim().is_empty() {
         return Err(LocationPayloadError::BlankField("name"));
     }
@@ -719,9 +809,7 @@ pub(crate) fn parse_location_item(
             serde_json::from_str::<LocationDeletedPayload>(payload)
                 .map_err(|e| LocationPayloadError::Malformed(e.to_string()))
                 .and_then(|p| {
-                    if p.id.trim().is_empty() {
-                        return Err(LocationPayloadError::BlankField("id"));
-                    }
+                    check_location_id(&p.id)?;
                     if let Some(updated_at) = &p.updated_at {
                         check_stamp("updated_at", updated_at)?;
                     }

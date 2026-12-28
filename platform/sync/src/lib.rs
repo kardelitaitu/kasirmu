@@ -44,7 +44,9 @@ pub mod conflict;
 pub mod crdt;
 pub mod daemon;
 pub mod image_push;
+#[cfg(feature = "pg")]
 pub mod pg_daemon;
+#[cfg(feature = "pg")]
 pub mod pg_transport;
 pub mod queue;
 pub mod replication;
@@ -640,6 +642,16 @@ pub(crate) fn import_snapshot(
                 p.id, p.sku, p.name, p.currency
             )));
         }
+        // A padded identity lands verbatim as a row no reader
+        // exact-matches (the queue arms refuse the same shape);
+        // refusing keeps the whole snapshot visible as refused
+        // instead of counting a phantom product as imported.
+        if p.id.trim() != p.id || p.sku.trim() != p.sku {
+            return Err(SyncError::Replication(format!(
+                "snapshot product has whitespace-padded id or sku (id='{}', sku='{}')",
+                p.id, p.sku
+            )));
+        }
         // The same ceilings the local door and the queue arm enforce
         // (create_product_with_attributes): the bulk path must not
         // smuggle in rows no other door would accept.
@@ -704,6 +716,12 @@ pub(crate) fn import_snapshot(
                 "snapshot tax rate has blank id or name".to_owned(),
             ));
         }
+        if r.id.trim() != r.id {
+            return Err(SyncError::Replication(format!(
+                "snapshot tax rate has whitespace-padded id '{}'",
+                r.id
+            )));
+        }
         if r.rate_bps < 0 {
             return Err(SyncError::Replication(format!(
                 "snapshot tax rate '{}' has negative rate_bps {}",
@@ -722,6 +740,12 @@ pub(crate) fn import_snapshot(
             return Err(SyncError::Replication(format!(
                 "snapshot user '{}' has blank id/username/display_name/role_id",
                 u.username
+            )));
+        }
+        if u.id.trim() != u.id || u.username.trim() != u.username {
+            return Err(SyncError::Replication(format!(
+                "snapshot user has whitespace-padded id or username (id='{}', username='{}')",
+                u.id, u.username
             )));
         }
         if !seen_usernames.insert(u.username.as_str()) || !seen_user_ids.insert(u.id.as_str()) {
@@ -1038,7 +1062,8 @@ impl SyncEngine {
     ///
     /// This engine has NO caller in the shipped application. Both dependents of
     /// this crate reach past it: `apps/desktop-tauri` drives
-    /// [`crate::daemon::SyncDaemon`] / [`crate::pg_daemon::PgSyncDaemon`], and
+    /// [`crate::daemon::SyncDaemon`] / `crate::pg_daemon::PgSyncDaemon`
+    /// (the latter behind the `pg` feature), and
     /// `apps/cloud-server` consumes only the transport and CRDT types. The
     /// production push path is the daemon, which stamps every push and persists
     /// the counter through `daemon_tick::persist_stamped_counter`.

@@ -876,3 +876,336 @@ fn debug_never_prints_secret_values() {
         "absent database URL must read as None: {rendered}"
     );
 }
+
+/// A present-but-unusable `OZ_API_PORT` must refuse the boot, naming the
+/// variable. The documented contract is that the value parses as a valid
+/// port; silently substituting 3099 instead binds a port the operator did
+/// not choose (and `0` binds an ephemeral one), so the deployment looks
+/// healthy while nothing answers where clients and health checks look.
+/// The core config validator only warns on a normal boot, so the refusal
+/// has to live here, where the port is resolved.
+#[test]
+fn malformed_api_port_refuses_instead_of_silently_defaulting() {
+    for value in ["abc", "0", "65536", "-1", "30.99"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_API_PORT", value),
+        ]))
+        .expect_err(&format!("OZ_API_PORT={value:?} must refuse the boot"));
+        assert!(
+            err.contains("OZ_API_PORT"),
+            "the error must name the variable: {err}"
+        );
+    }
+}
+
+/// Blank is absent, not malformed: Docker/compose pass `""` for an unset
+/// host variable, and that shape must keep the documented default. A
+/// padded value from a CRLF env file is the value the operator wrote.
+#[test]
+fn blank_api_port_defaults_and_padded_api_port_is_honoured() {
+    for value in ["", "   "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_API_PORT", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_API_PORT={value:?} is absent, not malformed: {e}"));
+        assert_eq!(config.port, 3099, "OZ_API_PORT={value:?}");
+    }
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_API_PORT", " 3199 "),
+    ]))
+    .expect("a padded port is the port the operator wrote");
+    assert_eq!(config.port, 3199);
+}
+
+/// The SMTP relay port carries the same contract: a typo must not
+/// silently reroute alert mail to 587 (or to port 0, where every send
+/// fails obscurely long after boot).
+#[test]
+fn malformed_smtp_port_refuses_instead_of_silently_defaulting() {
+    for value in ["abc", "0", "65536"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_SMTP_PORT", value),
+        ]))
+        .expect_err(&format!("OZ_SMTP_PORT={value:?} must refuse the boot"));
+        assert!(
+            err.contains("OZ_SMTP_PORT"),
+            "the error must name the variable: {err}"
+        );
+    }
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SMTP_PORT", " 465 "),
+    ]))
+    .expect("a padded SMTP port is the port the operator wrote");
+    assert_eq!(config.smtp_port, 465);
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SMTP_PORT", ""),
+    ]))
+    .expect("blank OZ_SMTP_PORT is absent, not malformed");
+    assert_eq!(config.smtp_port, 587);
+}
+
+/// Boolean env values arrive through the same CRLF `.env` / compose
+/// shapes the port and acquirer parsers already trim for. A padded or
+/// mixed-case `OZ_PRODUCTION` must still be production: read as false it
+/// silently drops the API-secret requirement and the implied TLS while
+/// the process reports healthy — the operator wrote the protection and
+/// got none of it.
+#[test]
+fn padded_mixed_case_production_still_requires_secrets_and_tls() {
+    let err = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_PRODUCTION", " True\r"),
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+    ]))
+    .expect_err("padded OZ_PRODUCTION=true must still require OZ_API_SECRET");
+    assert!(
+        err.contains("OZ_PRODUCTION=1 requires OZ_API_SECRET"),
+        "got: {err}"
+    );
+
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_PRODUCTION", " True\r"),
+        ("OZ_API_SECRET", "test-secret"),
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+    ]))
+    .expect("padded production with both secrets boots");
+    assert!(config.production);
+    assert!(config.require_tls, "production still implies TLS");
+}
+
+/// The same normalisation covers the other protective booleans: plan
+/// gating and the Midtrans sandbox switch fail OPEN when a padded value
+/// reads as false (free tenants sync, sandbox charges go live), and
+/// redirect-only silently serves the full API instead of the migration
+/// redirect.
+#[test]
+fn padded_mixed_case_booleans_keep_their_protective_meaning() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_ENFORCE_PLANS", " On "),
+        ("MIDTRANS_SANDBOX", " TRUE\n"),
+        ("OZ_REDIRECT_ONLY", " true "),
+        ("OZ_SYNC_REDIRECT_URL", "https://new.example.com"),
+    ]))
+    .expect("padded booleans boot");
+    assert!(config.enforce_plans, "padded OZ_ENFORCE_PLANS=On enforces");
+    assert!(
+        config.midtrans_sandbox,
+        "padded MIDTRANS_SANDBOX=TRUE is sandbox"
+    );
+    assert!(
+        config.redirect_only,
+        "padded OZ_REDIRECT_ONLY=true redirects"
+    );
+}
+
+/// `OZ_APPLY_SCHEMA` is the inverted boolean (only an explicit off
+/// disables it), so its off spellings need the same treatment: a padded
+/// mixed-case `False` read as "not off" re-applies schema on a
+/// post-cutover deployment that explicitly disabled it.
+#[test]
+fn padded_mixed_case_apply_schema_off_still_disables() {
+    for value in [" False\r", " OFF ", " 0 "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_APPLY_SCHEMA", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_APPLY_SCHEMA={value:?} must boot: {e}"));
+        assert!(
+            !config.apply_schema,
+            "OZ_APPLY_SCHEMA={value:?} must disable schema application"
+        );
+    }
+}
+
+/// Normalisation trims and case-folds the existing vocabulary only —
+/// it does not widen it. `yes`/`2`/inner-space spellings stay false,
+/// so no new truthy word can enable a waiver or a gate by accident.
+#[test]
+fn boolean_normalisation_does_not_widen_the_vocabulary() {
+    for value in [" yes ", " 2 ", " tru e ", " enabled "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_ENFORCE_PLANS", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_ENFORCE_PLANS={value:?} must boot: {e}"));
+        assert!(
+            !config.enforce_plans,
+            "OZ_ENFORCE_PLANS={value:?} is not a truthy spelling"
+        );
+    }
+}
+
+/// A present-but-unusable `OZ_SYNC_REDIRECT_URL` must refuse the boot,
+/// naming the variable. The value is handed verbatim to every sync
+/// client as the `server_migrated` target, and clients refuse a target
+/// that does not parse, is not http(s), has no host, or carries
+/// credentials — so accepting one here boots a healthy-looking server
+/// whose migration redirect no client will ever follow, stranding
+/// every terminal on the old server. The error must not echo the
+/// value: a credential-bearing URL would leak its password into the
+/// startup log.
+#[test]
+fn malformed_sync_redirect_url_refuses_instead_of_stranding_clients() {
+    for value in [
+        "new.example.com",
+        "/api/sync",
+        "ftp://new.example.com",
+        "https://operator:sentinel-redirect-password@new.example.com",
+        "https://new example.com",
+    ] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_SYNC_REDIRECT_URL", value),
+        ]))
+        .expect_err(&format!(
+            "OZ_SYNC_REDIRECT_URL={value:?} must refuse the boot"
+        ));
+        assert!(
+            err.contains("OZ_SYNC_REDIRECT_URL"),
+            "the error must name the variable: {err}"
+        );
+        assert!(
+            !err.contains("sentinel-redirect-password"),
+            "the error must not echo a credential-bearing value: {err}"
+        );
+    }
+}
+
+/// Blank is absent, not a redirect target: Docker/compose pass `""`
+/// for an unset host variable, and that shape must neither enable the
+/// redirect middleware with an empty `new_url` nor satisfy
+/// `OZ_REDIRECT_ONLY`'s requirement. A padded valid value from a CRLF
+/// env file is the URL the operator wrote, trimmed before it reaches
+/// clients. Plain http stays legal (the https-only migration policy
+/// is the client's call, and loopback/LAN deployments use it).
+#[test]
+fn blank_sync_redirect_url_is_absent_and_padded_value_is_trimmed() {
+    for value in ["", "   "] {
+        let config = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_SYNC_REDIRECT_URL", value),
+        ]))
+        .unwrap_or_else(|e| panic!("OZ_SYNC_REDIRECT_URL={value:?} is absent, not malformed: {e}"));
+        assert_eq!(
+            config.sync_redirect_url, None,
+            "OZ_SYNC_REDIRECT_URL={value:?} must not enable the redirect"
+        );
+
+        let err = CloudServerConfig::from_lookup(lookup_of(&[
+            ("OZ_ADMIN_KEY", "test-admin-key"),
+            ("OZ_REDIRECT_ONLY", "true"),
+            ("OZ_SYNC_REDIRECT_URL", value),
+        ]))
+        .expect_err("redirect-only with a blank target must refuse the boot");
+        assert!(
+            err.contains("OZ_REDIRECT_ONLY=true requires OZ_SYNC_REDIRECT_URL"),
+            "got: {err}"
+        );
+    }
+
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SYNC_REDIRECT_URL", " https://new.example.com\r"),
+    ]))
+    .expect("a padded redirect URL is the URL the operator wrote");
+    assert_eq!(
+        config.sync_redirect_url.as_deref(),
+        Some("https://new.example.com")
+    );
+
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("OZ_SYNC_REDIRECT_URL", "http://127.0.0.1:3099"),
+    ]))
+    .expect("plain-http loopback redirect stays legal");
+    assert_eq!(
+        config.sync_redirect_url.as_deref(),
+        Some("http://127.0.0.1:3099")
+    );
+}
+
+/// Credential env values arrive through the same CRLF `.env` / compose
+/// shapes the boolean, port and redirect parsers already trim for, but
+/// the secret-bearing variables only filtered the empty string. A
+/// whitespace-only `OZ_ADMIN_KEY` therefore counted as "configured":
+/// the ADR-83 mandatory-admin-key gate passed, `/health` reported the
+/// full posture, and the actual key was a guessable run of spaces.
+/// Blank must be absent, exactly like the empty Docker shape.
+#[test]
+fn whitespace_only_admin_key_is_absent_and_refuses_the_boot() {
+    for value in [" ", "   ", "\t\r\n"] {
+        let err = CloudServerConfig::from_lookup(lookup_of(&[("OZ_ADMIN_KEY", value)]))
+            .expect_err("a whitespace-only admin key is no admin key");
+        assert!(
+            err.contains("OZ_ADMIN_KEY is required"),
+            "OZ_ADMIN_KEY={value:?} must refuse like an unset key: {err}"
+        );
+    }
+}
+
+/// The same hole in production: a whitespace-only `OZ_API_SECRET`
+/// satisfied `validate_production`, so the JWT signing secret was a
+/// known run of spaces while the boot reported production posture.
+#[test]
+fn whitespace_only_api_secret_does_not_satisfy_production() {
+    let err = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_PRODUCTION", "1"),
+        ("OZ_API_SECRET", "  \r"),
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+    ]))
+    .expect_err("a whitespace-only API secret is no API secret");
+    assert!(
+        err.contains("OZ_PRODUCTION=1 requires OZ_API_SECRET"),
+        "got: {err}"
+    );
+}
+
+/// A padded credential is the credential the operator wrote, trimmed:
+/// an admin key with a CRLF tail can never match the `X-Admin-Key`
+/// header (header values arrive trimmed), and a padded webhook secret
+/// fails every provider signature check. Inner spaces belong to the
+/// value and survive.
+#[test]
+fn padded_credentials_are_trimmed_not_forwarded_verbatim() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", " test-admin-key\r"),
+        ("OZ_API_SECRET", "\ttest secret\n"),
+        ("STRIPE_WEBHOOK_SECRET", " whsec_test\r"),
+        ("SQUARE_WEBHOOK_SIGNATURE_KEY", " square-key "),
+        ("MIDTRANS_SERVER_KEY", " midtrans-key\r\n"),
+    ]))
+    .expect("padded credentials boot");
+    assert_eq!(config.admin_key.as_deref(), Some("test-admin-key"));
+    assert_eq!(config.api_secret.as_deref(), Some("test secret"));
+    assert_eq!(config.stripe_webhook_secret.as_deref(), Some("whsec_test"));
+    assert_eq!(
+        config.square_webhook_signature_key.as_deref(),
+        Some("square-key")
+    );
+    assert_eq!(config.midtrans_server_key.as_deref(), Some("midtrans-key"));
+}
+
+/// Blank webhook/charge credentials are absent, not configured: a
+/// whitespace Stripe/Square secret would be handed to signature
+/// verification as a real (guessable) secret instead of the
+/// fail-closed "not configured" refusal, and a whitespace Midtrans
+/// key would be sent as the charge credential.
+#[test]
+fn whitespace_only_webhook_credentials_are_absent() {
+    let config = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("STRIPE_WEBHOOK_SECRET", "   "),
+        ("SQUARE_WEBHOOK_SIGNATURE_KEY", "\r\n"),
+        ("MIDTRANS_SERVER_KEY", " "),
+    ]))
+    .expect("blank webhook credentials boot as absent");
+    assert_eq!(config.stripe_webhook_secret, None);
+    assert_eq!(config.square_webhook_signature_key, None);
+    assert_eq!(config.midtrans_server_key, None);
+}

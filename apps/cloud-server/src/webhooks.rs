@@ -319,15 +319,23 @@ async fn resolve_subscription_tenant(
     state: &CloudServerState,
     object: &serde_json::Value,
 ) -> Result<Option<String>, (StatusCode, String)> {
-    // 1. Metadata: data.object.metadata.tenant_id
+    // 1. Metadata: data.object.metadata.tenant_id. A blank tenant is
+    // not an identity: it must not receive a plan or poison the
+    // customer mapping, so it falls through to the mapping lookup.
     if let Some(tenant) = object
         .get("metadata")
         .and_then(|m| m.get("tenant_id"))
         .and_then(|v| v.as_str())
+        .filter(|tenant| !tenant.trim().is_empty())
     {
         // Also (re)record the customer mapping while we have it — later
         // events (invoice.paid, deleted) carry only the customer id.
-        if let Some(customer) = object.get("customer").and_then(|v| v.as_str()) {
+        // A blank customer id records nothing.
+        if let Some(customer) = object
+            .get("customer")
+            .and_then(|v| v.as_str())
+            .filter(|customer| !customer.trim().is_empty())
+        {
             if let Some(pool) = &state.pg {
                 // The tenant is known here (from metadata), so the mapping
                 // write runs as `oz_app` scoped to the tenant (RLS-enforced).
@@ -392,8 +400,12 @@ async fn resolve_subscription_tenant(
         return Ok(Some(tenant.to_owned()));
     }
 
-    // 2. Mapping table via the customer id.
-    if let Some(customer) = object.get("customer").and_then(|v| v.as_str()) {
+    // 2. Mapping table via the customer id (blank names no customer).
+    if let Some(customer) = object
+        .get("customer")
+        .and_then(|v| v.as_str())
+        .filter(|customer| !customer.trim().is_empty())
+    {
         let tenant = if let Some(pool) = &state.pg {
             let mut client = pool.get().await.map_err(|e| {
                 (
@@ -731,6 +743,14 @@ async fn stripe_webhook_handler(
     let event: StripeEvent = serde_json::from_slice(&body_bytes)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid event body: {e}")))?;
 
+    // 4a. A blank event id is not an identity: dedup recorded under ""
+    // would make every later blank-id delivery a false
+    // already-processed, silently swallowing a paid sale or a plan
+    // change. Refuse before any side effect or dedup row.
+    if event.id.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "missing event id".into()));
+    }
+
     // 4b. Idempotency: skip already-processed events.
     //     Stripe guarantees at-least-once delivery; redelivered events
     //     must not double-count a subscription upgrade or payment capture.
@@ -898,6 +918,17 @@ async fn square_webhook_handler(
     // 6. Parse event
     let event: SquareEvent = serde_json::from_slice(&body_bytes)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid event body: {e}")))?;
+
+    // 6a. Blank identities refuse before dedup or side effects (the
+    // Stripe twin above): a blank event id would burn the shared ""
+    // dedup key, and a blank payment id is a malformed delivery, not
+    // a missing sale the provider should keep retrying.
+    if event.event_id.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "missing event id".into()));
+    }
+    if event.data.id.trim().is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "missing payment id".into()));
+    }
 
     // 6b. Idempotency: skip already-processed events
     if square_event_already_processed(&state, &event.event_id).await? {

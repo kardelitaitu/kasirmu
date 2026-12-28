@@ -11,17 +11,20 @@ next: none | perf: N/A
 //! Analytics and CSV export engine for kasir.mu.
 //!
 //! `kasirmu-reporting` aggregates data from the local SQLite store and
-//! produces menu-engineering and margin reports plus CSV exports. Reports are
+//! produces menu-engineering, margin and end-of-day reports plus CSV exports. Reports are
 //! computed on the device to keep the offline-first guarantee; cloud sync of
 //! pre-aggregated reports is planned as a separate service.
 //!
-//! The implemented query surfaces are [`menu_engineering::query_menu_engineering`]
-//! and [`margin::query_sale_lines_with_margin`].
+//! The implemented query surfaces are [`menu_engineering::query_menu_engineering`],
+//! [`margin::query_sale_lines_with_margin`] and [`eod::build_eod_report`];
+//! [`history`] carries the sales-history list/detail row shapes.
 //!
 //! # Wiring status: two modules live, two retired on 2026-09-30
 //!
 //! **Live.** `margin` and `menu_engineering`, reached through
-//! `crates/kasirmu-bridge/src/reports.rs` and both shells' `commands/reports.rs`.
+//! `crates/kasirmu-bridge/src/reports.rs` and both shells' `commands/reports.rs`;
+//! and `eod`, reached through the bridge history door
+//! (`crates/kasirmu-bridge/src/history.rs`, which re-exports its types).
 //!
 //! **Retired.** `daily_summary` and `metrics`, under checklist item C29.
 //! `metrics` was gated on `default = []` / `metrics = ["dep:prometheus"]` and **no
@@ -41,7 +44,9 @@ next: none | perf: N/A
 
 #![deny(unsafe_code)]
 
+pub mod eod;
 pub mod error;
+pub mod history;
 pub mod margin;
 pub mod menu_engineering;
 

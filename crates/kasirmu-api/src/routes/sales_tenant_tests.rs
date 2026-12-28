@@ -448,3 +448,168 @@ async fn a_negative_unit_price_is_refused_at_the_cloud_door() {
         "the refusal must name the rule, got {text}"
     );
 }
+
+// ── Postgres arm of the same doors ───────────────────────────────────
+//
+// The pins above run the SQLite branch (`AppState::test` selects it).
+// The Postgres branch is the cloud deployment's branch, and until now
+// its success/replay/tenant arms were only asserted by reading the
+// dispatch: a tenant dropped or swapped in the `state.pg` arm would
+// have shipped green. These run the real doors against a throwaway
+// database, mirroring the SQLite pins one-for-one.
+
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
+async fn pg_ctx(
+    prefix: &str,
+) -> Option<(
+    axum::Router,
+    deadpool_postgres::Pool,
+    String,
+    deadpool_postgres::Pool,
+)> {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:15432/postgres".into());
+    let pool = crate::pg::tests::throwaway_test_pool(&url, prefix).await;
+    if pool.is_none() {
+        eprintln!("PG sales-route test skipped: throwaway_test_pool returned None ({url})");
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    }
+    let (pool, db_name, admin_pool) = pool?;
+    let mut state = AppState::test(kasirmu_core::migrations::fresh_db());
+    state.pg = Some(pool.clone());
+    Some((router(state), pool, db_name, admin_pool))
+}
+
+/// The PG write/read/transition doors scope to the token tenant, and
+/// the idempotency slot replays only inside its own tenant: B reusing
+/// A's key books B's own sale (never A's receipt), B cannot read or
+/// transition A's sale, and A's replay returns the original id.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sale_doors_scope_to_the_token_tenant() {
+    let Some((app, pool, db_name, admin_pool)) = pg_ctx("oz_pgsales_route").await else {
+        return;
+    };
+
+    let (status, a_id) = sale(&app, TENANT_A, "pg-key-1", "COFFEE", 350).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(!a_id.is_empty());
+
+    // Replay inside the owning tenant: 200, the original sale, no twin.
+    let (replay_status, replay_id) = sale(&app, TENANT_A, "pg-key-1", "COFFEE", 350).await;
+    assert_eq!(replay_status, StatusCode::OK, "a replay is not a create");
+    assert_eq!(replay_id, a_id, "the replay returns the original sale");
+
+    // The same key under another tenant is a different slot: B books
+    // its own sale and never sees A's receipt.
+    let (b_status, b_id) = sale(&app, TENANT_B, "pg-key-1", "COFFEE", 350).await;
+    assert_eq!(b_status, StatusCode::CREATED);
+    assert_ne!(b_id, a_id, "B's key must not resolve to A's sale");
+
+    // Stored tenant is the token's, on the header row itself.
+    {
+        let client = pool.get().await.expect("client");
+        let row = client
+            .query_one("SELECT tenant_id FROM sales WHERE id = $1", &[&a_id])
+            .await
+            .expect("sale row");
+        assert_eq!(row.get::<_, String>(0), TENANT_A);
+        let count: i64 = client
+            .query_one(
+                "SELECT COUNT(*) FROM sales WHERE tenant_id = $1",
+                &[&TENANT_A],
+            )
+            .await
+            .expect("count")
+            .get(0);
+        assert_eq!(count, 1, "the replay wrote no second sale for A");
+    }
+
+    let (a_status, a_body) = get_sale(&app, TENANT_A, &a_id).await;
+    assert_eq!(a_status, StatusCode::OK);
+    assert_eq!(a_body["id"], a_id, "A reads its own sale on the PG arm");
+
+    let (b_read_status, b_body) = get_sale(&app, TENANT_B, &a_id).await;
+    assert_eq!(b_read_status, StatusCode::OK);
+    assert_eq!(
+        b_body,
+        Value::Null,
+        "B must not read A's sale on the PG arm"
+    );
+
+    let refused = transition(&app, TENANT_B, &a_id, "active").await;
+    assert_ne!(
+        refused,
+        StatusCode::OK,
+        "B must not transition A's sale on the PG arm"
+    );
+
+    let ok = transition(&app, TENANT_A, &a_id, "active").await;
+    assert_eq!(ok, StatusCode::OK, "A transitions its own sale");
+    let (_, after) = get_sale(&app, TENANT_A, &a_id).await;
+    assert_eq!(after["status"], "active");
+
+    drop(app);
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
+
+/// PG refusal arms at the door: an unguarded create still books (and
+/// books again — no key, no replay), a transition the state machine
+/// forbids is a 422 naming the rule, and an unknown id transitions to
+/// the same 404 a foreign tenant gets.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_sale_door_refusals_and_unguarded_create() {
+    let Some((app, pool, db_name, admin_pool)) = pg_ctx("oz_pgsales_refuse").await else {
+        return;
+    };
+
+    // Unguarded (no Idempotency-Key): each submit is its own sale.
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let res = app
+            .clone()
+            .oneshot(post(
+                Some(TENANT_A),
+                None,
+                &basket("TEA", 200),
+                "POST",
+                "/api/v1/sales",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::CREATED);
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        ids.push(json["id"].as_str().unwrap_or_default().to_string());
+    }
+    assert!(!ids[0].is_empty() && !ids[1].is_empty());
+    assert_ne!(ids[0], ids[1], "no key means no replay suppression");
+
+    // pending -> completed skips active: the DAG refuses, as 422.
+    let skipped = transition(&app, TENANT_A, &ids[0], "completed").await;
+    assert_eq!(
+        skipped,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "pending cannot jump straight to completed"
+    );
+    let (_, body) = get_sale(&app, TENANT_A, &ids[0]).await;
+    assert_eq!(
+        body["status"], "pending",
+        "a refused transition writes nothing"
+    );
+
+    // Unknown id: 404, indistinguishable from a foreign tenant's sale.
+    let unknown = transition(&app, TENANT_A, "no-such-sale", "active").await;
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    let (get_status, get_body) = get_sale(&app, TENANT_A, "no-such-sale").await;
+    assert_eq!(get_status, StatusCode::OK);
+    assert_eq!(get_body, Value::Null);
+
+    drop(app);
+    drop(pool);
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}

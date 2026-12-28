@@ -500,4 +500,34 @@ describe('PurchaseOrderForm reads and payload completeness', () => {
     // No location was chosen, so the key must be absent (the bridge picks the default).
     expect(args).not.toHaveProperty('location_id');
   });
+
+it('edits one of two lines, and refuses a quantity it cannot store (round 240)', async () => {
+  renderForm(<PurchaseOrderForm editingId={null} onClose={vi.fn()} onSaved={vi.fn()} />);
+  clickButton('+ Add Line');
+  const skus = screen.getAllByPlaceholderText('SKU');
+  expect(skus).toHaveLength(2);
+
+  // Every field edit goes through a map over ALL lines; with one line the branch that
+  // leaves the others untouched never ran.
+  fireEvent.change(skus[0]!, { target: { value: 'SKU-A' } });
+  const names = screen.getAllByLabelText(/product name/i);
+  fireEvent.change(names[0]!, { target: { value: 'Blue widget' } });
+  const costs = screen.getAllByLabelText(/unit cost/i);
+  fireEvent.change(costs[0]!, { target: { value: '12.50' } });
+
+  const qtys = screen.getAllByRole('spinbutton') as HTMLInputElement[];
+  // A negative count is a whole number, so it passes Number.isInteger and must be
+  // refused by the `>= 0` half of the guard -- parseInt would have stored -3.
+  fireEvent.change(qtys[0]!, { target: { value: '-3' } });
+  expect(qtys[0]!.value).toBe('1');
+  // An emptied field is a zero, not a blank that would sum as NaN.
+  fireEvent.change(qtys[0]!, { target: { value: '' } });
+  expect(qtys[0]!.value).toBe('0');
+
+  // The second line was never touched by any of it.
+  expect(qtys[1]!.value).toBe('1');
+  expect((names[1] as HTMLInputElement).value).toBe('');
+  expect((screen.getAllByPlaceholderText('SKU')[1] as HTMLInputElement).value).toBe('');
+});
+
 });

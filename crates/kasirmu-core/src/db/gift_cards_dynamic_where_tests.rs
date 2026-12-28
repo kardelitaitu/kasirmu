@@ -1,5 +1,6 @@
 //! Plan coverage for `Store::list_gift_cards` - the crate's SECOND runtime-assembled
-//! `WHERE` builder (`db/gift_cards.rs:211-301`).
+//! `WHERE` builder (`foundation::gift_card::gift_card_list_query`,
+//! bound by `db/gift_cards.rs`).
 //!
 //! Same blind spot and same remedy as `db/audit_dynamic_where_tests.rs`: the call
 //! shapes are ENUMERATED from one curated table and graded with
@@ -125,7 +126,7 @@ fn seeded_gift_card_connection() -> Connection {
 
 /// The where/params text `list_gift_cards` assembles for `filter`.
 ///
-/// Kept in lockstep with `db/gift_cards.rs:211-301` by
+/// Kept in lockstep with `foundation::gift_card::gift_card_list_query` by
 /// `list_gift_cards_fragments_are_still_where_expected` below, which reads the
 /// production source and fails if any filter's clause literal changes shape.
 fn assemble_where(filter: &GiftCardFilter) -> (String, Vec<String>, usize) {
@@ -191,7 +192,9 @@ fn source(relative: &str) -> String {
 /// method's clause text and this fails here, before a stale plan passes.
 #[test]
 fn list_gift_cards_fragments_are_still_where_expected() {
-    let text = source("src/db/gift_cards.rs");
+    // The builder moved to foundation for the core-size ceiling; the
+    // clause literals now live there, bound by db/gift_cards.rs.
+    let text = source("../../foundation/src/gift_card.rs");
     for fragment in [
         "g.card_number LIKE ?{param_idx} ESCAPE",
         "g.status = ?{param_idx}",
@@ -201,7 +204,7 @@ fn list_gift_cards_fragments_are_still_where_expected() {
     ] {
         assert!(
             text.contains(fragment),
-            "db/gift_cards.rs no longer contains {fragment}; the probe's assembly is stale"
+            "foundation/src/gift_card.rs no longer contains {fragment}; the probe's assembly is stale"
         );
     }
 }

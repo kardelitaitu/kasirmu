@@ -20,7 +20,6 @@
 use std::path::Path;
 
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
 
 use kasirmu_core::db::Store;
 use kasirmu_core::permissions;
@@ -116,28 +115,26 @@ pub async fn store_linked_terminal(
     let Some(terminal) = terminal else {
         return Ok(false);
     };
-    if !terminal.issued {
-        return Ok(false);
-    }
-    let (Some(terminal_id), Some(device_secret)) = (
+    // The credential judgement (not issued / missing halves / both
+    // present) lives in `foundation::sync_dto::judge_linked_terminal`;
+    // `issued` without both halves is a server contract violation,
+    // not a user problem, so it stays an Internal fault here.
+    let (terminal_id, device_secret) = match foundation::sync_dto::judge_linked_terminal(
+        terminal.issued,
         terminal.terminal_id.as_deref(),
         terminal.device_secret.as_deref(),
-    ) else {
-        // `issued` without both halves is a server contract violation, not a user problem.
-        return Err(BridgeError::Internal(
-            "the link reply claimed a credential without one".to_string(),
-        ));
+    ) {
+        foundation::sync_dto::LinkedTerminalCredential::NotIssued => return Ok(false),
+        foundation::sync_dto::LinkedTerminalCredential::MissingHalves => {
+            return Err(BridgeError::Internal(
+                "the link reply claimed a credential without one".to_string(),
+            ));
+        }
+        foundation::sync_dto::LinkedTerminalCredential::Present {
+            terminal_id,
+            device_secret,
+        } => (terminal_id, device_secret),
     };
-    if terminal_id.trim().is_empty() || device_secret.trim().is_empty() {
-        // An empty half is the same contract violation spelled
-        // differently: storing it would enable sync under a blank
-        // identity the daemon can never authenticate. The secret is
-        // only checked for blankness — a non-blank one is stored
-        // byte-for-byte below, padding included.
-        return Err(BridgeError::Internal(
-            "the link reply claimed a credential without one".to_string(),
-        ));
-    }
     let server_url = {
         let conn = ctx.lock_global().await;
         // One transaction for the whole credential: a fault on the
@@ -173,83 +170,42 @@ pub async fn store_linked_terminal(
     Ok(true)
 }
 
-/// Get the current sync configuration settings.
-#[derive(Debug, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncSettingsDto {
-    /// Server Url.
-    pub server_url: Option<String>,
-    /// Has Api Key.
-    pub has_api_key: bool,
-    /// Enabled.
-    pub enabled: bool,
-    /// The origin the app actually resolves to (ADR #55): the environment
-    /// override, an attested pin, or the canonical compiled origin.
-    pub resolved_origin: String,
-    /// Which tier supplied `resolved_origin` — `env-override`, `pinned`, `main`,
-    /// `fallback` or `debug-local`. Carried so the settings surface can say *why*
-    /// an origin won: a silent fallback is otherwise indistinguishable from
-    /// misconfiguration.
-    pub resolved_origin_source: String,
-}
+/// The sync wire types and pure settings logic live in
+/// `foundation::sync_dto`; re-exported here so every existing
+/// `kasirmu_bridge::sync::…` path keeps naming the same type.
+pub use foundation::sync_dto::{
+    ListSyncConflictsArgs, PgSyncSettingsDto, ResolveSyncConflictArgs, SyncConflictDto,
+    SyncPullArgs, SyncSettingsDto, UpdatePgSyncSettingsArgs, UpdateSyncSettingsArgs,
+};
 
-/// Update sync settings.
-#[derive(Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateSyncSettingsArgs {
-    /// Server Url.
-    pub server_url: Option<String>,
-    /// Api Key.
-    pub api_key: Option<String>,
-    /// Enabled.
-    pub enabled: bool,
-}
-
-impl std::fmt::Debug for UpdateSyncSettingsArgs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UpdateSyncSettingsArgs")
-            .field("server_url", &self.server_url)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("enabled", &self.enabled)
-            .finish()
-    }
-}
-
-/// Reject a save that would claim sync is on while it cannot run: `enabled`
-/// requires an absolute http(s) URL the transport can actually reach.
-///
-/// Without this an operator could clear the URL and leave the Enable toggle on;
-/// the row then says `enabled = true` (the Settings screen's "not configured"
-/// hint is keyed on `!enabled`, so it hides) while the daemon skips every tick
-/// because `server_url` is empty. A schemeless or non-http target is refused for
-/// the same reason: the transport would fail on every tick while the UI
-/// reported sync as on.
-pub fn validate_sync_target(server_url: Option<&str>, enabled: bool) -> Result<(), BridgeError> {
-    if !enabled {
-        return Ok(());
-    }
-    let Some(url) = server_url.map(str::trim).filter(|url| !url.is_empty()) else {
-        return Err(BridgeError::Invalid(
-            "enabling sync requires a server URL (for example https://sync.example.com)".into(),
-        ));
-    };
-    // Parse, do not prefix-match: "https://?tenant=1" has something
-    // after the scheme and no host at all, and a credential-bearing
-    // URL would persist a password in the settings row while the
-    // transport quietly sends it as basic auth. Both saved as
-    // "configured" under the prefix check and failed every cycle.
-    let usable = reqwest::Url::parse(url).is_ok_and(|parsed| {
+/// The transport-parser verdict on a sync target URL: `None` when
+/// there is no non-blank URL to parse. Parse, do not prefix-match —
+/// "https://?tenant=1" has something after the scheme and no host at
+/// all, and a credential-bearing URL would persist a password in the
+/// settings row while the transport quietly sends it as basic auth.
+/// The parser (`reqwest::Url`) stays in the bridge; the judgement
+/// over its verdict lives in `foundation::sync_dto`.
+fn sync_target_usable(server_url: Option<&str>) -> Option<bool> {
+    let url = server_url.map(str::trim).filter(|url| !url.is_empty())?;
+    Some(reqwest::Url::parse(url).is_ok_and(|parsed| {
         matches!(parsed.scheme(), "http" | "https")
             && parsed.host_str().is_some_and(|host| !host.is_empty())
             && parsed.username().is_empty()
             && parsed.password().is_none()
-    });
-    if !usable {
-        return Err(BridgeError::Invalid(format!(
-            "enabling sync requires an absolute http(s) server URL, got {url:?}"
-        )));
-    }
-    Ok(())
+    }))
+}
+
+/// Reject a save that would claim sync is on while it cannot run.
+/// The judgement and its refusal messages live in
+/// `foundation::sync_dto::validate_sync_target`; this door supplies
+/// the transport parser's verdict and maps the refusal onto
+/// `BridgeError::Invalid` unchanged.
+pub fn validate_sync_target(server_url: Option<&str>, enabled: bool) -> Result<(), BridgeError> {
+    Ok(foundation::sync_dto::validate_sync_target(
+        server_url,
+        enabled,
+        sync_target_usable(server_url),
+    )?)
 }
 
 /// Persist sync settings (server URL, API key, enabled flag) atomically.
@@ -264,171 +220,40 @@ pub fn update_sync_settings_data(
     conn: &Connection,
     args: &UpdateSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
-    validate_sync_target(args.server_url.as_deref(), args.enabled)?;
+    let plan = foundation::sync_dto::plan_sync_settings_write(
+        args,
+        sync_target_usable(args.server_url.as_deref()),
+    )?;
     let tx = conn.unchecked_transaction()?;
-    // Always update server URL (passing `null` or empty string clears it).
-    //
-    // STORED AS THE VALIDATOR SAW IT (round 63): `validate_sync_target` trims
-    // before checking, so a pasted `" https://host "` passed the guard and was
-    // then written verbatim. The daemon builds `format!("{base}/api/sync/push")`,
-    // which reqwest refuses for a padded base — the install looked configured
-    // and failed every cycle, with the padding invisible in the field. Trim here,
-    // once, at the only boundary all three hosts write through.
-    let url = args.server_url.as_deref().unwrap_or("").trim();
-    Settings::set_sync_server_url(&tx, url)?;
+    // Always update server URL (passing `null` or empty string clears it),
+    // stored trimmed exactly as the validator saw it (the write plan).
+    Settings::set_sync_server_url(&tx, plan.server_url)?;
     // Only update API key if `Some(key)` was passed from the UI.
     // When `args.api_key` is `None` (the masked API field on the front-end was not modified),
     // preserve the existing key stored in the database.
-    if let Some(ref key) = args.api_key {
+    if let Some(key) = plan.api_key {
         Settings::set_sync_api_key(&tx, key)?;
     }
-    Settings::set_sync_enabled(&tx, args.enabled)?;
+    Settings::set_sync_enabled(&tx, plan.enabled)?;
     tx.commit()?;
     Ok(())
 }
 
 // ── PostgreSQL sync settings & daemon commands ──────────────────
 
-/// PostgreSQL sync configuration (the PG transport's connection settings).
-/// `has_password` reports whether a secret is stored — the password itself
-/// is never echoed back to the front-end.
-#[derive(Debug, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct PgSyncSettingsDto {
-    /// Whether PostgreSQL sync is enabled.
-    pub enabled: bool,
-    /// PostgreSQL hostname or IP.
-    pub host: Option<String>,
-    /// PostgreSQL port.
-    pub port: Option<String>,
-    /// PostgreSQL database name.
-    pub dbname: Option<String>,
-    /// PostgreSQL user.
-    pub user: Option<String>,
-    /// Whether a password is stored (never echoed back).
-    pub has_password: bool,
-    /// Whether the transport requires a TLS connection to PostgreSQL.
-    pub require_tls: bool,
-}
-
 /// Business logic for `get_pg_sync_settings` (extracted for testing).
+/// The DTO shape and its empty-row filtering live in
+/// `foundation::sync_dto::pg_sync_settings_dto`.
 pub fn run_get_pg_sync_settings(conn: &Connection) -> Result<PgSyncSettingsDto, BridgeError> {
-    Ok(PgSyncSettingsDto {
-        enabled: Settings::is_pg_sync_enabled(conn)?,
-        host: Settings::get_pg_sync_host(conn)?.filter(|s| !s.is_empty()),
-        port: Settings::get_pg_sync_port(conn)?.filter(|s| !s.is_empty()),
-        dbname: Settings::get_pg_sync_dbname(conn)?.filter(|s| !s.is_empty()),
-        user: Settings::get_pg_sync_user(conn)?.filter(|s| !s.is_empty()),
-        has_password: Settings::get_pg_sync_password(conn)?.is_some_and(|s| !s.is_empty()),
-        require_tls: Settings::get_pg_sync_require_tls(conn)?,
-    })
-}
-
-/// Update PG sync settings.
-#[derive(Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdatePgSyncSettingsArgs {
-    /// Whether PostgreSQL sync is enabled.
-    pub enabled: bool,
-    /// PostgreSQL hostname or IP (`None` clears).
-    pub host: Option<String>,
-    /// PostgreSQL port (`None` clears).
-    pub port: Option<String>,
-    /// PostgreSQL database name (`None` clears).
-    pub dbname: Option<String>,
-    /// PostgreSQL user (`None` clears).
-    pub user: Option<String>,
-    /// PostgreSQL password — written only when `Some`, so the UI's masked
-    /// untouched field never blanks the stored secret (mirror of the
-    /// HTTP sync API-key handling).
-    pub password: Option<String>,
-    /// Whether the transport requires a TLS connection to PostgreSQL.
-    /// Written only when present, so a partial update that omits the
-    /// field preserves the stored requirement instead of silently
-    /// stripping TLS (mirror of the password handling above).
-    pub require_tls: Option<bool>,
-}
-
-impl std::fmt::Debug for UpdatePgSyncSettingsArgs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UpdatePgSyncSettingsArgs")
-            .field("enabled", &self.enabled)
-            .field("host", &self.host)
-            .field("port", &self.port)
-            .field("dbname", &self.dbname)
-            .field("user", &self.user)
-            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
-            .field("require_tls", &self.require_tls)
-            .finish()
-    }
-}
-
-/// Reject an `enabled` PG sync save whose connection fields cannot work: the
-/// daemon would otherwise build no transport and skip every cycle (a silent
-/// "on" that pushes nothing).
-fn validate_pg_target(args: &UpdatePgSyncSettingsArgs) -> Result<(), BridgeError> {
-    if !args.enabled {
-        return Ok(());
-    }
-    let present = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
-    let mut missing = Vec::new();
-    for (label, value) in [
-        ("host", args.host.as_deref()),
-        ("database name", args.dbname.as_deref()),
-        ("user", args.user.as_deref()),
-    ] {
-        if !present(value) {
-            missing.push(label);
-        }
-    }
-    if !missing.is_empty() {
-        return Err(BridgeError::Invalid(format!(
-            "enabling PostgreSQL sync requires {}",
-            missing.join(", ")
-        )));
-    }
-    // Presence is not usability: a host/dbname/user carrying inner
-    // whitespace or control characters is stored trimmed-but-verbatim
-    // and handed to the transport, which can never connect with it —
-    // the same silent "on" the presence check exists to refuse.
-    for (label, value) in [
-        ("host", args.host.as_deref()),
-        ("database name", args.dbname.as_deref()),
-        ("user", args.user.as_deref()),
-    ] {
-        if value.is_some_and(|value| {
-            value
-                .trim()
-                .chars()
-                .any(|c| c.is_whitespace() || c.is_control())
-        }) {
-            return Err(BridgeError::Invalid(format!(
-                "PostgreSQL {label} must not contain whitespace"
-            )));
-        }
-    }
-    if let Some(port) = args
-        .port
-        .as_deref()
-        .map(str::trim)
-        .filter(|port| !port.is_empty())
-    {
-        // Digits only: u16 parsing accepts a leading "+", which the
-        // transport then receives verbatim as the port spelling.
-        match port
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| port.parse::<u16>())
-        {
-            Some(Ok(parsed)) if parsed > 0 => {}
-            _ => {
-                return Err(BridgeError::Invalid(format!(
-                    "PostgreSQL port must be 1-65535, got {port:?}"
-                )));
-            }
-        }
-    }
-    Ok(())
+    Ok(foundation::sync_dto::pg_sync_settings_dto(
+        Settings::is_pg_sync_enabled(conn)?,
+        Settings::get_pg_sync_host(conn)?,
+        Settings::get_pg_sync_port(conn)?,
+        Settings::get_pg_sync_dbname(conn)?,
+        Settings::get_pg_sync_user(conn)?,
+        Settings::get_pg_sync_password(conn)?.is_some_and(|s| !s.is_empty()),
+        Settings::get_pg_sync_require_tls(conn)?,
+    ))
 }
 
 /// Persist PG sync settings atomically in a single transaction.
@@ -440,33 +265,24 @@ pub fn update_pg_sync_settings_data(
     conn: &Connection,
     args: &UpdatePgSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
-    validate_pg_target(args)?;
+    let plan = foundation::sync_dto::plan_pg_sync_settings_write(args)?;
     let tx = conn.unchecked_transaction()?;
-    Settings::set_pg_sync_enabled(&tx, args.enabled)?;
-    // `None` (or an empty string) clears the field — the same row-presence
-    // contract the HTTP sync URL handling uses.
-    //
-    // STORED AS THE VALIDATOR SAW IT (round 68, the PG twin of round 63's
-    // `SYNC-PADDED-URL-STORED-VERBATIM-01`): `validate_pg_target` trims before
-    // its presence checks and before parsing the port, so padded values passed
-    // the guard and were then written verbatim. The daemon hands these strings
-    // to the transport as the connection target, so the padding became a
-    // permanent connect/parse failure on a target the Settings screen called
-    // configured. `None` stays `None`; only the stored spelling changes.
-    let target = |value: Option<&str>| value.unwrap_or("").trim().to_string();
-    Settings::set_pg_sync_host(&tx, &target(args.host.as_deref()))?;
-    Settings::set_pg_sync_port(&tx, &target(args.port.as_deref()))?;
-    Settings::set_pg_sync_dbname(&tx, &target(args.dbname.as_deref()))?;
-    Settings::set_pg_sync_user(&tx, &target(args.user.as_deref()))?;
+    Settings::set_pg_sync_enabled(&tx, plan.enabled)?;
+    // `None` (or an empty string) clears the field, stored trimmed
+    // exactly as the validator saw it (the write plan).
+    Settings::set_pg_sync_host(&tx, plan.host)?;
+    Settings::set_pg_sync_port(&tx, plan.port)?;
+    Settings::set_pg_sync_dbname(&tx, plan.dbname)?;
+    Settings::set_pg_sync_user(&tx, plan.user)?;
     // A password is a credential, not a target: it is written byte-for-byte,
     // because trimming it would silently change the secret.
-    if let Some(ref password) = args.password {
+    if let Some(password) = plan.password {
         Settings::set_pg_sync_password(&tx, password)?;
     }
     // Absent require_tls preserves the stored value: defaulting it to
     // false wrote an explicit 0 on any unrelated PG settings save and
     // silently stripped the TLS requirement.
-    if let Some(require_tls) = args.require_tls {
+    if let Some(require_tls) = plan.require_tls {
         Settings::set_pg_sync_require_tls(&tx, require_tls)?;
     }
     tx.commit()?;
@@ -481,62 +297,34 @@ const LOCAL_DEV_SYNC_URL: &str = kasirmu_core::server_origin::MAIN_SERVER_ORIGIN
 
 /// Resolve the URL used by the status-bar health probe.
 ///
-/// Explicitly supplied and persisted URLs always win. The debug-only local
-/// fallback is intentionally added here rather than in the frontend so the
-/// status indicator can recover even while auto-provisioning is still writing
-/// the persisted settings row.
+/// Explicitly supplied and persisted URLs always win. The debug-only
+/// local fallback is intentionally added here rather than in the
+/// frontend so the status indicator can recover even while
+/// auto-provisioning is still writing the persisted settings row;
+/// the resolution itself lives in
+/// `foundation::sync_dto::resolve_sync_probe_url`. Every caller
+/// still passes the flag in every profile; only the debug arm reads
+/// it, because production must not probe an unexpected URL.
 pub fn resolve_sync_probe_url(
     candidate: Option<String>,
     saved: Option<String>,
     allow_local_fallback: bool,
 ) -> Option<String> {
-    if let Some(url) = candidate.filter(|url| !url.trim().is_empty()) {
-        return Some(url.trim().to_string());
-    }
-    if let Some(url) = saved.filter(|url| !url.trim().is_empty()) {
-        return Some(url.trim().to_string());
-    }
-
-    // Every caller still passes this flag in every profile; only the debug arm below
-    // reads it, because production must not probe an unexpected URL. Name the unused
-    // arm rather than renaming the parameter or deleting the caller's intent.
-    #[cfg(not(debug_assertions))]
-    let _ = allow_local_fallback;
-
-    // The health indicator must be able to probe the cloud server before
-    // the asynchronous bootstrap has persisted URL/key settings. Keep this
-    // fallback debug-only so production never probes an unexpected URL.
-    // An empty URL is unconfigured; an explicit opt-out is represented by
-    // keeping a configured URL and disabling sync.
     #[cfg(debug_assertions)]
-    if allow_local_fallback {
-        return Some(LOCAL_DEV_SYNC_URL.to_string());
-    }
-
-    None
-}
-
-/// Arguments for `sync_pull`.
-#[derive(Debug, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncPullArgs {
-    /// Must be `true` to proceed with the destructive pull.
-    /// Prevents accidental local-data overwrite from UI double-clicks
-    /// or programmatic calls without user consent (H-2).
-    pub confirm_destructive: bool,
+    let fallback = allow_local_fallback.then_some(LOCAL_DEV_SYNC_URL);
+    #[cfg(not(debug_assertions))]
+    let fallback = {
+        let _ = allow_local_fallback;
+        None
+    };
+    foundation::sync_dto::resolve_sync_probe_url(candidate, saved, fallback)
 }
 
 /// Reject a pull that lacks explicit destructive consent (H-2).
-///
-/// Extracted as a free function so the consent gate can be unit-tested
-/// without a Tauri runtime.
+/// The gate lives in `foundation::sync_dto::validate_pull_consent`;
+/// this door maps its refusal onto `BridgeError::Invalid` unchanged.
 pub fn validate_pull_consent(args: &SyncPullArgs) -> Result<(), BridgeError> {
-    if !args.confirm_destructive {
-        return Err(BridgeError::Invalid(
-            "confirm_destructive must be true to proceed with sync pull".into(),
-        ));
-    }
-    Ok(())
+    Ok(foundation::sync_dto::validate_pull_consent(args)?)
 }
 
 // ── Scoped variants (ADR #7) ────────────────────────────────────
@@ -554,18 +342,18 @@ pub async fn get_sync_settings_scoped(
         .await?;
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
-    let server_url = Settings::get_sync_server_url(&db)?.filter(|s| !s.is_empty());
-    let api_key = Settings::get_sync_api_key(&db)?.filter(|k| !k.is_empty());
+    let server_url = Settings::get_sync_server_url(&db)?;
+    let api_key = Settings::get_sync_api_key(&db)?;
     let enabled = Settings::is_sync_enabled(&db)?;
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let resolved = kasirmu_core::attestation::resolved_origin();
-    Ok(SyncSettingsDto {
+    Ok(foundation::sync_dto::sync_settings_dto(
         server_url,
-        has_api_key: api_key.is_some(),
+        api_key,
         enabled,
-        resolved_origin: resolved.url,
-        resolved_origin_source: resolved.source.as_str().to_string(),
-    })
+        resolved.url,
+        resolved.source.as_str().to_string(),
+    ))
 }
 
 /// Update sync settings.
@@ -756,6 +544,16 @@ pub async fn test_sync_connection_scoped(
 
 // ── Scoped variants (ADR #7) ────────────────────────────────────
 
+/// Map a foundation sync-attempt outcome onto the core wire type.
+fn sync_attempt_result(outcome: foundation::sync_dto::SyncAttemptOutcome) -> SyncAttemptResult {
+    SyncAttemptResult {
+        synced: outcome.synced,
+        failed: outcome.failed,
+        error: outcome.error,
+        plan_required: outcome.plan_required,
+    }
+}
+
 /// Sync run (scoped — 3-phase with auth refresh).
 pub async fn sync_run_scoped(
     ctx: &BridgeCtx<'_>,
@@ -773,18 +571,14 @@ pub async fn sync_run_scoped(
         match SyncConfig::from_settings(&store)? {
             Some(c) => c,
             None => {
-                return Ok(SyncAttemptResult {
-                    synced: 0,
-                    failed: 0,
-                    error: Some("Sync is not configured or disabled".into()),
-                    plan_required: false,
-                });
+                return Ok(sync_attempt_result(
+                    foundation::sync_dto::SyncAttemptOutcome::not_configured(),
+                ));
             }
         }
     };
 
-    let mut total_synced = 0;
-    let mut total_failed = 0;
+    let mut totals = foundation::sync_dto::SyncAttemptTotals::default();
 
     // O-H07: Drain pending offline queue in bounded batches rather than
     // uploading an unbounded backlog in a single HTTP request.
@@ -813,19 +607,14 @@ pub async fn sync_run_scoped(
                 let session = ctx.resolve_session(session_token)?;
                 let conn = open_store_conn(ctx, &session.store_id)?;
                 let db = lock_store_db(&conn)?;
-                match (
+                foundation::sync_dto::terminal_credentials(
                     Settings::get_sync_terminal_id(&db)?,
                     Settings::get_sync_terminal_secret(&db)?,
-                ) {
-                    (Some(id), Some(secret)) => Some((id, secret)),
-                    _ => None,
-                }
+                )
             };
             let fresh_key = sync_client::request_refresh_token(
                 &config.server_url,
-                client_credentials
-                    .as_ref()
-                    .map(|(id, secret)| (id.as_str(), secret.as_str())),
+                foundation::sync_dto::terminal_credential_refs(client_credentials.as_ref()),
             )
             .await;
             if let Some(ref fresh_key) = fresh_key {
@@ -851,34 +640,22 @@ pub async fn sync_run_scoped(
         let batch_result = match outcomes {
             Ok(outcomes) => sync_client::apply_sync_outcomes(&store, &pending_items, &outcomes)?,
             Err(sync_client::SyncHttpError::PlanRequired) => {
-                return Ok(SyncAttemptResult {
-                    synced: total_synced,
-                    failed: total_failed,
-                    error: Some("cloud sync requires a paid plan".into()),
-                    plan_required: true,
-                });
+                return Ok(sync_attempt_result(totals.plan_required_outcome()));
             }
             Err(e) => {
                 let undelivered = sync_client::undelivered_batch(&e);
-                return Ok(SyncAttemptResult {
-                    synced: total_synced,
-                    failed: total_failed,
-                    error: undelivered.error,
-                    plan_required: false,
-                });
+                return Ok(sync_attempt_result(
+                    totals.outcome(undelivered.error, false),
+                ));
             }
         };
 
-        total_synced += batch_result.synced;
-        total_failed += batch_result.failed;
+        totals.add_batch(batch_result.synced, batch_result.failed);
 
         if batch_result.plan_required || batch_result.error.is_some() {
-            return Ok(SyncAttemptResult {
-                synced: total_synced,
-                failed: total_failed,
-                error: batch_result.error,
-                plan_required: batch_result.plan_required,
-            });
+            return Ok(sync_attempt_result(
+                totals.outcome(batch_result.error, batch_result.plan_required),
+            ));
         }
 
         if batch_count < kasirmu_core::offline::DEFAULT_MAX_OUTBOX_BATCH_ITEMS {
@@ -886,12 +663,7 @@ pub async fn sync_run_scoped(
         }
     }
 
-    Ok(SyncAttemptResult {
-        synced: total_synced,
-        failed: total_failed,
-        error: None,
-        plan_required: false,
-    })
+    Ok(sync_attempt_result(totals.outcome(None, false)))
 }
 
 pub use kasirmu_security::pre_pull_backup as backup;
@@ -956,19 +728,14 @@ pub async fn sync_pull_scoped(
             let session = ctx.resolve_session(session_token)?;
             let conn = open_store_conn(ctx, &session.store_id)?;
             let db = lock_store_db(&conn)?;
-            match (
+            foundation::sync_dto::terminal_credentials(
                 Settings::get_sync_terminal_id(&db)?,
                 Settings::get_sync_terminal_secret(&db)?,
-            ) {
-                (Some(id), Some(secret)) => Some((id, secret)),
-                _ => None,
-            }
+            )
         };
         let fresh_key = sync_client::request_refresh_token(
             &config.server_url,
-            client_credentials
-                .as_ref()
-                .map(|(id, secret)| (id.as_str(), secret.as_str())),
+            foundation::sync_dto::terminal_credential_refs(client_credentials.as_ref()),
         )
         .await;
         if let Some(fresh_key) = fresh_key {
@@ -1048,57 +815,6 @@ pub async fn settings_changed_sink_scoped(
 // (`SyncConflictCredentials`): desktop reads the global connection, the
 // tablet reads the session's scoped store. Preserved, not collapsed.
 
-/// Filters accepted by [`list_sync_conflicts_scoped`].
-#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
-pub struct ListSyncConflictsArgs {
-    /// `open` | `resolved` | `dismissed`; omitted means every status.
-    pub status: Option<String>,
-    /// `high` | `medium` | `low`; omitted means every severity.
-    pub severity: Option<String>,
-}
-
-/// Arguments for [`resolve_sync_conflict_scoped`].
-#[derive(Debug, Clone, Deserialize, specta::Type)]
-pub struct ResolveSyncConflictArgs {
-    /// Row to resolve.
-    pub id: String,
-    /// The chosen side or a custom merge, stored verbatim on the row.
-    pub resolution: String,
-}
-
-/// One flagged divergence, as returned by the cloud.
-#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
-pub struct SyncConflictDto {
-    /// Row id.
-    pub id: String,
-    /// Entity type, e.g. `stock.adjusted`.
-    pub entity_type: String,
-    /// Entity the two mutations disagree about.
-    pub entity_id: String,
-    /// Terminal that produced the stored side.
-    pub local_terminal_id: String,
-    /// JSON version vector of the stored side. Never parsed client-side.
-    pub local_vector: String,
-    /// JSON version vector of the incoming side. Never parsed client-side.
-    pub remote_vector: String,
-    /// JSON body of the stored side.
-    pub local_payload: String,
-    /// JSON body of the incoming side.
-    pub remote_payload: String,
-    /// `high` | `medium` | `low`.
-    pub severity: String,
-    /// `open` | `resolved` | `dismissed`.
-    pub status: String,
-    /// Chosen side, once resolved.
-    pub resolution: Option<String>,
-    /// Who resolved it.
-    pub resolved_by: Option<String>,
-    /// When it was resolved.
-    pub resolved_at: Option<String>,
-    /// When the row was created.
-    pub created_at: String,
-}
-
 /// COR-31: a bounded client for the conflict list/resolve commands.
 ///
 /// Both commands used a bare `reqwest::Client::new()`, which has no
@@ -1164,16 +880,7 @@ async fn sync_server_credentials(
             (url, key)
         }
     };
-    let url = url
-        .unwrap_or_default()
-        .trim()
-        .trim_end_matches('/')
-        .to_string();
-    if url.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some((url, key)))
-    }
+    Ok(foundation::sync_dto::normalize_sync_server_base(url).map(|url| (url, key)))
 }
 
 /// List conflicts flagged for manager review (scoped).
@@ -1193,12 +900,10 @@ pub async fn list_sync_conflicts_scoped(
         return Ok(Vec::new());
     };
 
-    let mut request = bounded_conflict_client().get(format!("{base}/api/sync/conflicts"));
-    if let Some(status) = &args.status {
-        request = request.query(&[("status", status)]);
-    }
-    if let Some(severity) = &args.severity {
-        request = request.query(&[("severity", severity)]);
+    let mut request =
+        bounded_conflict_client().get(foundation::sync_dto::sync_conflicts_url(&base));
+    for pair in foundation::sync_dto::sync_conflict_query(&args) {
+        request = request.query(&[pair]);
     }
     if let Some(key) = key {
         request = request.bearer_auth(key);
@@ -1209,79 +914,54 @@ pub async fn list_sync_conflicts_scoped(
         .await
         .map_err(|e| BridgeError::Internal(format!("conflict list request failed: {e}")))?;
 
-    #[derive(Deserialize)]
-    struct Body {
-        conflicts: Vec<SyncConflictDto>,
-    }
-
     let status = response.status();
     let text = response
         .text()
         .await
         .map_err(|e| BridgeError::Internal(format!("conflict list read failed: {e}")))?;
     conflict_list_http_outcome(status, &text)?;
-    let body: Body = serde_json::from_str(&text)
-        .map_err(|e| BridgeError::Internal(format!("conflict list decode failed: {e}")))?;
-    Ok(body.conflicts)
+    foundation::sync_dto::decode_sync_conflict_list(&text)
+        .map_err(|e| BridgeError::Internal(format!("conflict list decode failed: {e}")))
 }
 
 /// Check the conflict-list HTTP status before decoding.
 ///
 /// `CONFLICT-LIST-STATUS`: the list used to decode the body without
 /// looking at the status, so a `403 plan_required` surfaced as a
-/// decode failure instead of the subscription copy. 2xx proceeds; a
-/// plan gate is the typed subscription error; every other refusal
-/// names the HTTP status.
+/// decode failure instead of the subscription copy. The
+/// classification lives in `foundation::sync_dto::conflict_list_outcome`;
+/// this door maps each arm onto the error it always produced.
 pub fn conflict_list_http_outcome(
     status: reqwest::StatusCode,
     body: &str,
 ) -> Result<(), BridgeError> {
-    if status.is_success() {
-        return Ok(());
-    }
-    if status == reqwest::StatusCode::FORBIDDEN && body.contains("plan_required") {
-        return Err(kasirmu_core::CoreError::SubscriptionUpgradeRequired(
+    use foundation::sync_dto::ConflictListOutcome as Outcome;
+    match foundation::sync_dto::conflict_list_outcome(status.as_u16(), body) {
+        Outcome::Proceed => Ok(()),
+        Outcome::PlanRequired => Err(kasirmu_core::CoreError::SubscriptionUpgradeRequired(
             "cloud sync requires a paid plan".into(),
         )
-        .into());
+        .into()),
+        Outcome::Refused(_) => Err(BridgeError::Internal(format!(
+            "the sync server refused the conflict list (HTTP {status})"
+        ))),
     }
-    Err(BridgeError::Internal(format!(
-        "the sync server refused the conflict list (HTTP {status})"
-    )))
 }
 
 /// Map the sync server's answer to a conflict resolution to the
 /// command's answer. `2xx` recorded; `404` unknown/foreign/already
 /// closed (`Ok(false)`); anything else is a real failure
-/// (`CONFLICT-RESOLVE-STATUS`).
+/// (`CONFLICT-RESOLVE-STATUS`). The classification lives in
+/// `foundation::sync_dto::conflict_resolve_outcome`.
 pub fn conflict_resolve_outcome(status: reqwest::StatusCode) -> Result<bool, BridgeError> {
-    if status.is_success() {
-        return Ok(true);
+    use foundation::sync_dto::ConflictResolveOutcome as Outcome;
+    match foundation::sync_dto::conflict_resolve_outcome(status.as_u16()) {
+        Outcome::Recorded => Ok(true),
+        Outcome::NotOpen => Ok(false),
+        Outcome::Refused(_) => Err(BridgeError::Internal(format!(
+            "the sync server refused the conflict resolution (HTTP {status})"
+        ))),
     }
-    if status == reqwest::StatusCode::NOT_FOUND {
-        return Ok(false);
-    }
-    Err(BridgeError::Internal(format!(
-        "the sync server refused the conflict resolution (HTTP {status})"
-    )))
-}
-
-/// Percent-encode one URL path segment: everything outside the
-/// unreserved set becomes %XX, so a caller-supplied id containing
-/// `/`, `?` or `#` stays one segment naming one conflict row
-/// instead of addressing a different endpoint under the stored
-/// bearer key.
-fn encode_path_segment(segment: &str) -> String {
-    let mut encoded = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                encoded.push(byte as char)
-            }
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    encoded
 }
 
 /// Record a manager's decision on a conflict (scoped). Returns
@@ -1300,9 +980,8 @@ pub async fn resolve_sync_conflict_scoped(
     };
 
     let mut request = bounded_conflict_client()
-        .post(format!(
-            "{base}/api/sync/conflicts/{}/resolve",
-            encode_path_segment(&args.id)
+        .post(foundation::sync_dto::sync_conflict_resolve_url(
+            &base, &args.id,
         ))
         .json(&serde_json::json!({ "resolution": args.resolution }));
     if let Some(key) = key {

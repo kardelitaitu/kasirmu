@@ -1470,13 +1470,15 @@ fn import_snapshot_out_of_schema_fields_ignored() {
     // boundary (unknown fields are ignored, matching the DTO derives).
     let wire = serde_json::json!({
         "version": 1,
-        "products": [{"id":"p-extra","sku":"EXTRA-FIELDS","name":"Has Extra","price_minor":100,"currency":"USD","future_field":"kept"}],
+        // Same producer-shape note as tax_rates below: `track_serial` and
+        // `is_active` are required baseline columns, always travelled.
+        "products": [{"id":"p-extra","sku":"EXTRA-FIELDS","name":"Has Extra","price_minor":100,"currency":"USD","track_serial":false,"is_active":true,"future_field":"kept"}],
         // `future_flag` is this test's subject (unknown keys must be tolerated).
         // The two flags are required and always travelled -- baseline columns,
         // `20260813_init.sql:885,888` -- so omitting them would test a shape no
         // server produced rather than the unknown-key tolerance under test.
         "tax_rates": [{"id":"tax-extra","name":"Extra Tax","rate_bps":500,"is_default":false,"is_inclusive":false,"future_flag":true}],
-        "users": [{"id":"u-extra","username":"extra-user","display_name":"Extra User","role_id":"role-1","metadata":"ignored"}]
+        "users": [{"id":"u-extra","username":"extra-user","display_name":"Extra User","role_id":"role-1","is_active":true,"metadata":"ignored"}]
     });
     let _rt: transport::SyncSnapshotResponse =
         serde_json::from_value(wire).expect("unknown fields are tolerated");
@@ -1898,6 +1900,46 @@ fn import_snapshot_refuses_a_rate_scoped_to_both_columns() {
         0,
         "an ambiguous scope is never applied"
     );
+}
+
+#[test]
+fn import_snapshot_lands_a_legal_entity_scoped_rate_and_refuses_a_ghost_entity() {
+    // The legal-entity half of the scope rule: a rate scoped to an
+    // entity this store has lands AS entity-scoped (never flattened
+    // to tenant-global), and a rate scoped to an entity this store
+    // does not have is skipped whole, exactly like a ghost location.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    seed_scope(&conn, "ent-a", "loc-a");
+    let mut entity_rate = tax_rate("r-entity", "Entity", 1100);
+    entity_rate.legal_entity_id = Some("ent-a".into());
+    let mut ghost = tax_rate("r-entity-ghost", "Ghost", 1500);
+    ghost.legal_entity_id = Some("ent-ghost".into());
+    let snapshot = transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![],
+        tax_rates: vec![entity_rate, ghost],
+        users: vec![],
+    };
+    assert_eq!(
+        import_snapshot(&store, &snapshot).unwrap(),
+        1,
+        "the resolvable entity rate lands, the ghost entity rate skips"
+    );
+    assert_eq!(
+        stored_scope(&store, "r-entity"),
+        (Some("ent-a".into()), None, None, None),
+        "entity scope survives the wire, not flattened to tenant-global"
+    );
+    let ghost_present: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM tax_rates WHERE id = 'r-entity-ghost'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ghost_present, 0, "a ghost-entity row is not written at all");
 }
 
 #[test]
@@ -2589,6 +2631,73 @@ fn import_snapshot_rejects_oversize_sku_and_name() {
 }
 
 #[test]
+fn import_snapshot_rejects_padded_identities() {
+    // A whitespace-padded identity names no stored row: the upsert
+    // lands it verbatim as a distinct product/user/rate no reader
+    // exact-matches, while the real row never arrives and the
+    // import counts it as written. The queue arms refuse padded
+    // identities for exactly this reason; the bulk path must too,
+    // before the transaction opens.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![product(" TEA ", "Tea", 100)], vec![], vec![])
+        )
+        .is_err(),
+        "padded product sku must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut p = product("TEA", "Tea", 100);
+    p.id = " id-TEA ".into();
+    assert!(
+        import_snapshot(&store, &audit_snapshot(vec![p], vec![], vec![])).is_err(),
+        "padded product id must refuse"
+    );
+    assert_eq!(table_count(&store, "products"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![], vec![tax_rate(" t-1 ", "VAT", 1100)], vec![])
+        )
+        .is_err(),
+        "padded tax-rate id must refuse"
+    );
+    assert_eq!(table_count(&store, "tax_rates"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    assert!(
+        import_snapshot(
+            &store,
+            &audit_snapshot(vec![], vec![], vec![user(" bob ", "Bob", "cashier")])
+        )
+        .is_err(),
+        "padded username must refuse"
+    );
+    assert_eq!(table_count(&store, "users"), 0);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    seed_role(&conn, "cashier");
+    let store = Store::new(&conn);
+    let mut u = user("bob", "Bob", "cashier");
+    u.id = " id-bob ".into();
+    assert!(
+        import_snapshot(&store, &audit_snapshot(vec![], vec![], vec![u])).is_err(),
+        "padded user id must refuse"
+    );
+    assert_eq!(table_count(&store, "users"), 0);
+}
+
+#[test]
 fn import_snapshot_rejects_duplicate_rows_within_snapshot() {
     // Duplicate SKU with different prices: last-wins silently picks a
     // price and inflates the imported count past the rows written.
@@ -2766,6 +2875,45 @@ fn import_snapshot_skips_a_tax_rate_with_a_malformed_or_inverted_window() {
         table_count(&store, "tax_rates"),
         2,
         "t-vat (kept) + t-ok; the inverted row never lands"
+    );
+}
+
+#[test]
+fn import_snapshot_skips_tax_rates_with_misshapen_or_empty_windows() {
+    // The window guard's remaining arms: a bound that is not even
+    // YYYY-MM-DD shaped, an impossible calendar date as the END
+    // bound, and an empty window (from == to, exclusive end) are all
+    // skipped like the malformed-start case, while a usable sibling
+    // still lands.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let store = Store::new(&conn);
+    let mut misshapen = tax_rate("t-shape", "Shape", 500);
+    misshapen.effective_from = Some("2026/01/01".into());
+    let mut impossible_end = tax_rate("t-end", "End", 500);
+    impossible_end.effective_from = Some("2026-01-01".into());
+    impossible_end.effective_to = Some("2026-02-30".into());
+    let mut empty = tax_rate("t-empty", "Empty", 500);
+    empty.effective_from = Some("2026-06-01".into());
+    empty.effective_to = Some("2026-06-01".into());
+    let snapshot = audit_snapshot(
+        vec![],
+        vec![
+            misshapen,
+            impossible_end,
+            empty,
+            tax_rate("t-ok", "OK", 500),
+        ],
+        vec![],
+    );
+    assert_eq!(
+        import_snapshot(&store, &snapshot).unwrap(),
+        1,
+        "only the usable rate lands"
+    );
+    assert_eq!(
+        table_count(&store, "tax_rates"),
+        1,
+        "misshapen, impossible-end and empty windows never land"
     );
 }
 

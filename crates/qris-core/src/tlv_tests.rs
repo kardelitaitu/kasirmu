@@ -40,3 +40,55 @@ fn nested_round_trip() {
     assert_eq!(inner[1].tag, 2);
     assert_eq!(inner[1].value, "ID1020001234567");
 }
+
+#[test]
+fn tag_over_99_is_refused_not_emitted_as_three_digits() {
+    // The wire tag is exactly two decimal digits. A constructed payload can
+    // carry an out-of-range tag in its public `extra` vec; encoding it used
+    // to emit a three-digit tag ("10002.."), shifting every following field
+    // so a payer app reads a different payload than the one serialised.
+    for tag in [100u8, 255] {
+        let err = encode_field(tag, "XY").expect_err("tag over 99 must refuse");
+        assert!(
+            matches!(err, QrisError::InvalidTagValue { tag: t, .. } if t == tag),
+            "tag {tag}: got {err:?}"
+        );
+    }
+    // The boundary itself still encodes.
+    assert_eq!(encode_field(99, "XY").unwrap(), "9902XY");
+}
+
+#[test]
+fn garbled_tlv_refuses_instead_of_guessing() {
+    // Truncated trailing fragment: fewer than tag+length bytes remain.
+    let err = parse_tlvs("0002015").expect_err("truncated TLV must refuse");
+    assert!(
+        matches!(err, QrisError::TooShort { needed: 10, got: 7 }),
+        "got {err:?}"
+    );
+    // Non-digit tag field.
+    let err = parse_tlvs("AB02XY").expect_err("non-digit tag must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 0, .. }),
+        "got {err:?}"
+    );
+    // Non-digit length field.
+    let err = parse_tlvs("59ABXY").expect_err("non-digit length must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 59, .. }),
+        "got {err:?}"
+    );
+    // Declared length overruns the remaining payload.
+    let err = parse_tlvs("5999short").expect_err("overrun length must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 59, .. }),
+        "got {err:?}"
+    );
+    // Declared byte length lands mid-codepoint: refuse, never panic or
+    // lossy-decode a merchant name into different text.
+    let err = parse_tlvs("5901\u{e9}").expect_err("mid-codepoint length must refuse");
+    assert!(
+        matches!(err, QrisError::BadLength { tag: 59, .. }),
+        "got {err:?}"
+    );
+}

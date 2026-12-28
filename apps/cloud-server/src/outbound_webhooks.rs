@@ -169,6 +169,21 @@ pub fn validate_events(events: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Validate a tenant identity for the registry verbs.
+///
+/// A blank tenant is not an identity: an endpoint registered under ""
+/// (or whitespace) can never match a fan-out for a real tenant, so the
+/// 201 + one-time secret would certify a silently dead subscription.
+/// A padded tenant (" t-1 ") is the same orphan under a look-alike
+/// key. Both refuse loudly instead of being trimmed into a tenant the
+/// caller did not name.
+pub fn validate_tenant_id(tenant_id: &str) -> Result<(), String> {
+    if tenant_id.trim().is_empty() || tenant_id != tenant_id.trim() {
+        return Err("tenant_id must be a non-blank identity without surrounding whitespace".into());
+    }
+    Ok(())
+}
+
 /// Generate a per-endpoint signing secret (32 hex chars from a v4 UUID;
 /// 122 CSPRNG bits — HMAC key material, never reused across endpoints).
 fn new_secret() -> String {
@@ -239,6 +254,7 @@ pub fn create_endpoint_sqlite(
     url: &str,
     events: &[String],
 ) -> Result<(WebhookEndpoint, String), String> {
+    validate_tenant_id(tenant_id)?;
     validate_url(url)?;
     validate_events(events)?;
     let id = uuid::Uuid::now_v7().to_string();
@@ -270,6 +286,7 @@ pub fn list_endpoints_sqlite(
     conn: &rusqlite::Connection,
     tenant_id: &str,
 ) -> Result<Vec<WebhookEndpoint>, String> {
+    validate_tenant_id(tenant_id)?;
     let sql = format!(
         "SELECT {ENDPOINT_COLUMNS} FROM webhook_endpoints WHERE tenant_id = ?1 ORDER BY created_at"
     );
@@ -300,6 +317,7 @@ pub fn delete_endpoint_sqlite(
     tenant_id: &str,
     id: &str,
 ) -> Result<bool, String> {
+    validate_tenant_id(tenant_id)?;
     let n = conn
         .execute(
             "DELETE FROM webhook_endpoints WHERE tenant_id = ?1 AND id = ?2",
@@ -345,6 +363,7 @@ pub async fn create_endpoint_pg(
     url: &str,
     events: &[String],
 ) -> Result<(WebhookEndpoint, String), String> {
+    validate_tenant_id(tenant_id)?;
     validate_url(url)?;
     validate_events(events)?;
     let id = uuid::Uuid::now_v7().to_string();
@@ -387,6 +406,7 @@ pub async fn list_endpoints_pg(
     pool: &deadpool_postgres::Pool,
     tenant_id: &str,
 ) -> Result<Vec<WebhookEndpoint>, String> {
+    validate_tenant_id(tenant_id)?;
     let mut client = pool.get().await.map_err(|e| e.to_string())?;
     let tx = client.transaction().await.map_err(|e| e.to_string())?;
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
@@ -428,6 +448,7 @@ pub async fn delete_endpoint_pg(
     tenant_id: &str,
     id: &str,
 ) -> Result<bool, String> {
+    validate_tenant_id(tenant_id)?;
     let mut client = pool.get().await.map_err(|e| e.to_string())?;
     let tx = client.transaction().await.map_err(|e| e.to_string())?;
     tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
@@ -644,14 +665,34 @@ fn plan_delivery(payload: &str) -> Result<DeliveryPlan, String> {
     let event = parsed["event"]
         .as_str()
         .ok_or("webhook payload missing event")?;
-    let event_id = parsed["event_id"].as_str().unwrap_or("").to_owned();
+    // The producer (fanout_inner) always embeds these fields, so a
+    // payload without them is corrupt. Refuse by name, like url/secret/
+    // event above, rather than signing a body with a null id/tenant:
+    // that would destroy the receiver's dedupe key and tenant
+    // attribution while the outbox marks the event sent.
+    let event_id = parsed["event_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("webhook payload missing event_id")?;
+    let occurred_at = parsed["occurred_at"]
+        .as_str()
+        .ok_or("webhook payload missing occurred_at")?;
+    let tenant_id = parsed["tenant_id"]
+        .as_str()
+        .ok_or("webhook payload missing tenant_id")?;
+    // `data` may legitimately be JSON null (a queue payload of `null`
+    // fans out as data:null), so presence of the key is the contract.
+    let data = parsed
+        .get("data")
+        .ok_or("webhook payload missing data")?
+        .clone();
 
     let body = serde_json::json!({
-        "id": parsed["event_id"],
+        "id": event_id,
         "type": event,
-        "occurred_at": parsed["occurred_at"],
-        "tenant_id": parsed["tenant_id"],
-        "data": parsed["data"],
+        "occurred_at": occurred_at,
+        "tenant_id": tenant_id,
+        "data": data,
     })
     .to_string();
     let signature = signature(secret, body.as_bytes());
@@ -659,7 +700,7 @@ fn plan_delivery(payload: &str) -> Result<DeliveryPlan, String> {
     Ok(DeliveryPlan {
         url: url.to_owned(),
         event: event.to_owned(),
-        event_id,
+        event_id: event_id.to_owned(),
         body,
         signature,
     })
@@ -1082,6 +1123,19 @@ fn unauthorized() -> axum::response::Response {
         .into_response()
 }
 
+/// 400 response when the named tenant is blank/padded, else `None`.
+/// Checked in the handlers so list/delete refuse as the bad request
+/// they are, rather than falling into the store-failure 500 arm.
+fn tenant_refusal(tenant_id: &str) -> Option<axum::response::Response> {
+    validate_tenant_id(tenant_id).err().map(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response()
+    })
+}
+
 fn admin_ok(headers: &HeaderMap, state: &OutboundState) -> bool {
     kasirmu_api::routes::tokens::admin_key_authorised(headers, state.admin_key.as_deref())
 }
@@ -1093,6 +1147,9 @@ async fn list_handler(
 ) -> axum::response::Response {
     if !admin_ok(&headers, &state) {
         return unauthorized();
+    }
+    if let Some(refusal) = tenant_refusal(&q.tenant_id) {
+        return refusal;
     }
     let result = match &state.pg {
         Some(pool) => list_endpoints_pg(pool, &q.tenant_id).await,
@@ -1122,6 +1179,9 @@ async fn create_handler(
 ) -> axum::response::Response {
     if !admin_ok(&headers, &state) {
         return unauthorized();
+    }
+    if let Some(refusal) = tenant_refusal(&body.tenant_id) {
+        return refusal;
     }
     let events = body.events.unwrap_or_else(|| vec![WILDCARD.to_string()]);
     let result = match &state.pg {
@@ -1157,6 +1217,9 @@ async fn delete_handler(
 ) -> axum::response::Response {
     if !admin_ok(&headers, &state) {
         return unauthorized();
+    }
+    if let Some(refusal) = tenant_refusal(&q.tenant_id) {
+        return refusal;
     }
     let result = match &state.pg {
         Some(pool) => delete_endpoint_pg(pool, &q.tenant_id, &id).await,

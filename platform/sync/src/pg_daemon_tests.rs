@@ -1823,6 +1823,87 @@ fn pg_apply_push_outcomes_truncated_results_leave_trailing_items_pending() {
     );
 }
 
+/// Every non-`Accepted` outcome arm whose local write fails must surface
+/// the failure instead of reporting a clean batch: a duplicate-id replay
+/// that cannot be marked synced, a genuine rejection that cannot be
+/// marked failed, and a conflict whose resolution cannot be recorded
+/// all leave their row `pending` behind a server-side verdict. The
+/// returned error is the FIRST failure (the caller shows one cycle
+/// error), and once the write heals the same outcomes resolve the rows
+/// — nothing was half-marked by the failed pass.
+#[test]
+fn pg_apply_push_outcomes_unwritable_rows_surface_first_error_and_stay_pending() {
+    let conn = migrations::fresh_db();
+    let store = Store::new(&conn);
+    let queue = SyncQueue::new();
+    let duplicate_id = enqueue_item(&conn, "sale.create", "{\"n\":1}");
+    let rejected_id = enqueue_item(&conn, "sale.create", "{\"n\":2}");
+    let conflict_id = enqueue_item(&conn, "sale.create", "{\"n\":3}");
+    let pending = store.list_pending_offline().unwrap();
+    assert_eq!(pending.len(), 3);
+    // Outcomes align with the pending order the applier zips against.
+    let mut server_item = pending
+        .iter()
+        .find(|item| item.id == conflict_id)
+        .expect("conflict item is pending")
+        .clone();
+    server_item.id = "pg-server-copy".into();
+    server_item.created_at = (chrono::Utc::now() + chrono::Duration::hours(1))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    let outcome_for = |item: &OfflineQueueItem| {
+        if item.id == duplicate_id {
+            crate::transport::PushOutcome::Rejected {
+                reason: format!(
+                    "{}{}",
+                    kasirmu_core::sync_client::DUPLICATE_ID_REJECTION_PREFIX,
+                    duplicate_id
+                ),
+            }
+        } else if item.id == rejected_id {
+            crate::transport::PushOutcome::Rejected {
+                reason: "pg insert failed: deadlock detected".into(),
+            }
+        } else {
+            crate::transport::PushOutcome::Conflict(server_item.clone())
+        }
+    };
+    let results: Vec<_> = pending.iter().map(outcome_for).collect();
+
+    // Fail ONLY the outcome writes: reads keep working, which is the
+    // exact split a log-only applier would hide behind a clean cycle.
+    conn.execute_batch(
+        "CREATE TRIGGER pg_push_outcome_block_update
+             BEFORE UPDATE ON offline_queue
+             BEGIN SELECT RAISE(ABORT, 'push outcome write blocked'); END;",
+    )
+    .unwrap();
+
+    let error = apply_push_outcomes(&queue, &store, &pending, &results)
+        .expect("unwritable outcome rows must surface, not report a clean batch");
+    assert!(
+        error.contains("push outcome write blocked"),
+        "the surfaced error carries the write failure, got: {error}"
+    );
+    for id in [&duplicate_id, &rejected_id, &conflict_id] {
+        assert_eq!(
+            status_of(&conn, id),
+            "pending",
+            "a verdict that could not be recorded leaves the row pending for retry"
+        );
+    }
+
+    // The write heals: replaying the same verdicts resolves every row,
+    // proving the failed pass half-marked nothing.
+    conn.execute_batch("DROP TRIGGER pg_push_outcome_block_update")
+        .unwrap();
+    let error = apply_push_outcomes(&queue, &store, &pending, &results);
+    assert!(error.is_none(), "healed replay is clean, got: {error:?}");
+    assert_eq!(status_of(&conn, &duplicate_id), "synced");
+    assert_eq!(status_of(&conn, &rejected_id), "failed");
+    assert_eq!(status_of(&conn, &conflict_id), "synced");
+}
+
 // ── SYNC-09 mid-pull rewind vs the tick-end rebuild restore ────────────
 
 /// The mid-pull guard's predicate: the durable pair moving away from the pair
@@ -3100,6 +3181,180 @@ async fn harness_snapshot_import_failure_retains_stale_anchor() {
     );
 }
 
+/// Snapshot-FETCH failure through the harness (the import-failure pin
+/// above covers a fetched-but-unimportable snapshot; this covers the
+/// fetch itself failing): the pull answers AnchorExpired and
+/// `fetch_snapshot` errors. The durable anchor must stay at the stale
+/// value, nothing may be imported, and the cycle error must name the
+/// failed fetch — then the next tick, fetching successfully, must
+/// complete recovery from that same stale anchor. Advancing or
+/// clearing the anchor on a failed fetch would silently skip the
+/// retention gap the snapshot exists to repair.
+#[tokio::test]
+async fn harness_snapshot_fetch_failure_retains_anchor_then_retry_recovers() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2025-12-01T00:00:00.000Z")).await;
+
+    let expired = || {
+        Err(crate::SyncError::AnchorExpired {
+            oldest_available: Some("2026-01-01T00:00:00.000Z".into()),
+        })
+    };
+    let (transport, script) = PgTransport::scripted("tenant-a", vec![], vec![expired(), expired()]);
+    script.set_snapshot(Err(crate::SyncError::Transport(
+        "snapshot endpoint unreachable".into(),
+    )));
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 1, "recovery fetches one snapshot");
+    {
+        let s = status.read().await;
+        assert_eq!(s.last_pulled, 0);
+        assert!(
+            s.last_error
+                .as_deref()
+                .is_some_and(|e| e.contains("snapshot recovery fetch failed")),
+            "the cycle error must report the failed fetch, got {:?}",
+            s.last_error
+        );
+        assert_eq!(s.idle_reason, None, "a failed recovery is not idle");
+    }
+    {
+        let conn = db.lock().await;
+        let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+        assert_eq!(
+            anchor.since.as_deref(),
+            Some("2025-12-01T00:00:00.000Z"),
+            "a failed fetch must not move the anchor to the retained boundary"
+        );
+        assert_eq!(anchor.cursor, None);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE sku = 'PG-SNAPSHOT'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0, "a failed fetch imports nothing");
+    }
+
+    // Retry tick: the fetch now succeeds and recovery completes from
+    // the retained stale anchor.
+    script.set_snapshot(Ok(crate::transport::SyncSnapshotResponse {
+        version: 1,
+        products: vec![crate::transport::SnapshotProduct {
+            id: "pg-snapshot-product".into(),
+            sku: "PG-SNAPSHOT".into(),
+            name: "PG Snapshot Product".into(),
+            price_minor: 250,
+            currency: "USD".into(),
+            ..Default::default()
+        }],
+        tax_rates: vec![],
+        users: vec![],
+    }));
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(script.snapshot_calls(), 2, "the retry fetches again");
+    assert_eq!(
+        script.pull_calls().as_slice(),
+        [
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+            (Some("2025-12-01T00:00:00.000Z".to_string()), None),
+        ],
+        "both ticks pull from the retained stale anchor"
+    );
+    let s = status.read().await;
+    assert!(
+        s.last_error.is_none(),
+        "the recovery tick is a clean cycle, got {:?}",
+        s.last_error
+    );
+    drop(s);
+    let conn = db.lock().await;
+    let anchor = Store::new(&conn).get_sync_pull_state().unwrap();
+    assert_eq!(
+        anchor.since.as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "the anchor moves only once the snapshot actually imports"
+    );
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM products WHERE sku = 'PG-SNAPSHOT'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "the retry imports the snapshot product");
+}
+
+/// Pending-count-unknown through a whole PG tick: the offline queue
+/// table is unreadable, so both the read phase and the end-of-tick
+/// queue-depth read fail. Status must report PENDING_COUNT_UNKNOWN,
+/// never a drained-looking 0 — `pg_sync_status` feeds the operator's
+/// backlog indicator, and a broken terminal claiming an empty queue
+/// hides a growing backlog. The dead-letter read (its table intact)
+/// still reports a real 0, proving unknown is per-read, not a blanket
+/// failure value. No transport may be attempted and the anchor must
+/// not move. (The HTTP lane pins the same contract in
+/// `http_harness_read_phase_failure_surfaces_and_attempts_nothing`.)
+#[tokio::test]
+async fn harness_pg_unreadable_queue_reports_pending_unknown_not_zero() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE offline_queue;").unwrap();
+    }
+    // Answers that WOULD succeed: any call into them is the failure.
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![PushOutcome::Accepted],
+        vec![Ok(PullResponse {
+            items: vec![],
+            next_cursor: None,
+        })],
+    );
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+    assert!(script.pushed_ids().is_empty(), "no push attempted");
+    assert!(script.pull_calls().is_empty(), "no pull attempted");
+    assert_eq!(script.snapshot_calls(), 0, "no snapshot attempted");
+    let s = status.read().await;
+    assert_eq!(
+        s.pending_count, PENDING_COUNT_UNKNOWN,
+        "an unreadable queue reports unknown depth, never a drained 0"
+    );
+    assert_eq!(
+        s.dead_letter_count, 0,
+        "the readable dead-letter count still reports its real zero"
+    );
+    assert_eq!(s.last_pushed, 0);
+    assert_eq!(s.last_pulled, 0);
+    assert_eq!(s.idle_reason, None, "a failed read is not deliberate idle");
+    assert!(
+        s.last_error.is_some(),
+        "the read failure surfaces on daemon status"
+    );
+    assert!(s.last_sync_at.is_some(), "the failed cycle still stamps");
+    drop(s);
+    let conn = db.lock().await;
+    assert_eq!(
+        Store::new(&conn)
+            .get_sync_pull_state()
+            .unwrap()
+            .since
+            .as_deref(),
+        Some("2026-01-01T00:00:00.000Z"),
+        "a failed read must not move the durable anchor"
+    );
+}
+
 /// An UNREADABLE `pg_sync.enabled` is not a deliberate OFF. The read
 /// used to collapse to `false`, so a settings-table failure reported
 /// the explicit PgSyncDisabled idle state — clean, error-free, and
@@ -3533,4 +3788,73 @@ async fn daemon_start_with_sink_reports_spawn_and_already_running() {
     );
     assert!(daemon.stop().await, "stop must confirm the run loop exited");
     assert!(!daemon.is_running().await);
+}
+
+/// Every pg_sync config read that cannot be READ must refuse the
+/// cycle by name and attempt no transport — not just the host (pinned
+/// above). The password arm was the exception: an unreadable /
+/// undecryptable `pg_sync.password` was logged and then presented to
+/// PostgreSQL as an EMPTY password, so an integrity failure became a
+/// blank-credential connect attempt (which a trust-authenticated or
+/// passwordless role would accept) instead of the refusal every
+/// neighbouring read already makes. A malformed `require_tls` or
+/// `license.tenant_id` likewise must never degrade to plaintext or
+/// the "default" tenant. Trigger per key: a stored value that is not
+/// valid UTF-8, so the settings read itself fails.
+#[tokio::test]
+async fn harness_pg_unreadable_config_setting_refuses_cycle_by_name() {
+    for key in [
+        "pg_sync.port",
+        "pg_sync.dbname",
+        "pg_sync.user",
+        "pg_sync.password",
+        "pg_sync.require_tls",
+        "license.tenant_id",
+    ] {
+        let db = setup_db();
+        seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+        {
+            let conn = db.lock().await;
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?1, CAST(x'80ff' AS TEXT)) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [key],
+            )
+            .unwrap();
+        }
+        let (transport, script) = PgTransport::scripted(
+            "tenant-a",
+            vec![PushOutcome::Accepted],
+            vec![Ok(PullResponse {
+                items: vec![],
+                next_cursor: None,
+            })],
+        );
+        let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+        run_harness_tick(&db, &status, &noop_settings_sink(), &transport).await;
+
+        assert!(
+            script.pushed_ids().is_empty(),
+            "{key}: no push attempted on an unreadable config"
+        );
+        assert!(
+            script.pull_calls().is_empty(),
+            "{key}: no pull attempted on an unreadable config"
+        );
+        assert_eq!(
+            script.snapshot_calls(),
+            0,
+            "{key}: no snapshot attempted on an unreadable config"
+        );
+        let s = status.read().await;
+        let err = s
+            .last_error
+            .as_deref()
+            .unwrap_or_else(|| panic!("{key}: unreadable setting must surface as the cycle error"));
+        assert!(
+            err.contains(key),
+            "{key}: the error must name the unreadable setting, got: {err}"
+        );
+    }
 }
