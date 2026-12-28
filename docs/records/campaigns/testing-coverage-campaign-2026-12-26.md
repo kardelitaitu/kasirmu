@@ -14443,3 +14443,22 @@ One case now drives it, and pins the threshold from the other side in the same t
 BOTH the vertical drift and 50 px, and the gesture lasts at most 300 ms; `fireEvent.touchStart` with
 `touches` and `fireEvent.touchEnd` with `changedTouches` is enough under jsdom — no timers needed
 beyond the dialog's own 300 ms exit. Measured: `:336` 0 -> 1.
+
+### Screening that ended in a revert: `queue.rs`'s dedup scan
+
+`platform/sync/src/queue.rs` was the next candidate by dark-line count, and the dedup fallback
+(`196-214`) looked like the gap: it skips pending payloads that are not JSON, and the semantic
+dedup test only feeds valid variants. A test was written for exactly that input class — a legacy
+row with payload `not json at all`, then a real enqueue that must NOT be suppressed:
+
+- with the test: `queue.rs` 663/715 lines
+- without it (the pair-233 report): `queue.rs` 663/715 lines
+
+Identical. The `if let Ok(...)` false arm was already exercised by the semantic test's
+non-matching rows, and cargo-llvm-cov's JSON carries **no branch data** (every Rust file reports
+`branches 0/0`), so an arm-level delta cannot be shown at all. Per the round-228 rule — a case that
+flips nothing against the pair is reverted rather than kept as redundant — the test was reverted.
+
+The transferable fact: on the Rust side, rank by DARK LINES only. There is no branch counter to
+rank by, which is why the UI rounds (v8, with per-arm counts) can hunt single arms and the Rust
+rounds cannot.
