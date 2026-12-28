@@ -27,9 +27,9 @@
 //!
 //! Self-write (`user_id == session.user_id`) is allowed without any grant: a
 //! cashier owns their own face. Writing someone ELSE's avatar requires
-//! `staff:update`, which is the manager path the staff drawer uses. There is
-//! deliberately no third case — a caller who is neither the subject nor a
-//! staff editor is denied.
+//! `staff:update` AND H3 staff reach over the target — the same reach
+//! `update_staff_scoped` enforces, so a branch manager cannot deface or
+//! clear another branch's avatar. There is deliberately no third case.
 
 use std::path::Path;
 
@@ -40,11 +40,12 @@ use kasirmu_core::session::SessionContext;
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 use crate::products_images::ingest_to_store;
+use crate::staff::enforce_staff_scope_policy;
 
 /// Gate a write to `user_id`'s avatar.
 ///
 /// Returns `Ok(())` for a self-write, otherwise enforces `staff:update`
-/// scope-aware against the global identity DB.
+/// scope-aware plus H3 staff reach over the target (global identity DB).
 ///
 /// # Errors
 ///
@@ -59,7 +60,9 @@ async fn require_avatar_write(
         return Ok(());
     }
     ctx.require_session_permission(session, permissions::STAFF_UPDATE)
-        .await
+        .await?;
+    let db = ctx.lock_global().await;
+    enforce_staff_scope_policy(&Store::new(&db), &session.user_id, Some(user_id), None)
 }
 
 /// Set `user_id`'s avatar from the image at `source_path`.
@@ -78,8 +81,8 @@ async fn require_avatar_write(
 ///
 /// Returns [`BridgeError::InvalidSession`] for an unknown/expired token,
 /// [`BridgeError::PermissionDenied`] when the caller is neither the subject
-/// nor a `staff:update` holder, [`BridgeError::Invalid`] for an empty path or
-/// an image the pipeline rejects, and [`BridgeError::Core`] /
+/// nor a `staff:update` holder within staff reach of the target,
+/// [`BridgeError::Invalid`] for an empty path or an image the pipeline rejects, and [`BridgeError::Core`] /
 /// [`BridgeError::Internal`] on store or filesystem failures.
 pub async fn set_avatar_scoped(
     ctx: &BridgeCtx<'_>,
