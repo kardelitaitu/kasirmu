@@ -72,8 +72,7 @@ object AtRestKeyStore {
   @JvmStatic
   fun getSecret(name: String): String? {
     val stored = prefs().getString(name, null) ?: return null
-    val parts = stored.split(":", limit = 2)
-    require(parts.size == 2) { "wrapped secret for $name is malformed" }
+    val parts = splitWrapped(stored, name)
     val key = wrappingKey(create = false)
       ?: throw IllegalStateException("wrapping key missing for existing entry $name")
     val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -85,6 +84,20 @@ object AtRestKeyStore {
     cipher.updateAAD(name.toByteArray(Charsets.UTF_8))
     val plain = cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP))
     return String(plain, Charsets.UTF_8)
+  }
+
+  /**
+   * Split a stored `base64(iv):base64(ciphertext)` blob. Anything
+   * else — no separator, empty iv, empty ciphertext — is a corrupt
+   * entry and refuses loudly; it must never read as absent, or the
+   * caller would generate a fresh install key over existing rows.
+   */
+  internal fun splitWrapped(stored: String, name: String): List<String> {
+    val parts = stored.split(":", limit = 2)
+    require(parts.size == 2 && parts.all { it.isNotEmpty() }) {
+      "wrapped secret for $name is malformed"
+    }
+    return parts
   }
 
   @JvmStatic
@@ -105,7 +118,14 @@ object AtRestKeyStore {
   @JvmStatic
   fun deleteSecret(name: String): Boolean {
     val existed = prefs().contains(name)
-    prefs().edit().remove(name).commit()
+    // A failed commit means the wrapped blob is still on disk.
+    // Returning `existed` anyway would claim a retired key is gone
+    // while it remains readable — install-key rotation retirement
+    // relies on a delete failure surfacing as an error, with both
+    // keys still present. Failures throw, per the class contract.
+    if (!prefs().edit().remove(name).commit()) {
+      throw IllegalStateException("could not delete wrapped secret for $name")
+    }
     return existed
   }
 }
