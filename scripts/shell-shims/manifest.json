@@ -525,6 +525,7 @@
     },
     {
       "module": "stock_transfers",
+  "test_modules": {"desktop": "stock_transfers_shim_tests"},
       "doc": ["Stock Transfers Tauri commands.", "Bodies live in kasirmu_bridge::stock_transfers; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [

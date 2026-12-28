@@ -15528,3 +15528,80 @@ roles — `role-sync` with `["sync:manage"]` and `role-sync-viewer` with `["repo
 — and one user each; AppState::for_test_with_conn; a tempdir StoreDatabaseManager;
 open_store("store-a") + seed_provisioned_baseline; two session tokens. The viewer token
 is what makes the permission gate a measured fact instead of an assumption.
+
+## Round 269 — the stock-transfer shims, and a red HEAD the pair caught first (2026-12-28, kasirmu-app)
+
+Round 9 of the kasirmu-app objective began by ranking every file in `apps/` by TRUE dark
+lines (a line is dark only when *every* segment on it reads zero) out of the pair-256 run B.
+The Tauri shells own the top of that list, but most of the leaders are typed against the
+default Wry runtime — `configure(app: &mut tauri::App)` in `setup_lan.rs`,
+`setup_daemons.rs` and `app_setup.rs`, and `AppState::new(app: &AppHandle)` — so a
+`MockRuntime` app cannot call them at all.
+
+### The generated modules were the real gap
+
+`apps/desktop-tauri/src/commands/stock_transfers.rs` and its tablet twin measured **0/156
+lines each**. Both are generated from `scripts/shell-shims/manifest.json` by
+`scripts/dev/gen-shell-shims.py`, ten doors apiece, and the desktop prelude even carried the
+comment *“Retained for the sibling test module …”* — for a suite that did not exist. The
+tablet epilogue wires a 2 KB `stock_transfers_tests.rs`, but it pins DTO shapes only: no test
+in either shell had ever entered a command body.
+
+Four cases now do, against a seeded store through a mock app (desktop module
+`stock_transfers_shim_tests.rs`; the same cases appended to the tablet file, which already
+owns `mod tests;`):
+
+| Case | Doors | What it pins |
+|---|---|---|
+| draft lifecycle | create, get, list, get_lines, add_line, remove_line | status `draft`, `TRF-` number, `created_by`, no `sent_at`, **no stock moved**; ghost id → `None`/`Core` |
+| send | send, list_in_transit | source `stock_summary` 20 → 14, destination 0, status `in_transit` + `sent_at`, the transfer appears in the in-transit list |
+| receive | receive | destination credited to 6, status `received`, `received_by` = the session user, `received_at` set, a second receive refuses |
+| cancel + refusal | cancel, create | cancelled with stock untouched; an unknown location id is `AppError::Invalid` |
+
+The permission under test is `inventory:transfer` (`permissions::INVENTORY_TRANSFER`),
+checked against the **global** db, while the location/terminal ids are validated against
+**active rows in the store** db — the fixture therefore seeds both databases.
+
+### Evidence
+
+| File | Before | After | True dark |
+|---|---|---|---|
+| desktop `commands/stock_transfers.rs` | 0/156 (0.0%) | **146/156 (93.6%)** | 10 → 10, all `#[tauri::command]` attribute lines |
+| tablet `commands/stock_transfers.rs` | 0/156 (0.0%) | **146/156 (93.6%)** | 10 → 10, attribute lines only |
+
+Totals identical in both shells because the generated bodies are identical; reports
+`/Volumes/External/kasirmu-tmp/st269app.json` and `st269mobile.json`. Tests: desktop 4/4,
+tablet 8/8 (the four new cases plus the four existing DTO pins).
+
+### The red HEAD the pair found before this slice
+
+The workspace pair launched at the start of the round aborted **both** runs at test 1,435 of
+17,992: `commands::topology::topology_command_tests::save_accepts_empty_node_id_when_unique`
+still asserted the pre-`e847e4304` policy (*“only duplicates should be rejected”*) while the
+identity gate now refuses a blank node id (`code: "invalid-identity"`, *“node id must be a
+non-empty identity without whitespace or control characters”*). The gate landed in
+`modules/topology/src/persistence.rs:838-848` with its own test
+(`persistence_tests.rs:148 topology_structure_identities_must_classify`); the shell test was
+the stale side. It now asserts the refusal *and* that `load_topology_data` returns `None` — a
+refused save persists nothing. 49/49 topology command tests green.
+
+### Wiring note
+
+Desktop takes the generated module through the manifest
+(`"test_modules": {"desktop": "stock_transfers_shim_tests"}`); the generator emitted exactly
+the four-line `#[cfg(test)]` block and `verify-shell-shims.py` reports OK. The tablet shell
+**cannot** take a generated module — its epilogue already mounts `mod tests;` — so its copy
+lives in the existing file. That is also why one manifest key is not enough to give both
+shells a suite: `gen-shell-shims.py` hardcodes `mod tests;` and a duplicate module name does
+not compile.
+
+### Lessons
+
+- A generated module is a coverage hole with a confident comment on top. `0/156` in **both**
+  shells, with a prelude naming a suite that was never written, is the shape to grep for.
+- One manifest key can wire only one shell when the other already owns `mod tests;` — port the
+  cases into that file instead of fighting the generator.
+- The pair is a suite gate as much as a measurement: it found the topology red HEAD before any
+  coverage work happened.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
