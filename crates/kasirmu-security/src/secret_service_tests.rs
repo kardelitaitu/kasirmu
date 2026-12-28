@@ -326,3 +326,22 @@ fn blank_set_is_refused_before_delete_then_create() {
     assert!(set_secret(&fake, "other", "").is_err());
     assert_eq!(fake.item_count("other"), 0);
 }
+
+/// Read-side twin: a legacy blank item reads as absent so
+/// presence-keyed HMAC sign/verify never runs on blank key material.
+#[test]
+fn legacy_blank_item_reads_as_absent() {
+    let fake = FakeBackend::default();
+    for blank in ["", "   "] {
+        fake.seed("acct", blank.as_bytes().to_vec());
+        assert_eq!(
+            get_secret(&fake, "acct").unwrap(),
+            None,
+            "legacy blank {blank:?} must read as unconfigured"
+        );
+        // Reset to a single item for the next case.
+        fake.state.lock().unwrap().items.clear();
+    }
+    fake.seed("acct", b" pad ".to_vec());
+    assert_eq!(get_secret(&fake, "acct").unwrap(), Some(" pad ".into()));
+}

@@ -145,6 +145,34 @@ fn in_memory_blank_value_is_refused_and_never_clobbers() {
     assert_eq!(k.get_secret("flag").unwrap(), Some(" pad ".into()));
 }
 
+/// Read-side twin of the blank-setter refusal: a legacy blank entry
+/// (planted before the setter refused, or by another writer) must
+/// read as absent, never `Some(blank)` — presence-keyed readers
+/// (device-binding HMAC sign/verify) would otherwise run on empty,
+/// publicly-known key material anyone can forge with. Absent is the
+/// repair shape: sign mints a fresh secret, verify refuses, the
+/// install key regenerates. A padded real secret reads verbatim.
+#[test]
+fn in_memory_legacy_blank_entry_reads_as_absent() {
+    let k = InMemoryKeyring::new();
+    for blank in ["", "   ", "\t\n "] {
+        k.secrets
+            .lock()
+            .unwrap()
+            .insert("flag".into(), blank.into());
+        assert_eq!(
+            k.get_secret("flag").unwrap(),
+            None,
+            "legacy blank {blank:?} must read as unconfigured"
+        );
+    }
+    k.secrets
+        .lock()
+        .unwrap()
+        .insert("flag".into(), " pad ".into());
+    assert_eq!(k.get_secret("flag").unwrap(), Some(" pad ".into()));
+}
+
 /// Secret names containing path separators, slashes, dots, and
 /// Unicode are stored verbatim — the keyring does not interpret
 /// or sanitize names. Pins the API contract.

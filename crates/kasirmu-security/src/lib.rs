@@ -134,6 +134,20 @@ pub(crate) fn refuse_blank_secret_value(name: &str, value: &str) -> Result<(), S
     Ok(())
 }
 
+/// The read-side twin every backend in this crate applies in
+/// `get_secret`: a legacy blank entry (stored before the setter
+/// refused blank, or planted by another writer) reads as absent,
+/// never `Some(blank)`. Presence-keyed readers take `Some(s)` at
+/// face value — device-binding HMAC sign/verify would otherwise run
+/// on empty, publicly-known, forgeable key material, and a blank
+/// install-key entry would read as malformed and never regenerate.
+/// Absent is the repair shape: signing mints a fresh secret,
+/// verification refuses, the install key regenerates. A padded real
+/// secret passes through verbatim.
+pub(crate) fn blank_secret_as_absent(secret: Option<String>) -> Option<String> {
+    secret.filter(|value| !value.trim().is_empty())
+}
+
 /// OS-level credential store abstraction.
 ///
 /// Implementations store secrets in the platform's native keyring:
@@ -153,7 +167,12 @@ pub(crate) fn refuse_blank_secret_value(name: &str, value: &str) -> Result<(), S
 /// ```
 pub trait Keyring {
     /// Retrieve a secret by name. Returns `None` if the secret doesn't
-    /// exist.
+    /// exist — and also for a present-but-blank legacy entry: blank is
+    /// unconfigured (see [`set_secret`](Self::set_secret)), so it must
+    /// never reach a presence-keyed reader as `Some(blank)`. Every
+    /// backend in this crate enforces this via
+    /// `blank_secret_as_absent`; external implementations must read
+    /// blank as absent identically.
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError>;
 
     /// Store a secret, overwriting any existing value with the same
@@ -340,7 +359,7 @@ impl Keyring for InMemoryKeyring {
             .secrets
             .lock()
             .map_err(|e| SecurityError::KeyUnavailable(format!("lock poisoned: {e}")))?;
-        Ok(map.get(name).cloned())
+        Ok(blank_secret_as_absent(map.get(name).cloned()))
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {

@@ -330,3 +330,20 @@ fn fake_blank_set_is_refused_and_preserves_existing() {
     assert!(k.set_secret("other", "").is_err());
     assert_eq!(k.get_secret("other").unwrap(), None);
 }
+
+/// Read-side twin: a legacy blank Keychain entry reads as absent so
+/// presence-keyed HMAC sign/verify never runs on blank key material.
+#[test]
+fn fake_legacy_blank_entry_reads_as_absent() {
+    let (k, fake) = fake_keyring();
+    for blank in ["", "   "] {
+        fake.seed("acct", blank.as_bytes().to_vec());
+        assert_eq!(
+            k.get_secret("acct").unwrap(),
+            None,
+            "legacy blank {blank:?} must read as unconfigured"
+        );
+    }
+    fake.seed("acct", b" pad ".to_vec());
+    assert_eq!(k.get_secret("acct").unwrap(), Some(" pad ".into()));
+}

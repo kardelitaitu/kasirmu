@@ -85,7 +85,7 @@ pub(crate) fn get_secret(
     let bytes = backend.get_secret_item(item, &session)?;
     let secret = String::from_utf8(bytes)
         .map_err(|e| SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}")))?;
-    Ok(Some(secret))
+    Ok(crate::blank_secret_as_absent(Some(secret)))
 }
 
 /// Write `value` under `name`, replacing any existing item.

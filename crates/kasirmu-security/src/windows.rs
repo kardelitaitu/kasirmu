@@ -86,7 +86,7 @@ impl Keyring for WindowsCredentialManager {
             s
         };
 
-        Ok(Some(secret))
+        Ok(crate::blank_secret_as_absent(Some(secret)))
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
