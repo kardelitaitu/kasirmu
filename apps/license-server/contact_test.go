@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -404,5 +406,142 @@ func TestContactHandler_TrailingJSONRejected(t *testing.T) {
 	}
 	if hit {
 		t.Fatal("trailing-JSON submission must not be forwarded")
+	}
+}
+
+// ── Wave-3 remainder: decode/validation and Discord failure arms ────
+
+// TestContactHandler_MalformedJSONAndEmailArms: malformed JSON, an
+// over-long email, and a display-name address (parses, but is not the
+// bare address the form promises) are all 400s before forwarding.
+func TestContactHandler_MalformedJSONAndEmailArms(t *testing.T) {
+	resetRateLimiters()
+	t.Setenv("OZ_DISCORD_WEBHOOK", "")
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux: %v", err)
+	}
+
+	resetLimiterBuckets()
+	rec := postContact(t, mux, `{"name":`, "")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid JSON body") {
+		t.Errorf("malformed JSON: got %d %s, want 400 invalid JSON body", rec.Code, rec.Body.String())
+	}
+
+	resetLimiterBuckets()
+	longEmail := strings.Repeat("a", contactEmailMax) + "@example.com"
+	rec = postContact(t, mux,
+		`{"name":"Budi","email":"`+longEmail+`","message":"this is a long enough message"}`, "")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "at most 200 characters") {
+		t.Errorf("over-long email: got %d %s, want 400 email length", rec.Code, rec.Body.String())
+	}
+
+	resetLimiterBuckets()
+	rec = postContact(t, mux,
+		`{"name":"Budi","email":"Budi <budi@example.com>","message":"this is a long enough message"}`, "")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "valid address") {
+		t.Errorf("display-name email: got %d %s, want 400 valid address", rec.Code, rec.Body.String())
+	}
+}
+
+// TestPostToDiscord_TransportFailure: an unreachable webhook (connection
+// refused, not an HTTP status) propagates as an error so the handler
+// answers 502 instead of reporting delivery Discord never received.
+func TestPostToDiscord_TransportFailure(t *testing.T) {
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	url := webhook.URL
+	webhook.Close() // nothing listens now: dial is refused
+
+	err := postToDiscord(url, "Budi", "budi@example.com", "this is a long enough message")
+	if err == nil {
+		t.Fatal("unreachable webhook must error, got nil (reported as delivered)")
+	}
+	var statusErr *webhookStatusError
+	if errors.As(err, &statusErr) {
+		t.Errorf("transport failure misreported as HTTP status error: %v", err)
+	}
+
+	// The send site re-validates the destination: a non-Discord URL is
+	// refused before any dial, so submitter PII cannot be re-pointed.
+	err = postToDiscord("https://evil.example/hook", "Budi", "budi@example.com",
+		"this is a long enough message")
+	if err == nil || !strings.Contains(err.Error(), "not a valid Discord webhook URL") {
+		t.Errorf("invalid webhook: err = %v, want destination refusal", err)
+	}
+}
+
+// captureDiscordContent runs postToDiscord against a stub webhook and
+// returns the content field it received.
+func captureDiscordContent(t *testing.T, name, email, message string) string {
+	t.Helper()
+	var content string
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		content, _ = payload["content"].(string)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+	if err := postToDiscord(webhook.URL, name, email, message); err != nil {
+		t.Fatalf("postToDiscord: %v", err)
+	}
+	return content
+}
+
+// TestPostToDiscord_BudgetFloorAndRuneTruncation: when name+email eat
+// the whole Discord budget the message still gets the minimum window
+// (never a negative slice), and truncation counts runes — a multibyte
+// message whose bytes exceed the budget but whose runes fit is sent
+// whole, not byte-sliced into invalid UTF-8.
+func TestPostToDiscord_BudgetFloorAndRuneTruncation(t *testing.T) {
+	content := captureDiscordContent(t,
+		strings.Repeat("n", 5000), "budi@example.com", strings.Repeat("m", 100))
+	if !strings.Contains(content, strings.Repeat("m", contactMessageMin)) ||
+		strings.Contains(content, strings.Repeat("m", contactMessageMin+1)) {
+		t.Errorf("budget floor: message window is not exactly %d chars in content tail %q",
+			contactMessageMin, content[len(content)-40:])
+	}
+
+	multibyte := strings.Repeat("é", 1500) // 3000 bytes, 1500 runes
+	content = captureDiscordContent(t, "Budi", "budi@example.com", multibyte)
+	if !strings.Contains(content, multibyte) {
+		t.Errorf("multibyte message truncated despite fitting the rune budget: got %d content bytes", len(content))
+	}
+}
+
+var errContactDown = errors.New("contact dependency down (simulated)")
+
+// TestPostToDiscord_MarshalAndRequestFailuresPropagate: serialize and
+// request-construction failures error before anything is sent, so the
+// handler answers 502 rather than dropping the message silently.
+func TestPostToDiscord_MarshalAndRequestFailuresPropagate(t *testing.T) {
+	hit := false
+	webhook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hit = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer webhook.Close()
+
+	origMarshal, origNewRequest := contactMarshalPayload, contactNewRequest
+	t.Cleanup(func() { contactMarshalPayload, contactNewRequest = origMarshal, origNewRequest })
+
+	contactMarshalPayload = func(any) ([]byte, error) { return nil, errContactDown }
+	if err := postToDiscord(webhook.URL, "Budi", "budi@example.com", "this is a long enough message"); !errors.Is(err, errContactDown) {
+		t.Errorf("marshal failure: err = %v, want the wrapped failure", err)
+	}
+	contactMarshalPayload = origMarshal
+
+	contactNewRequest = func(string, string, io.Reader) (*http.Request, error) {
+		return nil, errContactDown
+	}
+	if err := postToDiscord(webhook.URL, "Budi", "budi@example.com", "this is a long enough message"); !errors.Is(err, errContactDown) {
+		t.Errorf("request failure: err = %v, want the wrapped failure", err)
+	}
+	if hit {
+		t.Error("webhook must not be contacted when marshal/request construction fails")
 	}
 }

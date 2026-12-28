@@ -10,11 +10,14 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 )
 
@@ -262,5 +265,285 @@ func TestFeatureGrantsForTenant_MalformedStoredGrantsFailClosed(t *testing.T) {
 		if !ok || v {
 			t.Errorf("malformed grants: %s = %v (present %v), want explicit withhold (false)", k, v, ok)
 		}
+	}
+}
+
+// ── Wave-3 remainder: read-path nil arms and handler failure arms ────
+
+// TestFeatureGrantsForTenant_EmptyUnknownAndUnsetAreNil: no tenant, no
+// active subscription, and a subscription with no stored grants all mean
+// "no admin instruction" (nil — the tier's own answer stands), distinct
+// from the unreadable-grants case that withholds everything.
+func TestFeatureGrantsForTenant_EmptyUnknownAndUnsetAreNil(t *testing.T) {
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+
+	if got := featureGrantsForTenant(app, ""); got != nil {
+		t.Errorf("empty tenant: grants = %v, want nil", got)
+	}
+	if got := featureGrantsForTenant(app, "no-such-tenant"); got != nil {
+		t.Errorf("unknown tenant: grants = %v, want nil", got)
+	}
+
+	subID := grantSubID(t, app, "fg-unset@test.com")
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	// Force the stored value to SQL NULL so the raw==nil arm is the one
+	// exercised, not merely an empty JSON object.
+	if _, err := app.DB().NewQuery(
+		"UPDATE subscriptions SET feature_grants = NULL WHERE id = {:id}",
+	).Bind(map[string]any{"id": subID}).Execute(); err != nil {
+		t.Fatalf("null feature_grants: %v", err)
+	}
+	if got := featureGrantsForTenant(app, sub.GetString("tenant_id")); got != nil {
+		t.Errorf("unset grants: grants = %v, want nil", got)
+	}
+
+	// A subscription lookup failure (collection absent) withholds
+	// every grantable feature: unreadable is not "no instruction".
+	bare, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("bare test app: %v", err)
+	}
+	defer bare.Cleanup()
+	got := featureGrantsForTenant(bare, "tenant-1")
+	for _, k := range FeatureGrantKeys {
+		if v, ok := got[k]; !ok || v {
+			t.Errorf("lookup failure: %s = %v (present %v), want explicit withhold (false)", k, v, ok)
+		}
+	}
+
+	// Pre-D2 volume: the subscriptions collection has no feature_grants
+	// field at all, so the stored value reads back nil — no instruction.
+	minimal, _ := setupDirectAppWithoutCollection(t, map[string]bool{})
+	defer minimal.Cleanup()
+	tenantCol, err := minimal.FindCollectionByNameOrId("tenants")
+	if err != nil {
+		t.Fatalf("minimal tenants: %v", err)
+	}
+	tenant := core.NewRecord(tenantCol)
+	tenant.Set("email", "fg-pred2@test.com")
+	tenant.Set("api_key", "fg-pred2-key")
+	tenant.Set("status", "active")
+	if err := minimal.Save(tenant); err != nil {
+		t.Fatalf("save minimal tenant: %v", err)
+	}
+	subCol, err := minimal.FindCollectionByNameOrId("subscriptions")
+	if err != nil {
+		t.Fatalf("minimal subscriptions: %v", err)
+	}
+	minSub := core.NewRecord(subCol)
+	minSub.Set("tenant_id", []string{tenant.Id})
+	minSub.Set("tier_key", "pro")
+	minSub.Set("status", "active")
+	minSub.Set("starts_at", "2026-01-01T00:00:00Z")
+	minSub.Set("expires_at", "2027-01-01T00:00:00Z")
+	minSub.Set("signed_payload", "{}")
+	minSub.Set("signature", "test")
+	if err := minimal.Save(minSub); err != nil {
+		t.Fatalf("save minimal sub: %v", err)
+	}
+	if got := featureGrantsForTenant(minimal, tenant.Id); got != nil {
+		t.Errorf("pre-D2 volume: grants = %v, want nil", got)
+	}
+
+	// An explicit clear ({}) is also "no instruction" — distinct from
+	// the foreign-only map that withholds everything.
+	sub.Set("feature_grants", map[string]any{})
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("save cleared grants: %v", err)
+	}
+	if got := featureGrantsForTenant(app, sub.GetString("tenant_id")); got != nil {
+		t.Errorf("explicit clear: grants = %v, want nil", got)
+	}
+
+	// Stored grants that cannot even be serialized withhold every
+	// grantable feature, like the malformed-JSON case.
+	sub.Set("feature_grants", map[string]any{"supports_analytics": true})
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("save grants: %v", err)
+	}
+	origMarshal := featureGrantsMarshal
+	featureGrantsMarshal = func(any) ([]byte, error) { return nil, errResignDown }
+	t.Cleanup(func() { featureGrantsMarshal = origMarshal })
+	got = featureGrantsForTenant(app, sub.GetString("tenant_id"))
+	for _, k := range FeatureGrantKeys {
+		if v, ok := got[k]; !ok || v {
+			t.Errorf("unreadable grants: %s = %v (present %v), want explicit withhold (false)", k, v, ok)
+		}
+	}
+}
+
+// TestFeatureGrantsForTenant_NoAllowlistedKeyWithholds: a stored map
+// holding only foreign/quota keys is corrupt or foreign data, not an
+// explicit clear (that is {}) — it withholds every grantable feature
+// rather than silently dropping a possible withhold instruction.
+func TestFeatureGrantsForTenant_NoAllowlistedKeyWithholds(t *testing.T) {
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	subID := grantSubID(t, app, "fg-foreign@test.com")
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	sub.Set("feature_grants", map[string]any{"locations": true, "not_a_real_feature": false})
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("save sub: %v", err)
+	}
+
+	got := featureGrantsForTenant(app, sub.GetString("tenant_id"))
+	if len(got) != len(FeatureGrantKeys) {
+		t.Fatalf("grants = %v, want every grantable key withheld", got)
+	}
+	for _, k := range FeatureGrantKeys {
+		if v, ok := got[k]; !ok || v {
+			t.Errorf("foreign-only grants: %s = %v (present %v), want explicit withhold (false)", k, v, ok)
+		}
+	}
+}
+
+// TestFeatureGrants_EmptyIDAndBadBody: a route without an {id} segment
+// and malformed/absent JSON bodies are 400s before any persistence.
+func TestFeatureGrants_EmptyIDAndBadBody(t *testing.T) {
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	se.Router.POST("/fg-no-id", handleAdminSetFeatureGrants(app))
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux: %v", err)
+	}
+	subID := grantSubID(t, app, "fg-badbody@test.com")
+
+	rec := doJSON(mux, http.MethodPost, "/fg-no-id", "Bearer secret-admin-key",
+		`{"grants":{"supports_analytics":true}}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "subscription id required") {
+		t.Errorf("empty id: got %d %s, want 400 subscription id required", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(mux, http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", "Bearer secret-admin-key",
+		`{"grants":`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid JSON body") {
+		t.Errorf("malformed JSON: got %d %s, want 400 invalid JSON body", rec.Code, rec.Body.String())
+	}
+
+	// Absent body: the router substitutes NoBody (and its middleware
+	// dereferences Body), so the nil-Body arm is only reachable by
+	// calling the handler with a crafted event.
+	req := httptest.NewRequest(http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", nil)
+	req.Body = nil
+	req.Header.Set("Authorization", "Bearer secret-admin-key")
+	req.SetPathValue("id", subID)
+	rec = httptest.NewRecorder()
+	e := &core.RequestEvent{App: app}
+	e.Request = req
+	e.Response = rec
+	if err := handleAdminSetFeatureGrants(app)(e); err != nil {
+		t.Fatalf("absent body handler: %v", err)
+	}
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "JSON body required") {
+		t.Errorf("absent body: got %d %s, want 400 JSON body required", rec.Code, rec.Body.String())
+	}
+}
+
+var errResignDown = errors.New("signing down (simulated)")
+
+// TestFeatureGrants_ResignFailureIs500AndPersistsNothing: if the
+// immediate re-sign fails the grants must not persist either — a stored
+// grant the signed payload does not carry would surface at the next
+// natural re-sign as a surprise change.
+func TestFeatureGrants_ResignFailureIs500AndPersistsNothing(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	subID := grantSubID(t, app, "fg-resignfail@test.com")
+
+	orig := resignSignSubscription
+	resignSignSubscription = func(SubscriptionPayload) (string, string, error) {
+		return "", "", errResignDown
+	}
+	t.Cleanup(func() { resignSignSubscription = orig })
+
+	rec := doJSON(mux, http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", "Bearer secret-admin-key",
+		`{"grants":{"supports_analytics":true}}`)
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "failed to re-sign subscription") {
+		t.Fatalf("resign failure: got %d %s, want 500 failed to re-sign", rec.Code, rec.Body.String())
+	}
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	if raw := sub.Get("feature_grants"); raw != nil {
+		if b, _ := json.Marshal(raw); strings.Contains(string(b), "supports_analytics") {
+			t.Errorf("grants persisted despite resign failure: %s", b)
+		}
+	}
+}
+
+// TestFeatureGrants_PersistFailureIs500: a DB failure on the final save
+// is a generic 500, not a 200 claiming grants that were never stored.
+func TestFeatureGrants_PersistFailureIs500(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	subID := grantSubID(t, app, "fg-persistfail@test.com")
+
+	app.OnRecordUpdateExecute("subscriptions").BindFunc(func(e *core.RecordEvent) error {
+		return errors.New("forced subscription save failure")
+	})
+	rec := doJSON(mux, http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", "Bearer secret-admin-key",
+		`{"grants":{"supports_analytics":true}}`)
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "failed to persist feature grants") {
+		t.Errorf("persist failure: got %d %s, want 500 failed to persist", rec.Code, rec.Body.String())
+	}
+}
+
+// TestEnsureFeatureGrantsField_MigrationArms: the boot migration errors
+// when the subscriptions collection is absent, adds the field to a
+// pre-D2 volume, is a no-op once present, and surfaces a save failure
+// instead of booting with an endpoint that cannot persist grants.
+func TestEnsureFeatureGrantsField_MigrationArms(t *testing.T) {
+	bare, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("bare test app: %v", err)
+	}
+	defer bare.Cleanup()
+	if err := ensureFeatureGrantsField(bare); err == nil ||
+		!strings.Contains(err.Error(), "subscriptions collection not found") {
+		t.Errorf("missing collection: err = %v, want subscriptions collection not found", err)
+	}
+
+	app, _ := setupDirectAppWithoutCollection(t, map[string]bool{})
+	defer app.Cleanup()
+	if err := ensureFeatureGrantsField(app); err != nil {
+		t.Fatalf("add field: %v", err)
+	}
+	col, err := app.FindCollectionByNameOrId("subscriptions")
+	if err != nil {
+		t.Fatalf("find subscriptions: %v", err)
+	}
+	if col.Fields.GetByName("feature_grants") == nil {
+		t.Fatal("feature_grants field was not added")
+	}
+	if err := ensureFeatureGrantsField(app); err != nil {
+		t.Errorf("second run must be a no-op, got: %v", err)
+	}
+
+	app2, _ := setupDirectAppWithoutCollection(t, map[string]bool{})
+	defer app2.Cleanup()
+	app2.OnCollectionUpdateExecute().BindFunc(func(e *core.CollectionEvent) error {
+		return errors.New("forced collection save failure")
+	})
+	if err := ensureFeatureGrantsField(app2); err == nil ||
+		!strings.Contains(err.Error(), "failed to add feature_grants field") {
+		t.Errorf("save failure: err = %v, want failed to add feature_grants field", err)
 	}
 }
