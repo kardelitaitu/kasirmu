@@ -147,7 +147,7 @@ edit. Deferred as such — an unsigned local override would let a tenant extend 
 retention window their own compliance story depends on, which inverts the point.
 
 **Retained is not the same as visible.** The tier gate on reading the audit surface
-is Premium-or-above (`require_audit_tier`, `crates/kasirmu-bridge/src/audit.rs:297`), while the
+is Premium-or-above (`require_audit_tier`, `crates/kasirmu-bridge/src/audit.rs:191`), while the
 retention schedule sweeps Plus and Pro data too. So a Plus tenant's audit rows age
 out on a 90-day window that they cannot inspect. That is consistent with the box
 text as written — paid tiers *retain*, Premium and above *receive* the views — but
