@@ -1179,6 +1179,16 @@ fn set_tracked_refuses_garbage_typed_values_and_writes_nothing() {
         (keys::CREDIT_MAX_LIMIT, ""),
         (keys::TAX_ROUNDING_MODE, "bankers"),
         (keys::TAX_ROUNDING_MODE, ""),
+        // Margins/reminder: readers fold a planted negative or
+        // garbage to 0/24h, so admitting one here is a tracked or
+        // sync-ingested save that silently never takes effect —
+        // the typed setters refuse negatives, this door agrees.
+        (keys::RECEIPT_MARGIN_TOP, "-1"),
+        (keys::RECEIPT_MARGIN_BOTTOM, "-1"),
+        (keys::RECEIPT_MARGIN_LEFT, "wide"),
+        (keys::RECEIPT_MARGIN_RIGHT, ""),
+        (keys::CREDIT_REMINDER_INTERVAL, "-2"),
+        (keys::CREDIT_REMINDER_INTERVAL, "daily"),
     ] {
         let err = Settings::set_tracked(&conn, key, value, "term-a")
             .expect_err("garbage typed value must refuse locally");
@@ -1201,6 +1211,15 @@ fn set_tracked_refuses_garbage_typed_values_and_writes_nothing() {
     );
     assert_eq!(Settings::get(&conn, keys::CREDIT_MAX_LIMIT).unwrap(), None);
     assert_eq!(Settings::get(&conn, keys::TAX_ROUNDING_MODE).unwrap(), None);
+    for key in [
+        keys::RECEIPT_MARGIN_TOP,
+        keys::RECEIPT_MARGIN_BOTTOM,
+        keys::RECEIPT_MARGIN_LEFT,
+        keys::RECEIPT_MARGIN_RIGHT,
+        keys::CREDIT_REMINDER_INTERVAL,
+    ] {
+        assert_eq!(Settings::get(&conn, key).unwrap(), None, "{key} unwritten");
+    }
 }
 
 /// Spelling variants a legitimate producer can emit land canonicalised,
@@ -2021,6 +2040,33 @@ fn validated_value_canonicalises_currency_and_credit_but_tax_is_exact() {
         "0",
         "zero is a legitimate ceiling value, not a refusal"
     );
+    for key in [
+        keys::RECEIPT_MARGIN_TOP,
+        keys::RECEIPT_MARGIN_BOTTOM,
+        keys::RECEIPT_MARGIN_LEFT,
+        keys::RECEIPT_MARGIN_RIGHT,
+        keys::CREDIT_REMINDER_INTERVAL,
+    ] {
+        assert_eq!(
+            Settings::validated_value(key, " +007 ", "term-a").unwrap(),
+            "7",
+            "{key} canonicalises like the credit limit"
+        );
+        assert_eq!(
+            Settings::validated_value(key, "0", "term-a").unwrap(),
+            "0",
+            "{key}: zero is legitimate"
+        );
+        for bad in ["-1", "", "1.5"] {
+            assert!(
+                matches!(
+                    Settings::validated_value(key, bad, "term-a"),
+                    Err(PlatformError::Validation { .. })
+                ),
+                "{key}: {bad:?} refuses as Validation"
+            );
+        }
+    }
 
     for mode in ["half_up", "truncate"] {
         assert_eq!(
