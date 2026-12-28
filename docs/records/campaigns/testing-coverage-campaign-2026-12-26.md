@@ -16462,3 +16462,40 @@ Lessons:
 - This is the fifth shell pair where the SAME door exists on both sides — desktop staff, mobile
   staff: identical signatures, so the port is a copy plus a fixture. Check the signature list
   first; the purchasing/edc pairs disagreed on argument order and paid for it.
+
+## Round 290 — the desktop tax doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/tax.rs` measured **0/125** — eight doors, no sibling suite at all,
+while the tablet twin already had an 883-line suite extracting the same bridge bodies. The suite
+was copied over (28 cases: DTO serde, scoped-tier round trips, the window/scope joins, the
+shared-gate pins) and it alone lifted the file to **58/125 (46.4%)** — the four door cases at its
+tail only drive ONE read and the two refusal paths, so the write doors stayed dark.
+
+Four door cases were then appended as a nested `doors` module on a provisioned-store fixture
+(owner + `reports:view` viewer, `cat-drinks` seeded in the store db):
+
+1. **rate CRUD** — empty list, create VAT 1100 default, list, update to inclusive "VAT 11%",
+   delete, list empty, ghost delete refuses.
+2. **category + dependency doors** — counts report zero before, `set_category_tax_rates_scoped`
+   for `cat-drinks`, the listing carries the rate id, counts report one category after; plus the
+   retained `run_list_category_tax_rates` adapter called directly against the store connection.
+3. **rounding door** — a batch of `[live, ghost]` answers a key for the live row whose value is
+   `None` (unset column = store preference) and `Some(None)` for the ghost, i.e. unknown and
+   unset read identically; an empty batch is an empty map.
+4. **viewer refusals** — all five gated doors refuse `reports:view`, and the retained
+   `require_tax_permission` adapter denies the viewer on the same global-identity gate the owner
+   clears.
+
+| Before | After |
+|---|---|
+| 0/125 lines (0.0%) | **117/125 (93.6%)** |
+| no suite | 32 cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A ported suite is a starting measurement, not a landing: the tablet suite was written against
+  the CORE store helpers, so 46% of the desktop file stayed dark until the doors were driven.
+- The retained `run_*` / `require_*` adapters are real coverage: they carry a gate and a query,
+  and a suite that reaches them through `super::*` is the only reason they still exist.

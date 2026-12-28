@@ -269,3 +269,7 @@ pub async fn list_tax_rate_rounding_modes_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "tax_tests.rs"]
+mod tests;
