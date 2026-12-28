@@ -88,3 +88,41 @@ fn sealed_padded_secret_is_trimmed_before_use() {
     seal(&db, &format!("  {secret}\n"));
     assert_eq!(load_or_create_noise_static(&db).unwrap(), secret);
 }
+
+#[test]
+fn padded_server_address_is_trimmed_before_dialling() {
+    // setup_lan filtered blank addresses but passed the stored value to
+    // TcpStream::connect verbatim, so an address pasted with surrounding
+    // whitespace failed every dial and LAN sync stayed dead.
+    assert_eq!(
+        trimmed_lan_value(Some("  192.168.1.20:9180\n".to_string())),
+        Some("192.168.1.20:9180".to_string())
+    );
+}
+
+#[test]
+fn blank_lan_values_read_as_absent() {
+    assert_eq!(trimmed_lan_value(None), None);
+    assert_eq!(trimmed_lan_value(Some(String::new())), None);
+    assert_eq!(trimmed_lan_value(Some("   ".to_string())), None);
+}
+
+#[test]
+fn padded_tenant_ids_match_after_trimming() {
+    // The CRDT tenant gate compares exactly; a padded stored
+    // license.tenant_id (or padded wire tenant) mismatched the same
+    // tenant unpadded and every replicated delta was skipped. A
+    // whitespace-only tenant is unstamped, not a tenant named spaces.
+    let store = trimmed_lan_value(Some(" tenant-a ".to_string()));
+    let batch = trimmed_lan_value(Some("tenant-a".to_string()));
+    assert!(kasirmu_lan::crdt_sync::delta_belongs_to_store(
+        store.as_deref(),
+        batch.as_deref()
+    ));
+    assert_eq!(trimmed_lan_value(Some("  ".to_string())), None);
+    // Interior whitespace is part of the value, not paste noise.
+    assert_eq!(
+        trimmed_lan_value(Some(" tenant a ".to_string())),
+        Some("tenant a".to_string())
+    );
+}

@@ -48,6 +48,15 @@ fn is_static_secret_hex(secret: &str) -> bool {
     secret.len() == 64 && secret.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// Normalize a stored/wire LAN value (server address, tenant id) before
+/// it is dialled or compared: surrounding whitespace is operator paste
+/// noise, and a blank value is an absent one.
+pub(crate) fn trimmed_lan_value(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
 #[cfg(test)]
 #[path = "lan_identity_tests.rs"]
 mod tests;

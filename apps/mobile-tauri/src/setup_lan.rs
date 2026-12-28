@@ -8,7 +8,7 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
-use crate::lan_identity::load_or_create_noise_static;
+use crate::lan_identity::{load_or_create_noise_static, trimmed_lan_value};
 use crate::state::AppState;
 use platform_core::settings::LanPskState;
 use tauri::{Emitter, Manager};
@@ -74,10 +74,14 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         loop {
             let config_opt = if let Some(state) = lan_app_handle.try_state::<AppState>() {
                 let db = state.db.lock().await;
-                let server_addr = kasirmu_core::Settings::get(&db, "lan_client.server_addr")
-                    .ok()
-                    .flatten()
-                    .filter(|s| !s.trim().is_empty());
+                // Trim before dialling: a pasted address with surrounding
+                // whitespace passed the blank filter but failed every
+                // TcpStream::connect verbatim, leaving LAN sync dead.
+                let server_addr = trimmed_lan_value(
+                    kasirmu_core::Settings::get(&db, "lan_client.server_addr")
+                        .ok()
+                        .flatten(),
+                );
                 // LAN-PSK-BLANK-01: one classifier, shared with the desktop's
                 // bind guard, so the two halves of the handshake cannot
                 // disagree about whether a key exists.
@@ -299,16 +303,19 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 // An unstamped store or batch keeps applying — the legacy
                                 // behaviour — so replication does not stop on installs that
                                 // were never stamped.
-                                let batch_tenant = delta
-                                    .batch
-                                    .first()
-                                    .map(|item| item.tenant_id.clone())
-                                    .filter(|tenant| !tenant.is_empty());
-                                let store_tenant =
+                                // Trim both sides of the exact-match tenant
+                                // gate: a padded stored/wire tenant
+                                // mismatched the same tenant unpadded and
+                                // every delta was skipped; blank is
+                                // unstamped, not a tenant named spaces.
+                                let batch_tenant = trimmed_lan_value(
+                                    delta.batch.first().map(|item| item.tenant_id.clone()),
+                                );
+                                let store_tenant = trimmed_lan_value(
                                     kasirmu_core::Settings::get(&db, "license.tenant_id")
                                         .ok()
-                                        .flatten()
-                                        .filter(|tenant| !tenant.is_empty());
+                                        .flatten(),
+                                );
                                 if !kasirmu_lan::crdt_sync::delta_belongs_to_store(
                                     store_tenant.as_deref(),
                                     batch_tenant.as_deref(),
