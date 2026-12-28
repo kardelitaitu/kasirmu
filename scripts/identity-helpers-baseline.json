@@ -51,24 +51,6 @@
       "reason": "path parent extraction; the blank check is on a path component, not an identity"
     },
     {
-      "path": "crates/kasirmu-core/src/db/legal_entities.rs",
-      "fn": "validate_entity",
-      "params": "id,tenant,name,status",
-      "reason": "domain field validation (entity id, tenant id, name, status enum) at the legal-entity writer; pre-existing baselined helper expanded to refuse blank/padded id and tenant"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/memos.rs",
-      "fn": "normalize_location_ids",
-      "params": "ids",
-      "reason": "list normalization with dedup over location ids; adopt the seam per element"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/offline/enqueue.rs",
-      "fn": "validate_offline_tenant_id",
-      "params": "tenant_id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
-    },
-    {
       "path": "crates/kasirmu-core/src/db/products_crud.rs",
       "fn": "normalise_barcode",
       "params": "barcode",
@@ -79,12 +61,6 @@
       "fn": "new",
       "params": "po_number,supplier_id",
       "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (po_number)"
-    },
-    {
-      "path": "crates/kasirmu-core/src/shift.rs",
-      "fn": "new",
-      "params": "user_id,terminal_id,opening_balance_minor",
-      "reason": "constructor trims user_id and asserts non-blank; adopt the seam or refuse padded ids deliberately"
     },
     {
       "path": "crates/kasirmu-core/src/sync_auth.rs",
@@ -141,12 +117,6 @@
       "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (placeholder machine-id rejection beside trim/blank)"
     },
     {
-      "path": "foundation/src/desktop_link.rs",
-      "fn": "normalized_tenant",
-      "params": "tenant",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (already in foundation; move into foundation::identity)"
-    },
-    {
       "path": "foundation/src/inventory.rs",
       "fn": "new",
       "params": "id,name,colour,icon",
@@ -171,12 +141,6 @@
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (profile field presence check)"
     },
     {
-      "path": "foundation/src/regional.rs",
-      "fn": "blank_to_none",
-      "params": "raw",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (generic trim-blank-to-absent in foundation; move into foundation::identity)"
-    },
-    {
       "path": "foundation/src/sync_dto.rs",
       "fn": "judge_linked_terminal",
       "params": "issued,terminal_id,device_secret",
@@ -195,34 +159,10 @@
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank configured sync URL means derive)"
     },
     {
-      "path": "foundation/src/topology_envelope.rs",
-      "fn": "require_load_id",
-      "params": "value,what",
-      "reason": "topology load-envelope id presence check inside a JSON object; adopt the seam"
-    },
-    {
-      "path": "foundation/src/topology_envelope.rs",
-      "fn": "topology_apply_request_key",
-      "params": "request_id",
-      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (200-char cap and separator rule beside trim/control)"
-    },
-    {
-      "path": "foundation/src/topology_envelope.rs",
-      "fn": "topology_setting_key",
-      "params": "branch_id",
-      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (200-char cap and separator rule beside trim/control)"
-    },
-    {
       "path": "foundation/src/validation.rs",
       "fn": "validate_not_empty",
       "params": "field,value",
       "reason": "generic field validation in foundation; identity doors should use foundation::identity instead"
-    },
-    {
-      "path": "modules/tax/src/commands.rs",
-      "fn": "refuse_garbled_id",
-      "params": "field,id",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
     },
     {
       "path": "platform/core/src/database/manager.rs",
@@ -253,36 +193,6 @@
       "fn": "snapshot_barcode",
       "params": "raw",
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode snapshot trimmed to absent when blank)"
-    },
-    {
-      "path": "platform/sync/src/queue.rs",
-      "fn": "product_created_sku",
-      "params": "payload",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (SKU extracted from a sync payload)"
-    },
-    {
-      "path": "platform/sync/src/queue.rs",
-      "fn": "product_delete_sku",
-      "params": "payload",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (SKU extracted from a sync payload)"
-    },
-    {
-      "path": "platform/sync/src/queue.rs",
-      "fn": "refuse_malformed_envelope_identity",
-      "params": "field,value",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
-    },
-    {
-      "path": "platform/sync/src/queue/appliers_stock.rs",
-      "fn": "refuse_empty_stock_movement_identity",
-      "params": "payload",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry (field loop over movement identities)"
-    },
-    {
-      "path": "platform/sync/src/queue/appliers_validation.rs",
-      "fn": "refuse_empty_identity",
-      "params": "field,value",
-      "reason": "pre-seam duplicate of foundation::identity; migrate in the identity adoption slices, then delete this entry"
     }
   ]
 }
