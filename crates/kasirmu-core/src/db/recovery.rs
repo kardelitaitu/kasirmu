@@ -673,11 +673,26 @@ pub fn pre_restore_snapshot_path(db_path: &Path) -> PathBuf {
 /// passed it and then the restore proceeded against the live database itself.
 /// Canonicalize both sides when they exist; otherwise compare the canonical
 /// parent plus the file name, so a relative spelling of an existing file is
-/// still recognised. A path that cannot be resolved falls back to the plain
-/// textual equality the caller would have used.
+/// still recognised. A hard link is the same file under a second name whose
+/// canonical path differs, so on Unix the device+inode pair decides first:
+/// restoring a hard-linked alias of the live database staged the main file
+/// without the live `-wal` (the alias has its own sidecar names) and then
+/// deleted that WAL, silently rolling the store back to its last checkpoint.
+/// A path that cannot be resolved falls back to the plain textual equality
+/// the caller would have used.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b))
+            && ma.dev() == mb.dev()
+            && ma.ino() == mb.ino()
+        {
+            return true;
+        }
     }
     if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         return ca == cb;

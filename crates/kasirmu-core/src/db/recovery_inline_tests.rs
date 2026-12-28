@@ -1058,3 +1058,68 @@ fn recovery_restoring_from_the_pre_restore_snapshot_restores_it() {
         "the snapshot path must then hold the database that was replaced"
     );
 }
+
+/// A hard link is the same file under a second name: canonical paths differ,
+/// so path comparison alone waves it through. Restoring a hard-linked alias
+/// of the live database stages the main file WITHOUT the live -wal (the
+/// alias has its own sidecar names), then deletes that WAL -- silently
+/// rolling the store back to its last checkpoint while reporting success.
+/// The shared predicate must see the alias, which also refuses a backup or
+/// export destination hard-linked to the live database or its WAL.
+#[cfg(unix)]
+#[test]
+fn recovery_refuses_a_hard_link_alias_of_the_live_database() {
+    let scratch = Scratch::new("hardlink-alias");
+    let live = scratch.join("live.db");
+    live_db(&live, "checkpointed");
+    {
+        let wal_conn = Connection::open(&live).unwrap();
+        wal_conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        wal_conn
+            .pragma_update(None, "wal_autocheckpoint", 0)
+            .unwrap();
+        wal_conn
+            .set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )
+            .unwrap();
+        Store::new(&wal_conn)
+            .set_setting("restore.marker", "uncheckpointed")
+            .unwrap();
+    }
+    let wal = sidecar_path(&live, "-wal");
+    assert!(
+        wal.is_file() && std::fs::metadata(&wal).unwrap().len() > 0,
+        "the test must leave a non-empty live WAL sidecar behind"
+    );
+    let alias = scratch.join("alias.db");
+    std::fs::hard_link(&live, &alias).unwrap();
+    let wal_alias = scratch.join("wal-alias.db");
+    std::fs::hard_link(&wal, &wal_alias).unwrap();
+    let err = restore_from(&alias, &live)
+        .expect_err("a hard-linked alias of the live database is the same file");
+    assert!(err.to_string().contains("same file"), "{err}");
+    assert!(
+        wal.is_file() && std::fs::metadata(&wal).unwrap().len() > 0,
+        "a refused restore must not delete the live WAL"
+    );
+    assert!(
+        !pre_restore_snapshot_path(&live).exists(),
+        "a refused restore must not leave a pre-restore snapshot behind"
+    );
+    assert!(
+        path_targets_live_database(&live, &alias),
+        "a hard link to the live database targets the live database"
+    );
+    assert!(
+        path_targets_live_database(&live, &wal_alias),
+        "a hard link to the live WAL targets the live database"
+    );
+
+    assert_eq!(
+        marker(&live),
+        "uncheckpointed",
+        "the newest commit must still be the live state"
+    );
+}
