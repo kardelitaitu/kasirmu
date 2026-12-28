@@ -255,7 +255,7 @@ The license server requires the RSA private key as an environment variable. **Ne
 
 4. (Optional) Add the support-contact webhook:
    - **Key:** `OZ_DISCORD_WEBHOOK`
-   - **Value:** The **Discord channel webhook URL** (Discord → channel → Settings → Integrations → Webhooks → New Webhook). This is what `/api/v1/web/contact` forwards website support-form messages to. **Never expose this URL to the browser** — the website only talks to the license server, which keeps the secret server-side. If it is unset, `/api/v1/web/contact` returns `503 not configured` and the website's contact form falls back to a mailto link.
+   - **Value:** The **Discord channel webhook URL** (Discord → channel → Settings → Integrations → Webhooks → New Webhook). This is what `/api/v1/web/contact` forwards website support-form messages to. **Never expose this URL to the browser** — the website only talks to the license server, which keeps the secret server-side. If it is unset — or set to anything that is not an `https://discord.com/api/webhooks/{id}/{token}` URL (validated in `env_url.go`; loopback is accepted for local testing only) — `/api/v1/web/contact` returns `503 not configured` and the website's contact form falls back to a mailto link. The support message is never forwarded to a non-Discord origin.
 5. Add the **OTP email sender** (required for the website dashboard login — without it `POST /api/v1/web/request-otp` returns `503 email delivery is not configured` and the login page shows its "not configured" state):
    - **Key:** `OZ_SMTP_HOST` — your relay's hostname
    - **Key:** `OZ_SMTP_PORT` — default `587` (TLS/STARTTLS) if unset
@@ -331,10 +331,15 @@ The license server requires the RSA private key as an environment variable. **Ne
       the request Host (set it when a proxy rewrites Host). One override covers both paths: the
       server takes its origin and adds whichever callback the flow needs,
       so the override's own two URIs are enough -- the unscoped
-      four-URI set above is what you need when it is left unset.
+      four-URI set above is what you need when it is left unset. Only the exact
+      `https://license.kasir.mu` / `https://license.ozpos.my.id` web-callback URI
+      (or a loopback URI for local dev) is honoured; any other value is ignored
+      and the callback is derived from the request Host as if unset.
     - **Key:** `OZ_WEB_SITE_URL` (optional, default `https://kasir.mu`) — the host the flow
       returns to. It is the only place the return host is decided, which is why the
-      post-login *path* is the only attacker-influenced part of the redirect.
+      post-login *path* is the only attacker-influenced part of the redirect. Only
+      an https `kasir.mu`/`ozpos.my.id` host (or loopback for local dev) is
+      honoured; any other value falls back to `https://kasir.mu`.
     - **Scopes:** `openid email profile` only. No Google API is called and no offline access
       is requested, so no refresh token exists and no sensitive-scope review is needed; the
       consent screen shows the bare project id until brand verification passes.
@@ -348,7 +353,7 @@ The license server requires the RSA private key as an environment variable. **Ne
       unified image runs both services in one container and the Rust service listens there
       (`Dockerfile.unified:240` sets `OZ_API_PORT=3099`; `apps/unified/Caddyfile:18-23` path-routes
       the sync API to it internally), so loopback needs no TLS hop and no public round trip. A
-      split deployment uses the sync service's own URL instead — the public host also works,
+      split deployment uses the sync service's own URL instead — the public host also works over **https** (http is accepted only to a loopback/private/link-local address, since the call carries `x-admin-key`),
       because caddy sends `/api/v1/*` to the Rust service, at the cost of that round trip.
     - **Key:** `OZ_ADMIN_KEY` — already required above. The sync service reads the *same*
       variable, so one deployment needs one value; two different keys simply yield
@@ -366,7 +371,7 @@ The license server requires the RSA private key as an environment variable. **Ne
 
      Do NOT ship the two legacy sandbox prices (`pri_01m05gdnqp30xze6db73qcracp` = old $19/mo Pro, `pri_01m05gdpk4hmnm0k8e6vxm8cec` = old $49/mo Premium) — they charge the superseded amounts. Unmapped prices make provisioning fail with 500 (Paddle retries) until this is fixed. For the Restaurant Starter bundle (C3.2), add both Plus+ bundle prices: `pri_<plus_bundle_monthly>:plus:month:restaurant_starter` and `pri_<plus_bundle_yearly>:plus:year:restaurant_starter` (Rp 75.000/mo, Rp 750.000/yr, $79.90/yr) — the webhook cross-checks `custom_data.bundle` against the price's bundle segment and mints the kds-widened quota block; adding the entry makes the bundle purchasable.
    - **Key:** `PADDLE_API_KEY` (optional) — server-side Paddle API key. Only needed when the customer email isn't passed in `custom_data` at checkout; the webhook falls back to fetching it via `GET /customers/{id}`.
-   - **Key:** `PADDLE_API_URL` (optional) — defaults to `https://api.paddle.com`.
+   - **Key:** `PADDLE_API_URL` (optional) — defaults to `https://api.paddle.com`; the only other accepted value is `https://sandbox-api.paddle.com` (loopback for local testing). Any other origin is refused and the customer-email fetch is skipped, so the API key is never sent to an unlisted host.
    - **Key:** `MIDTRANS_SERVER_KEY` — the **server key** from Midtrans → Settings → Access Keys (production keys start `Mid-server-…`, sandbox `SB-Mid-server-…`). The key must belong to the **same account that owns the webhook URL** — sandbox notifications are signed with the sandbox key and production with the production key, so a mismatched key answers **401** on every notification (never 503). When the key is **unset**, the webhook answers `503 not configured` and Midtrans retries forever. **Boot gate:** the server fails fast at startup if this (or `MIDTRANS_PRICE_TIERS`) is missing or malformed.
    - **Key:** `MIDTRANS_PRICE_TIERS` — comma-separated `gross_amount:tier_key[:period][:bundle_id]` pairs. **The six fixed IDR prices (subscription-tiers.md §2) are the canonical values — the checkout's Snap endpoint and the webhook's amount cross-check both read this exact map, so every gross_amount a buyer can be charged must be mapped:**
 
@@ -381,8 +386,8 @@ The license server requires the RSA private key as an environment variable. **Ne
      ```
 
      An unknown bundle id in the map is rejected at boot (loud failure, never a silent no-op). Checkout additionally fails safe: a mapped amount that disagrees with the published price book (yearly = 10× monthly) is refused with 400 rather than charged, so a stale env map cannot bill a different amount than the pricing page shows. Webhook provisioning is not gated this way — historical charges still provision. Both vars are still read per-request, so a redeploy with fixed env recovers without a code change.
-   - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL).
-   - **Key:** `MIDTRANS_API_URL` (optional) — Core API base for refund/chargeback status confirmation (`GET /v2/{order_id}/status`). Defaults to `https://api.midtrans.com`, or `https://api.sandbox.midtrans.com` when `MIDTRANS_SNAP_URL` points at sandbox. Refund/chargeback notifications mutate only after this API confirms the same status/amount; on API error the webhook answers 500 so Midtrans retries — a wrong-environment URL therefore delays (never forges) clawback handling.
+   - **Key:** `MIDTRANS_SNAP_URL` (optional) — Snap API base. Defaults to `https://app.midtrans.com` (production). **Sandbox testing:** set `https://app.sandbox.midtrans.com` — otherwise sandbox keys hit the production Snap API and fail token creation. Must match the `MIDTRANS_SERVER_KEY` environment (sandbox key + sandbox URL, production key + production URL). Only those two https hosts are accepted (loopback for local fakes); any other origin is refused and checkout fails closed, so the server key is never sent to an unlisted host.
+   - **Key:** `MIDTRANS_API_URL` (optional) — Core API base for refund/chargeback status confirmation (`GET /v2/{order_id}/status`). Defaults to `https://api.midtrans.com`, or `https://api.sandbox.midtrans.com` when `MIDTRANS_SNAP_URL` points at sandbox. Refund/chargeback notifications mutate only after this API confirms the same status/amount; on API error the webhook answers 500 so Midtrans retries — a wrong-environment URL therefore delays (never forges) clawback handling. Only `https://api.midtrans.com` / `https://api.sandbox.midtrans.com` are accepted (loopback for local testing); any other origin is refused the same fail-closed way.
 9. Click **Save**.
 
 ### 7.2 CORS for the website

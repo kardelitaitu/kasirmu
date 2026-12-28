@@ -281,6 +281,19 @@ var fetchPaddleCustomer = fetchPaddleCustomerHTTP
 // A var so tests can shrink it.
 var paddleCustomerTimeout = 10 * time.Second
 
+// paddleAPIBaseURL returns the Paddle API base (default production).
+// An env value outside the Paddle host allowlist (see env_url.go) is
+// refused: the fetch carries the Paddle API key and its answer decides
+// which email a paid subscription is provisioned to. Loopback is
+// accepted for test stubs.
+func paddleAPIBaseURL() (string, bool) {
+	u := strings.TrimSpace(os.Getenv("PADDLE_API_URL"))
+	if u == "" {
+		return "https://api.paddle.com", true
+	}
+	return validatedVendorBaseURL(u, "api.paddle.com", "sandbox-api.paddle.com")
+}
+
 // fetchPaddleCustomerHTTP resolves a customer's email from the Paddle
 // Billing API (GET /customers/{id}) using PADDLE_API_KEY. Returns "" when
 // the API key is unset, the customer is not found, or the call fails.
@@ -289,9 +302,12 @@ func fetchPaddleCustomerHTTP(customerID string) string {
 	if apiKey == "" || customerID == "" {
 		return ""
 	}
-	base := strings.TrimRight(os.Getenv("PADDLE_API_URL"), "/")
-	if base == "" {
-		base = "https://api.paddle.com"
+	base, ok := paddleAPIBaseURL()
+	if !ok {
+		// Refused env base (see paddleAPIBaseURL): resolve no email
+		// rather than send the API key to an unlisted origin.
+		log.Printf("paddle webhook: PADDLE_API_URL is not an allowed Paddle API base URL; customer fetch skipped for %q", customerID)
+		return ""
 	}
 	req, err := http.NewRequest(http.MethodGet, base+"/customers/"+url.PathEscape(customerID), nil)
 	if err != nil {

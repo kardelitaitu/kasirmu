@@ -116,11 +116,11 @@ func generateLinkCode() (string, error) {
 
 // desktopLinkCallbackURI is the callback Google must have registered for this host.
 func desktopLinkCallbackURI(e *core.RequestEvent) string {
-	// The override names the WEB callback; this flow's callback shares its host.
-	if v := strings.TrimSpace(os.Getenv("OZ_GOOGLE_REDIRECT_URI")); v != "" {
-		if i := strings.Index(v, "/api/v1/"); i > 0 {
-			return v[:i] + linkPath
-		}
+	// The override names the WEB callback; this flow's callback shares
+	// its origin. Only the validated shape (env_url.go) is honoured —
+	// an arbitrary env-named origin would receive the Google code.
+	if v, ok := validatedGoogleRedirectURI(os.Getenv("OZ_GOOGLE_REDIRECT_URI")); ok {
+		return strings.TrimSuffix(v, googleWebCallbackPath) + linkPath
 	}
 	return "https://" + e.Request.Host + linkPath
 }

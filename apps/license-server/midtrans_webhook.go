@@ -371,14 +371,23 @@ func midtransIsClawback(status string) bool {
 // midtransAPIURL returns the Midtrans Core API base used for status
 // confirmation. MIDTRANS_API_URL overrides; otherwise the sandbox API is
 // derived when MIDTRANS_SNAP_URL points at sandbox, production otherwise.
-func midtransAPIURL() string {
-	if u := strings.TrimRight(strings.TrimSpace(os.Getenv("MIDTRANS_API_URL")), "/"); u != "" {
-		return u
+// Either env value outside the Midtrans host allowlist (see env_url.go)
+// is refused rather than silently re-pointed or fallen back from: this
+// call carries the server key, and its answer authorises clawback
+// mutation, so an unrecognised base fails closed. Loopback is accepted
+// for test stubs.
+func midtransAPIURL() (string, bool) {
+	if u := strings.TrimSpace(os.Getenv("MIDTRANS_API_URL")); u != "" {
+		return validatedVendorBaseURL(u, "api.midtrans.com", "api.sandbox.midtrans.com")
 	}
-	if strings.Contains(midtransSnapURL(), "sandbox") {
-		return "https://api.sandbox.midtrans.com"
+	snapBase, ok := midtransSnapURL()
+	if !ok {
+		return "", false
 	}
-	return "https://api.midtrans.com"
+	if strings.Contains(snapBase, "sandbox") {
+		return "https://api.sandbox.midtrans.com", true
+	}
+	return "https://api.midtrans.com", true
 }
 
 // midtransStatusResponse is the subset of GET /v2/{order_id}/status the
@@ -403,8 +412,12 @@ var fetchMidtransStatus = fetchMidtransStatusHTTP
 // fetchMidtransStatusHTTP calls GET {api}/v2/{order_id}/status with Basic
 // auth (server key as username, empty password — Midtrans's scheme).
 func fetchMidtransStatusHTTP(orderID, secret string) (midtransStatusResponse, error) {
+	apiBase, ok := midtransAPIURL()
+	if !ok {
+		return midtransStatusResponse{}, fmt.Errorf("MIDTRANS_API_URL/MIDTRANS_SNAP_URL is not an allowed Midtrans base URL")
+	}
 	req, err := http.NewRequest(http.MethodGet,
-		midtransAPIURL()+"/v2/"+url.PathEscape(orderID)+"/status", nil)
+		apiBase+"/v2/"+url.PathEscape(orderID)+"/status", nil)
 	if err != nil {
 		return midtransStatusResponse{}, fmt.Errorf("build status request: %w", err)
 	}
