@@ -408,6 +408,10 @@ impl Settings {
     }
 
     /// Get the sync API key (transparently decrypted).
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -423,6 +427,7 @@ impl Settings {
             )
         })
         .transpose()
+        .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the sync API key (transparently encrypted at rest).
@@ -451,6 +456,10 @@ impl Settings {
 
     /// Get the registered sync terminal device secret (ADR sync-auth-hardening
     /// P3). Transparently decrypted. `None` when not paired yet.
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -467,6 +476,7 @@ impl Settings {
                 )
             })
             .transpose()
+            .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the registered sync terminal device secret (ADR sync-auth-hardening P3).
@@ -540,6 +550,10 @@ impl Settings {
     }
 
     /// Get the PostgreSQL password (transparently decrypted).
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -555,6 +569,7 @@ impl Settings {
             )
         })
         .transpose()
+        .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the PostgreSQL password (transparently encrypted at rest).
@@ -681,6 +696,10 @@ impl Settings {
     }
 
     /// Get the exchange rate API key (transparently decrypted).
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -696,6 +715,7 @@ impl Settings {
             )
         })
         .transpose()
+        .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the exchange rate API key (transparently encrypted at rest).

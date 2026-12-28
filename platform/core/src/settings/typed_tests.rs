@@ -578,25 +578,31 @@ fn pc2_typed_secret_setters_encrypt_at_rest_and_getters_decrypt() {
 
 #[test]
 fn pc2_typed_secret_getters_empty_and_whitespace_asymmetry() {
-    // Empty string: only the terminal secret treats it as "not
-    // paired" (None); the other four pass it through as a legacy
-    // plaintext value. Whitespace is not empty and not ciphertext
-    // shaped, so all five pass it through byte for byte — contrast
-    // `get_local_api_secret`, where blank means None.
+    // Blank (empty or whitespace-only) reads absent at four of the
+    // five secret getters — a blank credential is no credential, the
+    // `get_local_api_secret` reading. The LAN PSK raw getter is the
+    // deliberate exception: it is the tolerant form, and its readers
+    // classify through `lan_psk_state`, which already calls blank
+    // Unset, so the raw value passes through byte for byte here.
     for (key, get, _set) in SECRETS {
         let conn = fresh();
         seed(&conn, key, "");
-        let expected = if key == keys::SYNC_TERMINAL_SECRET {
-            None
-        } else {
+        let expected = if key == keys::LAN_SERVER_PSK {
             Some(String::default())
+        } else {
+            None
         };
         assert_eq!(get(&conn).unwrap(), expected, "{key}: empty stored value");
         seed(&conn, key, "   ");
+        let expected = if key == keys::LAN_SERVER_PSK {
+            Some("   ")
+        } else {
+            None
+        };
         assert_eq!(
             get(&conn).unwrap().as_deref(),
-            Some("   "),
-            "{key}: whitespace stored value passes through untrimmed"
+            expected,
+            "{key}: whitespace stored value"
         );
     }
 }
@@ -791,4 +797,65 @@ fn pc2_typed_stored_weak_lan_passphrase_still_reads_back() {
         Settings::lan_psk_state(&conn),
         super::LanPskState::Set("hunter2".to_string())
     );
+}
+
+#[test]
+fn blank_secret_getters_read_absent_padded_preserved() {
+    // Twin of the blank-credential doors (bridge sync, SMTP, local API
+    // secret): a whitespace-only stored secret is no credential. The
+    // four getters below feed unguarded consumers — a blank terminal
+    // secret is presented to the client-credentials mint instead of
+    // re-pairing/falling back, a blank PG password is presented to
+    // PostgreSQL — so blank must read absent here, at the source,
+    // whether it arrived as legacy plaintext or as ciphertext of
+    // blanks through the encrypting setter. Padded real values read
+    // verbatim. `get_lan_server_psk` is deliberately excluded: its
+    // readers go through `lan_psk_state`, which already classifies
+    // blank as Unset, and the raw getter is the documented tolerant
+    // form.
+    const BLANK_ABSENT: [(&str, SecretGetter, SecretSetter); 4] = [
+        (
+            keys::SYNC_API_KEY,
+            Settings::get_sync_api_key,
+            Settings::set_sync_api_key,
+        ),
+        (
+            keys::SYNC_TERMINAL_SECRET,
+            Settings::get_sync_terminal_secret,
+            Settings::set_sync_terminal_secret,
+        ),
+        (
+            keys::PG_SYNC_PASSWORD,
+            Settings::get_pg_sync_password,
+            Settings::set_pg_sync_password,
+        ),
+        (
+            keys::RATE_SYNC_API_KEY,
+            Settings::get_rate_sync_api_key,
+            Settings::set_rate_sync_api_key,
+        ),
+    ];
+    for (key, get, set) in BLANK_ABSENT {
+        let conn = fresh();
+        seed(&conn, key, "   ");
+        assert_eq!(
+            get(&conn).unwrap(),
+            None,
+            "{key}: whitespace legacy plaintext reads absent"
+        );
+        seed(&conn, key, "");
+        assert_eq!(get(&conn).unwrap(), None, "{key}: empty reads absent");
+        set(&conn, " \t ").unwrap();
+        assert_eq!(
+            get(&conn).unwrap(),
+            None,
+            "{key}: ciphertext of blanks reads absent"
+        );
+        set(&conn, " real-secret ").unwrap();
+        assert_eq!(
+            get(&conn).unwrap().as_deref(),
+            Some(" real-secret "),
+            "{key}: padded real secret reads verbatim"
+        );
+    }
 }
