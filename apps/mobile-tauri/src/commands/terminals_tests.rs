@@ -773,12 +773,9 @@ async fn scoped_terminal_writes_deny_a_session_without_their_permission() {
         .await,
         Err(AppError::PermissionDenied(_))
     ));
-    // `register_terminal_scoped` is not asserted either way. It calls
-    // `sub.verify_signature()?` on the tenant subscription before its gate, and
-    // a test-only DB has no signed default tenant, so a refusal here would prove
-    // nothing about the gate. What it lost — the required `user_id: String` — is
-    // held by the signature itself: this file would not compile against the old
-    // parameter list.
+    // `register_terminal_scoped` is asserted separately below
+    // (`register_terminal_scoped_auth_precedes_subscription`): its gate now
+    // precedes the subscription load, so a cashier refusal proves the gate.
 }
 
 /// The other half: an owner session gets every one of these past the gate.
@@ -883,4 +880,140 @@ fn run_set_device_binding_refuses_padded_identities() {
         assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
     }
     assert!(store.get_terminal_binding(&t.id).unwrap().is_none());
+}
+
+// ── BRIDGE-7 slice C: register parity with the bridge ─────────────────
+//
+// The tablet's native copy of `register_terminal_scoped` diverged from
+// `kasirmu_bridge::terminals::register_terminal_scoped` in two ways: the
+// name was checked only with `validate_not_empty` (so a padded or
+// control-bearing name registered on a tablet and refused on desktop),
+// and the tenant subscription was loaded and verified BEFORE the session
+// and permission gate, so an unauthenticated caller could trigger and
+// distinguish subscription errors. These cases pin the bridge shape:
+// strict identity first, then session, then `terminals:register`, then
+// the subscription.
+
+fn register_args(name: &str, device_id: &str) -> RegisterTerminalArgs {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "deviceId": device_id,
+    }))
+    .expect("register args deserialize")
+}
+
+#[tokio::test]
+async fn register_terminal_scoped_refuses_padded_or_control_identity() {
+    let (app, _temp) = terminals_app(&[("owner-token", "user-owner")]);
+
+    for (name, device_id, field) in [
+        (" Front Counter", "host-padded-name", "name"),
+        ("Front Counter ", "host-padded-name", "name"),
+        ("Front\u{7}Counter", "host-control-name", "name"),
+        ("   ", "host-blank-name", "name"),
+        ("Front Counter", " host-padded-device", "device_id"),
+        ("Front Counter", "host-control\u{1f}device", "device_id"),
+        ("Front Counter", "", "device_id"),
+    ] {
+        let err = register_terminal_scoped(
+            "owner-token".into(),
+            register_args(name, device_id),
+            app.state(),
+        )
+        .await
+        .expect_err("a blank/padded/control identity must not register");
+        assert!(
+            matches!(&err, AppError::Invalid(msg) if msg.contains(field)),
+            "{name:?}/{device_id:?}: expected Invalid naming {field}, got {err:?}"
+        );
+    }
+
+    // Identity precedes the session gate (bridge order): a malformed field
+    // answers Invalid even for a token that was never issued, rather than
+    // leaking which of the two checks a caller failed first.
+    let err = register_terminal_scoped(
+        "never-issued".into(),
+        register_args(" Front Counter", "host-padded-name"),
+        app.state(),
+    )
+    .await
+    .expect_err("padded name must refuse before the session gate");
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn register_terminal_scoped_auth_precedes_subscription() {
+    // No subscription is seeded in this fixture's global DB, so any call
+    // that reaches the subscription load answers the subscription error.
+    // That makes the fixture itself the invalid-subscription case: the
+    // session and permission refusals must win over it.
+    let (app, _temp) = terminals_app(&[
+        ("owner-token", "user-owner"),
+        ("cashier-token", "user-cashier"),
+    ]);
+
+    let unauthenticated = register_terminal_scoped(
+        "never-issued".into(),
+        register_args("Front Counter", "host-auth-order"),
+        app.state(),
+    )
+    .await
+    .expect_err("an unknown token must not register");
+    assert!(
+        matches!(unauthenticated, AppError::InvalidSession),
+        "unauthenticated caller reached past the session gate: {unauthenticated:?}"
+    );
+
+    let unauthorized = register_terminal_scoped(
+        "cashier-token".into(),
+        register_args("Front Counter", "host-auth-order"),
+        app.state(),
+    )
+    .await
+    .expect_err("a cashier holds no terminals:register grant");
+    assert!(
+        matches!(unauthorized, AppError::PermissionDenied(_)),
+        "unauthorized caller reached past the permission gate: {unauthorized:?}"
+    );
+
+    // The legitimate holder passes both gates and only then meets the
+    // (absent) subscription — proving the refusals above are the gates,
+    // not a fixture that refuses everyone the same way.
+    let owner = register_terminal_scoped(
+        "owner-token".into(),
+        register_args("Front Counter", "host-auth-order"),
+        app.state(),
+    )
+    .await
+    .expect_err("no subscription is seeded, so the owner stops there");
+    assert!(
+        matches!(&owner, AppError::Internal(msg) if msg.contains("subscription")),
+        "owner should reach the subscription load, got {owner:?}"
+    );
+}
+
+#[tokio::test]
+async fn register_terminal_scoped_owner_registers_legitimate_terminal() {
+    let (app, _temp) = terminals_app(&[("owner-token", "user-owner")]);
+    {
+        let state = app.state::<AppState>();
+        let global = state.db.lock().await;
+        kasirmu_core::migrations::seed_provisioned_baseline(&global);
+    }
+
+    let registered = register_terminal_scoped(
+        "owner-token".into(),
+        register_args("Front Counter", "host-register-legit"),
+        app.state(),
+    )
+    .await
+    .expect("an owner with a valid subscription registers a terminal");
+
+    let listed = list_terminals_scoped("owner-token".into(), app.state())
+        .await
+        .expect("owner lists the store terminals");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, registered.id);
+    assert_eq!(listed[0].name, "Front Counter");
+    assert_eq!(listed[0].device_id, "host-register-legit");
 }
