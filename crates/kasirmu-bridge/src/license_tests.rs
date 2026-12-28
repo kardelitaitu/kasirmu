@@ -596,14 +596,14 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 // kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
-// rejects at license.rs:810 and returns InvalidSignature before a single date
+// rejects at license.rs:866 and returns InvalidSignature before a single date
 // is read. Consequence, recorded rather than papered over: the release arm of
-// the expired-past-grace branch (license.rs:903-913, is_active: false +
+// the expired-past-grace branch (license.rs:959-969, is_active: false +
 // Expired) is UNREACHABLE from any test in this crate — it needs an RSA
 // signature made with the license server's private key, and
 // license_verification embeds only the public half.
 
-/// Seed the two settings lanes get_license_status reads (license.rs:806-807).
+/// Seed the two settings lanes get_license_status reads (license.rs:862-863).
 fn seed_license_settings(conn: &rusqlite::Connection, payload: &str, signature: &str) {
     Settings::set(conn, "license.payload", payload).expect("seed license.payload");
     Settings::set(conn, "license.signature", signature).expect("seed license.signature");
@@ -697,7 +697,7 @@ async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missin
 
 #[tokio::test]
 async fn get_license_status_past_grace_reports_active_in_debug_only() {
-    // HAZARD 1 of 2 — license.rs:873. A license that expired AND whose grace
+    // HAZARD 1 of 2 — license.rs:929. A license that expired AND whose grace
     // window has closed must be INACTIVE. In debug it is not: that cfg arm
     // returns is_active: true / Valid with the payload attached. Asserted AS
     // SHIPPED, not as correct — this is the pin that fails loudly if anyone

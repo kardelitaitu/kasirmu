@@ -120,19 +120,19 @@ pub fn temp_conn() -> Connection {
 /// # The no-seam proof — read this before "fixing" a red licence fixture
 ///
 /// **No test in this crate can mint a signature that verifies.**
-/// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:170`)
+/// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:179`)
 /// takes only `(payload, signature_base64)`: no key parameter, and it reads the
 /// key from the build-time `include_str!` of `crates/kasirmu-license/oz-license.key.pub`
-/// (`:53`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:283`) and the
-/// RSA verify at `crates/kasirmu-license/src/crl.rs:170`. That is the PUBLIC half of a keypair whose PRIVATE half is not
-/// in this checkout — `*.key` is git-ignored (`.gitignore:69`) and
+/// (`crates/kasirmu-license/src/lib.rs:61`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:283`) and the
+/// RSA verify at `crates/kasirmu-license/src/crl.rs:179`. That is the PUBLIC half of a keypair whose PRIVATE half is not
+/// in this checkout — `*.key` is git-ignored (`.gitignore:79`) and
 /// `crates/kasirmu-core/oz-license.key` is absent from disk — so nothing a test
 /// writes can produce the RSA-2048 PKCS1v15/SHA-256 signature the embedded key
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
-/// directly: `crates/kasirmu-core/src/subscription.rs:294` (`TenantSubscription::verify_signature`),
-/// `license.rs:810` (the stored settings pair), and
-/// `crates/kasirmu-license/src/lib.rs:485` and `:530` — the two server-response
+/// directly: `crates/kasirmu-core/src/subscription.rs:370` (`TenantSubscription::verify_signature`),
+/// `license.rs:866` (the stored settings pair), and
+/// `crates/kasirmu-license/src/lib.rs:562` and `:615` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
 /// re-opens the very seam the paragraph exists to close.

@@ -151,7 +151,7 @@ impl SyncQueue {
             // "Non-production" is MEASURED, not inferred from the name. `apply_remote`
             // (this fn) has ZERO production callers — every production path goes
             // through `apply_remote_atomic` / `apply_remote_atomic_full`
-            // (`lib.rs:1211`, `daemon_tick.rs:1028`, `pg_daemon.rs:1444`), and this
+            // (`lib.rs:1236`, `daemon_tick.rs:1078`, `pg_daemon.rs:1439`), and this
             // function is reached only from `queue_tests.rs`. The LIVE
             // `product.created` arm above dispatches to
             // `create_product_if_absent_with_tx`, which probes with
@@ -162,7 +162,7 @@ impl SyncQueue {
             // code, and BOTH are fixed by copying the live arm above rather than by
             // patching this one in place:
             //
-            // (a) `.ok().flatten().is_none()` on the probe below (line ~660) makes a
+            // (a) `.ok().flatten().is_none()` on the probe below (line 206) makes a
             //     FAILED read indistinguishable from a missing product, so a
             //     transient store fault falls into the create branch and then fails
             //     on `products.sku`'s UNIQUE constraint (`20260813_init.sql:441`) —

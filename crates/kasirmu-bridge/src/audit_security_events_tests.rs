@@ -103,7 +103,7 @@ fn assert_gate_projection(conn: &rusqlite::Connection, stamped_tier: &str) {
         // Assert form ONLY, never `if FAIL_CLOSED_GATES_LOCKED { .. }`: the
         // const is `false` BECAUSE the gates are locked, so as a condition it
         // silently inverts the claim it pins. This spells the audit tier gate's
-        // own predicate (`Premium | Enterprise`, audit.rs:276) through the const.
+        // own predicate (`Premium | Enterprise`, audit.rs:207) through the const.
         assert_eq!(
             matches!(
                 ent.tier,
