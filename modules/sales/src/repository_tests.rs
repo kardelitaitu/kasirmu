@@ -707,6 +707,57 @@ fn create_sale_tx_refuses_line_keyed_to_another_sale() {
     assert_eq!(count_rows(&conn, "sale_lines"), 0);
 }
 
+/// The foreign-parent evasion shape itself: the parent a line is keyed to
+/// EXISTS, so no FK backstop can save the filing. Without the coherence
+/// guard the line would land under the victim sale -- inflating its lines
+/// past its own total/line_count while vanishing from the sale whose
+/// header paid for it, so void/refund bounds computed from either header
+/// would be wrong (the SALE-LINE-FOREIGN-PARENT-01 class the core and PG
+/// twins repaired by stamping the header; this door refuses instead).
+/// The refusal must leave the victim untouched and write no new header.
+#[test]
+fn create_sale_tx_refuses_line_keyed_to_an_existing_other_sale() {
+    let mut conn = fresh();
+    let victim = sample_sale();
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &victim)
+        .unwrap();
+    tx.commit().unwrap();
+
+    let mut sale = sample_sale();
+    assert_ne!(sale.id, victim.id);
+    sale.lines[0].sale_id = victim.id.clone();
+    // A position free under the victim, so the (sale_id, line_position)
+    // UNIQUE index cannot masquerade as the guard: absent the guard this
+    // filing would simply land.
+    sale.lines[0].line_position = 99;
+
+    let tx = conn.transaction().unwrap();
+    let err = SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .expect_err("a line keyed to an existing other sale must be refused");
+    tx.commit().unwrap();
+
+    assert!(
+        matches!(err, SalesError::Validation { field, .. } if field == "sale_id"),
+        "expected a Validation error on `sale_id`, got {err:?}"
+    );
+    let repo = SalesRepository::new(&conn);
+    assert!(
+        repo.get_sale(&sale.id).unwrap().is_none(),
+        "the refused sale header must not be written"
+    );
+    let fetched_victim = repo.get_sale(&victim.id).unwrap().unwrap();
+    assert_eq!(
+        fetched_victim.lines.len(),
+        victim.lines.len(),
+        "the victim sale must not gain the foreign line"
+    );
+    assert_eq!(count_rows(&conn, "sales"), 1);
+    assert_eq!(count_rows(&conn, "sale_lines"), 2);
+}
+
 /// Money in a currency other than the sale's must be refused, wherever it
 /// sits. The header stores only minor units beside `sale.currency`, and
 /// `load_lines` re-denominates every line amount into the header currency,
