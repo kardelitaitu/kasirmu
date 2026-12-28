@@ -45,3 +45,5 @@ When a scan finds nothing, the register tells you no product matches that barcod
 For the wider stock picture that scanning feeds, see [kasir.mu pricing](/en/pricing/) for plans, our [grocery store inventory management](/en/guides/grocery-store-inventory-management/) guide, and for the counter hardware around the scanner, [POS hardware requirements for small shops](/en/guides/pos-hardware-requirements-small-shops/).
 
 The other counter peripheral with a setup order that matters is the printer: [thermal receipt printer setup](/en/guides/thermal-receipt-printer-setup/) covers 58mm vs 80mm and USB, LAN, and Bluetooth.
+
+For sizes, colours, and flavours under one parent product, see our [product variants guide](/en/guides/product-variants-size-colour-flavour/).
