@@ -312,6 +312,22 @@ pub async fn create_sale(
             )
                 .into_response();
         }
+        // The qty arm's neighbour: a negative unit price fails closed in
+        // the cart total, whose None the door below can only word as
+        // overflow. Refuse it here so the refusal names the rule, in the
+        // same 422 vocabulary. Zero stays legitimate (a free line).
+        if line.unit_price.minor_units < 0 {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({
+                    "error": format!(
+                        "sale line unit price must be non-negative, got {}",
+                        line.unit_price.minor_units
+                    )
+                })),
+            )
+                .into_response();
+        }
     }
 
     // Infer the currency from the first line; all subsequent lines must match.
