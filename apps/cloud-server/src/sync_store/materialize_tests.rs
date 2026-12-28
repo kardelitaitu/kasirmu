@@ -367,15 +367,23 @@ fn rederive_refuses_malformed_money_and_qty() {
     }
 }
 
-/// A whitespace-bearing sale_id names no terminal sale: it is the
+/// A whitespace- or control-bearing sale_id names no terminal sale: it is the
 /// materializer idempotency key verbatim, so `" sale-1 "` would
 /// materialize a SECOND sale beside `sale-1` (double-counted revenue),
 /// a padded refund would net against a phantom sale, and a padded
 /// void would miss the real row. Refuse, never trim into a sale the
 /// payload did not name (same rule as QRIS and location identities).
 #[test]
-fn sale_payloads_refuse_whitespace_bearing_sale_id() {
-    for sale_id in [" sale-1", "sale-1 ", "sale 1", "sale\t1", ""] {
+fn sale_payloads_refuse_whitespace_or_control_bearing_sale_id() {
+    for sale_id in [
+        " sale-1",
+        "sale-1 ",
+        "sale 1",
+        "sale\t1",
+        "sale\u{1}1",
+        "sale\u{7f}1",
+        "",
+    ] {
         let mut fixture = complete_sale_fixture();
         fixture["sale_id"] = json!(sale_id);
         assert_eq!(
@@ -862,15 +870,22 @@ fn location_payload_refuses_missing_or_blank_required_fields() {
     }
 }
 
-/// A whitespace-bearing location id names no terminal location: the
+/// A whitespace- or control-bearing location id names no terminal location: the
 /// cloud row id is `{tenant}:{id}` verbatim, so `" branch-1 "` would
 /// materialize a SECOND row beside `branch-1` — double-counting the
 /// location against quota — and a padded delete would miss the real
 /// row and leave the quota inflated. Refuse, never trim into an
 /// identity the payload did not name (same rule as QRIS sale ids).
 #[test]
-fn location_payload_refuses_whitespace_bearing_location_id() {
-    for id in [" branch-1", "branch-1 ", "branch 1", "branch\t1"] {
+fn location_payload_refuses_whitespace_or_control_bearing_location_id() {
+    for id in [
+        " branch-1",
+        "branch-1 ",
+        "branch 1",
+        "branch\t1",
+        "branch\u{1}1",
+        "branch\u{7f}1",
+    ] {
         for action in ["location.created", "location.updated"] {
             let payload = json!({
                 "id": id,
