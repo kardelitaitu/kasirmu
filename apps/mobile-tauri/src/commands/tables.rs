@@ -3,9 +3,19 @@ use tauri::{State, command};
 use kasirmu_core::Table;
 use kasirmu_core::db::Store;
 
+use foundation::{validate_identity, validate_identity_exact};
+
 use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
+
+/// Lock a store database, naming the failure the same way at every door.
+fn lock_store(
+    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
+) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, AppError> {
+    conn.lock()
+        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))
+}
 
 /// List tables resolved from a session token. ADR #7.
 #[allow(clippy::needless_borrow, dropping_references)]
@@ -17,9 +27,7 @@ pub async fn list_tables_scoped(
     state: State<'_, AppState>,
 ) -> Result<Vec<Table>, AppError> {
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let tables = store.list_tables(section.as_deref())?;
@@ -37,9 +45,7 @@ pub async fn get_table_scoped(
     state: State<'_, AppState>,
 ) -> Result<Option<Table>, AppError> {
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.get_table(&id)?;
@@ -92,9 +98,7 @@ pub async fn create_table_scoped(
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_CREATE)
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let created = store.create_table(&table)?;
@@ -115,9 +119,7 @@ pub async fn update_table_scoped(
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let result = store.update_table(&table)?;
@@ -138,9 +140,7 @@ pub async fn delete_table_scoped(
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_DELETE)
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     store.delete_table(&id)?;
@@ -162,9 +162,7 @@ pub async fn update_table_status_scoped(
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_CLOSE)
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.update_table_status(&id, &status)?;
@@ -181,6 +179,25 @@ pub async fn update_table_status_scoped(
     Ok(table)
 }
 
+/// Gate a lease door on `tables:edit` and resolve this terminal's identity.
+async fn lease_terminal_id(state: &AppState, session_token: &str) -> Result<String, AppError> {
+    let session = state.resolve_session(session_token)?;
+    require_permission_for_session(state, &session, kasirmu_core::permissions::TABLES_EDIT).await?;
+    Ok(state
+        .terminal_id
+        .lock()
+        .await
+        .clone()
+        .unwrap_or_else(|| "local-terminal".to_string()))
+}
+
+/// Publish a table-sync lease event on the LAN uplink, if one is up.
+fn broadcast_lease(event: kasirmu_lan::TableSyncEvent) {
+    if let Ok(json) = serde_json::to_string(&event) {
+        crate::send_lan_uplink(json);
+    }
+}
+
 /// Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
 ///
 /// Mobile tablets are peers on the LAN bridge: the claim is published as a
@@ -194,15 +211,12 @@ pub async fn claim_table_lease_scoped(
     table_number: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
-        .await?;
-    let terminal_id = state
-        .terminal_id
-        .lock()
-        .await
-        .clone()
-        .unwrap_or_else(|| "local-terminal".to_string());
+    let terminal_id = lease_terminal_id(&state, &session_token).await?;
+    validate_identity("tab_id", &tab_id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    if let Some(table_number) = &table_number {
+        validate_identity_exact("table_number", table_number)
+            .map_err(|e| AppError::Invalid(e.to_string()))?;
+    }
     let lock = kasirmu_lan::TableLockAcquired {
         table_id: table_number.unwrap_or_else(|| tab_id.clone()),
         terminal_id: terminal_id.clone(),
@@ -211,9 +225,7 @@ pub async fn claim_table_lease_scoped(
         lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
         acquired_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
-    if let Ok(json) = serde_json::to_string(&kasirmu_lan::TableSyncEvent::LockAcquired(lock)) {
-        crate::send_lan_uplink(json);
-    }
+    broadcast_lease(kasirmu_lan::TableSyncEvent::LockAcquired(lock));
     Ok(())
 }
 
@@ -225,23 +237,14 @@ pub async fn release_table_lease_scoped(
     tab_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
-        .await?;
-    let terminal_id = state
-        .terminal_id
-        .lock()
-        .await
-        .clone()
-        .unwrap_or_else(|| "local-terminal".to_string());
+    let terminal_id = lease_terminal_id(&state, &session_token).await?;
+    validate_identity("tab_id", &tab_id).map_err(|e| AppError::Invalid(e.to_string()))?;
     let released = kasirmu_lan::TableLockReleased {
         table_id: tab_id,
         terminal_id,
         released_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
-    if let Ok(json) = serde_json::to_string(&kasirmu_lan::TableSyncEvent::LockReleased(released)) {
-        crate::send_lan_uplink(json);
-    }
+    broadcast_lease(kasirmu_lan::TableSyncEvent::LockReleased(released));
     Ok(())
 }
 
@@ -259,9 +262,7 @@ pub async fn assign_table_order_scoped(
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_ASSIGN)
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.assign_table_order(&table_id, &sale_id)?;
@@ -282,9 +283,7 @@ pub async fn release_table_scoped(
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_CLOSE)
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let table = store.release_table(&table_id)?;
@@ -301,9 +300,7 @@ pub async fn list_sections_scoped(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, AppError> {
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
-    let db_guard = conn_arc
-        .lock()
-        .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
+    let db_guard = lock_store(&conn_arc)?;
     let db = &*db_guard;
     let store = Store::new(&db);
     let sections = store.list_sections()?;

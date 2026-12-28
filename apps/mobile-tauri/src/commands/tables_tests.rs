@@ -237,3 +237,47 @@ async fn scoped_table_write_path_actually_writes_for_an_owner() {
         "the delete must take effect in the store, not merely answer Ok"
     );
 }
+
+/// Identity seam (desktop parity): a blank/padded tab id or table name must
+/// refuse at the door instead of broadcasting a phantom lease no peer can
+/// match, and a padded release must not broadcast a phantom LockReleased.
+/// An exact human table name with interior spaces stays legitimate.
+#[tokio::test]
+async fn lease_doors_refuse_inexact_identities() {
+    let (app, _temp) = tables_app(&[("owner-token", "user-owner")]);
+
+    for (tab_id, table_number) in [
+        ("", Some("Table 7".to_string())),
+        (" sale-42 ", Some("Table 7".to_string())),
+        ("sale-42", Some("".to_string())),
+        ("sale-42", Some(" Table 7 ".to_string())),
+    ] {
+        let err = claim_table_lease_scoped(
+            "owner-token".into(),
+            tab_id.into(),
+            table_number,
+            app.state(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+    }
+    let err = release_table_lease_scoped("owner-token".into(), " sale-42 ".into(), app.state())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "got {err:?}");
+
+    // Exact identities still claim and release (no LAN uplink in tests: the
+    // broadcast is a no-op success, as documented on the command).
+    claim_table_lease_scoped(
+        "owner-token".into(),
+        "sale-42".into(),
+        Some("Table 7".to_string()),
+        app.state(),
+    )
+    .await
+    .expect("exact lease identities must claim");
+    release_table_lease_scoped("owner-token".into(), "sale-42".into(), app.state())
+        .await
+        .expect("exact lease identity must release");
+}
