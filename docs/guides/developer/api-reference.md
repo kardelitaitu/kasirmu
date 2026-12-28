@@ -697,7 +697,7 @@ Dynamic QRIS, desktop and tablet. Both are scoped, per ADR #7.
 - **`open_qris_listener_settings_scoped`** [D+T] — Open OS notification-listener settings (a no-op on desktop).
 - **`simulate_qris_notification_scoped`** [D+T] — Simulate an incoming bank push notification, for test / development.
 
-The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`) whose scale would have to be guessed; a refused notification falls back to manual confirmation.
+The Android parser only auto-confirms a settled incoming payment from an exactly allowlisted package name (case-sensitive, never prefix-matched). Non-settled, negated, promo/offer, and outgoing-payment texts are refused, as are abbreviated amounts (`Rp50rb`, `Rp2M`, `Rp50ribuan`) whose scale would have to be guessed and space-grouped amounts (`Rp 50 000`, `50 500 Rp`) whose captured group is not the amount; a refused notification falls back to manual confirmation.
 
 ### `commands::refunds` (3)
 

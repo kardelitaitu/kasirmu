@@ -40,12 +40,21 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 - **KDS ingress is vetted whole-ticket.** The tablet refuses a placed or
   discovery-snapshot ticket whose header `item_count < 1`, any line `qty < 1`,
-  or whose quantities overflow i64 (header-only legacy tickets with a positive
-  count pass; the header need not equal the line sum). On the desktop, a
+  whose quantities overflow i64, or carrying any line whose `kds_order_id`
+  names another ticket (header-only legacy tickets with a positive
+  count pass; the header need not equal the line sum). On desktop and tablet, a
   line-scoped `kds.order_recalled` (`line_item_id: Some(..)`, blank included)
   is refused with a warning rather than escalated to a whole-ticket recall —
   there is no line-recall writer yet; `line_item_id: None` recalls the whole
-  ticket.
+  ticket. A tablet `kds.line_item_bumped` whose line does not belong to the
+  named ticket (blank or unknown included) is likewise refused, never applied
+  wherever the line id lives.
+- **KDS queue snapshots are replaced only whole.** On the desktop, both the
+  uplink snapshot rebuild and the queue-cache refresh keep the previous
+  snapshot on any partial read (unreadable store, failed line or station
+  query, no open store); a ticket is never published line-less or
+  broadcast-routed because a read failed, and a genuinely empty queue from
+  fully-read stores still clears the cache.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
 - **Two transports, selected by the first byte.** `0x01` = Noise
