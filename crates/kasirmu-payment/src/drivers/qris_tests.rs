@@ -1258,3 +1258,72 @@ async fn qris_blank_transaction_id_is_not_confirmed_cancelled_or_receipted() {
         "unidentified settlement: got {err:?}"
     );
 }
+
+#[tokio::test]
+async fn a_duplicate_status_naming_no_requested_id_stays_a_duplicate() {
+    // Twin of the capture linkage check: resolve_duplicate_sale let an
+    // EMPTY order_id bypass the cross-check, so a settled body naming
+    // neither the requested order nor its transaction id (foreign or
+    // blank) resolved Confirmed for this sale on amount alone — and
+    // same-amount sales are the common case, not a coincidence guard.
+    for (label, key, tx_id, state) in [
+        (
+            "foreign settled",
+            "qr-dup-unlinked-settled",
+            "tx-foreign",
+            "settlement",
+        ),
+        ("blank settled", "qr-dup-unlinked-blank", "", "settlement"),
+        (
+            "foreign pending",
+            "qr-dup-unlinked-pending",
+            "tx-foreign",
+            "pending",
+        ),
+    ] {
+        let body: &'static str = Box::leak(
+            format!(
+                r#"{{"status_code":"200","status_message":"Success","transaction_id":"{tx_id}","order_id":"","transaction_status":"{state}","gross_amount":"50000.00","payment_type":"qris"}}"#
+            )
+            .into_boxed_str(),
+        );
+        let addr = spawn_gateway(body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        let err = processor
+            .sale(&sale_request(key))
+            .await
+            .expect_err(&format!("{label}: unlinked duplicate must not resolve"));
+        assert!(
+            matches!(err, PaymentError::Duplicate(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_charge_with_blank_transaction_id_but_echoed_order_still_issues() {
+    // Deliberate asymmetry with capture/receipt/void, whose returned
+    // handle IS the transaction id: a fresh charge returns the derived
+    // order id as its handle (capture/refund/void all address Midtrans
+    // by order id), the echoed order id + amount + pending state prove
+    // linkage, and phase is Issued, not Confirmed — no money booked.
+    // Refusing here would strand a live QR the customer may still pay,
+    // with the caller recording failure. Capture still refuses a
+    // settled body whose transaction id stays blank.
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"201","status_message":"created","transaction_id":"","order_id":"QRIS-qr-blank-tx-charge","gross_amount":"50000.00","transaction_status":"pending","qr_string":"qr-payload"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor
+        .sale(&sale_request("qr-blank-tx-charge"))
+        .await
+        .expect("order-linked pending charge must issue");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Issued);
+    assert_eq!(
+        result.transaction_id.as_deref(),
+        Some("QRIS-qr-blank-tx-charge")
+    );
+}

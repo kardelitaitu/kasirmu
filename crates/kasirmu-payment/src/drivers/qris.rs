@@ -733,7 +733,11 @@ impl QrisPaymentProcessor {
             Ok(tx) => tx,
             Err(_) => return Err(duplicate),
         };
-        if (!tx.order_id.is_empty() && tx.order_id != order_id)
+        // Linkage must be proven by an echoed id, as in capture: an
+        // empty order_id used to bypass this check, so a settled body
+        // naming neither the requested order nor its transaction id
+        // resolved Confirmed on amount alone.
+        if (tx.order_id != order_id && tx.transaction_id != order_id)
             || (!tx.currency.is_empty() && tx.currency != "IDR")
         {
             return Err(duplicate);
