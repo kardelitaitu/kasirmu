@@ -405,6 +405,21 @@ The wizard's step 7 offers *link this device to my account*. The Google variant:
    credential/device lists (§1.4), so encryption and non-export are inherited, not invented.
    The listener closes; the page says "return to the app".
 
+**Current state (2026-12-29): a non-active account is refused at every stage of this
+flow**, like the emailed-code link and the pairing claim. Start answers 403
+`this account is not active` when the flow names a tenant (device-authenticated, or
+pre-activation naming one by bearer key) whose status is not `active`, before any
+pending flow is minted; a pre-activation caller naming no tenant is checked at the
+callback. The callback refuses before identity resolution — against the claimed
+tenant, else the tenant bound to the Google subject, else the verified-email owner —
+with a loopback redirect carrying `link_error=account_not_active`, creating no
+identity link, machine registration, or code; the callback state is already spent,
+so a reactivated account restarts the flow. A flow that would create a fresh account
+names no existing tenant and is not refused (creation mints an active tenant).
+Consume re-checks before the code is taken and answers the same 403, so a code
+issued before suspension is preserved and a reactivated account can still spend it
+inside its TTL.
+
 **The one browser page on this path speaks both site languages (2026-09-20).** The tab that
 lands on the loopback listener is served by Rust, so the app's Fluent bundles cannot reach it,
 and routing a locale through the IPC to choose a single sentence would cost more than the

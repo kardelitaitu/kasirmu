@@ -1882,7 +1882,7 @@
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
    "class": "claims",
    "title": "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
-   "lines": 940,
+   "lines": 955,
    "headings": [
     "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
     "1. Context",

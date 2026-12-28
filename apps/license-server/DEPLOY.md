@@ -485,7 +485,14 @@ another device's state cannot replace its recorded tenant/verifier/redirect
 (an expired occupant is swept first). Desktop email-link consume re-checks
 account status: an account suspended inside the code TTL gets 403 `this
 account is not active` before the code is taken, so a reactivated account
-can still spend it. `/license/attest` with no signing key configured
+can still spend it. The Google desktop link refuses a non-active account
+at every stage: start answers the same 403 when the flow names a tenant,
+the callback redirects to the loopback listener with
+`link_error=account_not_active` before any identity link, machine
+registration, or code is created (the callback state is spent, so a
+reactivated account restarts), and consume answers 403 before the code is
+taken, preserving it for reactivation inside the TTL; a flow that would
+create a fresh account is not refused. `/license/attest` with no signing key configured
 answers a plain 500 `could not sign` rather than panicking into router
 recovery. The signed CRL pages all revoked keys/tenants/devices (5000 rows/page, no truncation cap) and never populates entry `reason` — internal key notes are not published.
 
