@@ -1776,3 +1776,152 @@ func TestPaddleMaxAge_RefusesDisablingOrAbsurdOverrides(t *testing.T) {
 		}
 	}
 }
+
+// ── State-machine / replay hardening (slice A) ───────────────────────
+
+// subscription.created whose snapshot status is canceled must not mint
+// an active entitlement; an unknown status fails closed (500) so the
+// event is retried after a fix instead of acked as active.
+func TestPaddleWebhook_ProvisionNonActiveStatusNotActive(t *testing.T) {
+	resetPaddleDedup()
+	setPaddleEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	restore := stubReceiptEmail(t, new(string))
+	defer restore()
+
+	body := strings.Replace(paddleCreatedBody("evt_cxstat_001", "sub_cxstat_001", "cus_001", "cxstat@example.com", "pri_test_pro"),
+		`"status": "active"`, `"status": "canceled"`, 1)
+	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
+		t.Fatalf("canceled created: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_cxstat_001")
+	if err != nil {
+		t.Fatalf("subscription: %v", err)
+	}
+	if subRec.GetString("status") != "grace_period" {
+		t.Errorf("canceled snapshot provisioned as %q, want grace_period", subRec.GetString("status"))
+	}
+	if !subRec.GetDateTime("grace_until").Time().Equal(subRec.GetDateTime("expires_at").Time()) {
+		t.Errorf("canceled grace_until %v should equal period end %v",
+			subRec.GetDateTime("grace_until").Time(), subRec.GetDateTime("expires_at").Time())
+	}
+
+	body = strings.Replace(paddleCreatedBody("evt_cxstat_002", "sub_cxstat_002", "cus_001", "cxstat2@example.com", "pri_test_pro"),
+		`"status": "active"`, `"status": "mystery"`, 1)
+	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unknown status: expected 500, got %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_cxstat_002"); err == nil {
+		t.Error("unknown-status event persisted a subscription")
+	}
+}
+
+// subscription.updated with an unknown status or an unmapped price
+// must fail closed without mutating/extending the record; an update
+// carrying no billing period must not invent a fresh expiry.
+func TestPaddleWebhook_UpdateFailClosedAndNoInventedExpiry(t *testing.T) {
+	resetPaddleDedup()
+	setPaddleEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	restore := stubReceiptEmail(t, new(string))
+	defer restore()
+
+	provisionForEvents(t, app, se, "sub_updfc_001")
+	subRec, err := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_updfc_001")
+	if err != nil {
+		t.Fatalf("subscription: %v", err)
+	}
+	knownExpiry := time.Now().UTC().AddDate(0, 0, 30).Truncate(time.Second)
+	subRec.Set("expires_at", knownExpiry.Format(time.RFC3339))
+	if err := app.Save(subRec); err != nil {
+		t.Fatalf("pin expiry: %v", err)
+	}
+
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.updated", "evt_updfc_001", "sub_updfc_001", "mystery")); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unknown-status update: expected 500, got %d %s", rec.Code, rec.Body.String())
+	}
+	unmapped := strings.Replace(subEventBody("subscription.updated", "evt_updfc_002", "sub_updfc_001", "active"),
+		"pri_test_pro", "pri_unmapped_xyz", 1)
+	if rec := sendPaddleEvent(t, se, unmapped); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("unmapped-price update: expected 500, got %d %s", rec.Code, rec.Body.String())
+	}
+	// Legitimate update, but no current_billing_period: expiry stays.
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.updated", "evt_updfc_003", "sub_updfc_001", "active")); rec.Code != http.StatusOK {
+		t.Fatalf("period-less update: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_updfc_001")
+	if subRec.GetString("status") != "active" {
+		t.Errorf("status = %q, want active", subRec.GetString("status"))
+	}
+	if got := subRec.GetDateTime("expires_at").Time(); !got.Equal(knownExpiry) {
+		t.Errorf("update invented/extended expiry %v -> %v", knownExpiry, got)
+	}
+}
+
+// subscription.resumed whose snapshot status is canceled must not
+// reactivate or extend the subscription.
+func TestPaddleWebhook_ResumeCanceledStatusDoesNotReactivate(t *testing.T) {
+	resetPaddleDedup()
+	setPaddleEnv(t)
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	restore := stubReceiptEmail(t, new(string))
+	defer restore()
+
+	provisionForEvents(t, app, se, "sub_rescx_001")
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.paused", "evt_rescx_001", "sub_rescx_001", "paused")); rec.Code != http.StatusOK {
+		t.Fatalf("pause: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_rescx_001")
+	expiry := subRec.GetDateTime("expires_at").Time()
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.resumed", "evt_rescx_002", "sub_rescx_001", "canceled")); rec.Code != http.StatusOK {
+		t.Fatalf("resume-canceled: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_rescx_001")
+	if subRec.GetString("status") != "grace_period" {
+		t.Errorf("resumed/canceled reactivated to %q, want grace_period", subRec.GetString("status"))
+	}
+	if got := subRec.GetDateTime("expires_at").Time(); !got.Equal(expiry) {
+		t.Errorf("resumed/canceled extended expiry %v -> %v", expiry, got)
+	}
+	// Unknown status on resume fails closed.
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.resumed", "evt_rescx_003", "sub_rescx_001", "mystery")); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("resume unknown status: expected 500, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Concurrent duplicate deliveries: exactly one caller claims the event.
+func TestPaddleDedupClaimIsAtomic(t *testing.T) {
+	resetPaddleDedup()
+	if !paddleDedup.claim("evt_claim_1") {
+		t.Fatal("first claim should succeed")
+	}
+	if paddleDedup.claim("evt_claim_1") {
+		t.Fatal("concurrent duplicate claim should fail")
+	}
+	paddleDedup.release("evt_claim_1")
+	if !paddleDedup.claim("evt_claim_1") {
+		t.Fatal("claim after release (failed provisioning) should succeed")
+	}
+	paddleDedup.remember("evt_claim_1")
+	if paddleDedup.claim("evt_claim_1") {
+		t.Fatal("claim after remember should fail")
+	}
+}
+
+// Unknown tier/period spellings and duplicate price ids in
+// PADDLE_PRICE_TIERS fail loudly at parse time.
+func TestPaddlePriceTiers_RejectsUnknownTierPeriodAndDuplicates(t *testing.T) {
+	for _, cfg := range []string{
+		"pri_test_x:proo:year",
+		"pri_test_x:pro:yaer",
+		"pri_test_x:pro:year,pri_test_x:premium:year",
+	} {
+		t.Setenv("PADDLE_PRICE_TIERS", cfg)
+		if _, err := paddlePriceTiers(); err == nil {
+			t.Errorf("paddlePriceTiers(%q) succeeded, want error", cfg)
+		}
+	}
+}
