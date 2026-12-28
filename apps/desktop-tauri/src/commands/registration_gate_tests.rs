@@ -617,9 +617,17 @@ fn names_permission(text: &str) -> bool {
             return true;
         }
     }
-    // Or inline, as a "domain:action" literal — scanned as quoted runs rather than by
-    // regex, so this file needs no dependency and no pattern a future edit can widen by
-    // accident.
+    // Or inline, as a permission-key literal — scanned as quoted runs rather
+    // than by regex, so no pattern a future edit can widen by accident. The
+    // literal must be a REGISTERED key in the 0046 registry
+    // (`platform_core::permission_registry`, the same registry the gate's
+    // deny-by-default consults): shape alone (`domain:action`) also matches
+    // event names and id prefixes — `receipt:printed`, `barcode:scanned`,
+    // `scanner:serial:` — and counting those read the BRIDGE-7 hardware
+    // doors as gated, hiding them from the debt ledger entirely. An
+    // unregistered literal at a real gate call is denied for every role, so
+    // it is not evidence of a working gate either. Pinned by
+    // `event_literals_do_not_name_a_permission`.
     let chars: Vec<char> = text.chars().collect();
     let mut i = 0usize;
     while i < chars.len() {
@@ -631,16 +639,8 @@ fn names_permission(text: &str) -> bool {
             break;
         };
         let lit: String = chars[i + 1..end].iter().collect();
-        if let Some(colon) = lit.find(':') {
-            let (head, tail) = (&lit[..colon], &lit[colon + 1..]);
-            let shape = |s: &str| {
-                !s.is_empty()
-                    && s.chars()
-                        .all(|c| c.is_ascii_lowercase() || c == '_' || c == ':')
-            };
-            if shape(head) && shape(tail) {
-                return true;
-            }
+        if platform_core::permission_registry::is_registered(&lit) {
+            return true;
         }
         i = end + 1;
     }
@@ -1121,6 +1121,42 @@ fn scanner_indexes_generic_helper_definitions() {
         .find(|(name, _)| name == "rotate_scoped_with")
         .expect("generic helper must be indexed");
     assert!(names_permission(&helper.1));
+}
+
+/// An event name is not a permission. The literal leg of `names_permission`
+/// used to count ANY quoted lowercase `domain:action` run, so a body that
+/// merely emitted `receipt:printed` / `barcode:scanned` (or filtered scanner
+/// ids by the `scanner:serial:` prefix in a helper) read as gated and its
+/// door never reached the debt ledger — the BRIDGE-7 hardware doors
+/// `print_receipt_scoped`, `start_scanner_scoped` and
+/// `list_scanners_scoped` were hidden that way on both shells. A literal
+/// counts only when it is a REGISTERED permission key
+/// (`platform_core::permission_registry`, the 0046 registry the gate itself
+/// consults); an unregistered literal is denied by the gate for every role,
+/// so counting it as a gate was never honest either.
+#[test]
+fn event_literals_do_not_name_a_permission() {
+    for event in [
+        "receipt:printed",
+        "barcode:scanned",
+        "barcode:error",
+        "scanner:serial:",
+        "scanner:bt:",
+        "tabs:lease-acquired",
+    ] {
+        assert!(
+            !names_permission(&format!("sink.emit(\"{event}\", payload)")),
+            "event literal {event:?} must not read as a permission check"
+        );
+    }
+    assert!(
+        !names_permission("check(ctx, \"sales:typo\")"),
+        "an unregistered permission-shaped literal is denied by the gate, not a gate"
+    );
+    assert!(
+        names_permission("check(ctx, \"sales:process\")"),
+        "a registered permission key named as a literal still counts"
+    );
 }
 
 fn run_sweep() -> &'static Sweep {
@@ -1639,16 +1675,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "boot provisioning state for the terminal",
     ),
     (
-        "products::lookup_by_barcode_scoped",
-        "session-justified",
-        "POS barcode lookup in session store",
-    ),
-    (
-        "products::lookup_product_by_sku_scoped",
-        "session-justified",
-        "POS SKU lookup in session store",
-    ),
-    (
         "products::record_product_search_scoped",
         "session-justified",
         "records caller's own product search",
@@ -1829,11 +1855,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "queue count only",
     ),
     (
-        "pos::get_cart_deduction_location_scoped",
-        "session-justified",
-        "caller's own active cart deduction location",
-    ),
-    (
         "settings::gateway_status",
         "unauthenticated-justified",
         "status-bar gateway presence booleans only; credentials never leave backend",
@@ -1847,6 +1868,21 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "memo::acknowledge_memo_scoped",
         "session-justified",
         "acknowledges as the session user only",
+    ),
+    (
+        "hardware::print_receipt_scoped",
+        "session-justified",
+        "prints caller-supplied receipt body at own terminal; the receipt:printed event literal hid it from the census until the classifier required registered keys (BRIDGE-7 ruling 2026-11-10)",
+    ),
+    (
+        "hardware::list_scanners_scoped",
+        "session-justified",
+        "scanner ids for POS auto-detect at own terminal; the scanner:serial: prefix literal in its helper hid it from the census (BRIDGE-7 ruling 2026-11-10)",
+    ),
+    (
+        "hardware::start_scanner_scoped",
+        "session-justified",
+        "starts own terminal scanner; the barcode:scanned event literal hid it from the census (BRIDGE-7 ruling 2026-11-10)",
     ),
     (
         "hardware::stop_scanner_scoped",
@@ -1931,6 +1967,52 @@ fn census_classification_covers_the_ledger_exactly() {
         assert!(
             ledger.contains_key(name),
             "{name} is classified but no longer on the ledger: delete the stale census entry"
+        );
+    }
+}
+
+/// Doors the predicate measures Gated whose named permission guards only a
+/// SUB-ACTION, so the door's main effect is session-only by ruling. This is
+/// the explicit classification for such a door: it is NOT on the debt
+/// ledger (the predicate cannot tell an advisory `.is_ok()` sub-action
+/// check from a whole-door gate — the same shape elsewhere decides the
+/// door, so discounting it would be a hack that misreads real gates), and
+/// it must not be read as permission-gated for its main effect either.
+/// `advisory_gate_doors_are_classified_explicitly` pins the measured state:
+/// if the advisory check is removed the door flips to debt and must move
+/// to the census classification; if printing is ever truly gated, delete
+/// the entry in that pass.
+pub const ADVISORY_GATE_DOORS: &[(&str, &str, &str)] = &[(
+    "hardware::print_sales_receipt_scoped",
+    "session-justified",
+    "printing is session-only under the BRIDGE-7 ruling of 2026-11-10;      the PAYMENTS_CASH check is consumed with .is_ok() and guards only      the cash-drawer pulse, never blocks the print",
+)];
+
+#[test]
+fn advisory_gate_doors_are_classified_explicitly() {
+    let sweep = run_sweep();
+    for (name, class, why) in ADVISORY_GATE_DOORS {
+        assert_eq!(
+            *class, "session-justified",
+            "{name}: unknown advisory class"
+        );
+        assert!(
+            why.contains("BRIDGE-7") && why.len() > 40,
+            "{name}: advisory classification needs its ruling and reason"
+        );
+        let state = sweep
+            .states
+            .iter()
+            .find(|((module, function), _)| format!("{module}::{function}") == *name)
+            .map(|(_, state)| *state);
+        assert_eq!(
+            state,
+            Some(State::Gated),
+            "{name} no longer measures predicate-Gated: classify it on the              debt ledger instead and delete this advisory entry"
+        );
+        assert!(
+            !debt::DEBT_LEDGER.iter().any(|(row, _)| row == name),
+            "{name} is both advisory-classified and on the debt ledger"
         );
     }
 }

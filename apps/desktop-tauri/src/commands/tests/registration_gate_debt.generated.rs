@@ -93,14 +93,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("setup::get_preset_features", "no_session_resolution"),
     ("setup::get_first_run_state", "no_session_resolution"),
     (
-        "products::lookup_by_barcode_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
-        "products::lookup_product_by_sku_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "products::record_product_search_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -217,10 +209,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "offline::pending_offline_count_scoped",
         "resolves_session_names_no_permission",
     ),
-    (
-        "pos::get_cart_deduction_location_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("settings::gateway_status", "no_session_resolution"),
     (
         "memo::list_active_memos_scoped",
@@ -228,6 +216,18 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ),
     (
         "memo::acknowledge_memo_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::print_receipt_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::list_scanners_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::start_scanner_scoped",
         "resolves_session_names_no_permission",
     ),
     (
@@ -338,6 +338,20 @@ pub const REGISTERED_TOTAL: usize = 503;
 /// only caller was the settings screen, which now uses the gated
 /// scoped twin; the unscoped door sent the stored api_key and could
 /// drop every live session on a revoked verdict with no session.
+/// 88 -> 86 on 2026-12-28 (gate-debt slice 2): the barcode and SKU
+/// product lookup doors gated on PRODUCTS_READ in the bridge, matching
+/// the list door and the tablet twins; their DTO carries cost,
+/// supplier and notes. Partition: 39 + 47 = 86.
+/// 86 -> 88 on 2026-12-28 (gate-debt slice 1, classifier honesty): the
+/// literal leg of `names_permission` now counts only REGISTERED
+/// permission keys, so three BRIDGE-7 hardware doors hidden by
+/// event/prefix literals (`hardware::print_receipt_scoped`,
+/// `hardware::list_scanners_scoped`, `hardware::start_scanner_scoped`)
+/// join the ledger as session-justified, while
+/// `pos::get_cart_deduction_location_scoped` leaves it (gated on
+/// SALES_PROCESS in `ac15712e7`; its census tail is absorbed here).
+/// Net +2 measured; no door was ungated by this pass and the ruling
+/// stands — hardware is not gated here. Partition: 39 + 49 = 88.
 pub const DEBT_CEILING: usize = 88;
 
 /// Names that never resolve a session at all.
@@ -408,6 +422,10 @@ pub const NO_SESSION_RESOLUTION: usize = 39;
 /// SYNC_MANAGE (offline enqueue/list-pending, sync settings reads).
 /// 53 -> 49 on 2026-12-27 (gate-debt batch 2): four scoped license reads
 /// gated on SETTINGS_READ.
+/// 49 -> 47 on 2026-12-28 (gate-debt slice 2): the two product lookup
+/// doors gated on PRODUCTS_READ in the bridge.
+/// 47 -> 49 on 2026-12-28 (gate-debt slice 1): +3 hardware doors
+/// surfaced by the registered-key literal leg, -1 cart deduction paid.
 pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 49;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
