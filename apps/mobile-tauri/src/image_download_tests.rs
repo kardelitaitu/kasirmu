@@ -1112,3 +1112,47 @@ fn image_client_does_not_honour_env_proxy() {
         "the image client must not honour env/system proxies"
     );
 }
+
+// ── Cache-dir resolution (desktop image-push twin) ───────────────────
+
+#[test]
+fn image_download_cache_dir_missing_handle_skips_cycle() {
+    // No AppHandle means no app cache dir was ever resolved. Falling
+    // back to "." downloads into, and LRU-evicts from, `./images`
+    // relative to the launch CWD instead of skipping the cycle.
+    assert_eq!(
+        resolve_image_download_cache_dir::<&str>(None),
+        None,
+        "no app handle must skip the image-download cycle"
+    );
+}
+
+#[test]
+fn image_download_cache_dir_resolution_failure_skips_cycle() {
+    assert_eq!(
+        resolve_image_download_cache_dir::<&str>(Some(Err("no cache dir"))),
+        None,
+        "a failed app_cache_dir() must skip the image-download cycle"
+    );
+}
+
+#[test]
+fn image_download_cache_dir_relative_path_skips_cycle() {
+    for dir in [".", "", "images"] {
+        assert_eq!(
+            resolve_image_download_cache_dir::<&str>(Some(Ok(std::path::PathBuf::from(dir)))),
+            None,
+            "relative cache dir {dir:?} must not run image download"
+        );
+    }
+}
+
+#[test]
+fn image_download_cache_dir_absolute_path_runs_cycle() {
+    let dir = std::env::temp_dir().join("kasirmu-image-download-cache");
+    assert!(dir.is_absolute());
+    assert_eq!(
+        resolve_image_download_cache_dir::<&str>(Some(Ok(dir.clone()))),
+        Some(dir)
+    );
+}

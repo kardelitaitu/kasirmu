@@ -33,16 +33,15 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         loop {
             match img_app_handle.try_state::<AppState>() {
                 Some(state) => {
-                    let cache_dir = state
-                        .app
-                        .as_ref()
-                        .map(|h| {
-                            h.path()
-                                .app_cache_dir()
-                                .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                        })
-                        .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    manager.run_cycle(&state.db, &cache_dir).await;
+                    // No absolute app cache dir, no cycle: a relative
+                    // fallback would download into and LRU-evict from
+                    // `./images` under the launch CWD (the desktop
+                    // image-push gate refuses the same fallback).
+                    if let Some(cache_dir) = crate::image_download::resolve_image_download_cache_dir(
+                        state.app.as_ref().map(|h| h.path().app_cache_dir()),
+                    ) {
+                        manager.run_cycle(&state.db, &cache_dir).await;
+                    }
                 }
                 None => {
                     tracing::warn!("tablet image download: AppState not available — skipping");

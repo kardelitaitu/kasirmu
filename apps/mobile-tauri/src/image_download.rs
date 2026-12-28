@@ -121,6 +121,32 @@ fn parse_bounded_knob(raw: Option<&str>, default: u64, min: u64, max: u64) -> u6
     }
 }
 
+/// Decide whether an image-download cycle may run, and with which cache
+/// directory. `None` means skip the cycle: the manager reads, writes and
+/// evicts under `<cache_dir>/images/`, so a relative fallback would do
+/// that under whatever directory the process was launched in. Mirrors
+/// the desktop image-push gate (`resolve_image_push_cache_dir`).
+#[allow(dead_code)] // called from setup_lan, which is cfg(not(test))
+pub(crate) fn resolve_image_download_cache_dir<E: std::fmt::Display>(
+    resolved: Option<Result<std::path::PathBuf, E>>,
+) -> Option<std::path::PathBuf> {
+    match resolved {
+        Some(Ok(dir)) if dir.is_absolute() => Some(dir),
+        Some(Ok(dir)) => {
+            tracing::warn!(cache_dir = %dir.display(), "image download: app cache dir is not absolute; skipping cycle");
+            None
+        }
+        Some(Err(e)) => {
+            tracing::warn!(error = %e, "image download: no app cache dir; skipping cycle");
+            None
+        }
+        None => {
+            tracing::warn!("image download: no app handle; skipping cycle");
+            None
+        }
+    }
+}
+
 // ── Content verification ───────────────────────────────────────────────
 
 /// Largest image the cache will hold: the ingest pipeline's hard
