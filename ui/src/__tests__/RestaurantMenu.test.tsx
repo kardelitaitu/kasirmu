@@ -1371,6 +1371,10 @@ describe('RestaurantMenu — menu-state edges (round 163)', () => {
     renderMenu();
     await waitFor(() => expect(getSetting).toHaveBeenCalledTimes(1));
     // The initial load legitimately seeds the list once; count from there.
+    // Wait for that seed save itself: getSetting being CALLED does not mean
+    // its answer has landed, and capturing before the seed counts the seed
+    // as a re-poll write.
+    await waitFor(() => expect(setSetting.mock.calls.length).toBeGreaterThan(0));
     const savesAfterLoad = setSetting.mock.calls.length;
 
     // Same list: the set is unchanged, so the answered re-poll must not write
@@ -1393,6 +1397,9 @@ describe('RestaurantMenu — menu-state edges (round 163)', () => {
 
     renderMenu();
     await waitFor(() => expect(getSetting).toHaveBeenCalledTimes(1));
+    // As above: wait for the initial load's seed save before counting, or
+    // the seed lands after the capture and reads as a re-poll write.
+    await waitFor(() => expect(setSetting.mock.calls.length).toBeGreaterThan(0));
     const savesAfterLoad = setSetting.mock.calls.length;
 
     // A SUCCESSFUL read that returns nothing is a real answer (:352-354): the

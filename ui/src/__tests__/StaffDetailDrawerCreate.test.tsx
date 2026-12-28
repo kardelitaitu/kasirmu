@@ -43,6 +43,18 @@ vi.mock('@/components/Toast', () => ({
   useToast: () => ({ addToast: mockAddToast, removeToast: vi.fn(), clearToasts: vi.fn() }),
 }));
 
+// The quota CTA (round 140): hoisted to the top level, where vitest executes
+// it, instead of nested inside the describe it was appended under.
+const { mockUpgrade } = vi.hoisted(() => ({ mockUpgrade: vi.fn() }));
+
+vi.mock('@/utils/upgrade', async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  return {
+    ...actual,
+    openUpgradePricing: (locale: string, tier: string) => mockUpgrade(locale, tier),
+  };
+});
+
 import { StaffDetailDrawer } from '@/features/staff/components/StaffDetailDrawer';
 
 const ROLES = [
@@ -444,18 +456,9 @@ describe('StaffDetailDrawer — remaining save arms (round 64b)', () => {
       expect(screen.getByText('inventory:adjust')).toBeTruthy();
     });
   });
+});
 
 // ── Footer actions, profile writes, badges and the quota CTA (round 140) ──
-
-const { mockUpgrade } = vi.hoisted(() => ({ mockUpgrade: vi.fn() }));
-
-vi.mock('@/utils/upgrade', async (importOriginal) => {
-  const actual = (await importOriginal()) as Record<string, unknown>;
-  return {
-    ...actual,
-    openUpgradePricing: (locale: string, tier: string) => mockUpgrade(locale, tier),
-  };
-});
 
 type FooterHandlers = {
   onClose: () => void;
@@ -712,7 +715,5 @@ describe('StaffDetailDrawer — footer actions, profile writes and role badges (
     expect((document.getElementById('staff-field-username') as HTMLInputElement).value).toBe('');
     expect((screen.getByTestId('staff-detail-save') as HTMLButtonElement).disabled).toBe(true);
   });
-
-});
 
 });

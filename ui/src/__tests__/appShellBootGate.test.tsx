@@ -314,7 +314,9 @@ describe('AppShell boot gate — unknown is not a licence', () => {
 
     fireEvent.click(screen.getByTestId('provisioning-stub-done'));
     await waitFor(() => expect(screen.queryByTestId('provisioning-flow')).toBeNull());
-    expect(screen.getByTestId('workspace-home')).toBeInTheDocument();
+    // WorkspaceHome is lazy(): the gate clears into the Suspense fallback
+    // first, so wait for the screen itself, as the happy paths below do.
+    await waitFor(() => expect(screen.getByTestId('workspace-home')).toBeInTheDocument());
   });
 
   it('ignores boot reads that settle after the shell unmounted', async () => {

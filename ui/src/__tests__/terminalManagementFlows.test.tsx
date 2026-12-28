@@ -64,6 +64,18 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
 
+// The register-limit banner (round 142) reads the subscription caps; hoisted
+// to the top level, where vitest executes it, instead of nested inside the
+// 'stamps' describe it was appended under. caps stay null unless a case sets
+// them, which is what every earlier case already ran against.
+const { capsRef } = vi.hoisted(() => ({
+  capsRef: { caps: null as null | Record<string, unknown> },
+}));
+
+vi.mock('@/contexts/SubscriptionContext', () => ({
+  useSubscription: () => ({ caps: capsRef.caps, state: 'active', loading: false, refresh: vi.fn() }),
+}));
+
 const bundle = new FluentBundle('en-US');
 const errs = bundle.addResource(new FluentResource(terminalsFtl));
 bundle.addResource(new FluentResource(sharedFtl));
@@ -300,16 +312,9 @@ describe('TerminalManagementScreen stamps', () => {
     await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
     expect(screen.getByText('not-a-date')).toBeInTheDocument();
   });
+});
 
 // ── Rejected reads, the limit banner and the two form writers (round 142) ──
-
-const { capsRef } = vi.hoisted(() => ({
-  capsRef: { caps: null as null | Record<string, unknown> },
-}));
-
-vi.mock('@/contexts/SubscriptionContext', () => ({
-  useSubscription: () => ({ caps: capsRef.caps, state: 'active', loading: false, refresh: vi.fn() }),
-}));
 
 describe('TerminalManagementScreen rejected reads and the register limit', () => {
   const openEdit = async () => {
@@ -405,7 +410,6 @@ describe('TerminalManagementScreen rejected reads and the register limit', () =>
       capsRef.caps = null;
     }
   });
-});
 });
 
 // ── The validation arms and the register latch (round 119) ────────────
