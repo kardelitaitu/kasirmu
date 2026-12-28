@@ -1240,8 +1240,8 @@ the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key`
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:415`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :415; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:292`. Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:722`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:859`) have **no production
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:735`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:872`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
