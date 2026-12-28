@@ -51,11 +51,16 @@ next: none | perf: N/A
 //!    sync cycle finalizes the pending sale
 
 mod midtrans;
+mod signatures;
 
 use axum::{
     Router, extract::State, http::StatusCode, middleware, response::Response, routing::post,
 };
-use hmac::{Hmac, KeyInit, Mac};
+use hmac::Hmac;
+// The trait imports stay for `webhooks_tests.rs`, which builds MACs through
+// `use super::*;`; production verification now lives in `webhooks::signatures`.
+#[cfg(test)]
+use hmac::{KeyInit, Mac};
 use rusqlite::{OptionalExtension as _, params};
 use sha2::Sha256;
 
@@ -73,6 +78,10 @@ use midtrans::midtrans_webhook_handler;
 use midtrans::MidtransNotification;
 #[cfg(test)]
 use midtrans::midtrans_gross_to_minor;
+use signatures::{verify_square_signature, verify_stripe_signature};
+// `decode_base64` is named only by `webhooks_tests.rs`, through `use super::*;`.
+#[cfg(test)]
+use signatures::decode_base64;
 
 /// HMAC-SHA256 type alias for webhook signature verification.
 type HmacSha256 = Hmac<Sha256>;
@@ -532,23 +541,23 @@ async fn handle_subscription_event(
     // one. Only plan-changing events participate: an unchanged event
     // (checkout completion, incomplete, wrong price) must not advance
     // the watermark past a grant created in the same purchase flow.
-    if let (Some(plan), Some(created)) = (plan, event.created) {
-        if subscription_event_is_stale(state, &tenant_id, created, plan).await? {
-            tracing::warn!(
-                event_type = %event.r#type,
-                tenant_id,
-                created,
-                "stale stripe subscription event — plan left unchanged"
-            );
-            record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
-            return Ok(axum::Json(serde_json::json!({
-                "status": "accepted",
-                "tenant_id": tenant_id,
-                "plan": "unchanged",
-                "reason": "stale_event",
-                "event_type": event.r#type,
-            })));
-        }
+    if let (Some(plan), Some(created)) = (plan, event.created)
+        && subscription_event_is_stale(state, &tenant_id, created, plan).await?
+    {
+        tracing::warn!(
+            event_type = %event.r#type,
+            tenant_id,
+            created,
+            "stale stripe subscription event — plan left unchanged"
+        );
+        record_event_processed(state, &event.id, "stripe", Some(&event.r#type)).await?;
+        return Ok(axum::Json(serde_json::json!({
+            "status": "accepted",
+            "tenant_id": tenant_id,
+            "plan": "unchanged",
+            "reason": "stale_event",
+            "event_type": event.r#type,
+        })));
     }
 
     let Some(plan) = plan else {
@@ -596,157 +605,6 @@ async fn handle_subscription_event(
         "plan": plan.as_db_str(),
         "event_type": event.r#type,
     })))
-}
-
-/// Verify a Stripe webhook signature.
-///
-/// Stripe sends `Stripe-Signature: t=<timestamp>,v1=<signature>`.
-/// The signature is HMAC-SHA256 of `<timestamp>.<payload>`.
-/// See: <https://docs.stripe.com/webhooks/signatures>
-fn verify_stripe_signature(payload: &[u8], signature_header: &str, secret: &str) -> bool {
-    // Parse the signature header: t=...,v1=...
-    let mut timestamp = None;
-    let mut signature = None;
-    for part in signature_header.split(',') {
-        if let Some((key, value)) = part.split_once('=') {
-            match key.trim() {
-                "t" => timestamp = Some(value.trim()),
-                "v1" => signature = Some(value.trim()),
-                _ => {}
-            }
-        }
-    }
-
-    let (ts, sig) = match (timestamp, signature) {
-        (Some(t), Some(s)) => (t, s),
-        _ => return false,
-    };
-
-    // CS-2 fix: reject stale timestamps (Stripe guidance: ±5 minutes) so a
-    // captured valid payload+signature cannot be replayed indefinitely once
-    // its idempotency row has been pruned.
-    let ts_unix: i64 = match ts.parse() {
-        Ok(v) => v,
-        Err(_) => return false,
-    };
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    if (now_unix - ts_unix).abs() > 300 {
-        return false;
-    }
-
-    // Build the signed payload: timestamp + "." + raw body
-    let mut signed_bytes = Vec::with_capacity(ts.len() + 1 + payload.len());
-    signed_bytes.extend_from_slice(ts.as_bytes());
-    signed_bytes.push(b'.');
-    signed_bytes.extend_from_slice(payload);
-
-    // Compute expected HMAC
-    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
-    mac.update(&signed_bytes);
-
-    // CS-1 fix: verify in constant time against the RAW bytes via
-    // `verify_slice` instead of comparing hex strings with `==` (a
-    // short-circuiting compare is a timing oracle on internet-facing
-    // endpoints). Hex decoding also validates the signature format.
-    let provided = match hex::decode(sig) {
-        Ok(bytes) => bytes,
-        Err(_) => return false,
-    };
-    mac.verify_slice(&provided).is_ok()
-}
-
-/// Verify a Square webhook signature.
-///
-/// Square sends `x-square-hmacsha256-signature: <base64 signature>`: the
-/// base64-encoded HMAC-SHA256 of `notification_url + raw_body` — no
-/// separators and no timestamp in the preimage (the previous
-/// `<url>.<body>.<timestamp>` hex scheme matched no Square delivery, so
-/// genuine events could never verify).
-/// See: <https://developer.squareup.com/docs/webhooks/step-verify>
-///
-/// Freshness is enforced separately against the event `created_at`
-/// inside the signed body (CLOUD-SQUARE-WEBHOOK-NO-FRESHNESS-01): a
-/// captured delivery must not stay valid forever.
-fn verify_square_signature(
-    payload: &[u8],
-    signature_header: &str,
-    webhook_url: &str,
-    secret: &str,
-    timestamp: &str,
-) -> bool {
-    let signed_at = match chrono::DateTime::parse_from_rfc3339(timestamp) {
-        Ok(at) => at.timestamp(),
-        Err(_) => return false,
-    };
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    if (now_unix - signed_at).abs() > 300 {
-        return false;
-    }
-
-    let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-        Ok(m) => m,
-        Err(_) => return false,
-    };
-    mac.update(webhook_url.as_bytes());
-    mac.update(payload);
-
-    // CS-1 discipline: constant-time verification against the raw bytes.
-    // Hand-rolled base64 decode: cloud-server has no base64 dependency and
-    // adding one would churn the shared Cargo.lock for 30 lines.
-    let Some(provided) = decode_base64(signature_header.trim()) else {
-        return false;
-    };
-    mac.verify_slice(&provided).is_ok()
-}
-
-/// Minimal standard-alphabet base64 decoder (padding required, whitespace
-/// refused). Returns `None` on any malformed input.
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    fn value(byte: u8) -> Option<u32> {
-        match byte {
-            b'A'..=b'Z' => Some(u32::from(byte - b'A')),
-            b'a'..=b'z' => Some(u32::from(byte - b'a') + 26),
-            b'0'..=b'9' => Some(u32::from(byte - b'0') + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes = input.as_bytes();
-    if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return None;
-    }
-    let padding = bytes.iter().rev().take_while(|&&b| b == b'=').count();
-    if padding > 2 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks(4) {
-        let mut acc: u32 = 0;
-        for (i, &byte) in chunk.iter().enumerate() {
-            let v = if byte == b'=' {
-                if i < 2 {
-                    return None;
-                }
-                0
-            } else {
-                value(byte)?
-            };
-            acc = (acc << 6) | v;
-        }
-        out.push((acc >> 16) as u8);
-        out.push((acc >> 8) as u8);
-        out.push(acc as u8);
-    }
-    out.truncate(out.len() - padding);
-    Some(out)
 }
 
 /// `POST /api/webhooks/stripe` — receive Stripe payment events.
