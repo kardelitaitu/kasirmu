@@ -113,13 +113,36 @@ fn in_memory_empty_name_roundtrip() {
     assert_eq!(k.get_secret("").unwrap(), None);
 }
 
-/// Secret values accept the empty string. Pins behavior for
-/// callers that store presence-flags rather than actual data.
+/// Blank is unconfigured, so the setter must refuse it rather than
+/// store a present-but-blank secret: readers that key off presence
+/// (device-binding HMAC signing takes `Some(s)` at face value) would
+/// otherwise run on empty, publicly-known key material, and a blank
+/// write over a real secret would silently destroy it. Clearing is
+/// `delete_secret`'s job. A padded real secret is stored verbatim —
+/// refusal is about blankness, not trimming.
 #[test]
-fn in_memory_empty_value_is_valid() {
+fn in_memory_blank_value_is_refused_and_never_clobbers() {
     let k = InMemoryKeyring::new();
-    k.set_secret("flag", "").unwrap();
-    assert_eq!(k.get_secret("flag").unwrap(), Some(String::default()));
+    for blank in ["", "   ", "\t\n "] {
+        let err = k.set_secret("flag", blank).expect_err("blank must refuse");
+        assert!(matches!(err, SecurityError::KeyUnavailable(_)), "{err:?}");
+        assert_eq!(
+            k.get_secret("flag").unwrap(),
+            None,
+            "blank {blank:?} was stored as present"
+        );
+    }
+
+    k.set_secret("flag", "real-secret").unwrap();
+    assert!(k.set_secret("flag", "  ").is_err());
+    assert_eq!(
+        k.get_secret("flag").unwrap(),
+        Some("real-secret".into()),
+        "a refused blank write must not clobber the stored secret"
+    );
+
+    k.set_secret("flag", " pad ").unwrap();
+    assert_eq!(k.get_secret("flag").unwrap(), Some(" pad ".into()));
 }
 
 /// Secret names containing path separators, slashes, dots, and
@@ -704,5 +727,49 @@ fn trait_rotate_key_created_at_failure_surfaces_after_promote() {
     assert!(
         k.get_secret("enc-key-staging").unwrap().is_some(),
         "cleanup never ran, so staging is left for the next rotation"
+    );
+}
+
+/// A legacy blank entry (stored before the setter refused blank, or
+/// by another tool) must not make rotation fail: rotation is the
+/// repair path for a blank key. The blank current value is
+/// unconfigured, so there is nothing worth archiving to `-prev` —
+/// archiving it would also trip the blank-setter refusal.
+#[test]
+fn trait_rotate_key_repairs_legacy_blank_entry() {
+    struct BlankCurrentKeyring {
+        inner: InMemoryKeyring,
+    }
+    impl Keyring for BlankCurrentKeyring {
+        fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
+            match self.inner.get_secret(name)? {
+                Some(value) => Ok(Some(value)),
+                // The legacy blank current entry, until rotation
+                // promotes a real key over it.
+                None if name == "enc-key" => Ok(Some("   ".into())),
+                None => Ok(None),
+            }
+        }
+        fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+            self.inner.set_secret(name, value)
+        }
+        fn delete_secret(&self, name: &str) -> Result<bool, SecurityError> {
+            self.inner.delete_secret(name)
+        }
+    }
+
+    let k = BlankCurrentKeyring {
+        inner: InMemoryKeyring::new(),
+    };
+    let info = k
+        .rotate_key("enc-key")
+        .expect("rotation must repair a legacy blank entry, not refuse");
+    assert_eq!(info.key_bytes, 32);
+    let current = k.inner.get_secret("enc-key").unwrap().unwrap();
+    assert_eq!(current.len(), 64, "32 bytes as hex");
+    assert_eq!(
+        k.inner.get_secret("enc-key-prev").unwrap(),
+        None,
+        "a blank current value is unconfigured: nothing to archive"
     );
 }

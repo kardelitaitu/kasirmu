@@ -102,6 +102,9 @@ pub(crate) fn set_secret(
     name: &str,
     value: &str,
 ) -> Result<(), SecurityError> {
+    // Before the delete-then-create overwrite: a refused blank write
+    // must not delete the existing item on its way to failing.
+    crate::refuse_blank_secret_value(name, value)?;
     for item in backend.search_items(&attributes(name))? {
         backend.delete_item(&item)?;
     }

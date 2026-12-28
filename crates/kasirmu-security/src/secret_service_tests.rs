@@ -299,3 +299,30 @@ fn delete_propagates_each_stage_failure() {
         );
     }
 }
+
+/// Blank refusal must land BEFORE the delete-then-create overwrite:
+/// otherwise a blank write first deletes the real item (SEC-9
+/// ordering) and then creates a present-but-blank replacement.
+#[test]
+fn blank_set_is_refused_before_delete_then_create() {
+    let fake = FakeBackend::default();
+    fake.seed("acct", b"real-secret".to_vec());
+
+    for blank in ["", "   "] {
+        let message = key_unavailable(set_secret(&fake, "acct", blank));
+        assert!(message.contains("blank"), "{message}");
+        assert_eq!(
+            fake.item_count("acct"),
+            1,
+            "blank {blank:?} deleted the item"
+        );
+        assert_eq!(
+            get_secret(&fake, "acct").unwrap(),
+            Some("real-secret".into())
+        );
+    }
+    assert!(fake.creates().is_empty(), "no blank item was created");
+
+    assert!(set_secret(&fake, "other", "").is_err());
+    assert_eq!(fake.item_count("other"), 0);
+}

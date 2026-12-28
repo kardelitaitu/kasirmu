@@ -86,6 +86,7 @@ impl Keyring for AndroidKeyring {
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        crate::refuse_blank_secret_value(name, value)?;
         self.backend.set_secret(name, value)
     }
 

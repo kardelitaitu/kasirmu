@@ -166,6 +166,7 @@ impl Keyring for MacOsKeychain {
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        crate::refuse_blank_secret_value(name, value)?;
         self.backend
             .set_generic_password(SERVICE, name, value.as_bytes())
             .map_err(|e| SecurityError::KeyUnavailable(format!("set_generic_password failed: {e}")))

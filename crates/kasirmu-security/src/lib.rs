@@ -118,6 +118,22 @@ pub struct RotationInfo {
 
 // ── Keyring trait ────────────────────────────────────────────────────
 
+/// The one blank-setter predicate every backend in this crate calls
+/// before touching its store (see [`Keyring::set_secret`]). It cannot
+/// live as a trait default wrapper: `set_secret` is a required method
+/// with implementations outside this crate, so each backend guards
+/// identically through this helper instead. The entry name is named
+/// in the refusal; the value never is.
+pub(crate) fn refuse_blank_secret_value(name: &str, value: &str) -> Result<(), SecurityError> {
+    if value.trim().is_empty() {
+        return Err(SecurityError::KeyUnavailable(format!(
+            "refusing to store a blank secret for '{name}': blank is unconfigured, \
+             use delete_secret to clear an entry"
+        )));
+    }
+    Ok(())
+}
+
 /// OS-level credential store abstraction.
 ///
 /// Implementations store secrets in the platform's native keyring:
@@ -142,6 +158,20 @@ pub trait Keyring {
 
     /// Store a secret, overwriting any existing value with the same
     /// name.
+    ///
+    /// # Blank values are refused
+    ///
+    /// An empty or whitespace-only `value` is an error and stores
+    /// nothing — in particular it never clobbers an existing secret.
+    /// Blank is unconfigured: a present-but-blank entry reads back as
+    /// `Some("")`, which presence-keyed readers treat as a configured
+    /// credential (device-binding HMAC signing would run on empty,
+    /// publicly-known key material; a blank install-key entry would
+    /// read as malformed and never regenerate). Clearing an entry is
+    /// [`delete_secret`](Self::delete_secret)'s job, never a blank
+    /// write. A padded real secret is stored verbatim. Every backend
+    /// in this crate enforces this via `refuse_blank_secret_value`;
+    /// external implementations must refuse identically.
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError>;
 
     /// Delete a secret by name. Returns `true` if the secret existed
@@ -218,9 +248,15 @@ pub trait Keyring {
         self.set_secret(&format!("{staging}-created-at"), &now)?;
 
         // 2. Archive the current key (if any). Failures here leave the
-        //    current key and the previous archive untouched.
+        //    current key and the previous archive untouched. A blank
+        //    current value is a legacy unconfigured entry: there is
+        //    nothing worth archiving, and archiving it would trip the
+        //    blank-setter refusal — rotation is the repair path for
+        //    such an entry, so it must not refuse on it.
         if let Some(existing) = self.get_secret(name)? {
-            self.set_secret(&prev, &existing)?;
+            if !existing.trim().is_empty() {
+                self.set_secret(&prev, &existing)?;
+            }
         }
 
         // 3. Promote staging → current. The only destructive write.
@@ -308,6 +344,7 @@ impl Keyring for InMemoryKeyring {
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        refuse_blank_secret_value(name, value)?;
         let mut map = self
             .secrets
             .lock()

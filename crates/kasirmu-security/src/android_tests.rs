@@ -92,3 +92,29 @@ fn android_keyring_new_refuses_off_android() {
         Ok(_) => panic!("AndroidKeyring::new must refuse off Android, not fall back"),
     }
 }
+
+/// The blank-setter refusal reaches the Android backend too: a blank
+/// write never reaches the wrapped store, so an existing entry
+/// survives and an absent one stays absent.
+#[test]
+fn android_blank_set_is_refused_and_preserves_existing() {
+    let keyring = AndroidKeyring::with_backend(Box::new(FakeBackend::default()));
+    keyring.set_secret("acct", "real-secret").unwrap();
+
+    for blank in ["", "   "] {
+        match keyring.set_secret("acct", blank) {
+            Err(SecurityError::KeyUnavailable(message)) => {
+                assert!(message.contains("blank"), "{message}");
+            }
+            other => panic!("expected blank refusal, got {other:?}"),
+        }
+        assert_eq!(
+            keyring.get_secret("acct").unwrap(),
+            Some("real-secret".into()),
+            "blank {blank:?} clobbered the stored secret"
+        );
+    }
+
+    assert!(keyring.set_secret("other", "").is_err());
+    assert_eq!(keyring.get_secret("other").unwrap(), None);
+}
