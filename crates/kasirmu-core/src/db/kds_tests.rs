@@ -4046,6 +4046,130 @@ fn replicated_line(id: &str, order_id: &str, status: &str) -> KdsLineItem {
     }
 }
 
+/// LAN ingest must refuse a blank, whitespace-padded or control-bearing
+/// identity before it mints the phantom parent sale: a padded sale_id
+/// created a sale row no terminal owns, and a blank order/store/line
+/// identity landed a ticket no reader can exact-match. Refusal is a
+/// Validation naming the field, with zero rows written.
+#[test]
+fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
+    // (mutator label, expected field) — each case poisons one identity.
+    let cases: Vec<(
+        &str,
+        &str,
+        Box<dyn Fn(&mut KdsOrder, &mut KdsLineItem, &mut Vec<String>)>,
+    )> = vec![
+        (
+            "blank order id",
+            "kds_order_id",
+            Box::new(|o, _, _| o.id = "  ".into()),
+        ),
+        (
+            "padded order id",
+            "kds_order_id",
+            Box::new(|o, _, _| o.id = " kds-ingest-1 ".into()),
+        ),
+        (
+            "control order id",
+            "kds_order_id",
+            Box::new(|o, _, _| o.id = "kds\u{1}ingest-1".into()),
+        ),
+        (
+            "blank sale id",
+            "sale_id",
+            Box::new(|o, _, _| o.sale_id = String::new()),
+        ),
+        (
+            "padded sale id",
+            "sale_id",
+            Box::new(|o, _, _| o.sale_id = " sale-1 ".into()),
+        ),
+        (
+            "control sale id",
+            "sale_id",
+            Box::new(|o, _, _| o.sale_id = "sale\t1".into()),
+        ),
+        (
+            "blank store id",
+            "store_id",
+            Box::new(|o, _, _| o.store_id = Some(" ".into())),
+        ),
+        (
+            "padded store id",
+            "store_id",
+            Box::new(|o, _, _| o.store_id = Some(" store-main".into())),
+        ),
+        (
+            "control store id",
+            "store_id",
+            Box::new(|o, _, _| o.store_id = Some("store\u{7f}main".into())),
+        ),
+        (
+            "padded target instance",
+            "target_instance_id",
+            Box::new(|o, _, _| o.target_instance_id = Some(" station-1".into())),
+        ),
+        (
+            "blank line id",
+            "kds_line_id",
+            Box::new(|_, l, _| l.id = String::new()),
+        ),
+        (
+            "padded line order id",
+            "kds_order_id",
+            Box::new(|_, l, _| l.kds_order_id = " kds-ingest-1".into()),
+        ),
+        (
+            "blank line sku",
+            "sku",
+            Box::new(|_, l, _| l.sku = "   ".into()),
+        ),
+        (
+            "padded line sku",
+            "sku",
+            Box::new(|_, l, _| l.sku = " BURGER ".into()),
+        ),
+        (
+            "control line sku",
+            "sku",
+            Box::new(|_, l, _| l.sku = "BUR\u{2}GER".into()),
+        ),
+        (
+            "blank target",
+            "target_instance_id",
+            Box::new(|_, _, t| t[0] = String::new()),
+        ),
+        (
+            "padded target",
+            "target_instance_id",
+            Box::new(|_, _, t| t[0] = "station-1 ".into()),
+        ),
+    ];
+    for (label, want_field, poison) in cases {
+        let conn = fresh();
+        let s = store(&conn);
+        let mut order = replicated_order("kds-ingest-1", "pending");
+        let mut line = replicated_line("kds-ingest-line-1", "kds-ingest-1", "pending");
+        let mut targets = vec!["station-1".to_string()];
+        poison(&mut order, &mut line, &mut targets);
+        let err = s
+            .ingest_kds_order(&order, &[line], &targets)
+            .expect_err(label);
+        match err {
+            CoreError::Validation { field, .. } => {
+                assert_eq!(field, want_field, "{label}")
+            }
+            other => panic!("{label}: expected Validation, got {other:?}"),
+        }
+        for table in ["sales", "kds_orders", "kds_line_items", "kds_order_targets"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{label}: no phantom row in {table}");
+        }
+    }
+}
+
 #[test]
 fn ingest_kds_order_does_not_regress_a_progressed_ticket() {
     let conn = fresh();
