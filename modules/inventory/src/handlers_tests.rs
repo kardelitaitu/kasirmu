@@ -1610,3 +1610,125 @@ fn generated_sale_sequence_conserves_stock_and_refuses_atomically() {
         );
     }
 }
+
+fn stock_summary_qty(db: &Arc<Mutex<Connection>>, item_id: &str) -> i64 {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT qty FROM stock_summary WHERE item_id = ?1",
+        [item_id],
+        |x| x.get(0),
+    )
+    .unwrap()
+}
+
+/// Mutation survivor (Coding Agent #3, 2026-12-28): flipping either
+/// arm's `stock_summary` update from `qty - ?1` to `qty + ?1` left
+/// every test green — the summary rows were seeded in fixtures but
+/// never asserted. `stock_summary` is a derived cache, but readers
+/// see it between rebuilds, so a sign flip would report stock
+/// growing with every sale until the next rebuild. Both arms must
+/// move the summary by exactly the deducted quantity, and the BOM
+/// composite's own summary row must not move at all.
+#[test]
+fn handler_moves_stock_summary_by_the_deducted_quantity_in_both_arms() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1: inventory 10, summary 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+                ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p3', 'FLOUR', 'Flour', 100, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES
+                ('p2', 5, '2025-01-01T00:00:00.000Z'),
+                ('p3', 50, '2025-01-01T00:00:00.000Z');
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+                ('p2', '01926b3a-0000-7000-8000-000000000001', 5, '2025-01-01T00:00:00.000Z'),
+                ('p3', '01926b3a-0000-7000-8000-000000000001', 50, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p3', 2);",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let event = SaleCompleted {
+        sale_id: "sale-summary-1".into(),
+        store_id: None,
+        line_items: vec![
+            kasirmu_core::events::SaleCompletedLine {
+                sku: "COFFEE".into(),
+                qty: 3,
+                unit_price_minor: 350,
+                tax_minor: 0,
+                tax_rate_id: None,
+            },
+            kasirmu_core::events::SaleCompletedLine {
+                sku: "CAKE".into(),
+                qty: 4,
+                unit_price_minor: 1000,
+                tax_minor: 0,
+                tax_rate_id: None,
+            },
+        ],
+        total_minor: 5050,
+        currency: "USD".into(),
+        customer_id: None,
+    };
+    handler.handle(&event).unwrap();
+
+    // Simple arm: summary tracks the deduction, not its negation.
+    assert_eq!(inventory_qty(&db, "p1"), 7);
+    assert_eq!(stock_summary_qty(&db, "p1"), 7);
+    // BOM arm: 4 cakes x 2 flour = 8 off the ingredient summary;
+    // the composite's own rows are untouched.
+    assert_eq!(inventory_qty(&db, "p3"), 42);
+    assert_eq!(stock_summary_qty(&db, "p3"), 42);
+    assert_eq!(inventory_qty(&db, "p2"), 5);
+    assert_eq!(stock_summary_qty(&db, "p2"), 5);
+}
+
+/// Mutation survivor (Coding Agent #3, 2026-12-28): tightening the
+/// BOM arm's guard from `qty >= ?1` to `qty > ?1` left every test
+/// green — no fixture sold a recipe down to exactly zero ingredient
+/// stock (the simple arm's exact boundary is covered by the
+/// generated-sequence test, the BOM arm's was not). Selling the last
+/// ingredient unit is a legitimate sale, not a shortage; the next
+/// one is.
+#[test]
+fn handler_deducts_a_bom_ingredient_down_to_exactly_zero() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+                ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p3', 'FLOUR', 'Flour', 100, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES
+                ('p2', 5, '2025-01-01T00:00:00.000Z'),
+                ('p3', 6, '2025-01-01T00:00:00.000Z');
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+             VALUES ('p3', '01926b3a-0000-7000-8000-000000000001', 6, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p3', 3);",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+
+    // 2 cakes x 3 flour = exactly the 6 on hand: must settle at zero.
+    handler.handle(&sale_event("CAKE", 2)).unwrap();
+    assert_eq!(inventory_qty(&db, "p3"), 0);
+    assert_eq!(stock_summary_qty(&db, "p3"), 0);
+
+    // The next cake is a genuine shortage and moves nothing.
+    let err = handler
+        .handle(&sale_event("CAKE", 1))
+        .expect_err("selling past zero ingredient stock must refuse");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("insufficient stock for SKU FLOUR"),
+        "past-zero BOM sale must refuse as insufficient stock, got: {msg}"
+    );
+    assert_eq!(inventory_qty(&db, "p3"), 0);
+    assert_eq!(stock_summary_qty(&db, "p3"), 0);
+}
