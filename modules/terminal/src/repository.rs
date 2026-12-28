@@ -8,7 +8,7 @@ next: none | perf: N/A
 
 use crate::error::TerminalError;
 use crate::models::Terminal;
-use foundation::identity::present_verbatim;
+use foundation::identity::{present_verbatim, validate_identity_exact};
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
 use rusqlite::Connection;
@@ -104,15 +104,14 @@ impl<'a> TerminalRepository<'a> {
 /// the value and kept. Shared by the id argument and the stored
 /// `device_id` projection so the two doors cannot drift.
 fn refuse_inexact_identity(field: &'static str, value: &str) -> Result<(), TerminalError> {
-    if value.trim().is_empty() || value.trim() != value || value.chars().any(char::is_control) {
-        return Err(TerminalError::validation(
+    validate_identity_exact(field, value).map_err(|_| {
+        TerminalError::validation(
             field,
             format!(
                 "terminal {field} must not be empty, whitespace-padded, or contain control characters"
             ),
-        ));
-    }
-    Ok(())
+        )
+    })
 }
 
 #[cfg(test)]

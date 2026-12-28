@@ -386,7 +386,7 @@ def self_test() -> int:
         "message": {"level": "warning", "message": "aborting",
                     "code": None, "spans": []},
     })])
-    assert rustc_only["counts"] == {} and rustc_only["total_diagnostics"] == 0, rustc_only
+    _check(rustc_only["counts"] == {} and rustc_only["total_diagnostics"] == 0, rustc_only)
 
     # The clean-crate control: no compiler messages, but a fresh core artifact
     # proves the compile really ran, so zero findings is a measurement.

@@ -308,7 +308,14 @@ export const commands = {
 	getProductTrackSerialScoped: (sessionToken: string, sku: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_product_track_serial_scoped", { sessionToken, sku }, options),
 	/**  Check serial-tracking flags for many SKUs in one round trip resolved from a session token. ADR #7. */
 	getProductTrackSerialBatchScoped: (sessionToken: string, skus: string[], options?: InvokeOptions) => __TAURI_INVOKE<SerialTrackRow[]>("get_product_track_serial_batch_scoped", { sessionToken, skus }, options),
-	/**  Record an acted-upon product search for the popularity index resolved from a session token. ADR #7. */
+	/**
+	 *  Record an acted-upon product search for the popularity index resolved from a session token. ADR #7.
+	 * 
+	 *  Gated on `PRODUCTS_READ` (held by Staff, Manager and Auditor): the
+	 *  signal writes the popularity ranking, so a session that cannot read
+	 *  the catalog must not be able to inflate it. The UI call is
+	 *  fire-and-forget, so a denied signal is simply not recorded.
+	 */
 	recordProductSearchScoped: (sessionToken: string, sku: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_product_search_scoped", { sessionToken, sku }, options),
 	/**  Delete product resolved from a session token. ADR #7. */
 	deleteProductScoped: (sessionToken: string, args: DeleteProductScopedArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_product_scoped", { sessionToken, args }, options),
@@ -594,22 +601,10 @@ export const commands = {
 	 *  Replace the location's rail list (the card's whole-list write,
 	 *  transactional) and return the freshly effective surface.
 	 * 
-	 *  # ADR #49 NOT APPLIED, deliberately — delegating would ADD a gate
-	 * 
-	 *  Refused 2026-09-16. This shell gates on the session alone
-	 *  (`SETTINGS_EDIT`, `require_permission_for_session`). The bridge twin layers
-	 *  an ADR #47 location-resource check on top —
-	 *  `require_permission_for_session_resource(&session, SETTINGS_EDIT,
-	 *  ScopeType::Location, location_id)`
-	 *  (`crates/kasirmu-bridge/src/local_payment.rs:82-88`) — which has never run on
-	 *  this shell. §4 forbids adding a gate inside an extraction as plainly as
-	 *  removing one, and a stricter gate can start refusing writes the shell
-	 *  accepts today.
-	 * 
-	 *  This is a **parity gap, not a policy question**: the desktop shell already
-	 *  delegated this module, so the resource gate *is* desktop's shipped
-	 *  behaviour. Adopting it is a gating change and must land in its own commit —
-	 *  not inside an extraction.
+	 *  Delegates to [`kasirmu_bridge::local_payment::set_local_payment_methods_scoped`]:
+	 *  `settings:edit` on the session plus the ADR #47 location-resource
+	 *  check, matching desktop. Argument order follows the twin:
+	 *  `location_id`, `rails`, then `session_token`.
 	 */
 	setLocalPaymentMethodsScoped: (locationId: string, rails: LocalPaymentRailArgs_Deserialize[], sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<EffectivePaymentRail[]>("set_local_payment_methods_scoped", { locationId, rails, sessionToken }, options),
 	/**  Read a single payment gateway configuration for the session's store. */
