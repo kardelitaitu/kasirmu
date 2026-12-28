@@ -14504,3 +14504,45 @@ were REVERTED once the targeted report showed zero new lines. The cheap order is
 round: read the handler, then run its own suite with coverage on that one file, and only then write
 anything. A file-scoped coverage run costs about 40 seconds and answers the question the doc used to
 answer after the fact.
+
+## Round 252 — the second confirming rust pair, and a ratchet that is running out of runway (2026-12-28, backend)
+
+The pair owed since round 250 finished: `rustpair248`, launched 08:24:46 on HEAD `a5efe1715`,
+`--workspace --all-features`, PG + Redis attached, two full runs.
+
+| run | window | tests | result | workspace |
+|-----|--------|-------|--------|-----------|
+| A | 08:24:46 → 08:38 (636 s of test time) | 17,735 | 17,735 passed, 17 skipped, exit 0 | 86.4% (124,800/144,414) |
+| B | 08:38:56 → 08:52 (580 s) | 17,735 | 17,735 passed, 17 skipped, exit 0 | 86.4% (124,734/144,414) |
+
+Identical denominators (144,414 lines), 66 lines of jitter between the runs, gate `OK` on BOTH
+reports with 39 crates graded.
+
+### Two raises, not twenty
+
+`--suggest --also` (the pair-minimum rule from round 239) proposed exactly two:
+
+| crate | floor | measured (A / B) |
+|-------|-------|------------------|
+| kasirmu-app | 14.5 → **14.9** | 16.9% / 16.9% |
+| kasirmu-lan | 91.6 → **91.7** | 93.8% / 93.8% |
+
+Every other crate already sat within two points of its floor, so the ratchet is converging: the
+previous two pairs moved 41 floors between them, this one moved two. The genuine low outlier is
+still `kasirmu-app` (the desktop shell) at 16.9%, whose floor rides its measured value rather than
+the Critical tier's 90 — a shell that mostly forwards IPC is measured by the commands behind it.
+
+### modules-topology is no longer provisional
+
+The crate registered on creation with a provisional floor of 80.0 (round 247's note). Another lane
+closed that out on its own bridge pair (`70b59f094`, floor 98.0); this pair measures it at **100.0%**
+and the grader agrees (`ok modules-topology: 100.0% >= 98.0%`). The provisional-floor note is gone
+from the manifest and this pair is the evidence the 98.0 stands on.
+
+### What the pair cost, and the trap it repeated
+
+The launch line in round 248 was `preflight | tail -6 && pair.sh` — a pipeline returns the LAST
+command's status, so a failing preflight would have started both runs anyway. This launch ran the
+preflight unpiped and the pair only on its success. The pair itself is ~50 minutes of wall clock for
+two runs, which is why a red pin suite found by the preflight is worth far more than one found at
+minute 40 of run A.
