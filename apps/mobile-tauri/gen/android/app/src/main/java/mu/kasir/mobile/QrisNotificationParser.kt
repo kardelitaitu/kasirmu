@@ -54,6 +54,19 @@ object QrisNotificationParser {
         """^\s*(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?\b""",
         RegexOption.IGNORE_CASE
     )
+    // Space-grouped thousands directly after a figure (`Rp 50 000`,
+    // `Rp 1 500 000`, NBSP/thin-space variants): the digit capture is
+    // only the first group (50, not 50.000), so such a figure poisons
+    // the extraction in extractAmount like an abbreviated figure,
+    // unless it is a labelled balance/fee figure set aside there.
+    // Exactly three digits not followed by another digit, so a date
+    // (`Rp 50.000 15/09`), a year, or a phone number after a plain
+    // figure is not grouping.
+    private val SPACE_GROUPED_SUFFIX_REGEX = Regex(
+        "^[ \u00A0\u2009\u202F]\\d{3}(?!\\d)"
+    )
+    private val GROUPING_SPACES = setOf(' ', '\u00A0', '\u2009', '\u202F')
+
     private val SENDER_REGEX = Regex(
         """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
         RegexOption.IGNORE_CASE
@@ -247,7 +260,10 @@ object QrisNotificationParser {
      * (`-Rp 50.000`, `Rp -50.000`, `-50.000 Rp`) is money leaving and
      * likewise poisons the extraction, unless it is itself a labelled
      * balance/fee figure set aside above; a spaced dash
-     * (`- Rp 50.000`) is punctuation, not a sign. A malformed or fractional
+     * (`- Rp 50.000`) is punctuation, not a sign. An abbreviated
+     * (`Rp50rb`) or space-grouped (`Rp 50 000`) figure likewise
+     * refuses: the captured digits alone are not the amount. A
+     * malformed or fractional
      * (non-zero sen) payment figure also refuses: whole-rupiah minor
      * units cannot represent it, and silently rescaling it (the old
      * `Rp 50,50` -> 5050) inflates the amount a hundredfold.
@@ -285,6 +301,13 @@ object QrisNotificationParser {
                 // Abbreviated figure: digits alone are not the amount.
                 return null
             }
+            if (SPACE_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+                hasSpaceGroupedPrefix(text, candidate.span)
+            ) {
+                // Space-grouped figure: the captured group alone is
+                // not the amount.
+                return null
+            }
             // A malformed/fractional payment figure poisons the extraction:
             // falling back to another figure would be guessing.
             val value = parseIdrAmountString(text.substring(candidate.span)) ?: return null
@@ -294,6 +317,24 @@ object QrisNotificationParser {
             }
         }
         return amount
+    }
+
+    /**
+     * Whether the figure at [span] is the trailing group of a
+     * space-grouped amount in suffix form (`50 500 Rp` captured as
+     * `500`): a plain three-digit figure immediately preceded by a
+     * one-to-three-digit group and a grouping space. A figure after
+     * `Rp ` or a word is not grouped.
+     */
+    private fun hasSpaceGroupedPrefix(text: String, span: IntRange): Boolean {
+        val figure = text.substring(span)
+        if (figure.length != 3 || figure.any { !it.isDigit() }) return false
+        val spaceIndex = span.first - 1
+        if (spaceIndex < 1 || text[spaceIndex] !in GROUPING_SPACES) return false
+        var groupStart = spaceIndex - 1
+        if (!text[groupStart].isDigit()) return false
+        while (groupStart >= 0 && text[groupStart].isDigit()) groupStart--
+        return spaceIndex - 1 - groupStart in 1..3
     }
 
     /**

@@ -608,6 +608,46 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun spaceGroupedAmountNeverTruncatesToFirstGroup() {
+        // Some notifications group thousands with a space instead of a
+        // dot ("Rp 50 000" is 50.000, "Rp 1 500 000" is 1.500.000).
+        // The amount regex captured only the first group and dropped
+        // the rest, reading those as 50-rupiah and 1-rupiah payments:
+        // a wrong amount that could auto-confirm a mismatched sale.
+        // The suffix form truncated the other way ("50 500 Rp" read
+        // as 500). Like an abbreviated figure, a space-grouped figure
+        // refuses rather than guessing which group is the amount; a
+        // settled payment in that format falls back to manual
+        // confirmation.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50 000 berhasil diterima",
+            "Pembayaran QRIS Rp 1 500 000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u00A0000 berhasil diterima",
+            "Pembayaran QRIS 50 500 Rp berhasil diterima"
+        )) {
+            assertNull(QrisNotificationParser.extractAmount(text))
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A space-grouped labelled balance beside a real payment stays
+        // set aside, like an abbreviated balance figure.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1 000 000. QRIS masuk Rp 50.000"))
+        // A plain figure followed by a date, a year, or a phone number
+        // is not space grouping and still parses.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 15/09 dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 2026 dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 081234567890"))
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",
