@@ -14336,3 +14336,57 @@ report taken BEFORE the crate existed it now says `no files under 'modules/topol
 -- either the crate moved or the report is from a partial run`, which is exactly right. The 80.0
 floor stays provisional until a pair measured after the extraction, and `--suggest` will ratchet it
 to measured-2 then.
+
+## Round 248 — how the payment dialog closes, and a census that drifted again (2026-12-28)
+
+### A sixth red HEAD, found in three minutes because the preflight was in front of the pair
+
+`5cfccc9cf` moved the tablet's copy of the capability projection into
+`kasirmu_bridge::subscription::SubscriptionReadPolicy`. That projection contained
+`gate_permission`, the feature-to-permission map, so the tablet `subscription` module's own
+census fell from ten permission keys to one (`SETTINGS_READ`, required by its three remaining
+doors) and `gate_audit` failed:
+
+```
+subscription  keys  pin [ANALYTICS_VIEW, ... 10 keys ...]  source [SETTINGS_READ]
+```
+
+The pin is re-censused to `("subscription", 3, &["SETTINGS_READ"])` with a comment naming the
+commit and saying where the feature map is measured now (the bridge). `cargo test -p kasirmu-app
+--test gate_audit` -> 26 passed. Commit `a5efe1715`.
+
+Process lesson, and it cost one aborted pair (both runs exited 100 in under four minutes): the
+launch line piped the preflight into `tail`, and a pipeline's status is the LAST command's. The
+preflight failed loudly and the pair started anyway. Run the preflight unpiped, or with
+`set -o pipefail`, before launching anything that costs 35 minutes a run.
+
+### The slice: the backdrop path nobody had clicked
+
+`PaymentModal.tsx` had 31 dark statements and 84 dark arms. Three of them sit in
+`handleBackdropClick`, which had never executed a single line in its decisive arms: every earlier
+case either pressed the X button or reached the receipt screen. Four cases now drive it
+(`ui/src/__tests__/PaymentModalSaleFlow.test.tsx`, describe 'dismissal semantics (round 248)'):
+
+| case | arm it pins |
+|---|---|
+| backdrop click starts the exit and closes on the timer | `animateLeave(onClose)` (2113) |
+| a click that bubbled from the panel is ignored | `e.target !== e.currentTarget` (2110) |
+| a click while the sale is committing is ignored | `processing \|\| done` (2111) |
+| a nested customer-search dialog owns the click | `showCustomerSearch \|\| showQr` (2112) |
+
+Measured with a targeted v8 run on the file: 2110 -> 4 hits, 2111 -> 1, 2112 -> 1, 2113 -> 1
+(previously 0 for the two return arms and for the animate call in this path). The exit itself is a
+300 ms timer on `leaving` (`2092`, `setTimeout(handleLeaveEnd, MS_300)`), not an animationend, so
+the close assertion waits rather than firing a synthetic event.
+
+Harness trap: the customer roster reader must answer with an ARRAY. The overlay renders a DERIVED
+list, so the shared mock's `{}` default throws `customerSearchResults.map is not a function` — and
+the throw lands in a jsdom event listener, which reports as an uncaught error rather than a test
+failure attribution.
+
+### Dead on arrival
+
+`:327` `if (!leaving) return;` inside `handleLeaveEnd` cannot return early: the only caller is the
+effect at `2085-2089`, which is guarded by `if (!leaving) return` on the same render and clears its
+timer on cleanup, so no second call can arrive with `leaving` false. A guard that mirrors the
+effect which schedules it is the same class as a button mirroring its own `disabled`.

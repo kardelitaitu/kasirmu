@@ -5935,3 +5935,121 @@ describe('PaymentModal — the open bill record (round 245)', () => {
     expect(String(args["label"])).toContain('Table 12');
   });
 });
+
+// ── Dismissal semantics (round 248) ──────────────────────────────
+//
+// The overlay is a click target with role="presentation" whose handler
+// (PaymentModal.tsx:handleBackdropClick) ignores a bubbled click, ignores a
+// click while the sale is committing, and otherwise starts the exit animation.
+// None of those three arms had ever run: every earlier case either drove the X
+// button or reached the receipt screen, so the backdrop path was never clicked.
+describe('PaymentModal — dismissal semantics (round 248)', () => {
+  it('starts the exit animation on a backdrop click and closes when it ends', async () => {
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    expect(overlay).not.toBeNull();
+    fireEvent.click(overlay);
+
+    // The exit class is set synchronously; the callback fires on the 300 ms timer.
+    expect(overlay).toHaveClass('payment-overlay--exit');
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  });
+
+  it('ignores a click that bubbled up from the panel', async () => {
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('dialog'));
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('refuses to close while the sale is committing', async () => {
+    // Hold complete_sale_scoped open so `processing` stays true (it is cleared
+    // in the finally of the completion handler).
+    const onClose = vi.fn();
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'complete_sale_scoped' || cmd === 'complete_sale') {
+        return new Promise(() => {});
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    fireEvent.click(overlay);
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('leaves a nested customer-search dialog to own the click', async () => {
+    // The roster reader must answer with an ARRAY: the overlay renders a derived
+    // list, so the shared mock's {""} default would throw on .map.
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_customers_scoped') return Promise.resolve([]);
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: /select customer/i }));
+    await screen.findByRole('heading', { name: /select customer/i });
+
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    fireEvent.click(overlay);
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+})
