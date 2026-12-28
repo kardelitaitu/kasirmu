@@ -14231,3 +14231,20 @@ CI failures. The safe path is the one every other service-gated module uses -- g
 `PG_SYNC_TEST_URL` and return early when unset -- **plus** a CI service change so the floor and the CI
 measurement stay the same number. That CI change is not this department's to make alone, so the
 three tests are recorded here with their proof rather than switched on.
+
+### Round 245 — the exact invocation for those three tests
+
+The `--ignored` libtest path proved them, but a coverage pair runs nextest, so the invocation that
+matters is this one:
+
+```
+PG_SYNC_TEST_URL=postgresql://ozsync:ozsync@127.0.0.1:15432/ozsync \
+cargo nextest run -p platform-sync --features pg --run-ignored ignored-only
+Summary [1.238s] 29 tests run: 29 passed, 885 skipped
+```
+
+`ignored-only` runs the crate's three PG tests plus the 26 ordinary ones (the other ignored tests in
+the crate are not PG-gated and were fine), and `--no-report` + `cargo llvm-cov report` is the
+documented way to fold a second pass into one report. It has NOT been wired into the pair: the
+target directory is shared with the running pair, and a merge pass there would corrupt its profraw.
+Noted for the next recipe revision, with the same CI caveat as above.
