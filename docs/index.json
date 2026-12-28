@@ -1985,7 +1985,7 @@
     "Q4 — Is provisioning one row or keyed per terminal? [was deferrable] — DECIDED",
     "Amendment 2026-10-04 — an id whose uniqueness cannot be computed is not unique"
    ],
-   "keywords": "against app boot bootstrap bridge calls change claim column core crates data desktop every fails feature features five flow free fresh gate init install kasirmu key kuota langganan licence license link linked lisensi login lokasi makes merchant name needs never nothing owner pengguna primary product produk provision provisioned quota record region retry schema seed sentinel session set settings setup setupwizard sql src status step subscription tabletappshell tenant test toko tsx user v1 workspace workspaces",
+   "keywords": "account against app boot bootstrap bridge calls change claim column core crates data desktop every fails feature features five flow free fresh gate init install kasirmu key kuota langganan licence license link linked lisensi login lokasi makes merchant name needs never nothing owner pengguna primary product produk provision provisioned quota record region retry schema seed sentinel session set settings setup setupwizard sql src status step subscription tabletappshell tenant test toko tsx user v1 workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -4174,7 +4174,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps asia automatically btn build button cannot cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account active android apps asia automatically btn build button cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
    "audited": "2026-12-08"
   },
   {
