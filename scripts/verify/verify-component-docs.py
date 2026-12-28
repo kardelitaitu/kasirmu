@@ -265,7 +265,7 @@ def map_lines(root: Path) -> list[str]:
             out.append(f"| `{row['path']}` | `{row['name']}` | {purpose} | {deps} | "
                        f"{'yes' if row['readme'] else '**missing**'} |")
         out.append("")
-    out.append(f"_{len(rows)} component(s), derived 2026-12-08._")
+    out.append(f"_{len(rows)} component(s), derived by this generator._")
     return out
 
 
@@ -294,7 +294,7 @@ strict layering rule — the dependency edges below show the real order:
 |---|---|
 | `foundation/` | The types everything else shares: `Money`, `Currency`, `Sku`, `Cart`, contracts, errors, identity normalisation/classification, topology validation + workspace types (moved from kasirmu-core 2026-12-25). No I/O. |
 | `platform/` | The application machinery: migrations and pool (`core`), module lifecycle (`kernel`), startup wiring (`startup`), offline sync (`sync`), the single-instance guard. |
-| `modules/` | The 14 business verticals. Each is a self-contained shell that registers with the kernel. |
+| `modules/` | The business verticals. Each is a self-contained shell that registers with the kernel. |
 | `crates/` | Everything else that is a library: hardware, security, payments, Lua, reporting, the API surface, the command bridge. This tier spans the whole range — `kasirmu-crypto` is a leaf, `kasirmu-bridge` sits near the shells. |
 | `apps/` | Deployable processes: the two Tauri shells, the Axum cloud server, the Go license server, and the container glue. |
 
