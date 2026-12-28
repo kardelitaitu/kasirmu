@@ -189,3 +189,38 @@ func TestExchangeConsume_ServerToServerExemptFromLimiter(t *testing.T) {
 		}
 	}
 }
+
+func TestExchangeConsume_RefusesNonActiveTenant(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, token := seedDashboardTenant(t, app, "exchange-suspended@test.com")
+
+	rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-issue", "Bearer "+token, "")
+	var minted struct {
+		Code string `json:"code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &minted); err != nil || minted.Code == "" {
+		t.Fatalf("mint failed: %v %s", err, rec.Body.String())
+	}
+
+	// Suspended inside the code TTL: every other session-issuance door
+	// (OTP verify, password login, desktop link) refuses a non-active
+	// tenant, so exchange-consume must not mint a successor session.
+	tenant, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		t.Fatalf("find tenant: %v", err)
+	}
+	tenant.Set("status", "suspended")
+	if err := app.Save(tenant); err != nil {
+		t.Fatalf("suspend tenant: %v", err)
+	}
+
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+minted.Code+`"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for non-active tenant, got %d: %s", rec.Code, rec.Body.String())
+	}
+	// Uniform with unknown/expired code: no suspension oracle.
+	if !strings.Contains(rec.Body.String(), "invalid or expired code") {
+		t.Errorf("expected uniform invalid-or-expired error, got %s", rec.Body.String())
+	}
+}

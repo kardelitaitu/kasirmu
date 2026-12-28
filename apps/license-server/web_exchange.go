@@ -198,7 +198,12 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
 		tenant, err := app.FindRecordById("tenants", entry.tenantID)
-		if err != nil {
+		if err != nil || tenant.GetString("status") != "active" {
+			// Non-active tenant: same uniform 401 as an unknown/expired
+			// code, matching verify-otp. Without this, an account
+			// suspended inside the code TTL still earns a successor
+			// session here even though every other issuance door
+			// (OTP, password, desktop link) refuses it.
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
 		// The successor token inherits the original login's absolute
