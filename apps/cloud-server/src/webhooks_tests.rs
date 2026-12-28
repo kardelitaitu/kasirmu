@@ -3590,3 +3590,60 @@ async fn midtrans_settlement_after_expire_still_finalizes() {
         "a signed settlement after expire is late-paid money and must finalize"
     );
 }
+
+/// A flipped non-settled notification must not mint a terminal
+/// money-back record. `transaction_status` is unsigned, so anyone
+/// holding one genuine pending (signed code 201) or expire (203)
+/// notification can replay it with the status flipped to
+/// `refund`/`void`; recording that verbatim made the ledger terminal
+/// and the later genuine settlement was answered `already_processed`
+/// without finalizing — a paid sale eaten by a mutated copy. Genuine
+/// refund/void notifications carry signed code 200 (see
+/// `midtrans_settlement_after_refund_or_void_never_finalizes`), so a
+/// money-back status on any other signed code is ignored untouched.
+#[tokio::test]
+async fn midtrans_flipped_pending_or_expire_cannot_mint_terminal_money_back() {
+    for (money_back, signed_code) in [("refund", "201"), ("void", "203")] {
+        let state = midtrans_state();
+        let order = format!("QRIS-flipped-{money_back}");
+        issue_order(&state, &order, 15000).await;
+        let sig = midtrans_sig(&order, signed_code, "15000.00", MID_KEY);
+        let resp = notify(
+            state.clone(),
+            serde_json::json!({
+                "order_id": order,
+                "transaction_status": money_back,
+                "status_code": signed_code,
+                "gross_amount": "15000.00",
+                "signature_type": "sha512",
+                "signature_key": sig,
+            }),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(queue_depth(&state).await, 0);
+        let l = LedgerDb {
+            db: state.db.clone(),
+            pg: None,
+        };
+        assert_ne!(
+            l.lookup(&order).await.unwrap().unwrap().status,
+            money_back,
+            "a {money_back} flipped onto signed code {signed_code} must not become terminal"
+        );
+
+        // The genuine settlement still lands and finalizes.
+        let settle_sig = midtrans_sig(&order, "200", "15000.00", MID_KEY);
+        let resp = notify(
+            state.clone(),
+            settlement_body(&order, "15000.00", &settle_sig),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            queue_depth(&state).await,
+            1,
+            "genuine settlement after a flipped {money_back} must finalize"
+        );
+    }
+}

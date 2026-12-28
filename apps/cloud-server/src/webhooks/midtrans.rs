@@ -206,6 +206,29 @@ pub(super) async fn midtrans_webhook_handler(
         })));
     }
 
+    // The mirror image: `refund`/`void` are TERMINAL once recorded, so
+    // the unsigned status must not mint them from a notification whose
+    // SIGNED code says something else. A genuine pending (201) or
+    // expire (203) notification flipped to `refund` would otherwise
+    // poison the ledger and the later genuine settlement would be
+    // answered already-processed without finalizing. Genuine
+    // money-back notifications carry signed code "200"; anything else
+    // is ignored without touching the ledger. (A flipped copy of the
+    // settlement notification itself is indistinguishable — same
+    // signed fields — and stays the named fail-closed residual.)
+    if (status == "refund" || status == "void") && status_code != "200" {
+        tracing::warn!(
+            order_id = %event.order_id,
+            transaction_status = %status,
+            status_code,
+            "midtrans money-back status without signed 200 — ignored"
+        );
+        return Ok(axum::Json(serde_json::json!({
+            "status": "ignored", "reason": "money_back_not_signed",
+            "order_id": event.order_id,
+        })));
+    }
+
     if settle_like {
         // Amount policy (fail closed): a settlement whose signed amount
         // disagrees with what we asked to charge is an incident, not a
