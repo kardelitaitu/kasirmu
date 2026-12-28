@@ -2,12 +2,12 @@
 num: 77
 area: reports
 title: "ADR-77: A total names one currency — aggregates group, they never add across currencies"
-status: PROPOSED — awaiting the owner's ruling; DTO changes are post-freeze
+status: ACCEPTED (2026-12-25) — owner ruling (Option A, group by currency); implementation scheduled Wave 3 slices 1b/2a
 ---
 
 # ADR-77: A total names one currency — aggregates group, they never add across currencies
 
-**Status:** PROPOSED — awaiting the owner's ruling; DTO changes are post-freeze
+**Status:** ACCEPTED (2026-12-25) — owner ruling, Option A: aggregates group by currency; conversion, if ever shown, is a dashboard presentation choice on top. Implementation is scheduled as Wave 3 slices 1b (shift drawer, 2027-01-04–08) and 2a (staff analytics DTO + card, 2027-01-11–15) in `docs/plans/_backlog/plan-wave3-post-freeze-scheduling.md`; acceptance is not implementation, and both findings below stay OPEN until D2/D3 land with their pins. The sections below are the record as proposed; this line and §6 carry the outcome.
 **Date:** 2026-12-24
 **Recorded against:** branch `0.0.43` (freeze window to 2026-12-31)
 **Owner:** reports lane after the ruling
@@ -91,6 +91,6 @@ sale path and the money invariants; out of scope under freeze and a different de
 
 ## 6. Status of the underlying findings
 
-Both stay **OPEN** until D2/D3 and their pins land. This ADR exists so the two are ruled as one
-principle — and so "just filter the drawer" is visibly the option that was rejected, for the right
-reason: it would hide money rather than label it.
+Both stay **OPEN** until D2/D3 and their pins land. The owner ruled the two as one principle on
+2026-12-25 (Option A); "just filter the drawer" remains visibly the rejected option, for the right
+reason: it would hide money rather than label it. No code has moved under this record yet.

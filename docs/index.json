@@ -2460,7 +2460,7 @@
    "path": "docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md",
    "class": "claims",
    "title": "ADR-76: A loyalty point is a store-currency minor unit, and a redemption names its rate",
-   "lines": 92,
+   "lines": 94,
    "headings": [
     "ADR-76: A loyalty point is a store-currency minor unit, and a redemption names its rate",
     "1. Context",
@@ -2470,7 +2470,7 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying finding"
    ],
-   "keywords": "accident accounts behaviour conversion converts core crates cross discount diskon earn exponent freeze guard idr kasirmu keeps ledger loyalitas migration missing multi note owner path penjualan pinned ratio redeem sale schema toko total usd uses value"
+   "keywords": "behaviour conversion converts core crates cross discount diskon earn exponent freeze guard idr implementation kasirmu keeps ledger loyalitas migration missing multi note open owner path penjualan pin pinned plan rather ratio redeem rounding sale toko usd"
   },
   {
    "path": "docs/decisions/2026-12-24-adr77-a-total-names-one-currency.md",
@@ -2486,21 +2486,23 @@
     "5. What this ADR does NOT decide",
     "6. Status of the underlying findings"
    ],
-   "keywords": "analytics both carry cash cashier change close converts dashboard drawer dto expected field freeze idr karyawan kasir method minor mixed money open penjualan pins pos rate report rows sale sales shift shiftpaymentbreakdown single staff sum usd"
+   "keywords": "analytics both card carry cash cashier change close converts dashboard drawer dto freeze idr karyawan kasir method minor mixed money open owner penjualan pins pos rate report rows sale sales shift shiftpaymentbreakdown single staff sum usd"
   },
   {
    "path": "docs/decisions/2026-12-24-adr78-stock-delta-effect-keys.md",
    "class": "claims",
    "title": "ADR-78: A merged stock delta is deduped by its payload, not by its winner id",
-   "lines": 71,
+   "lines": 87,
    "headings": [
     "ADR-78: A merged stock delta is deduped by its payload, not by its winner id",
     "1. Context",
     "2. Options",
     "3. Recommendation",
-    "4. Consequences"
+    "4. Consequences",
+    "5. What this ADR does NOT decide",
+    "6. Status of the underlying finding"
    ],
-   "keywords": "again any applied applier applies both change conflict contract correct crdt deduping deterministic different field findings freeze fresh inventory ledger merge mutation opname origin owner platform receipt redelivery schema sequence sides sinkronisasi src stok struk sync wire"
+   "keywords": "amplop any applied appliers applies both change crdt dedupes envelope flat freeze fresh hash inventory keep ledger merge merges mutation opname origin pin platform queue receipt record redelivered redelivery remains schema sequence sides sinkronisasi src stale stok struk sync"
   },
   {
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
@@ -2638,7 +2640,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amended amplop cloud command currency custom dev envelope every file files gate implemented index key kuota langganan migration owner payment pembayaran phase plan proposed quota read refund retur row ruling scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
+   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented index key kuota langganan migration option owner payment pembayaran phase plan proposed quota read refund retur row ruling scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -2773,7 +2775,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "api app audit auditor auth automatically cadangan cash cashier check core day dmg end error feature features inventory karyawan latency opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tenant toko tsx types v0 v1 wizard",
+   "keywords": "api app auditor auth automatically cadangan cash cashier check core day dmg end error feature features inventory karyawan latency opname owner pengguna pin pos preset product produk report sales server settings sinkronisasi src staff stock stok store tenant toko tsx types v0 v1 wizard",
    "audited": "2026-10-19"
   },
   {
@@ -2853,7 +2855,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift items jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number open opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan primary print produk profile quota rate read receipt record registered resolved resume retur return row sale scoped sections session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
+   "keywords": "active adr apps bindings both cancel card cart cashier check count create delete desktop device dinamis entity every export generate gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted port print produk profile quota rate read receipt record registered resolved resume retur return row sale scoped sections server session set sinkronisasi specta src status stock stok store struk summary surface table tablet tauri tenant token toko transfer update user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -3959,7 +3961,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 573,
+   "lines": 574,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -4147,7 +4149,7 @@
    "path": "docs/operations/pilot-merchant-onboarding.md",
    "class": "claims",
    "title": "Pilot Merchant Onboarding & Verification Playbook",
-   "lines": 132,
+   "lines": 133,
    "headings": [
     "Pilot Merchant Onboarding & Verification Playbook",
     "1. Executive Summary & Goals",
@@ -4166,7 +4168,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account android apps asia automatically btn build cannot cart cashier cli code confirm core crates destination dmg features free kasir kasirmu merge offline open opname pajak pembayaran penjualan pos ppn printing provisionable rate receipt retail row select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account anchored android apps asia automatically btn build button cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
    "audited": "2026-12-08"
   },
   {
@@ -4441,7 +4443,7 @@
    "path": "docs/plans/_active/plan-freeze-window-0.0.42.md",
    "class": "in-flight",
    "title": "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
-   "lines": 752,
+   "lines": 771,
    "headings": [
     "Freeze-Window Plan — v0.0.42 · 2026-12-15 → 2026-12-31",
     "1. What the freeze permits, in one paragraph",
@@ -4454,14 +4456,14 @@
     "Freeze-successor decision brief (2026-12-26, doc auditor)",
     "Brief finalisation 2026-12-26 (doc-audit, for the ruling)"
    ],
-   "keywords": "cargo check dmg exit gate green jeda kasirmu lane lanjutkan npm pass passed pause resume row run scripts step test v1 verify",
+   "keywords": "adr cargo check dmg exit gate green jeda kasirmu lane lanjutkan npm pass passed pause resume run scripts step test v1 verify",
    "token": "plan"
   },
   {
    "path": "docs/plans/_active/plan-january-2027-successor.md",
    "class": "in-flight",
    "title": "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
-   "lines": 172,
+   "lines": 188,
    "headings": [
     "Plan: January 2027 successor — freeze closed, PP 33/2026 first, Wave 3, ARCH-01",
     "1. The freeze is over",
@@ -4472,7 +4474,7 @@
     "6. Carried criteria and open items",
     "7. What this plan does not decide"
    ],
-   "keywords": "adr close consent coverage floor jan paths purge quiet recorded refund retur run schema slices specta tenant tree v0 work",
+   "keywords": "acceptance adr close consent coverage floor jan lane purge recorded refund retur run schema slices specta tenant tree v0 work",
    "token": "plan"
   },
   {
@@ -4906,7 +4908,7 @@
    "path": "docs/plans/_backlog/plan-wave3-post-freeze-scheduling.md",
    "class": "in-flight",
    "title": "Plan: Wave 3 — post-freeze scheduling (loyalty, totals, classification, PIN, tenancy, bundle, reprint)",
-   "lines": 216,
+   "lines": 221,
    "headings": [
     "Plan: Wave 3 — post-freeze scheduling (loyalty, totals, classification, PIN, tenancy, bundle, reprint)",
     "Why this order",
@@ -4916,7 +4918,7 @@
     "Exit criteria (2027-02-12)",
     "Out of scope"
    ],
-   "keywords": "adr cloud command currency drawer harga idx jan karyawan lane loyalitas method migration price rows ruling schema staff tender v1",
+   "keywords": "adr cloud command currency drawer harga idx index jan karyawan lane loyalitas method migration option price recorded staff tender v1",
    "token": "plan"
   },
   {
@@ -16451,7 +16453,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 14566,
+   "lines": 14974,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16726,9 +16728,14 @@
     "Round 249 — the shortfall parser's four gates, and a catch that cannot run (2026-12-28)",
     "Round 250 — the swipe that goes back (2026-12-28)",
     "Round 251 — three dead arms in the retail screen, and a ranking that finally runs at HEAD (2026-12-28)",
-    "Round 252 — the second confirming rust pair, and a ratchet that is running out of runway (2026-12-28, backend)"
+    "Round 252 — the second confirming rust pair, and a ratchet that is running out of runway (2026-12-28, backend)",
+    "Round 253 — a whole auth surface nobody had called (2026-12-28, backend)",
+    "Round 254 — two empty measurements and the artifact behind them (2026-12-28, Rust + UI)",
+    "Round 255 — the delta ledger two failure paths, and a dark-line metric that was a third wrong (2026-12-28, backend)",
+    "Round 256 — the generated shims nobody ever called (2026-12-28, backend)",
+    "Round 257 — the terminal shims, and the pair that cashed kasirmu-app (2026-12-28, backend)"
    ],
-   "keywords": "amplop bindings cabang case disabled diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
+   "keywords": "already amplop bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

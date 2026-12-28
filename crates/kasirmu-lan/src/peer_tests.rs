@@ -529,11 +529,11 @@ fn non_empty_discover_device_id_binds_and_keys_replay() {
         ReplayKey::from_subscription(Some(&expo), "127.0.0.1:5000"),
         ReplayKey::Device("term-1".to_string())
     );
-    // Whitespace-only is a presented id, preserved verbatim like a
-    // whitespace claim; only the empty string spells "none".
-    let spaced = subscription_from_discover(vec![], Some(" ".to_string()))
-        .expect("whitespace device id subscribes");
-    assert_eq!(spaced.device_id.as_deref(), Some(" "));
+    // Whitespace-only is no identity: device ids are producer-minted
+    // and matched verbatim, so a blank/padded spelling is dropped
+    // like the empty string, never trimmed into a binding.
+    assert!(subscription_from_discover(vec![], Some(" ".to_string())).is_none());
+    assert!(subscription_from_discover(vec![], Some(" term-1 ".to_string())).is_none());
     // No fields at all stays the legacy no-subscription discover.
     assert!(subscription_from_discover(vec![], None).is_none());
     let scoped = subscription_from_discover(vec!["grill".to_string()], None)

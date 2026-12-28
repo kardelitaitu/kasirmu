@@ -6,6 +6,8 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/pocketbase/pocketbase/tests"
 )
 
 func TestLoginLockout_Formula(t *testing.T) {
@@ -122,4 +124,90 @@ func TestLoginLockout_CooldownEscalatesWithMoreFailures(t *testing.T) {
 		t.Errorf("expected lockout to escalate with more failures (3→%v, 5→%v)", rem3, rem5)
 	}
 	tracker.clearKey("email:esc@test.com")
+}
+
+// TestLoginLockout_PersistStaleSnapshotCannotWeakenLockout pins the
+// restart-survival invariant for the escalating login lockout, mirroring
+// the monotonic-UPSERT guards the sibling trackers in ratelimit.go
+// already carry (TestRateLimiter_PersistBucket_MonotonicUnderConcurrentWrites,
+// TestKeyFailureTracker_PersistFailure_MonotonicUnderConcurrentWrites).
+//
+// recordFailure releases the tracker mutex BEFORE persist, so under a
+// parallel credential-guessing burst the SQLite writes can land out of
+// order: a snapshot taken at count=2 (no lockout yet) can arrive after
+// the count=5 snapshot that set the lockout. The persisted row must
+// never regress to the weaker snapshot, or a restart/redeploy would
+// hydrate count=2 with no lockout and hand the attacker a fresh budget.
+func TestLoginLockout_PersistStaleSnapshotCannotWeakenLockout(t *testing.T) {
+	t.Setenv("LOGIN_LOCKOUT_DISABLED", "")
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("failed to create test app: %v", err)
+	}
+	t.Cleanup(app.Cleanup)
+
+	tracker := &loginLockoutTracker{entries: make(map[string]*loginFailures)}
+	tracker.attachPersistence(app)
+
+	const key = "email:stale-snapshot@test.com"
+	base := time.Now().UTC().Truncate(time.Second)
+	strong := loginFailures{
+		count:        5,
+		lastAttempt:  base,
+		lockoutUntil: base.Add(95 * time.Second),
+	}
+	stale := loginFailures{
+		count:       2,
+		lastAttempt: base.Add(-3 * time.Second),
+		// No lockoutUntil: below the escalation threshold.
+	}
+
+	// The strong snapshot lands first, the stale one last — the exact
+	// interleaving a concurrent burst can produce.
+	if err := tracker.persist(key, strong); err != nil {
+		t.Fatalf("persist strong snapshot: %v", err)
+	}
+	if err := tracker.persist(key, stale); err != nil {
+		t.Fatalf("persist stale snapshot: %v", err)
+	}
+
+	rows, err := app.DB().NewQuery(
+		"SELECT count, last_attempt, COALESCE(lockout_until, '') FROM rate_limit_login_lockouts WHERE key = {:key}",
+	).Bind(map[string]any{"key": key}).Rows()
+	if err != nil {
+		t.Fatalf("query persisted row: %v", err)
+	}
+	if !rows.Next() {
+		rows.Close()
+		t.Fatal("expected persisted lockout row to exist")
+	}
+	var dbCount int
+	var dbLastAttempt, dbLockoutUntil string
+	if err := rows.Scan(&dbCount, &dbLastAttempt, &dbLockoutUntil); err != nil {
+		rows.Close()
+		t.Fatalf("scan persisted row: %v", err)
+	}
+	rows.Close()
+
+	if dbCount != strong.count {
+		t.Errorf("persisted count regressed to stale snapshot: got %d, want %d", dbCount, strong.count)
+	}
+	if want := strong.lastAttempt.Format(time.RFC3339); dbLastAttempt != want {
+		t.Errorf("persisted last_attempt regressed to stale snapshot: got %q, want %q", dbLastAttempt, want)
+	}
+	if want := strong.lockoutUntil.Format(time.RFC3339); dbLockoutUntil != want {
+		t.Errorf("persisted lockout_until regressed to stale snapshot: got %q, want %q", dbLockoutUntil, want)
+	}
+
+	// Restart survival: a fresh tracker hydrating from the same DB must
+	// still see the key as locked.
+	restarted := &loginLockoutTracker{entries: make(map[string]*loginFailures)}
+	restarted.attachPersistence(app)
+	locked, remaining := restarted.isLocked(key)
+	if !locked {
+		t.Fatal("expected lockout to survive restart after stale snapshot write")
+	}
+	if remaining <= 0 || remaining > 95*time.Second {
+		t.Errorf("unexpected remaining lockout after restart: %v", remaining)
+	}
 }

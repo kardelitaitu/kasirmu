@@ -10,6 +10,7 @@ next: none | perf: N/A
 //! Each row maps a terminal + feature key to a boolean enabled state,
 //! allowing terminals to deviate from the global feature set.
 
+use foundation::identity::classify_identity;
 use rusqlite::params;
 
 use crate::TerminalFeatureOverride;
@@ -73,6 +74,18 @@ impl Store<'_> {
         feature: &str,
         enabled: bool,
     ) -> Result<(), CoreError> {
+        // Both halves of the (terminal_id, feature) key are matched
+        // verbatim, so classify before the existence check: a
+        // padded/blank/control spelling would upsert a phantom row beside
+        // the real override instead of updating it.
+        for (field, value) in [("terminal_id", terminal_id), ("feature", feature)] {
+            classify_identity(value).map_err(|_| CoreError::Validation {
+                field,
+                message: format!(
+                    "{field} must not be empty or contain whitespace/control characters"
+                ),
+            })?;
+        }
         // TERMINAL-OVERRIDE-RAW-FK-01: `terminal_feature_overrides.terminal_id`
         // references `terminals(id)` (ON DELETE CASCADE), so an override for a
         // terminal that was deleted in another session — or a stale id from a

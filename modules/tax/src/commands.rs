@@ -22,6 +22,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use foundation::identity::classify_identity;
 use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::tax::TaxRateWindow;
@@ -243,25 +244,26 @@ pub fn scoped_scope(
     })
 }
 
-/// Refuse a blank, whitespace-padded, or control-bearing identifier
-/// at the command boundary, naming the garbled field. The core
-/// doors answer a garbled rate id with `NotFound`
+/// Refuse a blank, whitespace-bearing, or control-bearing
+/// identifier at the command boundary, naming the garbled field.
+/// The core doors answer a garbled rate id with `NotFound`
 /// (indistinguishable from a genuinely missing row), a garbled
 /// category id with a bare foreign-key `Db` error, and a garbled
 /// dependency-count id with silent all-zero counts that mask the
 /// real row's references; none tells the operator which field was
 /// garbled, and a padded spelling must never be trimmed into the
-/// row it almost names.
+/// row it almost names. Classification is the foundation identity
+/// seam's strict rule ([`classify_identity`]): empty, any
+/// whitespace (padding or an interior gap; tab/newline classify
+/// as whitespace there), or any control character refuses, and
+/// every fault maps to the one pinned message below.
 fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
-    if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
-        return Err(CoreError::Validation {
-            field,
-            message: format!(
-                "{field} must not be blank, padded with whitespace, or contain control characters"
-            ),
-        });
-    }
-    Ok(())
+    classify_identity(id).map_err(|_fault| CoreError::Validation {
+        field,
+        message: format!(
+            "{field} must not be blank, padded with whitespace, or contain control characters"
+        ),
+    })
 }
 
 // ── Pure bodies ──────────────────────────────────────────────────────
@@ -364,10 +366,10 @@ pub fn run_create_tax_rate(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for a blank or padded rate id and the
-/// mutual-exclusion refusal (typed `Validation` errors naming the
-/// field) and for any core write failure (validation / not-found
-/// on the rate row).
+/// Returns [`CoreError`] for a blank or whitespace-bearing rate id
+/// and the mutual-exclusion refusal (typed `Validation` errors
+/// naming the field) and for any core write failure (validation
+/// / not-found on the rate row).
 pub fn run_update_tax_rate(
     conn: &Connection,
     args: &UpdateTaxRateArgs,
@@ -449,11 +451,12 @@ pub fn run_list_category_tax_rates(db: &Connection) -> Result<Vec<CategoryTaxRat
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for a blank, padded, or control-bearing
-/// rate id in the batch (a typed `Validation` naming `rate_ids`,
-/// refusing the whole batch before any read): a garbled spelling
-/// of a rate carrying a statutory directive would otherwise read
-/// as `None` ("the preference applies") and silently drop the
+/// Returns [`CoreError`] for a blank, whitespace-bearing, or
+/// control-bearing rate id in the batch (a typed `Validation`
+/// naming `rate_ids`, refusing the whole batch before any read):
+/// a garbled spelling of a rate carrying a statutory directive
+/// would otherwise read as `None` ("the preference applies") and
+/// silently drop the
 /// directive. A well-formed unknown id keeps the core batch
 /// contract and reads as `None`. Also returns [`CoreError`] when
 /// the batch read fails — including the core's loud refusal on an
@@ -473,10 +476,11 @@ pub fn run_list_tax_rate_rounding_modes(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for a blank, padded, or control-bearing
-/// rate id (a typed `Validation` naming `id`, refused before any
-/// write), for the coverage-guard refusal (deleting a tier's last
-/// covering rate), and for not-found on the rate row.
+/// Returns [`CoreError`] for a blank, whitespace-bearing, or
+/// control-bearing rate id (a typed `Validation` naming `id`,
+/// refused before any write), for the coverage-guard refusal
+/// (deleting a tier's last covering rate), and for not-found on
+/// the rate row.
 pub fn run_delete_tax_rate(conn: &Connection, id: &str) -> Result<(), CoreError> {
     refuse_garbled_id("id", id)?;
     Store::new(conn).delete_tax_rate(id)
@@ -488,9 +492,9 @@ pub fn run_delete_tax_rate(conn: &Connection, id: &str) -> Result<(), CoreError>
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for a blank, padded, or control-bearing
-/// rate id (a typed `Validation` naming `id`) and for a
-/// well-formed but unknown (or archived) rate id (a typed
+/// Returns [`CoreError`] for a blank, whitespace-bearing, or
+/// control-bearing rate id (a typed `Validation` naming `id`) and
+/// for a well-formed but unknown (or archived) rate id (a typed
 /// `NotFound` naming the tax rate): the core counts are plain
 /// COUNTs, so without the boundary and existence checks a garbled
 /// or unknown spelling reads as all-zero and masks the real
@@ -520,10 +524,11 @@ pub fn run_tax_rate_dependency_counts(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for a blank or padded category or rate
-/// id (a typed `Validation` naming the field, refused before any
-/// write), for a well-formed but unknown category id (a typed
-/// `NotFound` naming the category — the core door would answer a
+/// Returns [`CoreError`] for a blank or whitespace-bearing
+/// category or rate id (a typed `Validation` naming the field,
+/// refused before any write), for a well-formed but unknown
+/// category id (a typed `NotFound` naming the category — the
+/// core door would answer a
 /// bare foreign-key `Db` error when rates are assigned and silent
 /// success when the list is empty, so a clear of a category that
 /// does not exist would read as done), and for an unknown rate id.

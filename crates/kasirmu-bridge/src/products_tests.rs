@@ -1045,12 +1045,12 @@ fn slice11_seed_store_products(bridge: &TestBridge) {
     let conn = bridge.db_manager().open_store("store-pin").unwrap();
     let db = conn.lock().unwrap();
     db.execute_batch(
-        "INSERT INTO products (id, sku, name, price_minor, currency, barcode, product_type, track_serial, created_at, updated_at, price_updated_at) VALUES
-            ('p-burger', 'BURGER', 'Cheeseburger', 500, 'USD', '8990001', 'retail', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
-            ('p-bun', 'BUN', 'Burger Bun', 100, 'USD', NULL, 'retail', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
-            ('p-patty', 'PATTY', 'Beef Patty', 200, 'USD', NULL, 'retail', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
-            ('p-tracked', 'TRACKED', 'Tracked Phone', 900, 'USD', NULL, 'retail', 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
-            ('p-service', 'WASH', 'Car Wash', 300, 'USD', NULL, 'service', 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+        "INSERT INTO products (id, sku, name, price_minor, currency, barcode, product_type, track_serial, cost_minor, created_at, updated_at, price_updated_at) VALUES
+            ('p-burger', 'BURGER', 'Cheeseburger', 500, 'USD', '8990001', 'retail', 0, 250, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-bun', 'BUN', 'Burger Bun', 100, 'USD', NULL, 'retail', 0, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-patty', 'PATTY', 'Beef Patty', 200, 'USD', NULL, 'retail', 0, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-tracked', 'TRACKED', 'Tracked Phone', 900, 'USD', NULL, 'retail', 1, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+            ('p-service', 'WASH', 'Car Wash', 300, 'USD', NULL, 'service', 0, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
          INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
             ('p-burger', '01926b3a-0000-7000-8000-000000000001', 7, '2025-01-01T00:00:00.000Z'),
             ('p-burger', '01926b3a-0000-7000-8000-000000000002', 3, '2025-01-01T00:00:00.000Z'),
@@ -1379,7 +1379,30 @@ async fn slice11_record_product_search_door() {
 
 #[tokio::test]
 async fn slice11_lookup_doors_refuse_blank_and_resolve_scoped() {
-    let bridge = TestBridge::new();
+    // Identity DB seeded from the real presets so the Staff leg below
+    // resolves through the shipped Staff grant list, not a pin role.
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-staff', 'staff', 'hash', 'Staff', 'role-staff', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let bridge = TestBridge::new().with_conn(conn);
+    bridge.sessions().write().unwrap().insert(
+        "staff-token".into(),
+        SessionContext::new(
+            "user-staff".into(),
+            "role-staff".into(),
+            "terminal-1".into(),
+            "store-pin".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
     // Lookup doors gate on PRODUCTS_READ like the list door and the
     // tablet twins: the DTO carries cost, supplier and notes, so a
     // session without the read grant must be refused, and an
@@ -1444,6 +1467,22 @@ async fn slice11_lookup_doors_refuse_blank_and_resolve_scoped() {
             .unwrap()
             .is_none()
     );
+
+    // Owner ruling (2026-12-28): the Staff preset grants PRODUCTS_READ,
+    // so a cashier session resolves both lookup doors — cost fields
+    // included, per the ruling — while the unrelated-grant control
+    // above stays refused.
+    let staff_by_barcode = lookup_by_barcode(&ctx, "staff-token", "8990001")
+        .await
+        .unwrap()
+        .expect("Staff session resolves seeded barcode");
+    assert_eq!(staff_by_barcode.sku, "BURGER");
+    assert_eq!(staff_by_barcode.cost_minor, 250);
+    let staff_by_sku = lookup_product_by_sku(&ctx, "staff-token", "BUN")
+        .await
+        .unwrap()
+        .expect("Staff session resolves seeded sku");
+    assert_eq!(staff_by_sku.name, "Burger Bun");
 }
 
 #[tokio::test]

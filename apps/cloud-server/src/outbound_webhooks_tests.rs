@@ -1647,6 +1647,21 @@ fn registry_refuses_blank_or_padded_tenant_sqlite() {
     assert_eq!(list_endpoints_sqlite(&db, "t-1").unwrap().len(), 1);
 }
 
+/// Interior whitespace and control characters are the same orphan
+/// under a look-alike key as padding: no producer mints a tenant id
+/// carrying them, so such a spelling can never match a fan-out for a
+/// real tenant. The foundation identity seam refuses both; the
+/// registry door must too, with the same tenant_id error.
+#[test]
+fn validate_tenant_id_refuses_interior_whitespace_and_control() {
+    for tenant in ["t 1", "t\t1", "t\u{1}1", "t\u{7f}1"] {
+        let err =
+            validate_tenant_id(tenant).expect_err("interior-whitespace/control tenant must refuse");
+        assert!(err.contains("tenant_id"), "must name tenant_id: {err}");
+    }
+    assert!(validate_tenant_id("t-1").is_ok());
+}
+
 /// The PG registry verbs refuse before touching the pool: a dead pool
 /// proves the tenant guard, not a connection failure, is what answers.
 #[tokio::test]

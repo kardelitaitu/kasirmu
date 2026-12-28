@@ -45,6 +45,7 @@ mod kds_ops;
 // Shared transactional creation cores and row mappers used by more than
 // one part module stay in the parent; private items here remain visible
 // to every child part (visibility semantics unchanged).
+
 impl Store<'_> {
     fn row_to_kds_order(row: &rusqlite::Row) -> rusqlite::Result<KdsOrder> {
         Ok(KdsOrder {
@@ -322,6 +323,45 @@ impl Store<'_> {
         lines: &[KdsLineItem],
         targets: &[String],
     ) -> Result<(), CoreError> {
+        // Identity gate BEFORE the transaction: ingest exact-matches
+        // these strings as primary/foreign keys, so a blank, padded or
+        // control-bearing order/sale/store/line/target identity names a
+        // row that does not exist while the phantom-sale insert below
+        // would still mint its parent. No producer pads or embeds
+        // controls in an identity it minted; that shape is wire drift.
+        // Inline at the seat, not a new helper: the identity census
+        // (verify-identity-helpers.py) keeps trim/blank logic singular.
+        let mut identities = vec![
+            ("kds_order_id", order.id.as_str()),
+            ("sale_id", order.sale_id.as_str()),
+        ];
+        if let Some(store_id) = &order.store_id {
+            identities.push(("store_id", store_id));
+        }
+        if let Some(target) = &order.target_instance_id {
+            identities.push(("target_instance_id", target));
+        }
+        for line in lines {
+            identities.extend([
+                ("kds_line_id", line.id.as_str()),
+                ("kds_order_id", line.kds_order_id.as_str()),
+                ("sku", line.sku.as_str()),
+            ]);
+        }
+        identities.extend(targets.iter().map(|v| ("target_instance_id", v.as_str())));
+        for (field, value) in identities {
+            if value.trim().is_empty()
+                || value.trim() != value
+                || value.chars().any(char::is_control)
+            {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!(
+                        "{field} must be a non-empty, unpadded identity without control characters"
+                    ),
+                });
+            }
+        }
         let tx = self.conn.unchecked_transaction()?;
 
         // Ensure the parent sale row exists so the FOREIGN KEY(sale_id) REFERENCES sales(id)

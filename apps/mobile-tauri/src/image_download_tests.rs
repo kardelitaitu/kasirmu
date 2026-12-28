@@ -854,3 +854,305 @@ async fn run_cycle_evicts_lru_after_downloads_exceed_the_budget() {
     assert_eq!(mgr.lru.len(), 1, "only the new image remains tracked");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn run_cycle_cache_hit_refreshes_lru_recency() {
+    // A verified present file is a cache hit, and a hit must refresh
+    // recency: `LruTracker::touch` documents itself as recording "a
+    // cache hit / download", but only downloads (and seed) called it.
+    // A frequently referenced image therefore kept its seed-time rank
+    // for the life of the process and was evicted ahead of a newer
+    // entry nothing had referenced since seed — then re-downloaded
+    // next cycle, churning the budget it was supposed to save.
+    let hit_body = valid_webp_body();
+    let hit_hash = hash16_of(&hit_body);
+    let new_body = webp_vp8l(2, 2);
+    let new_hash = hash16_of(&new_body);
+    assert_ne!(hit_hash, new_hash, "fixture: distinct images");
+    assert_eq!(hit_body.len(), new_body.len(), "fixture: equal sizes");
+    let (url, server) = serve_body(new_body.clone()).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    // The hit: referenced and already cached with verifying bytes.
+    let hit_path = tmp.join("images").join(format!("{hit_hash}.webp"));
+    std::fs::write(&hit_path, &hit_body).unwrap();
+    // The untouched entry: cached and tracked, but referenced by
+    // nothing, so no cycle ever hits it.
+    let untouched_hash = "aaaaaaaaaaaaaaaa";
+    let untouched_path = tmp.join("images").join(format!("{untouched_hash}.webp"));
+    std::fs::write(&untouched_path, vec![0u8; hit_body.len()]).unwrap();
+    configure_sync_and_image(&db, &url, &new_hash).await;
+    {
+        let guard = db.lock().await;
+        let store = kasirmu_core::Store::new(&guard);
+        let product_id = uuid::Uuid::new_v4().to_string();
+        seed_product(&guard, &product_id);
+        store.set_product_image(&product_id, 1, &hit_hash).unwrap();
+    }
+
+    // Budget fits exactly two images. Seed order makes the hit the
+    // least-recently-used entry and the untouched one newer; only a
+    // hit-refresh during the cycle can save the hit when the new
+    // download pushes the cache over budget.
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(2 * hit_body.len() as u64);
+    mgr.lru.touch(&hit_hash, hit_body.len() as u64);
+    mgr.lru.touch(untouched_hash, hit_body.len() as u64);
+    mgr.seeded = true;
+
+    mgr.run_cycle(&db, &tmp).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+
+    assert_eq!(
+        std::fs::read(&hit_path).unwrap(),
+        hit_body,
+        "a cache hit must refresh recency: the hit image survives eviction"
+    );
+    assert!(
+        !untouched_path.exists(),
+        "the untouched entry is the LRU victim once the hit is refreshed"
+    );
+    assert_eq!(
+        std::fs::read(tmp.join("images").join(format!("{new_hash}.webp"))).unwrap(),
+        new_body,
+        "the downloaded image must be cached"
+    );
+    assert_eq!(mgr.lru.len(), 2, "hit + new remain tracked");
+    assert!(
+        mgr.lru.total_bytes() <= mgr.lru.budget_bytes(),
+        "tracked bytes {} must be within the {}-byte budget after the cycle",
+        mgr.lru.total_bytes(),
+        mgr.lru.budget_bytes()
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+// ── Config gates: base URL + api key (mirror of image-push) ──────────
+//
+// The sync transport and the image-push drain both refuse a configured
+// server URL that is not an absolute http(s) base URL (credential-
+// bearing, non-http, query/fragment) and an api key carrying
+// whitespace/control characters, before any bearer token is sent.
+// The tablet image download read `SyncConfig` directly with only an
+// `is_empty` token check and `trim_end_matches('/')` on the URL, so a
+// credential-bearing URL was fetched (basic-auth credentials plus the
+// bearer token) and a whitespace-only key rode as a blank bearer.
+
+#[tokio::test]
+async fn run_cycle_refuses_a_credential_bearing_server_url() {
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body).await;
+    let credential_url = url.replacen("http://", "http://user:pass@", 1);
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &credential_url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    assert!(
+        !path.exists(),
+        "a credential-bearing server URL must be refused before any download"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    // The refusal happens before the network: the server is never hit.
+    let contacted = tokio::time::timeout(std::time::Duration::from_millis(300), server).await;
+    assert!(
+        contacted.is_err(),
+        "the cycle must not contact a credential-bearing server URL"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn run_cycle_refuses_a_whitespace_only_api_key() {
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (url, server) = serve_body(body).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+    {
+        let guard = db.lock().await;
+        kasirmu_core::settings::Settings::set_sync_api_key(&guard, "   ").unwrap();
+    }
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+
+    let path = tmp.join("images").join(format!("{hash}.webp"));
+    assert!(
+        !path.exists(),
+        "a whitespace-only api key is not a credential; the cycle must skip"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let contacted = tokio::time::timeout(std::time::Duration::from_millis(300), server).await;
+    assert!(
+        contacted.is_err(),
+        "the cycle must not send a blank bearer token to the server"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn validated_download_config_refuses_non_base_urls_and_unusable_keys() {
+    let cfg = |server_url: &str, api_key: Option<&str>| SyncConfig {
+        server_url: server_url.to_owned(),
+        api_key: api_key.map(str::to_owned),
+    };
+    // Padded / trailing-slash spellings of a real base canonicalise;
+    // a reverse-proxy path prefix stays legitimate.
+    assert_eq!(
+        validated_download_config(&cfg(" https://pos.example/ ", Some("sk-test"))),
+        Some(("https://pos.example".to_owned(), "sk-test".to_owned()))
+    );
+    assert_eq!(
+        validated_download_config(&cfg("http://127.0.0.1:3099/kasir/", Some("sk-test"))),
+        Some((
+            "http://127.0.0.1:3099/kasir".to_owned(),
+            "sk-test".to_owned()
+        ))
+    );
+    // Not absolute http(s) base URLs: refused before the bearer token
+    // is sent to whatever the string names.
+    for bad in [
+        "",
+        "   ",
+        "pos.example",
+        "/api/v1",
+        "ftp://pos.example",
+        "https://user@pos.example",
+        "https://user:pass@pos.example",
+        "https://pos.example?tenant=1",
+        "https://pos.example#frag",
+    ] {
+        assert_eq!(
+            validated_download_config(&cfg(bad, Some("sk-test"))),
+            None,
+            "{bad:?} must be refused"
+        );
+    }
+    // No usable key: absent, empty, whitespace/control-bearing.
+    for bad_key in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("sk test"),
+        Some("sk\ttest"),
+    ] {
+        assert_eq!(
+            validated_download_config(&cfg("https://pos.example", bad_key)),
+            None,
+            "{bad_key:?} must be refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn run_cycle_does_not_follow_a_redirect_to_another_origin() {
+    // The base URL is validated before the bearer token is sent, but a
+    // redirect re-aims the request afterwards: reqwest's default policy
+    // follows up to 10 hops to any target — a private/LAN address, a
+    // cleartext downgrade, an attacker origin — turning the tablet into
+    // a confused deputy that GETs whatever a compromised or
+    // misconfigured server (both in scope for this module) names. The
+    // image endpoint serves bytes directly and server migration is a
+    // 421 JSON signal, never an HTTP redirect, so a 3xx is a refusal:
+    // retry next cycle, cache nothing, and never contact the target —
+    // even when the target would serve a body that verifies.
+    let body = valid_webp_body();
+    let hash = hash16_of(&body);
+    let (target_url, target) = serve_body(body).await;
+    let redirect: &'static [u8] = Box::leak(
+        format!(
+            "HTTP/1.1 302 Found\r\nLocation: {target_url}/api/v1/images/{hash}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .into_bytes()
+        .into_boxed_slice(),
+    );
+    let (url, server) = one_shot_server(redirect).await;
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(tmp.join("images")).unwrap();
+    configure_sync_and_image(&db, &url, &hash).await;
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.run_cycle(&db, &tmp).await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), server).await;
+    let contacted = tokio::time::timeout(std::time::Duration::from_millis(200), target).await;
+
+    assert!(
+        contacted.is_err(),
+        "the redirect target must never be contacted"
+    );
+    assert!(
+        !tmp.join("images").join(format!("{hash}.webp")).exists(),
+        "a redirected body must not be cached"
+    );
+    assert_eq!(mgr.lru.len(), 0, "nothing may enter the LRU");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn image_client_does_not_honour_env_proxy() {
+    // Behavioural proof would need mutating process env (HTTP_PROXY),
+    // which races parallel tests building clients; and reqwest does not
+    // expose its proxy config at runtime. The property is therefore
+    // pinned on the source, as the sync conflict-client bound is: the
+    // builder must disable env/system proxies so the bearer token can
+    // never be handed to a proxy the validated base URL never named.
+    let src = include_str!("image_download.rs");
+    assert!(
+        src.contains(".no_proxy()"),
+        "the image client must not honour env/system proxies"
+    );
+}
+
+// ── Cache-dir resolution (desktop image-push twin) ───────────────────
+
+#[test]
+fn image_download_cache_dir_missing_handle_skips_cycle() {
+    // No AppHandle means no app cache dir was ever resolved. Falling
+    // back to "." downloads into, and LRU-evicts from, `./images`
+    // relative to the launch CWD instead of skipping the cycle.
+    assert_eq!(
+        resolve_image_download_cache_dir::<&str>(None),
+        None,
+        "no app handle must skip the image-download cycle"
+    );
+}
+
+#[test]
+fn image_download_cache_dir_resolution_failure_skips_cycle() {
+    assert_eq!(
+        resolve_image_download_cache_dir::<&str>(Some(Err("no cache dir"))),
+        None,
+        "a failed app_cache_dir() must skip the image-download cycle"
+    );
+}
+
+#[test]
+fn image_download_cache_dir_relative_path_skips_cycle() {
+    for dir in [".", "", "images"] {
+        assert_eq!(
+            resolve_image_download_cache_dir::<&str>(Some(Ok(std::path::PathBuf::from(dir)))),
+            None,
+            "relative cache dir {dir:?} must not run image download"
+        );
+    }
+}
+
+#[test]
+fn image_download_cache_dir_absolute_path_runs_cycle() {
+    let dir = std::env::temp_dir().join("kasirmu-image-download-cache");
+    assert!(dir.is_absolute());
+    assert_eq!(
+        resolve_image_download_cache_dir::<&str>(Some(Ok(dir.clone()))),
+        Some(dir)
+    );
+}

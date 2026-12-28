@@ -117,9 +117,9 @@ fn staff_preset_is_checkout_only() {
     // No settings access.
     assert!(!preset.permissions.contains(&permissions::SETTINGS_READ));
     assert!(!preset.permissions.contains(&permissions::SETTINGS_EDIT));
-    // No management surfaces: voids, refunds, products, inventory, staff,
-    // reports, audit, terminals, promotions. The ONE deliberate exception
-    // is the price override below.
+    // No management surfaces: voids, refunds, product writes, inventory,
+    // staff, reports, audit, terminals, promotions. The deliberate
+    // exceptions are the price override and product read below.
     assert!(!preset.permissions.contains(&permissions::SALES_VOID));
     assert!(!preset.permissions.contains(&permissions::SALES_REFUND));
     // G1#9C-A (Phase 0 ruling, 2026-12-25): Staff temporarily holds
@@ -137,7 +137,15 @@ fn staff_preset_is_checkout_only() {
     );
     assert!(!preset.permissions.contains(&permissions::PAYMENTS_REFUND));
     assert!(!preset.permissions.contains(&permissions::PRODUCTS_CREATE));
-    assert!(!preset.permissions.contains(&permissions::PRODUCTS_READ));
+    // Owner ruling (2026-12-28): Staff holds PRODUCTS_READ so a cashier
+    // can resolve barcode/SKU lookups at the register; the lookup DTO
+    // carries cost/supplier/notes, and that visibility is the accepted
+    // cost of the grant over a cost-free POS DTO. Product writes and
+    // cost editing stay manager+.
+    assert!(
+        preset.permissions.contains(&permissions::PRODUCTS_READ),
+        "Staff must hold PRODUCTS_READ for register barcode/SKU lookup"
+    );
     assert!(!preset.permissions.contains(&permissions::INVENTORY_VIEW));
     assert!(!preset.permissions.contains(&permissions::INVENTORY_ADJUST));
     assert!(!preset.permissions.contains(&permissions::STAFF_CREATE));
@@ -257,11 +265,12 @@ fn staff_preset_has_no_manager_management_surfaces() {
     // Staff is checkout-only: it must not inherit any management
     // permission from Manager (ADR #35 D4 taxonomy — settings, analytics,
     // and cost editing are manager+; the plan extends this to all
-    // management surfaces). Sole exception, deliberately absent from the
-    // list below: SALES_OVERRIDE_PRICE, granted temporarily by G1#9C-A
+    // management surfaces). Deliberate exceptions, absent from the list
+    // below: SALES_OVERRIDE_PRICE, granted temporarily by G1#9C-A
     // (2026-12-25) so cashiers can sell bundles whose components expand
-    // below catalog price; it returns to this list when the dedicated
-    // bundle command (9C-B) lands.
+    // below catalog price (it returns to this list when the dedicated
+    // bundle command (9C-B) lands), and PRODUCTS_READ, granted by owner
+    // ruling (2026-12-28) so cashiers can resolve barcode/SKU lookups.
     let manager = &ROLE_PRESETS[1];
     let staff = &ROLE_PRESETS[2];
     for perm in [
@@ -273,7 +282,6 @@ fn staff_preset_has_no_manager_management_surfaces() {
         permissions::SALES_REFUND,
         permissions::PAYMENTS_REFUND,
         permissions::PRODUCTS_CREATE,
-        permissions::PRODUCTS_READ,
         permissions::INVENTORY_VIEW,
         permissions::INVENTORY_ADJUST,
         permissions::INVENTORY_TRANSFER,

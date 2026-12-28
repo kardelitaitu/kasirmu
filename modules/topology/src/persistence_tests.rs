@@ -113,3 +113,104 @@ fn serialize_json_fault_is_internal_naming_the_payload() {
         "{err:?}"
     );
 }
+
+fn structure_node(id: &str) -> TopologyNodePayload {
+    TopologyNodePayload {
+        id: id.into(),
+        node_type: "store".into(),
+        name: format!("Name {id}"),
+        subtitle: None,
+        x: 0.0,
+        y: 0.0,
+        tier_requirement: None,
+        telemetry_badge: None,
+        telemetry_status: None,
+        metadata: None,
+    }
+}
+
+fn structure_wire(id: &str, from: &str, to: &str) -> TopologyWirePayload {
+    TopologyWirePayload {
+        id: id.into(),
+        from_node_id: from.into(),
+        to_node_id: to.into(),
+        direction: WireDirection::OneWay,
+        label: None,
+        from_port: None,
+        to_port: None,
+    }
+}
+
+#[test]
+fn topology_structure_identities_must_classify() {
+    // Typed payloads always carry ids, so there is no legacy-missing
+    // case here: blank, padded and control spellings refuse with the
+    // same structured code the semantic gate uses, naming the element.
+    for bad_id in [" n1", "n1 ", "", "   ", "n\u{7}1"] {
+        let err = validate_topology_structure(&[structure_node(bad_id)], &[])
+            .expect_err("a node id must classify verbatim");
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation {
+                    ref code,
+                    ref node_id,
+                    wire_id: None,
+                    ..
+                } if code == "invalid-identity" && node_id.as_deref() == Some(bad_id)
+            ),
+            "{bad_id:?}: {err:?}"
+        );
+    }
+
+    let nodes = vec![structure_node("n1"), structure_node("n2")];
+    for bad_wire_id in [" w1", "", "w\u{7}1"] {
+        let err = validate_topology_structure(&nodes, &[structure_wire(bad_wire_id, "n1", "n2")])
+            .expect_err("a wire id must classify verbatim");
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation {
+                    ref code,
+                    node_id: None,
+                    ref wire_id,
+                    ..
+                } if code == "invalid-identity" && wire_id.as_deref() == Some(bad_wire_id)
+            ),
+            "{bad_wire_id:?}: {err:?}"
+        );
+    }
+
+    for (from, to, bad_endpoint) in [
+        (" n1", "n2", " n1"),
+        ("n1", "n2 ", "n2 "),
+        ("n1", "", ""),
+        ("n1", "n\u{7}2", "n\u{7}2"),
+    ] {
+        let err = validate_topology_structure(&nodes, &[structure_wire("w1", from, to)])
+            .expect_err("a wire endpoint must classify verbatim");
+        assert!(
+            matches!(
+                err,
+                TopologyError::TopologyValidation {
+                    ref code,
+                    ref node_id,
+                    ref wire_id,
+                    ..
+                } if code == "invalid-identity"
+                    && node_id.as_deref() == Some(bad_endpoint)
+                    && wire_id.as_deref() == Some("w1")
+            ),
+            "{bad_endpoint:?}: {err:?}"
+        );
+    }
+
+    // An exact but unknown endpoint keeps the existing structural
+    // refusal; only malformed spellings move to invalid-identity.
+    let err = validate_topology_structure(&nodes, &[structure_wire("w1", "n1", "ghost")])
+        .expect_err("a ghost endpoint must still refuse");
+    assert!(
+        matches!(err, TopologyError::Internal(ref m) if m.contains("unknown to_node_id")),
+        "{err:?}"
+    );
+}

@@ -439,3 +439,50 @@ fn refuses_a_candidate_whose_store_name_differs_from_the_confirmed_name() {
         "the refused request stays for the operator to read"
     );
 }
+
+/// A candidate path containing `..` is refused even when it resolves to a
+/// perfectly valid backup whose hash pin and confirmed store name both
+/// match: the request file is untrusted input, and a traversing path must
+/// never be followed out of the database directory to promote whatever
+/// file it lands on. The traversal here resolves back to the real
+/// candidate, so only the `..` guard can refuse this restore.
+#[test]
+fn refuses_a_candidate_path_containing_parent_dir() {
+    let dir = scratch("parent_dir");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    // The intermediate directory must exist so the traversing path would
+    // genuinely resolve to the candidate if the guard were removed.
+    std::fs::create_dir(dir.path().join("sub")).expect("create intermediate dir");
+    let traversing = dir.path().join("sub").join("..").join("kasir.backup.db");
+    let request = serde_json::json!({
+        "candidate_path": traversing.display().to_string(),
+        "confirmed_store_name": "Backup Store",
+        "candidate_sha256": kasirmu_core::db::candidate_sha256(&candidate)
+            .expect("hash candidate"),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec(&request).expect("encode request"),
+    )
+    .expect("write request");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(
+            reason.contains(".."),
+            "the refusal must name the traversal, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        store_name(&db).as_deref(),
+        Some("Live Store"),
+        "a traversing candidate path must not replace the live database"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays for the operator to read"
+    );
+}

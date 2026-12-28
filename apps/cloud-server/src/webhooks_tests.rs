@@ -3193,3 +3193,28 @@ async fn blank_subscription_identities_never_resolve_or_record() {
         assert_eq!(store.get_tenant_for_stripe_customer("  ").unwrap(), None);
     }
 }
+
+/// Padded Stripe metadata tenant is trimmed before it resolves or is
+/// recorded: the plan and the customer mapping must land on the tenant
+/// every other door names, not on a padded lookalike.
+#[tokio::test]
+async fn padded_metadata_tenant_resolves_and_records_trimmed() {
+    let state = test_state();
+    let object = serde_json::json!({
+        "customer": "cus_padded_meta",
+        "metadata": { "tenant_id": "  t-padded-tenant  " },
+    });
+    assert_eq!(
+        resolve_subscription_tenant(&state, &object).await.unwrap(),
+        Some("t-padded-tenant".to_owned()),
+        "padded metadata tenant must resolve trimmed"
+    );
+    let conn = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Store::new(&conn)
+            .get_tenant_for_stripe_customer("cus_padded_meta")
+            .unwrap(),
+        Some("t-padded-tenant".to_owned()),
+        "the customer mapping must record the trimmed tenant"
+    );
+}

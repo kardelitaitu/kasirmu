@@ -69,6 +69,43 @@ pub const DOWNLOAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// unreachable host can otherwise stall inside `send()`.
 pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Largest update-manifest body accepted, in bytes (256 KiB).
+///
+/// A real latest-android.json is a few KiB -- version, release notes, one
+/// asset per ABI -- so this is generous headroom for longer notes, not a
+/// tight fit. It exists because the manifest fetch used
+/// `response.json().await`, which buffers the WHOLE body before parsing:
+/// a hostile or compromised manifest server (the loopback-HTTP dev
+/// endpoint included) could make the tablet hold an unbounded body in
+/// memory inside the 10 s fetch timeout. Past the cap the manifest is
+/// refused by name, declared length first, then while streaming.
+pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+
+/// Hard ceiling on one APK download, in bytes (512 MiB).
+///
+/// The per-chunk cap normally comes from the manifest size, but that size
+/// reaches `start_apk_download` as a renderer-supplied `expected_size_bytes`
+/// where 0 means "unknown" (the card passes `fileSizeBytes ?? 0`), and
+/// `download_exceeded_expected` treats 0 as no cap at all. The storage
+/// pre-flight is skipped for 0 as well, so a hostile or compromised
+/// manifest server could stream bytes forever and fill the tablet cache
+/// before the checksum ever runs. A real APK is ~27 MB per ABI, ~105 MB
+/// universal, so 512 MiB is generous headroom for growth, not a tight fit;
+/// past it the download is refused whatever size was advertised.
+pub const MAX_APK_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The byte cap one APK download is held to, given its advertised size.
+///
+/// An advertised size of 0 means unknown, never unlimited, so it falls
+/// back to [`MAX_APK_DOWNLOAD_BYTES`]; an absurd advertised size is
+/// clamped to the same ceiling rather than raising the cap past it.
+fn download_cap_bytes(expected_size_bytes: u64) -> u64 {
+    match expected_size_bytes {
+        0 => MAX_APK_DOWNLOAD_BYTES,
+        n => n.min(MAX_APK_DOWNLOAD_BYTES),
+    }
+}
+
 // ── Manifest and DTO types ──────────────────────────────────────────
 
 // The pure update-decision layer (manifest/DTO shapes, ABI selection,
@@ -157,10 +194,7 @@ fn parse_version(v: &str) -> Option<Vec<u32>> {
 /// used to shift the rest left, so "0.x.2" read as [0, 2] and outranked a
 /// running 0.1.0.
 pub fn is_version_newer(current: &str, remote: &str) -> bool {
-    match (parse_version(current), parse_version(remote)) {
-        (Some(current), Some(remote)) => remote > current,
-        _ => false,
-    }
+    matches!((parse_version(current), parse_version(remote)), (Some(c), Some(r)) if r > c)
 }
 
 /// Whether `current` is older than `minimum`.
@@ -170,13 +204,30 @@ pub fn is_version_newer(current: &str, remote: &str) -> bool {
 /// out of the update flow — the operator can still install. Returns false
 /// when the manifest states no minimum at all.
 pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
-    let Some(minimum) = minimum else {
-        return false;
-    };
-    let (Some(running), Some(floor)) = (parse_version(current), parse_version(minimum)) else {
-        return false;
-    };
-    running < floor
+    let floor = minimum.and_then(parse_version);
+    matches!((parse_version(current), floor), (Some(r), Some(f)) if r < f)
+}
+
+/// Decide which cache directory the updater commands may use. The
+/// download writes and prunes APKs under `<cache>/updates/` and the
+/// install step writes a full vault snapshot under `<cache>/backups/`,
+/// so a non-absolute resolution (empty, `.`, relative) would do that
+/// under the launch CWD, outside app-private storage. Refuse it
+/// instead; mirrors `resolve_media_cache_dir` (state.rs) and
+/// `resolve_image_download_cache_dir` (image_download.rs). Split from
+/// the `AppHandle` lookup so the refusal paths are testable without
+/// mocking Tauri.
+fn resolve_updater_cache_dir<E: std::fmt::Display>(
+    resolved: Result<PathBuf, E>,
+) -> Result<PathBuf, AppError> {
+    match resolved {
+        Ok(dir) if dir.is_absolute() => Ok(dir),
+        Ok(dir) => Err(AppError::Internal(format!(
+            "Resolve cache dir: not absolute: {}",
+            dir.display()
+        ))),
+        Err(e) => Err(AppError::Internal(format!("Resolve cache dir: {e}"))),
+    }
 }
 
 /// Resolve updates cache directory: `$APPCACHE/updates/`.
@@ -232,13 +283,23 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
     ) else {
         return false;
     };
-    if real_path.parent() != Some(real_dir.as_path()) {
-        return false;
+    real_path.parent() == Some(real_dir.as_path())
+        && real_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk"))
+}
+
+/// Every entry directly inside `dir`, or none when it cannot be read: both
+/// pruners treat an unreadable cache directory as nothing to retire.
+async fn dir_entries(dir: &Path) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            paths.push(entry.path());
+        }
     }
-    let Some(name) = real_path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk")
+    paths
 }
 
 /// Delete every downloaded APK except the one a download is about to use.
@@ -255,11 +316,7 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
 /// effort for the same reason the backup pruner's is: a stale APK that will not
 /// delete is not a reason to fail a download the operator asked for.
 async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
-    let Ok(mut entries) = tokio::fs::read_dir(updates_dir).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
+    for path in dir_entries(updates_dir).await {
         if path == keep || path == keep_part {
             continue;
         }
@@ -290,11 +347,22 @@ async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
 /// does not parse whole offers no update, is no release-without-asset,
 /// and enforces no floor.
 pub fn decide_update(
-    manifest: AndroidUpdateManifest,
+    mut manifest: AndroidUpdateManifest,
     current_version: &str,
     device_abi: &str,
 ) -> UpdateCheckResult {
     let newer = is_version_newer(current_version, &manifest.version);
+    // An asset outside the trust boundary (plain-HTTP url, malformed digest)
+    // is not installable: offering it would let a rewritten manifest verify
+    // its own APK. Drop such assets BEFORE the foundation selection runs,
+    // so an untrusted exact-ABI entry cannot shadow a trusted universal
+    // build the device could install instead; with none trusted it reads
+    // as release_without_asset, not as up to date. (The foundation
+    // decision re-checks the selected asset as a second line.)
+    manifest.platforms.retain(|_, asset| {
+        update_url_is_trusted(&asset.url)
+            && foundation::updater::sha256_hex_is_well_formed(&asset.sha256)
+    });
     let below_min_supported =
         is_below_min_supported(current_version, manifest.min_supported_version.as_deref());
     let mut result = foundation::updater::decide_update(
@@ -311,6 +379,49 @@ pub fn decide_update(
 
 // ── Tauri Commands ──────────────────────────────────────────────────
 
+/// Read a manifest body under MAX_MANIFEST_BYTES and parse it.
+///
+/// The declared length is refused up front when present; a chunked body
+/// declares none, so the same bound is enforced again on every chunk
+/// before it is buffered -- the buffer can never grow past the cap.
+async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateManifest, AppError> {
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_MANIFEST_BYTES)
+    {
+        return Err(AppError::Internal(format!(
+            "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
+        )));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to fetch update manifest: {e}")))?
+    {
+        if download_exceeded_expected(body.len() as u64, chunk.len() as u64, MAX_MANIFEST_BYTES) {
+            return Err(AppError::Internal(format!(
+                "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|e| AppError::Internal(format!("Invalid update manifest JSON: {e}")))
+}
+
+/// The caller-named manifest, when it is not the default one.
+///
+/// Blank and default spellings (after trimming) are not custom: they read
+/// the default manifest under SETTINGS_READ alone. Anything else names a
+/// new trust root for the APK URL and digest the card will offer, which is
+/// the same authority as downloading from it, so the check
+/// additionally requires SETTINGS_EDIT before fetching it. A custom CDN
+/// manifest stays possible for whoever could install from it anyway.
+fn non_default_manifest(custom: Option<&str>) -> Option<&str> {
+    foundation::identity::trimmed_identity_ref(custom).filter(|u| *u != DEFAULT_MANIFEST_URL)
+}
+
 /// Query release manifest and check for available Android updates.
 #[command]
 #[specta::specta]
@@ -322,14 +433,17 @@ pub async fn check_app_update(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
 
-    let manifest_url = custom_manifest_url
-        .as_deref()
-        .unwrap_or(DEFAULT_MANIFEST_URL);
+    let custom = non_default_manifest(custom_manifest_url.as_deref());
+    if custom.is_some() {
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    let manifest_url = custom.unwrap_or(DEFAULT_MANIFEST_URL);
     validate_update_url(manifest_url, "update manifest")?;
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .redirect(update_redirect_policy())
+        .no_proxy()
         .build()
         .map_err(|e| AppError::Internal(format!("HTTP client build: {e}")))?;
 
@@ -346,10 +460,7 @@ pub async fn check_app_update(
         )));
     }
 
-    let manifest: AndroidUpdateManifest = response
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("Invalid update manifest JSON: {e}")))?;
+    let manifest = read_manifest(response).await?;
 
     Ok(decide_update(
         manifest,
@@ -419,17 +530,21 @@ fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> Ra
 /// understate what the operator must free) and `available_mb` rounded down
 /// (never overstate what is free).
 fn check_download_storage(available_bytes: u64, apk_size_bytes: u64) -> Result<(), AppError> {
-    let Some(required_bytes) = required_storage_bytes(apk_size_bytes) else {
-        return Ok(());
-    };
-    if available_bytes < required_bytes {
-        const MIB: u64 = 1024 * 1024;
-        return Err(AppError::InsufficientStorage {
+    required_storage_bytes(apk_size_bytes)
+        .map_or(Ok(()), |required| check_storage(available_bytes, required))
+}
+
+/// The typed shortfall both storage pre-flights refuse with, in whole MiB:
+/// required rounded up (never understate what the operator must free),
+/// available rounded down (never overstate what is free).
+fn check_storage(available_bytes: u64, required_bytes: u64) -> Result<(), AppError> {
+    const MIB: u64 = 1024 * 1024;
+    (available_bytes >= required_bytes)
+        .then_some(())
+        .ok_or(AppError::InsufficientStorage {
             required_mb: required_bytes.div_ceil(MIB),
             available_mb: available_bytes / MIB,
-        });
-    }
-    Ok(())
+        })
 }
 
 /// Refuse an APK download the cache volume cannot hold.
@@ -445,10 +560,17 @@ fn ensure_storage_for_download(updates_dir: &Path, apk_size_bytes: u64) -> Resul
     if required_storage_bytes(apk_size_bytes).is_none() {
         return Ok(());
     }
-    let Ok(space) = platform_instance_guard::get_disk_space(updates_dir) else {
-        return Ok(());
-    };
-    check_download_storage(space.available_bytes, apk_size_bytes)
+    probe_available_bytes(updates_dir).map_or(Ok(()), |available| {
+        check_download_storage(available, apk_size_bytes)
+    })
+}
+
+/// Free bytes on the volume holding `dir`, or `None` when the probe fails:
+/// both storage pre-flights fail open on an unreadable statvfs.
+fn probe_available_bytes(dir: &Path) -> Option<u64> {
+    platform_instance_guard::get_disk_space(dir)
+        .ok()
+        .map(|space| space.available_bytes)
 }
 
 /// Build the HTTP client used for the APK download.
@@ -464,6 +586,7 @@ fn build_download_client(
         .read_timeout(read_timeout)
         .connect_timeout(connect_timeout)
         .redirect(update_redirect_policy())
+        .no_proxy()
         .build()
         .map_err(|e| AppError::Internal(format!("Download client build: {e}")))
 }
@@ -510,10 +633,7 @@ pub async fn start_apk_download(
     validate_update_url(&url, "APK download")?;
     validate_expected_sha256(&expected_sha256)?;
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| AppError::Internal(format!("Resolve cache dir: {e}")))?;
+    let cache_dir = resolve_updater_cache_dir(app.path().app_cache_dir())?;
 
     let updates_dir = get_updates_dir(&cache_dir);
     tokio::fs::create_dir_all(&updates_dir)
@@ -551,7 +671,7 @@ pub async fn start_apk_download(
     {
         initial_offset = metadata.len();
     }
-    if download_exceeded_expected(initial_offset, 0, expected_size_bytes) {
+    if download_exceeded_expected(initial_offset, 0, download_cap_bytes(expected_size_bytes)) {
         // A partial already longer than the APK it claims to be a prefix of
         // can never verify; resuming it only asks for an unsatisfiable range.
         let _ = tokio::fs::remove_file(&part_path).await;
@@ -677,16 +797,18 @@ pub async fn start_apk_download(
             "Download stalled or failed after {received_bytes} of {total_bytes} bytes: {e}"
         ))
     })? {
-        if download_exceeded_expected(received_bytes, chunk.len() as u64, expected_size_bytes) {
-            // Longer than the manifest size cannot be the named APK. Drop
-            // the partial too: it is not a resumable prefix of anything.
+        let cap_bytes = download_cap_bytes(expected_size_bytes);
+        if download_exceeded_expected(received_bytes, chunk.len() as u64, cap_bytes) {
+            // Longer than the manifest size (or the hard ceiling when no
+            // size was advertised) cannot be the named APK. Drop the
+            // partial too: it is not a resumable prefix of anything.
             // Shut the handle down explicitly before unlinking: on
             // Windows an open handle blocks the remove, and a bare
             // drop() here reads as a no-op to reviewers.
             let _ = file.shutdown().await;
             let _ = tokio::fs::remove_file(&part_path).await;
             return Err(AppError::Invalid(format!(
-                "Download exceeded the expected {expected_size_bytes} bytes; refusing it"
+                "Download exceeded the expected {cap_bytes} bytes; refusing it"
             )));
         }
         file.write_all(&chunk)
@@ -868,19 +990,12 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
         return;
     }
 
-    let Ok(mut entries) = tokio::fs::read_dir(backup_dir).await else {
-        return;
-    };
-
-    let mut snapshots: Vec<PreUpdateSnapshot> = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
-        };
-        if let Some(snapshot) = parse_pre_update_snapshot(&name) {
-            snapshots.push(snapshot);
-        }
-    }
+    let mut snapshots: Vec<PreUpdateSnapshot> = dir_entries(backup_dir)
+        .await
+        .iter()
+        .filter_map(|path| path.file_name()?.to_str())
+        .filter_map(parse_pre_update_snapshot)
+        .collect();
 
     if snapshots.len() <= keep {
         return;
@@ -922,12 +1037,11 @@ async fn prune_pre_update_backups(backup_dir: &Path, keep: usize) {
 /// error into a localized message and installs nothing, so the operator reads one
 /// sentence instead of losing the ability to roll back an APK swap.
 fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError> {
-    match backup_error {
-        None => Ok(()),
-        Some(error) => Err(AppError::Internal(format!(
+    backup_error.map_or(Ok(()), |error| {
+        Err(AppError::Internal(format!(
             "the pre-update safety backup failed ({error}); refusing to install an update with no recovery point"
-        ))),
-    }
+        )))
+    })
 }
 
 /// Size of the live database in bytes, read from SQLite's own page counters.
@@ -936,13 +1050,11 @@ fn require_pre_update_backup(backup_error: Option<&str>) -> Result<(), AppError>
 /// written by another connection), so this is the size `VACUUM INTO` will
 /// write rather than a possibly stale file length.
 fn current_database_size_bytes(conn: &rusqlite::Connection) -> u64 {
-    let page_count: i64 = conn
-        .query_row("PRAGMA page_count", [], |row| row.get(0))
-        .unwrap_or(0);
-    let page_size: i64 = conn
-        .query_row("PRAGMA page_size", [], |row| row.get(0))
-        .unwrap_or(4096);
-    (page_count.max(0) as u64).saturating_mul(page_size.max(0) as u64)
+    let pragma = |name: &str, fallback: i64| {
+        conn.query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
+            .unwrap_or(fallback)
+    };
+    (pragma("page_count", 0).max(0) as u64).saturating_mul(pragma("page_size", 4096).max(0) as u64)
 }
 
 /// Decide whether `available_bytes` can hold a pre-update snapshot of
@@ -952,15 +1064,10 @@ fn current_database_size_bytes(conn: &rusqlite::Connection) -> u64 {
 /// (required rounded up, available rounded down), so the operator gets one
 /// localized "free up space" message for both phases.
 pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<(), AppError> {
-    let required_bytes = required_backup_storage_bytes(db_size_bytes);
-    if available_bytes < required_bytes {
-        const MIB: u64 = 1024 * 1024;
-        return Err(AppError::InsufficientStorage {
-            required_mb: required_bytes.div_ceil(MIB),
-            available_mb: available_bytes / MIB,
-        });
-    }
-    Ok(())
+    check_storage(
+        available_bytes,
+        required_backup_storage_bytes(db_size_bytes),
+    )
 }
 
 /// Refuse a pre-update snapshot the cache volume cannot hold.
@@ -970,10 +1077,9 @@ pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<
 /// must not block an update the OS could still complete. A known shortfall is
 /// refused with [`AppError::InsufficientStorage`], before `VACUUM INTO` starts.
 fn ensure_storage_for_backup(backup_dir: &Path, db_size_bytes: u64) -> Result<(), AppError> {
-    let Ok(space) = platform_instance_guard::get_disk_space(backup_dir) else {
-        return Ok(());
-    };
-    check_backup_storage(space.available_bytes, db_size_bytes)
+    probe_available_bytes(backup_dir).map_or(Ok(()), |available| {
+        check_backup_storage(available, db_size_bytes)
+    })
 }
 
 /// A pre-update snapshot, as the pruner and the lookup see it.
@@ -1070,10 +1176,7 @@ pub async fn prepare_and_launch_update(
         )));
     }
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| AppError::Internal(format!("Resolve cache dir: {e}")))?;
+    let cache_dir = resolve_updater_cache_dir(app.path().app_cache_dir())?;
 
     let updates_dir = get_updates_dir(&cache_dir);
     if !is_managed_apk_path(&path, &updates_dir).await {

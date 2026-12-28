@@ -22,6 +22,9 @@ use sha2::Sha256;
 
 use kasirmu_core::{CoreError, Store, Terminal, TerminalFeatureOverride, TerminalProfile};
 
+use foundation::identity::{
+    trimmed_identity_strict_control, validate_identity, validate_identity_exact,
+};
 use foundation::validate_not_empty;
 
 use kasirmu_core::availability::UsageCounts;
@@ -309,7 +312,7 @@ pub async fn get_terminal_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::TERMINALS_READ)
         .await?;
-    validate_not_empty("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let conn = ctx
         .db_manager
@@ -335,7 +338,7 @@ pub async fn ping_terminal_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::TERMINALS_READ)
         .await?;
-    validate_not_empty("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let conn = ctx
         .db_manager
@@ -361,7 +364,7 @@ pub async fn list_terminal_overrides_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::TERMINALS_READ)
         .await?;
-    validate_not_empty("terminal_id", &terminal_id)
+    validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let conn = ctx
@@ -408,7 +411,7 @@ pub async fn get_terminal_profile_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::TERMINALS_READ)
         .await?;
-    validate_not_empty("terminal_id", &terminal_id)
+    validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let conn = ctx
@@ -434,7 +437,7 @@ pub async fn get_device_binding_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::TERMINALS_READ)
         .await?;
-    validate_not_empty("terminal_id", &terminal_id)
+    validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     // The binding lives on the GLOBAL identity DB row the boot resolver picks
@@ -502,9 +505,15 @@ pub async fn register_terminal_scoped(
     session_token: &str,
     args: RegisterTerminalArgs,
 ) -> Result<RegisterTerminalResult, BridgeError> {
-    validate_not_empty("name", &args.name).map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("device_id", &args.device_id)
-        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    // Malformed fields refuse Invalid before the session gate (the H-3
+    // write-door shape blank already had), preserving error mapping and
+    // gate order; `create_terminal` re-checks for direct writers, and
+    // refusing here keeps a malformed field from arming the quota gate.
+    for (field, value) in [("name", &args.name), ("device_id", &args.device_id)] {
+        trimmed_identity_strict_control(Some(value.clone()))
+            .filter(|t| t == value)
+            .ok_or_else(|| BridgeError::Invalid(format!("{field} blank/padded/control")))?;
+    }
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_REGISTER)
@@ -550,7 +559,7 @@ pub async fn update_terminal_scoped(
     session_token: &str,
     args: UpdateTerminalArgs,
 ) -> Result<UpdateTerminalResult, BridgeError> {
-    validate_not_empty("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
@@ -574,7 +583,7 @@ pub async fn update_terminal_scoped(
         terminal.name = name;
     }
     if let Some(device_id) = args.device_id {
-        validate_not_empty("device_id", &device_id)
+        validate_identity_exact("device_id", &device_id)
             .map_err(|e| BridgeError::Invalid(e.to_string()))?;
         terminal.device_id = device_id;
     }
@@ -600,7 +609,7 @@ pub async fn delete_terminal_scoped(
     session_token: &str,
     id: String,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_DELETE)
@@ -628,9 +637,9 @@ pub async fn set_terminal_override_scoped(
     feature: String,
     enabled: bool,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("terminal_id", &terminal_id)
+    validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
@@ -662,9 +671,9 @@ pub async fn delete_terminal_override_scoped(
     terminal_id: String,
     feature: String,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("terminal_id", &terminal_id)
+    validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
@@ -733,9 +742,9 @@ pub async fn set_terminal_profile_scoped(
     session_token: &str,
     args: SetTerminalProfileArgs,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("terminal_id", &args.terminal_id)
+    validate_identity("terminal_id", &args.terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("profile_type", &args.profile_type)
+    validate_identity("profile_type", &args.profile_type)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;
@@ -770,7 +779,7 @@ pub async fn delete_terminal_profile_scoped(
     session_token: &str,
     terminal_id: String,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("terminal_id", &terminal_id)
+    validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;
@@ -907,11 +916,11 @@ pub async fn set_device_binding_scoped(
     session_token: &str,
     args: SetDeviceBindingArgs,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("terminal_id", &args.terminal_id)
+    validate_identity("terminal_id", &args.terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("bound_store_id", &args.bound_store_id)
+    validate_identity("bound_store_id", &args.bound_store_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("bound_instance_id", &args.bound_instance_id)
+    validate_identity("bound_instance_id", &args.bound_instance_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;
@@ -993,7 +1002,7 @@ pub async fn clear_device_binding_scoped(
     session_token: &str,
     terminal_id: String,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("terminal_id", &terminal_id)
+    validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let session = ctx.resolve_session(session_token)?;

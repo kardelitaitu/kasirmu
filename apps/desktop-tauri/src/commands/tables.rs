@@ -17,6 +17,7 @@ use tauri::State;
 use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
+use foundation::{validate_identity, validate_identity_exact};
 use kasirmu_bridge::error::BridgeError;
 
 // ── Read Commands ────────────────────────────────────────────────────
@@ -240,6 +241,11 @@ pub async fn claim_table_lease_scoped(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
         .await?;
+    validate_identity("tab_id", &tab_id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    if let Some(table_number) = &table_number {
+        validate_identity_exact("table_number", table_number)
+            .map_err(|e| AppError::Invalid(e.to_string()))?;
+    }
 
     let terminal_id = local_terminal_id(&state).await;
     let terminal_label = local_terminal_label(&state).await;
@@ -292,6 +298,7 @@ pub async fn release_table_lease_scoped(
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
         .await?;
+    validate_identity("tab_id", &tab_id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let terminal_id = local_terminal_id(&state).await;
     // A claim is keyed by the table id while release only carries the cart id

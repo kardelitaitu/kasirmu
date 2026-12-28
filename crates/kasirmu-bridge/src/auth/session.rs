@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use foundation::validate_not_empty;
+use foundation::validate_identity_exact;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::assignments::ScopeType;
 use kasirmu_core::db::audit_security::SecurityEvent;
@@ -189,7 +189,8 @@ pub async fn check_username(
     args: &CheckUsernameArgs,
 ) -> Result<CheckUsernameResult, BridgeError> {
     let username = args.username.trim().to_lowercase();
-    validate_not_empty("username", &username).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity_exact("username", &username)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     // S3: Random delay (50-200ms) to mask timing side-channels.
     //

@@ -75,6 +75,7 @@
 //! no peer can apply.
 
 use foundation::Currency;
+use foundation::identity::{classify_identity, trimmed_identity};
 use serde::{Deserialize, Deserializer};
 
 /// Deserialize a nullable field whose KEY must be present: `null` is a
@@ -252,9 +253,10 @@ pub(crate) struct DerivedTotals {
 pub(crate) enum RederiveError {
     /// Currency is not a 3-letter ISO-4217 code.
     InvalidCurrency(String),
-    /// Sale id is empty or bears whitespace; it is the idempotency
-    /// key verbatim, so a padded id would materialize beside (or
-    /// miss) the real sale instead of naming it.
+    /// Sale id is empty or bears whitespace/control characters; it
+    /// is the idempotency key verbatim, so a padded id would
+    /// materialize beside (or miss) the real sale instead of naming
+    /// it.
     BlankSaleId,
     /// An identity (`customer_id`, `market_profile.location_id`, a
     /// refund `id` / `processed_by`, or a refund line's `id` /
@@ -378,17 +380,16 @@ impl std::fmt::Display for RederiveError {
 impl std::error::Error for RederiveError {}
 
 /// The sale identity rule, shared by the complete/refund/void arms:
-/// non-blank and whitespace-free, never trimmed into a sale the
-/// payload did not name (same rule as QRIS sale and location
-/// identities). The id reaches the materializer verbatim as the
-/// idempotency / netting / status-flip key, so `" sale-1 "` would
-/// materialize a second sale beside `sale-1`, net a refund against a
-/// phantom, or void nothing while reporting success.
+/// non-blank and free of whitespace and control characters, never
+/// trimmed into a sale the payload did not name (same rule as QRIS
+/// sale and location identities). The id reaches the materializer
+/// verbatim as the idempotency / netting / status-flip key, so
+/// `" sale-1 "` would materialize a second sale beside `sale-1`, net
+/// a refund against a phantom, or void nothing while reporting
+/// success. The classification is the foundation identity seam's;
+/// only the error variant is this module's.
 fn check_sale_id(sale_id: &str) -> Result<(), RederiveError> {
-    if sale_id.is_empty() || sale_id.chars().any(char::is_whitespace) {
-        return Err(RederiveError::BlankSaleId);
-    }
-    Ok(())
+    classify_identity(sale_id).map_err(|_fault| RederiveError::BlankSaleId)
 }
 
 /// The shared identity rule for every non-sale identity the
@@ -404,10 +405,9 @@ fn check_sale_id(sale_id: &str) -> Result<(), RederiveError> {
 /// location that does not exist, and a padded refund/line id
 /// materializes beside (or misses) the real row.
 fn check_identity(field: &'static str, line: Option<usize>, id: &str) -> Result<(), RederiveError> {
-    if id.is_empty() || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(RederiveError::InvalidIdentity { field, line });
-    }
-    Ok(())
+    // The classification is the foundation identity seam's; only the
+    // field/line context is this module's to attach.
+    classify_identity(id).map_err(|_fault| RederiveError::InvalidIdentity { field, line })
 }
 
 /// Validate a parsed [`RefundSalePayload`] before materialize. Today
@@ -440,7 +440,7 @@ pub(crate) fn validate_void_sale_payload(payload: &VoidSalePayload) -> Result<()
 /// anything unprovable (G1#10).
 ///
 /// Rules: currency must parse as ISO-4217 (canonicalized uppercase);
-/// `sale_id` non-blank and whitespace-free ([`check_sale_id`]); a
+/// `sale_id` a clean identity ([`check_sale_id`]); a
 /// present `customer_id` / `market_profile.location_id` a clean
 /// identity ([`check_identity`]; `null` customer and absent/null
 /// profile stay legitimate); every
@@ -684,10 +684,11 @@ pub(crate) enum LocationPayloadError {
     Malformed(String),
     /// A required string field is present but blank.
     BlankField(&'static str),
-    /// The location id is empty or bears whitespace: the cloud row id
-    /// is `{tenant}:{id}` verbatim, so a padded id would materialize a
-    /// second row beside the real location (double-counting quota)
-    /// and a padded delete would miss the real row.
+    /// The location id is empty or bears whitespace/control
+    /// characters: the cloud row id is `{tenant}:{id}` verbatim, so a
+    /// padded id would materialize a second row beside the real
+    /// location (double-counting quota) and a padded delete would
+    /// miss the real row.
     InvalidId,
     /// A timestamp field does not parse as RFC 3339.
     InvalidTimestamp(&'static str),
@@ -732,23 +733,27 @@ fn check_stamp(field: &'static str, stamp: &str) -> Result<(), LocationPayloadEr
     Ok(())
 }
 
-/// The location identity rule, shared by upsert and delete: non-blank
-/// and whitespace-free, never trimmed into a location the payload did
-/// not name (same rule as QRIS sale identities).
+/// The location identity rule, shared by upsert and delete:
+/// non-blank and free of whitespace and control characters, never
+/// trimmed into a location the payload did not name (same rule as
+/// QRIS sale identities). The classification is the foundation
+/// identity seam's; only the error variant is this module's.
 fn check_location_id(id: &str) -> Result<(), LocationPayloadError> {
-    if id.is_empty() || id.chars().any(char::is_whitespace) {
-        return Err(LocationPayloadError::InvalidId);
-    }
-    Ok(())
+    classify_identity(id).map_err(|_fault| LocationPayloadError::InvalidId)
 }
 
-/// Validate a parsed [`LocationPayload`]: whitespace-free identity,
-/// non-blank name, parseable stamps, and a real currency when claimed.
+/// Validate a parsed [`LocationPayload`]: clean identity, non-blank
+/// name, parseable stamps, and a real currency when claimed. The
+/// name/currency presence verdicts are the foundation identity
+/// seam's blank-is-absent rule, used as presence tests only: a
+/// padded display name is stored verbatim, and a blank currency is
+/// the legacy spelling of "unset" (the caller materializes the
+/// default), while a claimed currency must still parse.
 pub(crate) fn validate_location_payload(
     payload: &LocationPayload,
 ) -> Result<(), LocationPayloadError> {
     check_location_id(&payload.id)?;
-    if payload.name.trim().is_empty() {
+    if trimmed_identity(Some(payload.name.clone())).is_none() {
         return Err(LocationPayloadError::BlankField("name"));
     }
     check_stamp("updated_at", &payload.updated_at)?;
@@ -756,7 +761,7 @@ pub(crate) fn validate_location_payload(
         check_stamp("created_at", created_at)?;
     }
     if let Some(currency) = &payload.currency
-        && !currency.trim().is_empty()
+        && trimmed_identity(payload.currency.clone()).is_some()
     {
         currency
             .parse::<Currency>()

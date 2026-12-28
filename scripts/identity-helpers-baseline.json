@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "description": "Baseline for scripts/verify/verify-identity-helpers.py: fn definitions implementing identity trim/blank/padded/control logic outside foundation/src/identity.rs, recorded 2026-12-28. SHRINK-ONLY: when a helper migrates to foundation::identity, delete its entry in the same change -- a stale entry fails the gate. Adding an entry is a reviewed decision recorded in its reason, not a way to silence the gate. Entries are keyed by path + fn + parameter names, never line numbers.",
+  "entries": [
+    {
+      "path": "apps/cloud-server/src/config.rs",
+      "fn": "parse_credential",
+      "params": "raw",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (operator credential from env)"
+    },
+    {
+      "path": "apps/cloud-server/src/config.rs",
+      "fn": "parse_price_id_list",
+      "params": "raw",
+      "reason": "operator config list parsing (comma-split price ids), not a wire identity door"
+    },
+    {
+      "path": "apps/cloud-server/src/config.rs",
+      "fn": "parse_qris_acquirer",
+      "params": "raw",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (operator acquirer name from env)"
+    },
+    {
+      "path": "apps/desktop-tauri/src/sync_bootstrap.rs",
+      "fn": "should_auto_provision",
+      "params": "configured_url,_sync_enabled,_has_api_key",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank sync URL means unconfigured)"
+    },
+    {
+      "path": "crates/kasirmu-api/src/pg/tax_rates.rs",
+      "fn": "validate_tax_rate_identity",
+      "params": "name,rate_bps",
+      "reason": "domain validation: blank tax-rate name plus rate bounds, not an identity door"
+    },
+    {
+      "path": "crates/kasirmu-bridge/src/pos/checkout/replay.rs",
+      "fn": "validated_attempt_id",
+      "params": "raw",
+      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (attempt-id separator rule beside trim/blank)"
+    },
+    {
+      "path": "crates/kasirmu-bridge/src/purchasing.rs",
+      "fn": "status_for_update",
+      "params": "requested,existing",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank requested status keeps the existing one)"
+    },
+    {
+      "path": "crates/kasirmu-cli/src/seed_demo.rs",
+      "fn": "store_db_directory",
+      "params": "db_path",
+      "reason": "path parent extraction; the blank check is on a path component, not an identity"
+    },
+    {
+      "path": "crates/kasirmu-core/src/db/products_crud.rs",
+      "fn": "normalise_barcode",
+      "params": "barcode",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode is a scanned code, trimmed to absent when blank)"
+    },
+    {
+      "path": "crates/kasirmu-core/src/sync_auth.rs",
+      "fn": "minted_credential_is_usable",
+      "params": "key",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (credential usability: blank/whitespace/control refuse)"
+    },
+    {
+      "path": "crates/kasirmu-export/src/cloud_destination.rs",
+      "fn": "is_safe_gcp_project_id",
+      "params": "s",
+      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (GCP project-id charset and length rules)"
+    },
+    {
+      "path": "crates/kasirmu-hal/src/drivers/receipt.rs",
+      "fn": "present",
+      "params": "value",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (receipt field presence after trim)"
+    },
+    {
+      "path": "crates/kasirmu-hal/src/registry.rs",
+      "fn": "identity_segment",
+      "params": "segment",
+      "reason": "scanner id segment extraction with a blank fallback, not a tenant/device door"
+    },
+    {
+      "path": "crates/kasirmu-logging/src/retention.rs",
+      "fn": "validate_file_prefix",
+      "params": "file_prefix",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (log file prefix path-safety rules)"
+    },
+    {
+      "path": "crates/kasirmu-payment/src/drivers/qris.rs",
+      "fn": "is_hashed_order_id_body",
+      "params": "body",
+      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (hashed order-id format: prefix length and hex suffix)"
+    },
+    {
+      "path": "crates/kasirmu-payment/src/resilience.rs",
+      "fn": "policy_for_key",
+      "params": "key",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank idempotency key selects single-shot retry)"
+    },
+    {
+      "path": "crates/kasirmu-plugin/src/manager.rs",
+      "fn": "signing_key_from_env",
+      "params": "value",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank signing key from env means absent; value itself untrimmed)"
+    },
+    {
+      "path": "crates/kasirmu-security/src/machine_id.rs",
+      "fn": "parse_machine_id_file",
+      "params": "content",
+      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (placeholder machine-id rejection beside trim/blank)"
+    },
+    {
+      "path": "foundation/src/inventory.rs",
+      "fn": "new",
+      "params": "id,name,colour,icon",
+      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (category name)"
+    },
+    {
+      "path": "foundation/src/inventory.rs",
+      "fn": "new",
+      "params": "sku,name,price",
+      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (product name)"
+    },
+    {
+      "path": "foundation/src/memo.rs",
+      "fn": "from_location_ids",
+      "params": "location_ids",
+      "reason": "scope selection on list emptiness, not identity normalization; recorded by the blank-only tier"
+    },
+    {
+      "path": "foundation/src/profile.rs",
+      "fn": "non_blank",
+      "params": "value",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (profile field presence check)"
+    },
+    {
+      "path": "foundation/src/sync_dto.rs",
+      "fn": "judge_linked_terminal",
+      "params": "issued,terminal_id,device_secret",
+      "reason": "credential-pair presence judgement; blank halves count as missing, values untrimmed"
+    },
+    {
+      "path": "foundation/src/sync_dto.rs",
+      "fn": "resolve_sync_probe_url",
+      "params": "candidate,saved,fallback",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (first non-blank sync URL wins)"
+    },
+    {
+      "path": "foundation/src/sync_wire.rs",
+      "fn": "should_derive_sync_url",
+      "params": "configured_url",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank configured sync URL means derive)"
+    },
+    {
+      "path": "foundation/src/validation.rs",
+      "fn": "validate_not_empty",
+      "params": "field,value",
+      "reason": "generic field validation in foundation; identity doors should use foundation::identity instead"
+    },
+    {
+      "path": "platform/core/src/database/manager.rs",
+      "fn": "is_safe_store_id",
+      "params": "store_id",
+      "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (store path-safety charset and 128-char cap)"
+    },
+    {
+      "path": "platform/core/src/rbac.rs",
+      "fn": "new",
+      "params": "id,name",
+      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (role name)"
+    },
+    {
+      "path": "platform/core/src/staff.rs",
+      "fn": "new",
+      "params": "id,name",
+      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (role name)"
+    },
+    {
+      "path": "platform/core/src/staff.rs",
+      "fn": "new",
+      "params": "username,pin_hash,display_name,role_id",
+      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (username and display name)"
+    },
+    {
+      "path": "platform/sync/src/lib.rs",
+      "fn": "snapshot_barcode",
+      "params": "raw",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode snapshot trimmed to absent when blank)"
+    }
+  ]
+}

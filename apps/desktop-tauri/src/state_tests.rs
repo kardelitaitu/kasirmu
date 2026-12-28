@@ -507,10 +507,16 @@ fn seed_primary_store_seeds_promotes_and_respects_existing_primary() {
         .unwrap();
     assert_eq!(primary, "default");
 
-    // Migration-seeded default (is_primary = 0) is promoted.
+    // Migration-seeded default (is_primary = 0) is promoted. (fresh_db
+    // ships no locations row, so seed the placeholder explicitly --
+    // an UPDATE over the empty table would silently test the insert.)
     let mut conn = kasirmu_core::migrations::fresh_db();
-    conn.execute("UPDATE locations SET is_primary = 0", [])
-        .unwrap();
+    conn.execute(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('default', 'Main Store', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01')",
+        [],
+    )
+    .unwrap();
     seed_primary_store(&mut conn).unwrap();
     let flag: i64 = conn
         .query_row(
@@ -537,6 +543,77 @@ fn seed_primary_store_seeds_promotes_and_respects_existing_primary() {
         })
         .unwrap();
     assert_eq!(primary, "store-b");
+}
+
+#[test]
+fn seed_primary_store_promotes_sole_location_when_no_primary_and_no_default() {
+    // Locations exist but none is primary and there is no 'default' row
+    // to promote (placeholder deleted while secondary, restored/cloud
+    // copy with every flag forced to 0, ...). Seeding must still leave
+    // exactly one primary: booting with none makes
+    // get_primary_location() return None for the life of the process.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "DELETE FROM locations;
+         INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("exactly one primary must exist after seeding");
+    assert_eq!(primary, "store-b");
+}
+
+#[test]
+fn seed_primary_store_prefers_merchant_location_over_placeholder() {
+    // Zero primaries with the untouched install placeholder beside a
+    // merchant location: promoting the placeholder boots into an empty
+    // store that owns no workspaces (the 2026-12-14 incident the repair
+    // migration exists for). The merchant location must win.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "DELETE FROM locations;
+         INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('default', 'Main Store', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01'),
+                ('merchant', 'Merchant', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01');",
+    )
+    .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("exactly one primary must exist after seeding");
+    assert_eq!(primary, "merchant");
+}
+
+#[test]
+fn seed_primary_store_ambiguous_zero_primary_picks_workspace_owner() {
+    // Several non-default locations, none primary: the repair choice is
+    // the location that owns workspaces (same ordering as the
+    // 20261214 repair migration), not merely the oldest row, so the
+    // boot fallback lands on a store that can mint a session.
+    let mut conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "DELETE FROM locations;
+         INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('store-old', 'Old', '', '', 'USD', 'UTC', 0, '2026-01-01', '2026-01-01'),
+                ('store-live', 'Live', '', '', 'USD', 'UTC', 0, '2026-02-01', '2026-02-01');
+         INSERT INTO workspace_instances (id, type_key, location_id, name)
+         VALUES ('ws-live', 'store-pos', 'store-live', 'Live POS');",
+    )
+    .unwrap();
+    seed_primary_store(&mut conn).unwrap();
+    let primary: String = conn
+        .query_row("SELECT id FROM locations WHERE is_primary = 1", [], |r| {
+            r.get(0)
+        })
+        .expect("exactly one primary must exist after seeding");
+    assert_eq!(primary, "store-live");
 }
 
 // ── Session lifecycle: logout / PIN rotation / prune / poison ──────
@@ -981,6 +1058,43 @@ fn reconcile_default_tenant_subscription_surfaces_db_errors() {
 }
 
 #[test]
+fn reconcile_default_tenant_subscription_does_not_copy_the_cleartext_api_key() {
+    // The live licence key is sealed into the `license.api_key` settings
+    // row and nowhere else; `tenant_subscription` carries quota facts
+    // only, and activation deliberately leaves its `api_key` column at
+    // the empty default rather than writing a second, cleartext copy
+    // for no reader. A legacy server-keyed row may still carry that
+    // cleartext key, so the boot reconcile must not propagate it into
+    // the freshly copied 'default' row -- while the signed entitlement
+    // material quota readers verify (signature + signed_payload) must
+    // still come across.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute("DELETE FROM tenant_subscription", []).unwrap();
+    conn.execute(
+        "INSERT INTO tenant_subscription (tenant_id, tier_key, status, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key, updated_at)
+         VALUES ('tenant-server', 'pro', 'active', 5, 5, '[]', 'sig-server', 'payload-server', 'legacy-cleartext-key', '2026-02-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    assert!(reconcile_default_tenant_subscription(&conn).unwrap());
+    let (tier, signature, signed_payload, api_key): (String, String, String, String) = conn
+        .query_row(
+            "SELECT tier_key, signature, signed_payload, api_key \
+             FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(tier, "pro");
+    assert_eq!(signature, "sig-server");
+    assert_eq!(signed_payload, "payload-server");
+    assert!(
+        api_key.is_empty(),
+        "reconcile must not duplicate the cleartext api_key into 'default'"
+    );
+}
+
+#[test]
 fn retry_bounded_stops_at_first_success_and_at_the_bound() {
     let mut calls = 0;
     let got = retry_bounded(5, Duration::from_millis(0), || {
@@ -1043,4 +1157,143 @@ fn store_db_dir_parentless_db_path_is_refused() {
             "parentless db path {db_path:?} must not yield a store db dir"
         );
     }
+}
+
+#[test]
+fn startup_device_id_blank_computername_does_not_shadow_hostname() {
+    // A present-but-blank COMPUTERNAME (an environment exporting it
+    // empty) used to win over HOSTNAME, so the startup terminal
+    // lookup never ran and a bound terminal stayed unpinned.
+    assert_eq!(
+        startup_device_id(Some(String::new()), Some("pos-host".into())),
+        Some("pos-host".to_string())
+    );
+    // Whitespace-only is blank too, and padding on the winning name
+    // is trimmed so the exact-match terminal row is found.
+    assert_eq!(
+        startup_device_id(Some("   ".into()), Some("  pos-host\n".into())),
+        Some("pos-host".to_string())
+    );
+    // A control-carrying name is garbled material, not an identity:
+    // it falls through instead of missing every terminal row.
+    assert_eq!(
+        startup_device_id(Some("pos\u{7}host".into()), Some("pos-host".into())),
+        Some("pos-host".to_string())
+    );
+    // COMPUTERNAME still wins when it actually names a machine.
+    assert_eq!(
+        startup_device_id(Some("  pos-computer ".into()), Some("pos-host".into())),
+        Some("pos-computer".to_string())
+    );
+    // Neither name naming a machine is no id, never a shared blank one.
+    assert_eq!(startup_device_id(None, None), None);
+    assert_eq!(
+        startup_device_id(Some("  ".into()), Some("\u{7}".into())),
+        None
+    );
+}
+
+#[test]
+fn media_cache_dir_missing_handle_is_none() {
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(None),
+        None,
+        "no AppHandle must inject no media root"
+    );
+}
+
+#[test]
+fn media_cache_dir_resolution_failure_is_none() {
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(Some(Err("no cache dir"))),
+        None,
+        "a failed app_cache_dir() must inject no media root"
+    );
+}
+
+#[test]
+fn media_cache_dir_relative_path_is_refused() {
+    // A relative root would make bridge media doors read, write and
+    // evict under the launch CWD instead of the app cache.
+    for dir in [".", "", "images", "../cache"] {
+        assert_eq!(
+            resolve_media_cache_dir::<&str>(Some(Ok(PathBuf::from(dir)))),
+            None,
+            "relative media cache dir {dir:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn media_cache_dir_absolute_path_is_kept() {
+    let dir = std::env::temp_dir().join("kasirmu-media-cache");
+    assert!(dir.is_absolute());
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(Some(Ok(dir.clone()))),
+        Some(dir)
+    );
+}
+
+#[test]
+fn app_data_dir_relative_path_is_refused() {
+    // A relative app data dir would put the live database (and the
+    // legacy-DB migration copy) under the launch CWD instead of the
+    // per-user app data directory.
+    for dir in [".", "", "data", "../data"] {
+        let err = resolve_app_data_dir::<&str>(Ok(PathBuf::from(dir)))
+            .expect_err("relative app data dir must be refused");
+        assert!(
+            err.contains("not absolute"),
+            "refusal for {dir:?} must name the cause, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn app_data_dir_resolution_failure_is_refused() {
+    let err = resolve_app_data_dir::<&str>(Err("no data dir"))
+        .expect_err("a failed app_data_dir() must be refused");
+    assert!(
+        err.contains("no data dir"),
+        "refusal must carry the resolution error, got: {err}"
+    );
+}
+
+#[test]
+fn app_data_dir_absolute_path_is_kept() {
+    let dir = std::env::temp_dir().join("kasirmu-app-data");
+    assert!(dir.is_absolute());
+    assert_eq!(resolve_app_data_dir::<&str>(Ok(dir.clone())), Ok(dir));
+}
+
+#[test]
+fn plugins_dir_relative_app_data_is_refused() {
+    // Plugins are executable code (Lua/WASM): a relative root would
+    // load and watch a plugin set planted under the launch CWD.
+    for dir in [".", "", "data", "../data"] {
+        assert_eq!(
+            resolve_plugins_dir::<&str>(Ok(PathBuf::from(dir))),
+            None,
+            "relative app data dir {dir:?} must load no plugins"
+        );
+    }
+}
+
+#[test]
+fn plugins_dir_resolution_failure_loads_no_plugins() {
+    assert_eq!(
+        resolve_plugins_dir::<&str>(Err("no data dir")),
+        None,
+        "a failed app_data_dir() must load no plugins"
+    );
+}
+
+#[test]
+fn plugins_dir_absolute_app_data_joins_plugins() {
+    let dir = std::env::temp_dir().join("kasirmu-app-data");
+    assert!(dir.is_absolute());
+    assert_eq!(
+        resolve_plugins_dir::<&str>(Ok(dir.clone())),
+        Some(dir.join("plugins"))
+    );
 }

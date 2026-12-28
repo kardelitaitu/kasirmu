@@ -219,3 +219,129 @@ fn a_corrupt_station_list_is_refused_by_the_listing() {
         "the listing must surface the corrupt row rather than return it as an Expo device, got: {listed:?}"
     );
 }
+
+#[test]
+fn register_refuses_inexact_identities_and_writes_nothing() {
+    // restaurant_pos_id and station_ids are matched verbatim (list by POS,
+    // routing by station): a padded or garbled spelling registers a device
+    // no exact-match consumer can ever name, and a padded name walks past
+    // the unique-name guard beside the real one. Interior space in the
+    // display name stays legitimate.
+    let conn = fresh();
+    seed_pos(&conn);
+    let s = store(&conn);
+    type Spoiler = fn(&mut RegisterKdsDeviceInput);
+    let cases: [(&str, Spoiler); 9] = [
+        ("name", |i| i.name = " Grill".into()),
+        ("name", |i| i.name = "  ".into()),
+        ("name", |i| i.name = "Grill\u{1}".into()),
+        ("restaurant_pos_id", |i| {
+            i.restaurant_pos_id = " pos-1".into();
+        }),
+        ("restaurant_pos_id", |i| {
+            i.restaurant_pos_id = "pos 1".into();
+        }),
+        ("restaurant_pos_id", |i| i.restaurant_pos_id = String::new()),
+        ("station_ids", |i| {
+            i.station_ids = vec![" station-grill".into()];
+        }),
+        ("station_ids", |i| {
+            i.station_ids = vec!["station grill".into()];
+        }),
+        ("station_ids", |i| i.station_ids = vec![String::new()]),
+    ];
+    for (field, spoil) in cases {
+        let mut bad = input("Grill", vec!["station-grill"]);
+        spoil(&mut bad);
+        let err = s
+            .register_kds_device(bad)
+            .expect_err("an inexact KDS identity must be refused");
+        assert!(
+            matches!(err, CoreError::Validation { field: got, .. } if got == field),
+            "expected validation naming {field}, got {err:?}"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM kds_devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "refused registrations must write nothing");
+    s.register_kds_device(input("Grill Station", vec!["station-grill"]))
+        .expect("an interior space in the display name is legitimate");
+}
+
+#[test]
+fn lookup_doors_refuse_inexact_device_ids() {
+    // Device ids are minted uuids matched verbatim. A padded spelling of a
+    // real id used to read as None (get) or NotFound (status/deactivate) —
+    // indistinguishable from a device that never existed, so a caller bug
+    // looked like missing data. Refuse as Validation naming `id`, and leave
+    // the real device untouched.
+    let conn = fresh();
+    seed_pos(&conn);
+    let s = store(&conn);
+    let device = s.register_kds_device(input("Grill", vec![])).unwrap();
+    let padded = format!(" {} ", device.id);
+    for bad in [padded.as_str(), "", "  ", "dev\u{1}ice", "dev ice"] {
+        let err = s
+            .get_kds_device(bad)
+            .expect_err("an inexact device id must be refused, not read as None");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "id"),
+            "get {bad:?}: got {err:?}"
+        );
+        let err = s
+            .update_kds_device_status(bad, KdsConnectionStatus::Connected)
+            .expect_err("an inexact device id must be refused, not NotFound");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "id"),
+            "update_status {bad:?}: got {err:?}"
+        );
+        let err = s
+            .deactivate_kds_device(bad)
+            .expect_err("an inexact device id must be refused, not NotFound");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "id"),
+            "deactivate {bad:?}: got {err:?}"
+        );
+    }
+    let fetched = s.get_kds_device(&device.id).unwrap().unwrap();
+    assert!(
+        fetched.is_active,
+        "refused deactivations must not deactivate"
+    );
+    assert_eq!(
+        fetched.connection_status,
+        KdsConnectionStatus::Disconnected,
+        "refused status updates must not connect the device"
+    );
+    // An exact but unknown id keeps its old meaning.
+    assert!(s.get_kds_device("nobody").unwrap().is_none());
+}
+
+#[test]
+fn list_refuses_inexact_restaurant_pos_id_but_keeps_interior_space() {
+    // The listing is matched verbatim, so a padded/blank/control spelling
+    // silently listed nothing. But the bridge falls back to the session
+    // terminal_id, which can be hostname-style with interior space: that
+    // spelling is exact, merely unknown here, and must stay an empty Ok.
+    let conn = fresh();
+    seed_pos(&conn);
+    let s = store(&conn);
+    s.register_kds_device(input("Grill", vec![])).unwrap();
+    for bad in [" pos-1", "pos-1 ", "", "  ", "pos\u{1}1"] {
+        let err = s
+            .list_kds_devices_for_restaurant(bad)
+            .expect_err("an inexact restaurant_pos_id must be refused, not empty");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "restaurant_pos_id"),
+            "list {bad:?}: got {err:?}"
+        );
+    }
+    assert_eq!(s.list_kds_devices_for_restaurant("pos-1").unwrap().len(), 1);
+    assert!(
+        s.list_kds_devices_for_restaurant("My POS")
+            .unwrap()
+            .is_empty(),
+        "an interior-space terminal id is exact and simply has no devices"
+    );
+}

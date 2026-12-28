@@ -2,12 +2,12 @@
 num: 76
 area: loyalty
 title: "ADR-76: A loyalty point is a store-currency minor unit, and a redemption names its rate"
-status: PROPOSED — awaiting the owner's ruling; needs a migration, so post-freeze
+status: ACCEPTED (2026-12-25) — owner ruling (Option A, truncate rounding); implementation scheduled Wave 3 slice 5, migration approval still required
 ---
 
 # ADR-76: A loyalty point is a store-currency minor unit, and a redemption names its rate
 
-**Status:** PROPOSED — awaiting the owner's ruling; needs a migration, so post-freeze
+**Status:** ACCEPTED (2026-12-25) — owner ruling, Option A: store-currency denomination with **truncate** rounding on conversion. Implementation is scheduled as Wave 3 slice 5 (2027-02-01–05, `docs/plans/_backlog/plan-wave3-post-freeze-scheduling.md`) and still needs its own per-migration approval before that week; acceptance is not implementation, and the finding below stays OPEN until D1–D4 land with their pin. The sections below are the record as proposed; this line, §5, and §6 carry the outcome.
 **Date:** 2026-12-24
 **Recorded against:** branch `0.0.43` (freeze window to 2026-12-31)
 **Owner:** loyalty lane after the ruling
@@ -81,11 +81,13 @@ discount it was never priced as.
 - The functional-currency source when a store has none configured (the `Settings` default is the
   current answer; this ADR assumes it).
 - Whether points should expire, or whether tiers price in points (out of scope here).
-- Any display/rounding policy for fractional points — D1's conversion must define one and this ADR
-  leaves it to the implementation's own decision record.
+- Fractional-point rounding was left open as proposed and was settled by the 2026-12-25 ruling:
+  conversion **truncates** (toward zero) rather than rounding half-up or banking the remainder.
+  Display policy on top of that arithmetic remains an implementation detail.
 
 ## 6. Status of the underlying finding
 
-`LOYALTY-POINTS-CROSS-CURRENCY-01` stays **OPEN** until D1–D4 land with a cross-currency pin. This
-ADR exists so the owner rules once, and so the next reader knows the pinned behaviour was a reason
-for the refusal, not an accident.
+`LOYALTY-POINTS-CROSS-CURRENCY-01` stays **OPEN** until D1–D4 land with a cross-currency pin. The
+owner ruled once, on 2026-12-25 (Option A plus truncate rounding); the next reader should know the
+pinned behaviour was a reason for the refusal, not an accident, and that no code has moved under
+this record yet.

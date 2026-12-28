@@ -2,7 +2,7 @@
 //! `apps/desktop-tauri/src/commands/features.rs`.
 //!
 //! Key items: the four feature commands, the feature DTOs, the feature metadata
-//! table, the feature-to-kernel-module mapping, and `device_hostname`.
+//! table and the feature-to-kernel-module mapping.
 //!
 //! Ports are verbatim: the `SETTINGS_EDIT` gates keep their kind and their
 //! position after `resolve_session`, the bulk toggle validates every key
@@ -10,8 +10,9 @@
 //! `save_features` own and made every successful bulk toggle fail),
 //! `set_feature` keeps its
 //! guard-before-kernel-before-DB order including `drop(kernel)` before the DB
-//! lock, and `device_hostname` still reads `COMPUTERNAME`/`HOSTNAME` from the
-//! environment unchanged. The terminal identity is taken through the borrowed
+//! lock, and the auto-register device identity comes from
+//! `health::device_hostname`, the one `COMPUTERNAME`/`HOSTNAME`
+//! reader. The terminal identity is taken through the borrowed
 //! [`BridgeCtx::terminal_id`](crate::ctx::BridgeCtx::terminal_id) FIELD, never the async accessor, so no await point
 //! appears where the original had none.
 
@@ -23,11 +24,6 @@ use platform_kernel::ModuleStatus;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
-
-/// Env var names as consts: DeepSource RS-W1015 flags string literals
-/// passed directly to `env` functions.
-const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
-const HOSTNAME_ENV: &str = "HOSTNAME";
 
 /// A single feature with its current state and metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
@@ -322,7 +318,7 @@ pub async fn set_feature(
     // This ensures every POS device has a registered terminal entry for
     // cross-terminal inventory sync and Redis pub/sub filtering.
     if args.enabled && feature == Feature::MultiTerminal {
-        let device_id = device_hostname();
+        let device_id = crate::health::device_hostname();
         if store.get_terminal_by_device_id(&device_id)?.is_none() {
             let name = format!("{device_id} (auto)");
             let terminal = Terminal::new(&name, &device_id);
@@ -370,17 +366,6 @@ pub fn feature_to_module_id(feature: Feature) -> Option<&'static str> {
         Feature::MultiCurrency => Some("currency"),
         _ => None,
     }
-}
-
-/// Return a stable device identifier for this machine.
-///
-/// Uses `COMPUTERNAME` (Windows) or `HOSTNAME` (Unix) if available,
-/// falling back to `"unknown-device"`. This identifier is used to
-/// auto-register the terminal when multi-terminal mode is enabled.
-fn device_hostname() -> String {
-    std::env::var(COMPUTERNAME_ENV)
-        .or_else(|_| std::env::var(HOSTNAME_ENV))
-        .unwrap_or_else(|_| "unknown-device".to_string())
 }
 
 // ── Feature metadata ────────────────────────────────────────────────

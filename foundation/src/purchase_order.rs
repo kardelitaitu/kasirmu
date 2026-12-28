@@ -121,8 +121,8 @@ impl PurchaseOrder {
     ///
     /// Panics if `po_number` is empty after trimming.
     pub fn new(po_number: impl Into<String>, supplier_id: impl Into<String>) -> Self {
-        let po_number = po_number.into().trim().to_owned();
-        assert!(!po_number.is_empty(), "PO number must not be empty");
+        let po_number = crate::identity::trimmed_identity(Some(po_number.into()))
+            .expect("PO number must not be empty");
 
         Self {
             id: uuid::Uuid::now_v7().to_string(),

@@ -25,6 +25,7 @@ authoring (create_role) moved to db/roles.rs in 9c582a069. Body kept as written:
 an audit stamp records what was true when it ran, so it is annotated, not edited.
 */
 
+use foundation::validate_identity_exact;
 use rusqlite::params;
 
 use crate::db::receipt_code::{EntityIndexKind, format_base62_index};
@@ -721,12 +722,9 @@ impl Store<'_> {
         role_id: &str,
     ) -> Result<User, CoreError> {
         let username = username.trim().to_lowercase();
-        if username.is_empty() {
-            return Err(CoreError::Validation {
-                field: "username",
-                message: "username must not be empty".into(),
-            });
-        }
+        // Classify the stored spelling: blank names nobody, and a control
+        // character mints an account the login door refuses to sign in.
+        validate_identity_exact("username", &username)?;
         // CHARACTERS, not bytes -- measured once so the check and the reported number
         // cannot disagree. The message has always said "100 characters" while
         // `username.len()` counted UTF-8 bytes, so a 100-character accented username was
@@ -855,6 +853,18 @@ impl Store<'_> {
         is_active: bool,
     ) -> Result<User, CoreError> {
         let username = username.trim().to_lowercase();
+        // Same classification as create: the update door refused neither
+        // blank nor control nor overlong, stranding the renamed account.
+        validate_identity_exact("username", &username)?;
+        if username.chars().count() > 100 {
+            return Err(CoreError::Validation {
+                field: "username",
+                message: format!(
+                    "username must not exceed 100 characters, got {}",
+                    username.chars().count()
+                ),
+            });
+        }
         if display_name.trim().is_empty() {
             return Err(CoreError::Validation {
                 field: "display_name",

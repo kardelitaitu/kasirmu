@@ -4693,6 +4693,55 @@ fn staff_assignment_backfill_covers_rowless_users_once() {
     );
 }
 
+/// Owner ruling (2026-12-28): an existing install's `role-staff` row
+/// gains `products:read` from the data migration — the preset change
+/// alone never reaches it, because nothing reseeds roles on startup.
+/// Authored custom roles are untouched, an already-granted row is not
+/// double-granted, and replaying the file (drift path) is a no-op.
+#[test]
+fn staff_products_read_grant_reaches_existing_role_row_once() {
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    // Pre-ruling install shape: Staff without the grant, a custom role
+    // without it, and a second Staff-shaped row already granted under a
+    // different id must not be rewritten by the exact-id predicate.
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-staff', 'Staff', 'Checkout', '[\"sales:process\",\"sales:view\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-custom-cashier', 'Cashier', 'Authored', '[\"sales:process\"]',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let grant = include_str!("../migrations/20261228_staff_products_read_grant.sql");
+    conn.execute_batch(grant).unwrap();
+    // The drift path replays the file; the guard must keep it a no-op.
+    conn.execute_batch(grant).unwrap();
+
+    let permissions_of = |conn: &rusqlite::Connection, id: &str| -> String {
+        conn.query_row("SELECT permissions FROM roles WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    let staff = permissions_of(&conn, "role-staff");
+    assert_eq!(
+        staff.matches("\"products:read\"").count(),
+        1,
+        "existing Staff row must gain products:read exactly once: {staff}"
+    );
+    assert!(
+        staff.contains("\"sales:process\"") && staff.contains("\"sales:view\""),
+        "existing Staff grants must survive the append: {staff}"
+    );
+    assert_eq!(
+        permissions_of(&conn, "role-custom-cashier"),
+        "[\"sales:process\"]",
+        "authored custom roles must be untouched"
+    );
+}
+
 #[test]
 #[ignore = "TENANT-UNIQUE-01: un-ignore with the per-tenant unique rebuild (owner ruling 2026-12-22)"]
 fn pg_unique_indexes_follow_the_tenant_scoping_ruling() {

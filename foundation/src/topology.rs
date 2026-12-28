@@ -21,6 +21,7 @@ next: none | perf: single index pass per validation
 //! `AppError::TopologyValidation` wire shape; `kasirmu-core` converts the same
 //! error into its `CoreError::TopologyValidation` variant, field for field.
 
+use crate::identity::classify_identity;
 use crate::workspace_type::{KDS, RESTAURANT_POS, STORE_POS, WAREHOUSE};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -437,6 +438,93 @@ fn topology_validation(
     }
 }
 
+/// Build the `invalid-identity` refusal for one present identity field.
+fn invalid_identity(
+    node_id: Option<&str>,
+    wire_id: Option<&str>,
+    field: &str,
+) -> TopologyValidationError {
+    topology_validation(
+        "invalid-identity",
+        node_id,
+        wire_id,
+        None,
+        format!("{field} must be a non-empty identity without whitespace or control characters"),
+    )
+}
+
+/// Refuse every present identity that does not classify verbatim.
+///
+/// Node ids, wire ids and wire endpoints are exact-match keys, and the
+/// Branch Location profile id (either spelling) names the branch row
+/// that owns the graph: a padded, blank, control-carrying or
+/// non-string spelling can never match the row it almost names, so it
+/// is malformed input, refused before duplicate, endpoint and
+/// semantic gates can read it as a distinct or ghost element. Missing
+/// ids are legacy material and keep their current behaviour, as does
+/// an empty branch profile, which the branch gate already reports as
+/// `branch-location-missing-identity`.
+fn validate_present_identities(
+    nodes: &[Value],
+    wires: &[Value],
+) -> Result<(), TopologyValidationError> {
+    for node in nodes {
+        if let Some(raw) = node.get("id") {
+            let id = raw.as_str();
+            if id.is_none_or(|id| classify_identity(id).is_err()) {
+                return Err(invalid_identity(id, None, "node id"));
+            }
+        }
+        if matches!(
+            value_string(node, "type"),
+            Some("store" | "branch-location")
+        ) {
+            // Both spellings are checked when present: a valid field
+            // must not launder a malformed twin into a second,
+            // silently-ignored branch identity.
+            let profiles = [
+                (node.get("store_profile_id"), "branch store_profile_id"),
+                (
+                    node.get("metadata")
+                        .and_then(|metadata| metadata.get("storeProfileId")),
+                    "branch metadata storeProfileId",
+                ),
+            ];
+            for (raw, field) in profiles {
+                if let Some(raw) = raw
+                    && raw.as_str() != Some("")
+                    && raw
+                        .as_str()
+                        .is_none_or(|profile| classify_identity(profile).is_err())
+                {
+                    return Err(invalid_identity(value_string(node, "id"), None, field));
+                }
+            }
+        }
+    }
+    for wire in wires {
+        if let Some(raw) = wire.get("id") {
+            let id = raw.as_str();
+            if id.is_none_or(|id| classify_identity(id).is_err()) {
+                return Err(invalid_identity(None, id, "wire id"));
+            }
+        }
+        for endpoint in ["from_node_id", "to_node_id"] {
+            if let Some(raw) = wire.get(endpoint) {
+                let node_id = raw.as_str();
+                if node_id.is_none_or(|id| classify_identity(id).is_err()) {
+                    return Err(invalid_identity(
+                        node_id,
+                        value_string(wire, "id"),
+                        endpoint,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validate the semantic ownership contract for a topology graph.
 ///
 /// Legacy geometric payloads remain readable during migration. A payload that
@@ -449,6 +537,7 @@ pub fn validate_semantic_json(
     nodes: &[Value],
     wires: &[Value],
 ) -> Result<(), TopologyValidationError> {
+    validate_present_identities(nodes, wires)?;
     let node_by_id = index_nodes_and_reject_split_inputs(nodes, wires)?;
 
     let warehouse_ids: std::collections::HashSet<&str> = nodes

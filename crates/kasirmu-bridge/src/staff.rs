@@ -43,6 +43,7 @@ use kasirmu_core::{AuditEntry, Role};
 use kasirmu_security::mask::mask_token;
 use rusqlite::{Connection, OptionalExtension};
 
+use foundation::{validate_identity, validate_identity_exact};
 use foundation::{validate_min_length, validate_not_empty};
 
 use crate::auth::record_security_event;
@@ -775,12 +776,12 @@ pub async fn create_staff_scoped(
     let username = args.username.trim().to_lowercase();
     let display_name = args.display_name.trim();
 
-    validate_not_empty("username", &username).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity_exact("username", &username)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_not_empty("display_name", display_name)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_min_length("pin", &args.pin, 4).map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("role_id", &args.role_id)
-        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("role_id", &args.role_id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let pin_hash = hash_staff_pin(&args.pin)?;
 
@@ -873,6 +874,11 @@ pub async fn update_staff_scoped(
     args: &UpdateStaffScopedArgs,
 ) -> Result<StaffMemberDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
+    // Classify the username as create/bootstrap/login do: this door
+    // classified nothing, so a rename to blank/control stranded the
+    // account. The core writer re-checks the stored spelling.
+    validate_identity_exact("username", &args.username.trim().to_lowercase())
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     let db = ctx.lock_global().await;
     // Parsed once: the reach gate below judges the requested scope and the
     // transaction reuses this value instead of parsing it a second time.
@@ -1121,7 +1127,8 @@ pub fn run_bootstrap_owner(
     let username = args.username.trim().to_lowercase();
     let display_name = args.display_name.trim();
 
-    validate_not_empty("username", &username).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity_exact("username", &username)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_not_empty("display_name", display_name)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_min_length("pin", &args.pin, 4).map_err(|e| BridgeError::Invalid(e.to_string()))?;

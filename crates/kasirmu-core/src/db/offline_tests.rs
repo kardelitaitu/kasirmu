@@ -2438,7 +2438,17 @@ fn enqueue_doors_refuse_empty_or_padded_tenant() {
     let conn = fresh();
     let s = store(&conn);
 
-    for tenant in ["", " store-a", "store-a ", "store\ta"] {
+    // Interior whitespace/control included: the tenant stamp is matched
+    // verbatim at push time, so "store a" strands exactly like a padded
+    // spelling and is refused at enqueue.
+    for tenant in [
+        "",
+        " store-a",
+        "store-a ",
+        "store\ta",
+        "store a",
+        "store\u{1}a",
+    ] {
         assert_validation_field(
             s.enqueue_offline_with_tenant("complete_sale", "{}", tenant),
             "tenant_id",

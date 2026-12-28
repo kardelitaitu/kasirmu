@@ -101,16 +101,22 @@ Governed by `docs/plans/_backlog/plan-wave3-post-freeze-scheduling.md`; this pla
 changes only its start conditions, not its slice order or content.
 
 - **Entry criteria are not waived by the freeze closing.** Before slice 1: freeze
-  close criteria recorded or named as exceptions (§5), a quiet-tree
-  `bash scripts/check.sh` baseline, maintainer rulings on ADR-76 and ADR-77 (both
-  PROPOSED at scheduling) or explicit deferral of their slices, and per-migration
-  ask-first approval for each schema slice.
+  close criteria recorded or named as exceptions (§6), a quiet-tree
+  `bash scripts/check.sh` baseline, and per-migration ask-first approval for each
+  schema slice. The ADR-76/ADR-77 ruling criterion is **met**: both were accepted
+  by maintainer ruling on 2026-12-25 (ADR-76 Option A with truncate rounding;
+  ADR-77 Option A, group by currency) and their status lines now say so. That
+  acceptance schedules their Wave 3 slices; it does not waive ADR-76's migration
+  approval or claim either implementation has landed.
 - **No-schema slices may start Jan 4** (reprint D3 read path, ADR-77 drawer grouping)
   in parallel with PP 33 week 1, since they touch receipts/reports lanes PP 33 does
   not need.
 - **Schema slices stay serial and slide behind PP 33 week 1:** tenant-unique,
   ADR-76 loyalty currency, ADR-64 tender vocabulary — one per week, in the Wave 3
   plan's order. If PP 33 week 1 overruns, Wave 3 schema weeks slide; PP 33 does not.
+  They also slide behind ARCH-01 drain slices 3–4 for any shared cloud/PG lane
+  (§5): the drain writes tenant sales data under the purge semantics, so it is
+  sequenced before further cloud schema change, not interleaved with it.
 - Wave exit remains 2027-02-12 per the Wave 3 plan's acceptance command; sliding
   schema weeks consume Wave 3's own tail, not PP 33's or ARCH-01's.
 
@@ -124,6 +130,16 @@ backfill). Slices 0–2 and producer enrichment already landed unwired; slices 3
 (wiring the drain into the push transaction, day-bucket store-local) start **after
 PP 33 week 1**, for the reason in §2: purge and consent semantics first, then the
 drain that writes tenant sales data under them.
+
+**Cloud-lane order, stated once so the three programmes cannot each read
+themselves first:** (1) PP 33/2026 items that must exist by 2027-01-16;
+(2) ARCH-01 drain slices 3–4, starting after PP 33 week 1 on lanes the Jan 16
+items do not need — if a lane is contended, PP 33 wins until those items close;
+(3) Wave 3 schema slices on shared cloud/PG lanes, serial in Wave 3 order.
+Wave 3 no-schema slices (reprint D3, ADR-77 grouping, TOP-PIN) run in parallel
+only where their surfaces are disjoint from the lane above them; a shared
+surface means the higher item goes first and the lower slides, never that both
+start.
 
 Acceptance remains the ARCH-01 plan's command: a queued `complete_sale` pushed to
 `/api/sync/push` appears in the cloud daily-revenue aggregate, a retried push does

@@ -1,4 +1,5 @@
 use super::*;
+use foundation::identity::trimmed_identity;
 
 #[test]
 fn external_bind_without_operator_psk_falls_back_to_loopback() {
@@ -131,19 +132,19 @@ fn padded_tenant_ids_match_after_trimming() {
     // tenant unpadded and every replicated delta was skipped on the
     // desktop. A whitespace-only tenant is unstamped, not a tenant
     // named spaces (which also mismatched every real batch).
-    let store = trimmed_tenant_id(Some(" tenant-a \n".to_string()));
-    let batch = trimmed_tenant_id(Some("tenant-a".to_string()));
+    let store = trimmed_identity(Some(" tenant-a \n".to_string()));
+    let batch = trimmed_identity(Some("tenant-a".to_string()));
     assert!(kasirmu_lan::crdt_sync::delta_belongs_to_store(
         store.as_deref(),
         batch.as_deref()
     ));
-    let padded_batch = trimmed_tenant_id(Some("\ttenant-a ".to_string()));
+    let padded_batch = trimmed_identity(Some("\ttenant-a ".to_string()));
     assert!(kasirmu_lan::crdt_sync::delta_belongs_to_store(
         Some("tenant-a"),
         padded_batch.as_deref()
     ));
     // A genuinely different tenant still refuses after trimming.
-    let other = trimmed_tenant_id(Some(" tenant-b ".to_string()));
+    let other = trimmed_identity(Some(" tenant-b ".to_string()));
     assert!(!kasirmu_lan::crdt_sync::delta_belongs_to_store(
         Some("tenant-a"),
         other.as_deref()
@@ -152,12 +153,12 @@ fn padded_tenant_ids_match_after_trimming() {
 
 #[test]
 fn blank_tenant_ids_read_as_unstamped() {
-    assert_eq!(trimmed_tenant_id(None), None);
-    assert_eq!(trimmed_tenant_id(Some(String::new())), None);
-    assert_eq!(trimmed_tenant_id(Some("   ".to_string())), None);
+    assert_eq!(trimmed_identity(None), None);
+    assert_eq!(trimmed_identity(Some(String::new())), None);
+    assert_eq!(trimmed_identity(Some("   ".to_string())), None);
     // Interior whitespace is part of the value, not paste noise.
     assert_eq!(
-        trimmed_tenant_id(Some(" tenant a ".to_string())),
+        trimmed_identity(Some(" tenant a ".to_string())),
         Some("tenant a".to_string())
     );
 }
@@ -224,4 +225,37 @@ fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
         std::iter::empty()
     ));
     assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
+}
+
+#[test]
+fn malformed_pin_list_refuses_loopback_identity() {
+    // The pin list is the operator's closed-enrolment control. The
+    // operator-PSK identity refuses on a malformed list; the loopback
+    // identity must too, or an unreadable operator PSK silently drops
+    // the control and serves an identity with enrolment open.
+    let db = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(
+        &db,
+        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+        "[\"zz\"]",
+    )
+    .unwrap();
+    assert!(
+        load_or_create_loopback_psk_v2(&db).is_none(),
+        "malformed pin list must refuse the loopback LAN identity"
+    );
+}
+
+#[test]
+fn valid_pin_list_is_adopted_by_loopback_identity() {
+    let db = kasirmu_core::migrations::fresh_db();
+    let pinned = hex::encode([9u8; 32]);
+    kasirmu_core::Settings::set(
+        &db,
+        kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING,
+        &format!("[\"{pinned}\"]"),
+    )
+    .unwrap();
+    let config = load_or_create_loopback_psk_v2(&db).expect("valid pin list loads");
+    assert_eq!(config.pinned_peers_hex(), vec![pinned]);
 }

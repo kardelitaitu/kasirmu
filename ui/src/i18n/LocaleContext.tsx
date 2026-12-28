@@ -22,6 +22,22 @@ try {
   localStorage.removeItem(LEGACY_LOCALE);
 } catch { /* localStorage unavailable */ }
 
+/**
+ * Read the stored per-user locale, or `null` when none is stored OR
+ * storage itself is unavailable (blocked/full profile: `getItem` can
+ * throw `SecurityError`). Boot must not blank because a preference
+ * could not be read — the negotiation simply proceeds as if this
+ * profile never chose, exactly as the legacy-key migration above
+ * already tolerates.
+ */
+function readStoredLocale(): string | null {
+  try {
+    return localStorage.getItem(STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
 /** Supported locale codes, ordered for lookup. */
 const SUPPORTED_LOCALES: LocaleCode[] = ['en', 'id'];
 
@@ -35,7 +51,7 @@ const SUPPORTED_LOCALES: LocaleCode[] = ['en', 'id'];
  *    match is found.
  */
 function resolveInitialLocale(): LocaleCode {
-  const stored = localStorage.getItem(STORAGE_KEY);
+  const stored = readStoredLocale();
   if (stored === 'en' || stored === 'id') return stored;
 
   if (typeof navigator !== 'undefined') {
@@ -58,7 +74,7 @@ function resolveInitialLocale(): LocaleCode {
  * the negotiation — an explicit choice always wins).
  */
 function storedUserLocale(): LocaleCode | null {
-  const stored = localStorage.getItem(STORAGE_KEY);
+  const stored = readStoredLocale();
   return stored === 'en' || stored === 'id' ? stored : null;
 }
 
@@ -102,7 +118,13 @@ export function LocaleProvider({ children }: LocaleProviderProps) {
 
   const setLocale = useCallback((code: LocaleCode) => {
     setExplicitLocale(code);
-    localStorage.setItem(STORAGE_KEY, code);
+    try {
+      localStorage.setItem(STORAGE_KEY, code);
+    } catch {
+      // Persisting is best-effort: a quota/blocked-storage failure must
+      // not crash the switch the user just asked for — it still applies
+      // for this session, it just will not survive a restart.
+    }
   }, []);
 
   const setOrgDefaultLocale = useCallback((raw: string | null) => {

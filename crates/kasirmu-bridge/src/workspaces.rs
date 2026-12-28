@@ -1064,22 +1064,24 @@ fn verify_binding_hmac(
 
 /// The device id boot resolution looks the terminal up by: the
 /// caller's id when it names one, else `COMPUTERNAME`, else
-/// `HOSTNAME`, else empty (the primary-store path). An EMPTY env
-/// value is no id at all — it must not shadow the next name, or a
-/// container exporting `COMPUTERNAME=` would unpin a bound terminal
-/// whose `HOSTNAME` names it. The lookup is injected so the
-/// precedence is testable without mutating process env under
-/// parallel tests.
+/// `HOSTNAME`, else empty (the primary-store path). Every candidate
+/// goes through the foundation identity seam's strict-control
+/// classifier — the same one the doors that mint the id use — so a
+/// blank or control-carrying value is no id at all and must not
+/// shadow the next name (a container exporting `COMPUTERNAME=` would
+/// otherwise unpin a bound terminal whose `HOSTNAME` names it), and
+/// a padded value looks up the trimmed terminal it names. The lookup
+/// is injected so the precedence is testable without mutating
+/// process env under parallel tests.
 fn resolve_boot_device_id(
     device_id: Option<String>,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> String {
-    device_id
-        .filter(|d| !d.is_empty())
+    foundation::identity::trimmed_identity_strict_control(device_id)
         .or_else(|| {
-            ["COMPUTERNAME", "HOSTNAME"]
-                .iter()
-                .find_map(|name| lookup(name).filter(|v| !v.is_empty()))
+            ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|name| {
+                foundation::identity::trimmed_identity_strict_control(lookup(name))
+            })
         })
         .unwrap_or_default()
 }

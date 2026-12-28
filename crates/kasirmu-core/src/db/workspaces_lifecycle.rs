@@ -4,6 +4,7 @@
 //!
 //! Invariants: quota enforcement checks the signed entitlement's
 //! allowed_types (C3.2); no-nesting caveat documented per RUST-08.
+use foundation::identity::classify_identity;
 use rusqlite::params;
 
 use crate::error::CoreError;
@@ -152,18 +153,20 @@ impl Store<'_> {
             purpose_key,
         } = args;
 
-        if id.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "id",
-                message: "workspace instance id must not be empty".into(),
-            });
-        }
-        if type_key.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "type_key",
-                message: "type_key must not be empty".into(),
-            });
-        }
+        // Minted identities are exact-match keys: refuse blank, padded
+        // or control spellings instead of persisting a phantom row
+        // beside the real one that duplicate, quota and scope checks
+        // cannot see. `name` is display text and is handled below.
+        let identity = |field, value: &str| {
+            classify_identity(value).map_err(|_| CoreError::Validation {
+                field,
+                message: format!(
+                    "{field} must not be empty or contain whitespace/control characters"
+                ),
+            })
+        };
+        identity("id", &id)?;
+        identity("type_key", &type_key)?;
         // MSL-50: membership, not just non-emptiness. `type_key` is
         // `REFERENCES workspace_types(key)`, so an unknown key was rejected by the
         // FK as an opaque storage failure — the same shape MSL-48/49 closed on
@@ -179,24 +182,19 @@ impl Store<'_> {
                 message: format!("unknown workspace type: {type_key:?}"),
             });
         }
-        if store_id.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "store_id",
-                message: "store_id must not be empty".into(),
-            });
-        }
-        if name.trim().is_empty() {
+        identity("store_id", &store_id)?;
+        // Display name: operator padding trims (interior spaces are
+        // part of the name), but a blank or control-carrying name is
+        // garbled material, not a label.
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
             return Err(CoreError::Validation {
                 field: "name",
-                message: "workspace instance name must not be empty".into(),
+                message: "workspace instance name must not be blank or contain control characters"
+                    .into(),
             });
         }
-        if purpose_key.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "purpose_key",
-                message: "workspace instance purpose_key must not be empty".into(),
-            });
-        }
+        identity("purpose_key", &purpose_key)?;
 
         let tx = self.conn.unchecked_transaction()?;
 
@@ -408,6 +406,14 @@ impl Store<'_> {
     /// count toward the active instance quota. Returns
     /// `CoreError::NotFound` if the instance does not exist.
     pub fn archive_instance(&self, instance_id: &str) -> Result<(), CoreError> {
+        // Exact-match identity, as at mint: a padded/control spelling
+        // can never name the row it almost names, so it is a
+        // Validation fault, not a NotFound for a row that exists.
+        classify_identity(instance_id).map_err(|_| CoreError::Validation {
+            field: "instance_id",
+            message: "instance_id must not be empty or contain whitespace/control characters"
+                .into(),
+        })?;
         let affected = self.conn.execute(
             "UPDATE workspace_instances
              SET status = 'archived',
@@ -446,10 +452,21 @@ impl Store<'_> {
         description: Option<&str>,
         colour: Option<&str>,
     ) -> Result<(), CoreError> {
-        if name.trim().is_empty() {
+        // Exact-match identity, as at mint (see `archive_instance`).
+        classify_identity(instance_id).map_err(|_| CoreError::Validation {
+            field: "instance_id",
+            message: "instance_id must not be empty or contain whitespace/control characters"
+                .into(),
+        })?;
+        // Display name, as at mint: operator padding trims (interior
+        // spaces are part of the name), but a blank or
+        // control-carrying name is garbled material, not a label.
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
             return Err(CoreError::Validation {
                 field: "name",
-                message: "workspace instance name must not be empty".into(),
+                message: "workspace instance name must not be blank or contain control characters"
+                    .into(),
             });
         }
 

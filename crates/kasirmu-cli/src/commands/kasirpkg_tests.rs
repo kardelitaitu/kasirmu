@@ -645,6 +645,14 @@ fn kasirpkg_portable_gate_agrees_with_shared_predicate() {
     assert!(!is_portable_settings_key(keys::SYNC_TERMINAL_ID));
     assert!(is_portable_settings_key(keys::STORE_NAME));
     assert!(is_portable_settings_key(keys::DEFAULT_CURRENCY));
+    // Inexact spellings are phantom keys no exact reader finds: the
+    // gate refuses them, deny-list bypass spellings included.
+    for key in ["", " store.name ", "store name", " license.api_key "] {
+        assert!(
+            !is_portable_settings_key(key),
+            "inexact spelling {key:?} must be refused by the portable gate"
+        );
+    }
     // The comparison is against the POLICY, not against the bare
     // keys::is_non_exportable_setting_key predicate. That predicate is the
     // narrower rule this lane used to call, and pinning the gate to it is what

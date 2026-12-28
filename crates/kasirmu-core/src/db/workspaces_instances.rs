@@ -9,6 +9,7 @@
 //! Invariants: ADR #4 resolution chain (role-owner bypass -> explicit
 //! user instances -> role types); quota enforcement checks the signed
 //! entitlement's allowed_types (C3.2).
+use foundation::identity::classify_identity;
 use rusqlite::params;
 
 use crate::error::CoreError;
@@ -433,6 +434,29 @@ impl Store<'_> {
         instance_ids: impl IntoIterator<Item = &'b str>,
         default_instance_id: Option<&str>,
     ) -> Result<(), CoreError> {
+        // Every identity is exact-match, as at mint, and ALL of them
+        // are classified before the delete: a padded/control spelling
+        // anywhere in the request must refuse with the prior
+        // assignments intact, not replace them and then fail (or
+        // worse, persist a phantom assignment no exact-match reader
+        // can see).
+        let identity = |field, value: &str| {
+            classify_identity(value).map_err(|_| CoreError::Validation {
+                field,
+                message: format!(
+                    "{field} must not be empty or contain whitespace/control characters"
+                ),
+            })
+        };
+        identity("user_id", user_id)?;
+        let instance_ids: Vec<&str> = instance_ids.into_iter().collect();
+        for id in &instance_ids {
+            identity("instance_id", id)?;
+        }
+        if let Some(default_instance_id) = default_instance_id {
+            identity("default_instance_id", default_instance_id)?;
+        }
+
         let tx = self.conn.unchecked_transaction()?;
 
         tx.execute(

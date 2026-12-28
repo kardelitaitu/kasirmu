@@ -514,6 +514,52 @@ fn open_store_db_reconciles_default_subscription_from_tenant_row() {
 }
 
 #[test]
+fn open_store_db_reconcile_does_not_copy_the_cleartext_api_key() {
+    // Twin of the desktop reconcile: the live licence key is sealed in
+    // the `license.api_key` settings row only, and `tenant_subscription`
+    // carries quota facts -- activation deliberately leaves its `api_key`
+    // column at the empty default rather than writing a second,
+    // cleartext copy for no reader. A legacy server-keyed row may still
+    // carry that cleartext key, so the boot reconcile must not
+    // propagate it into the freshly copied 'default' row, while the
+    // signed entitlement material quota readers verify (signature +
+    // signed_payload) must still come across.
+    let dir = scratch_dir("open-sub-reconcile-api-key");
+    let db_path = dir.join("kasir.db");
+    {
+        let conn = super::open_store_db(&db_path).unwrap();
+        conn.execute_batch(
+            "DELETE FROM tenant_subscription;
+             INSERT INTO tenant_subscription
+                 (tenant_id, tier_key, status, max_locations,
+                  max_pos_instances, allowed_types_json, signature,
+                  signed_payload, api_key)
+             VALUES ('tenant-server', 'pro', 'active', 5, 5, '[]',
+                     'sig-server', 'payload-server', 'legacy-cleartext-key');",
+        )
+        .unwrap();
+    }
+    let conn = super::open_store_db(&db_path).unwrap();
+    let (tier, signature, signed_payload, api_key): (String, String, String, String) = conn
+        .query_row(
+            "SELECT tier_key, signature, signed_payload, api_key \
+             FROM tenant_subscription WHERE tenant_id = 'default'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("'default' row reconciled from the tenant row");
+    assert_eq!(tier, "pro");
+    assert_eq!(signature, "sig-server");
+    assert_eq!(signed_payload, "payload-server");
+    assert!(
+        api_key.is_empty(),
+        "reconcile must not duplicate the cleartext api_key into 'default'"
+    );
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn open_store_db_restores_bootstrap_subscription_for_local_terminal() {
     let dir = scratch_dir("open-bootstrap");
     let db_path = dir.join("kasir.db");
@@ -596,6 +642,24 @@ fn resolve_db_path_in_leaves_legacy_alone_when_new_db_exists() {
         "existing install: legacy file untouched (recovery copy)"
     );
     let _ = std::fs::remove_dir_all(base);
+}
+
+/// A non-absolute app data dir (empty, dot, relative) must refuse
+/// before the legacy migration or dir hardening run: both would
+/// otherwise copy/secure-delete/harden files relative to the launch
+/// CWD, and the returned path feeds pending-restore consumption
+/// before AppState::new (whose data_dir guard runs too late to stop
+/// those side effects). Mirrors resolve_media_cache_dir.
+#[test]
+fn resolve_db_path_in_refuses_non_absolute_data_dir() {
+    for dir in ["", ".", "..", "data", "relative/data"] {
+        let err = super::resolve_db_path_in(std::path::Path::new(dir))
+            .expect_err("a non-absolute app data dir must refuse the database path");
+        assert!(
+            matches!(&err, AppError::Internal(msg) if msg.contains("not absolute")),
+            "refusal for {dir:?} must name the cause, got {err:?}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -910,4 +974,161 @@ fn hardware_profile_base_dir_parentless_db_path_registers_no_profile() {
             "parentless db path {db_path:?} must not yield a profile base dir"
         );
     }
+}
+
+#[test]
+fn hardware_profile_terminal_id_unregistered_uses_the_unknown_identity() {
+    // No terminal bound to this device is the normal single-terminal
+    // install, and the bridge hardware doors save/read the operator's
+    // profile under the literal "unknown" identity for it. Bootstrap
+    // must key by the same identity or the configured printer never
+    // registers.
+    assert_eq!(
+        super::hardware_profile_terminal_id(None),
+        Some("unknown".to_string())
+    );
+}
+
+#[test]
+fn hardware_profile_terminal_id_registered_id_is_used_verbatim() {
+    // A registered id keys exactly as the settings doors spelled it,
+    // padding included: trimming here would look up a profile row no
+    // door ever wrote.
+    for id in ["term-1", " term-1 ", "front counter"] {
+        assert_eq!(
+            super::hardware_profile_terminal_id(Some(id.to_string())),
+            Some(id.to_string()),
+            "registered id {id:?} must key verbatim"
+        );
+    }
+}
+
+#[test]
+fn hardware_profile_terminal_id_blank_or_garbled_id_registers_no_profile() {
+    // A present-but-blank or control-carrying id names no terminal:
+    // keying by it would read the shared blank/control profile row
+    // (and a "<blank>.json" file) instead of this terminal's, and
+    // falling back to "unknown" would register the unregistered
+    // profile's printer on a terminal that claims an identity.
+    // Refuse: register no profile.
+    for id in ["", "   ", "term\u{0}1", "term-1\n", "\tterm-1"] {
+        assert_eq!(
+            super::hardware_profile_terminal_id(Some(id.to_string())),
+            None,
+            "garbled id {id:?} must register no profile"
+        );
+    }
+}
+
+#[test]
+fn hardware_profile_terminal_id_path_shaped_id_registers_no_profile() {
+    // load_profile falls back to terminal_profiles/<id>.json with the
+    // id interpolated unsanitised, so a separator-shaped id escapes
+    // the profile directory and could register a planted profile's
+    // printer. Minted ids never carry a separator; refuse the shape.
+    for id in [
+        "../planted",
+        "..\\planted",
+        "/planted/profile",
+        "a/b",
+        "a\\b",
+    ] {
+        assert_eq!(
+            super::hardware_profile_terminal_id(Some(id.to_string())),
+            None,
+            "path-shaped id {id:?} must register no profile"
+        );
+    }
+}
+
+#[test]
+fn data_dir_absolute_db_path_uses_its_directory() {
+    // The normal shape: resolve_db_path joins kasir.db onto the
+    // absolute app data dir, and plugins/ plus store-<id>.sqlite
+    // files live beside it.
+    let dir = std::env::temp_dir().join("kasirmu-mobile-data-dir");
+    assert!(dir.is_absolute());
+    assert_eq!(super::data_dir(&dir.join("kasir.db")).unwrap(), dir);
+}
+
+#[test]
+fn data_dir_relative_db_path_is_refused() {
+    // A relative parent would make AppState::new load plugins from
+    // ./plugins and StoreDatabaseManager create and read
+    // store-<id>.sqlite relative to the launch directory: a planted
+    // plugin there would run merchant-rule Lua in-process, a planted
+    // store file would be opened as that store's data, and a
+    // different launch directory would split the store across files.
+    // Bare "kasir.db" has parent "", "./kasir.db" has parent "." --
+    // both are the same hazard as an explicit "." fallback.
+    for db_path in [
+        "kasir.db",
+        "./kasir.db",
+        "data/kasir.db",
+        "../kasir.db",
+        ":memory:",
+    ] {
+        match super::data_dir(std::path::Path::new(db_path)) {
+            Err(AppError::Internal(message)) => assert!(
+                message.contains("no absolute directory"),
+                "refusal for {db_path:?} must name the cause, got: {message}"
+            ),
+            other => panic!("relative db path {db_path:?} must be refused, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn data_dir_parentless_db_path_is_refused() {
+    // No parent at all used to fall back to ".", loading plugins and
+    // placing store databases in the launch directory. Refuse instead.
+    for db_path in ["", "/"] {
+        assert!(
+            super::data_dir(std::path::Path::new(db_path)).is_err(),
+            "parentless db path {db_path:?} must not yield a data dir"
+        );
+    }
+}
+
+// ── Media cache dir resolution (image-download twin) ─────────────────
+
+#[test]
+fn media_cache_dir_missing_handle_is_none() {
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(None),
+        None,
+        "no AppHandle must inject no media root"
+    );
+}
+
+#[test]
+fn media_cache_dir_resolution_failure_is_none() {
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(Some(Err("no cache dir"))),
+        None,
+        "a failed app_cache_dir() must inject no media root"
+    );
+}
+
+#[test]
+fn media_cache_dir_relative_path_is_refused() {
+    // A relative root would make bridge media doors read, write and
+    // evict under the launch CWD instead of the app cache.
+    for dir in [".", "", "images", "../cache"] {
+        assert_eq!(
+            resolve_media_cache_dir::<&str>(Some(Ok(std::path::PathBuf::from(dir)))),
+            None,
+            "relative media cache dir {dir:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn media_cache_dir_absolute_path_is_kept() {
+    let dir = std::env::temp_dir().join("kasirmu-media-cache");
+    assert!(dir.is_absolute());
+    assert_eq!(
+        resolve_media_cache_dir::<&str>(Some(Ok(dir.clone()))),
+        Some(dir)
+    );
 }

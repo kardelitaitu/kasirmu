@@ -4574,3 +4574,36 @@ fn s32e_hash_staff_pin_fault_refuses_as_internal() {
         .expect("a healthy hasher passes through");
     assert_eq!(hashed, "hashed:1234");
 }
+
+#[tokio::test]
+async fn scoped_update_staff_refuses_a_blank_or_control_username() {
+    // Create, bootstrap, login and check-username all classify the
+    // username; the update door classified nothing, so an owner session
+    // could rename an account to blank/control and strand it.
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = bridge.ctx();
+    for bad in ["", "  ", "cash\u{1}ier"] {
+        let result = update_staff_scoped(
+            "owner-token".into(),
+            UpdateStaffScopedArgs {
+                id: "user-cashier".into(),
+                username: bad.into(),
+                display_name: "Cashier".into(),
+                role_id: "role-lite".into(),
+                is_active: true,
+                pin: None,
+                profile: None,
+                assignment: None,
+            },
+            &ctx,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(BridgeError::Invalid(_))),
+            "username {bad:?} must refuse as Invalid, got {result:?}"
+        );
+    }
+}

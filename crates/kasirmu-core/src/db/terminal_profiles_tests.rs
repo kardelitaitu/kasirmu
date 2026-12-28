@@ -325,3 +325,57 @@ fn set_terminal_profile_propagates_db_error_when_checking_terminal_exists() {
         "expected CoreError::Db, got {err:?}"
     );
 }
+
+#[test]
+fn set_profile_refuses_inexact_terminal_or_locked_screen_first() {
+    // terminal_id keys the row and locked_screen names a screen verbatim;
+    // a padded/blank/control spelling of either can never match what it
+    // almost names. Classification precedes both the existence check and
+    // the profile_type vocabulary.
+    let conn = fresh();
+    seed_terminal(&conn, "t1", "Front Counter", "dev-1");
+    let s = store(&conn);
+    s.set_terminal_profile("t1", "kds_kiosk", Some("kds"))
+        .unwrap();
+
+    for (terminal, profile, locked, field) in [
+        (" t1 ", "counter_pos", None, "terminal_id"),
+        ("t\u{7}1", "counter_pos", None, "terminal_id"),
+        ("", "counter_pos", None, "terminal_id"),
+        ("   ", "counter_pos", None, "terminal_id"),
+        ("t1", "counter_pos", Some(" kds "), "locked_screen"),
+        ("t1", "counter_pos", Some("kds\u{7}"), "locked_screen"),
+        ("t1", "counter_pos", Some(""), "locked_screen"),
+        ("t1", "counter_pos", Some("   "), "locked_screen"),
+        ("t1", "counter_pos", Some("kds screen"), "locked_screen"),
+        // Before existence: inexact locked_screen on a missing terminal.
+        ("ghost", "counter_pos", Some(" kds "), "locked_screen"),
+        // Before vocabulary: inexact locked_screen beats a bad profile_type.
+        ("t1", "tablet_mode", Some(" kds "), "locked_screen"),
+        (" t1 ", "tablet_mode", None, "terminal_id"),
+    ] {
+        let err = s
+            .set_terminal_profile(terminal, profile, locked)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{terminal:?}/{profile:?}/{locked:?} must refuse as {field}: {err:?}"
+        );
+    }
+
+    let profile = s.get_terminal_profile("t1").unwrap().unwrap();
+    assert_eq!(
+        profile.profile_type, "kds_kiosk",
+        "refused writes must not land"
+    );
+    assert_eq!(profile.locked_screen.as_deref(), Some("kds"));
+
+    // An exact but unknown terminal is still NotFound.
+    let err = s
+        .set_terminal_profile("ghost", "counter_pos", Some("kds"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::NotFound { entity, id } if *entity == "terminal" && id == "ghost"),
+        "{err:?}"
+    );
+}

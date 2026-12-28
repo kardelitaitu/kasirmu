@@ -2458,7 +2458,7 @@ async fn import_data_reimport_moves_catalog_attributes_but_keeps_is_active_local
 /// account (package says inactive) or restore one the operator deliberately
 /// disabled (package says active). The CLI lane pins the opposite policy in
 /// \`kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched\`
-/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1573\`): a re-import
+/// (\`crates/kasirmu-cli/src/commands/kasirpkg_tests.rs:1581\`): a re-import
 /// must neither blank a live account's verifier nor change its active flag.
 ///
 /// The live account here is the one \`token_granting\` seeds, so the case adds
@@ -5784,10 +5784,18 @@ fn data_path_and_size_helpers_boundaries() {
 
     // Distinct admitted keys: duplicates count once, refused keys and
     // malformed rows never count, and counting stops one past the cap.
+    // Inexact spellings never count either: padding variants of one
+    // ordinary key are phantom rows, and counting them as distinct
+    // admitted keys would let a crafted package skip the whole
+    // settings arm aggregated past the cap.
     let rows = vec![
         serde_json::json!({ "key": "ui.locale", "value": "id" }),
         serde_json::json!({ "key": "ui.locale", "value": "en" }),
         serde_json::json!({ "key": "store.name", "value": "Kopi" }),
+        serde_json::json!({ "key": " store.name ", "value": "phantom" }),
+        serde_json::json!({ "key": "\tstore.name", "value": "phantom" }),
+        serde_json::json!({ "key": "", "value": "phantom" }),
+        serde_json::json!({ "key": " license.api_key ", "value": "planted" }),
         serde_json::json!({ "key": "machine_id", "value": "planted" }),
         serde_json::json!({ "key": "local_api.secret", "value": "planted" }),
         serde_json::json!({ "key": "ui.theme" }),

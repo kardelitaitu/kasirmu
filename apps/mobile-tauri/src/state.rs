@@ -190,20 +190,52 @@ pub struct AppState {
     pub sync_daemon: SyncDaemon,
 }
 
+/// Directory plugins and the store-scoped databases live in: the
+/// global database's own directory, and only when that is absolute.
+///
+/// `AppState::new` loads merchant-rule plugins from
+/// `<data_dir>/plugins/` (Lua executed in-process) and hands the
+/// same directory to `StoreDatabaseManager`, which creates
+/// `store-<id>.sqlite` files under it lazily with no absoluteness
+/// check of its own. A relative parent — a bare `kasir.db` whose
+/// parent is `""`, `./kasir.db`, or the old `"."` fallback for a
+/// parentless path — would load plugins and create/read those store
+/// databases relative to whatever directory the process was
+/// launched from: a planted plugin there would run, a planted
+/// `store-<id>.sqlite` would be opened as that store's data, and a
+/// different launch directory would silently split the store across
+/// two files. The database path is built from the app data dir, so
+/// a non-absolute parent means resolution already went wrong;
+/// refusing to boot beats guessing a directory. Checked before
+/// anything is created or opened, so the global database itself is
+/// never opened relative to the launch directory either. Desktop
+/// twin: `store_db_dir` (37a67b956); the hardware-profile twin
+/// (`hardware_profile_base_dir`) fails closed to no profile instead,
+/// because a missing printer profile must not brick the till.
+fn data_dir(db_path: &std::path::Path) -> Result<PathBuf, AppError> {
+    match db_path.parent() {
+        Some(parent) if parent.is_absolute() => Ok(parent.to_path_buf()),
+        _ => Err(AppError::Internal(format!(
+            "database path {db_path:?} has no absolute directory; \
+             refusing to load plugins or place store databases \
+             relative to the launch directory"
+        ))),
+    }
+}
+
 impl AppState {
     /// Open the DB at `<app_data_dir>/kasir.db`, run migrations, and
     /// create the empty driver registry.
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {
         let db_path = resolve_db_path(app)?;
+        // Refuse a non-absolute data dir before anything is opened:
+        // it feeds plugin load and the store-database manager below.
+        let data_dir = data_dir(&db_path)?;
         let conn = open_store_db(&db_path)?;
         // Read settings-backed fields before `conn` moves into the mutex.
         let session_ttl_seconds = read_session_ttl_seconds(&conn);
         let terminal_id = Arc::new(Mutex::new(read_terminal_id(&conn)));
 
-        let data_dir = db_path
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
         // Load plugins from <data_dir>/plugins/; a failed load is a
         // degraded manager (validation fails closed), never None.
         let plugins = Mutex::new(Some(PluginManager::load_or_degraded(
@@ -478,7 +510,8 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
     }
 
     // If a terminal has a tenant_subscription row under a server-assigned ID but
-    // is missing the 'default' key expected by client quota readers, copy it.
+    // is missing the 'default' key expected by client quota readers, copy it --
+    // minus the legacy cleartext api_key, which lives sealed in settings only.
     let has_default: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
@@ -489,7 +522,7 @@ fn open_store_db(db_path: &std::path::Path) -> Result<Connection, AppError> {
     if !has_default
         && let Ok(written) = conn.execute(
             "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
-             SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
+             SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, ''
              FROM tenant_subscription
              ORDER BY updated_at DESC
              LIMIT 1",
@@ -550,7 +583,7 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
 /// that trusts the cache verbatim can present a blank/padded identity
 /// that the next boot would read back trimmed or absent.
 pub(crate) fn normalize_terminal_id(id: Option<String>) -> Option<String> {
-    crate::lan_identity::trimmed_lan_value(id)
+    foundation::identity::trimmed_identity(id)
 }
 
 /// The persisted terminal identity (`device.terminal_id`, written by the
@@ -616,9 +649,62 @@ pub(crate) fn hardware_profile_base_dir(db_path: &std::path::Path) -> Option<std
     }
 }
 
+/// Decide which terminal identity the hardware-profile lookup keys by.
+/// `None` from this fn means register no profile at all.
+///
+/// Lives here beside `hardware_profile_base_dir`, not in `app_setup`,
+/// because `app_setup` is `#[cfg(not(test))]` on mobile — a decision
+/// kept there is one no test can reach. Desktop twin: f8a00dfc5.
+///
+/// No bound terminal (`None` in) is the normal single-terminal
+/// install, and it keys by the literal `"unknown"`: that is the
+/// identity the bridge hardware doors save and read under for an
+/// unregistered terminal, so the profile the operator configured is
+/// the one bootstrap registers. Inventing a unique id here, or
+/// refusing, would orphan that profile and leave the printer
+/// unregistered; the `"unknown"` row/file lives in this install's own
+/// database and app-data directory, so it is not shared with other
+/// terminals.
+///
+/// A present id is used verbatim — padding included, matching the
+/// spelling the settings doors keyed by — unless it names nothing or
+/// is garbled (blank or control-carrying, per the foundation identity
+/// seam's whitespace-allowing classifier) or is path-shaped:
+/// `load_profile` interpolates the id into
+/// `terminal_profiles/<id>.json` unsanitised, so a separator would
+/// escape the profile directory. Those refuse rather than fall back
+/// to `"unknown"`, which would register the unregistered profile's
+/// printer on a terminal claiming an identity of its own. Minted
+/// terminal ids are UUIDs, so a refused shape means a corrupt or
+/// replicated row, never a legitimate registration.
+pub(crate) fn hardware_profile_terminal_id(terminal_id: Option<String>) -> Option<String> {
+    let Some(terminal_id) = terminal_id else {
+        return Some("unknown".to_string());
+    };
+    if foundation::identity::classify_identity_allowing_whitespace(&terminal_id).is_err()
+        || terminal_id.contains(['/', '\\'])
+    {
+        return None;
+    }
+    Some(terminal_id)
+}
+
 /// The path-resolution body, split from the `AppHandle` lookup so the
 /// legacy migration and dir hardening are testable against scratch dirs.
 fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
+    // Refuse a non-absolute app data dir before any side effect: the
+    // migration below copies and secure-deletes, hardening chmods, and
+    // the returned path feeds pending-restore consumption before
+    // AppState::new -- all of which would otherwise act relative to
+    // the launch CWD (empty dir yields a bare kasir.db there). The
+    // data_dir guard in AppState::new runs after those, too late.
+    // Mirrors resolve_media_cache_dir / resolve_updater_cache_dir.
+    if !dir.is_absolute() {
+        return Err(AppError::Internal(format!(
+            "resolving app data dir: not absolute: {}",
+            dir.display()
+        )));
+    }
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.tablet → mu.kasir.mobile),
     // the DB lived at <base>/com.ozpos.tablet/oz-pos.db. After the change,
@@ -652,6 +738,34 @@ fn resolve_db_path_in(dir: &std::path::Path) -> Result<PathBuf, AppError> {
 // `AppError` at `commands/authz.rs` so the wire shape is untouched. The
 // error seam already existed; this is the half that was missing.
 // ---------------------------------------------------------------------------
+/// Decide which media cache directory `bridge_ctx` may inject.
+/// `None` means no media root: bridge product-image/avatar doors then
+/// refuse instead of reading, writing and evicting files under a
+/// directory relative to the launch CWD. Split from the `AppHandle`
+/// lookup so the refusal paths are testable without mocking Tauri;
+/// mirrors `resolve_image_download_cache_dir` (setup_lan image cycle).
+/// A missing handle stays silent — headless/test is its normal state
+/// and `bridge_ctx` is built per command.
+pub(crate) fn resolve_media_cache_dir<E: std::fmt::Display>(
+    resolved: Option<Result<PathBuf, E>>,
+) -> Option<PathBuf> {
+    match resolved {
+        Some(Ok(dir)) if dir.is_absolute() => Some(dir),
+        Some(Ok(dir)) => {
+            tracing::warn!(
+                cache_dir = %dir.display(),
+                "app cache dir is not absolute; no media root"
+            );
+            None
+        }
+        Some(Err(e)) => {
+            tracing::warn!("resolving app cache dir: {e}");
+            None
+        }
+        None => None,
+    }
+}
+
 impl AppState {
     /// Borrow a headless bridge context for command shims. Cheap: refs +
     /// one `PathBuf` clone + one secret clone. Locks nothing (never
@@ -683,17 +797,10 @@ impl AppState {
         // The media root is a shell concern: `AppHandle`/`Manager` never
         // enter kasirmu-bridge, so `app_cache_dir()` is resolved here and
         // injected as a plain PathBuf. `None` when this shell holds no
-        // handle, and a failed resolution degrades the same way.
-        let media_cache_dir = self
-            .app
-            .as_ref()
-            .and_then(|app| match app.path().app_cache_dir() {
-                Ok(dir) => Some(dir),
-                Err(e) => {
-                    tracing::warn!("resolving app cache dir: {e}");
-                    None
-                }
-            });
+        // handle; a failed or non-absolute resolution degrades the same
+        // way (see `resolve_media_cache_dir`).
+        let media_cache_dir =
+            resolve_media_cache_dir(self.app.as_ref().map(|app| app.path().app_cache_dir()));
 
         kasirmu_bridge::ctx::BridgeCtx {
             db: &self.db,

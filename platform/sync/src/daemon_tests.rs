@@ -4236,12 +4236,17 @@ async fn default_interval_daemon_publishes_backoff_after_a_failed_cycle() {
     // have run by the time we observe: assert the published state,
     // not an exact failure count.
     let mut status = daemon.status().await;
-    for _ in 0..300 {
+    // Small paused steps with repeated yields: the tick's spawn_blocking
+    // phases run on real threads, and under CI load a coarse 100ms step
+    // can burn the whole paused budget before those threads are scheduled.
+    for _ in 0..3000 {
         if status.consecutive_failures >= 1 && status.backoff_ms.is_some() {
             break;
         }
-        tokio::time::advance(Duration::from_millis(100)).await;
-        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(10)).await;
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
         status = daemon.status().await;
     }
     assert!(
@@ -4273,7 +4278,7 @@ async fn default_interval_daemon_publishes_backoff_after_a_failed_cycle() {
         Settings::set_sync_enabled(&conn, false).unwrap();
     }
     daemon.nudge();
-    for _ in 0..300 {
+    for _ in 0..3000 {
         status = daemon.status().await;
         if status.consecutive_failures == 0
             && status.backoff_ms.is_none()
@@ -4281,8 +4286,10 @@ async fn default_interval_daemon_publishes_backoff_after_a_failed_cycle() {
         {
             break;
         }
-        tokio::time::advance(Duration::from_millis(100)).await;
-        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(10)).await;
+        for _ in 0..5 {
+            tokio::task::yield_now().await;
+        }
     }
     assert_eq!(
         status.consecutive_failures, 0,

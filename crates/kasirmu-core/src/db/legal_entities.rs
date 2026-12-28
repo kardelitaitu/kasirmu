@@ -5,32 +5,46 @@
 //! single transaction so a Location cannot be moved to another tenant's
 //! entity through this repository.
 
+use foundation::identity::{classify_identity, trimmed_identity};
 use rusqlite::{OptionalExtension, params};
 
 use crate::{CoreError, LegalEntity, UpdateLegalEntity};
 
 use super::Store;
 
-fn validate_entity_fields(tenant_id: &str, name: &str, status: &str) -> Result<(), CoreError> {
-    if tenant_id.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field: "tenant_id",
-            message: "must not be empty".into(),
-        });
-    }
-    if name.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field: "name",
-            message: "must not be empty".into(),
-        });
-    }
-    if !matches!(status, "active" | "inactive") {
-        return Err(CoreError::Validation {
-            field: "status",
-            message: "must be 'active' or 'inactive'".into(),
-        });
-    }
-    Ok(())
+fn validate_entity(id: &str, tenant: &str, name: &str, status: &str) -> Result<(), CoreError> {
+    // Identity fields are stored and matched verbatim, so they take the
+    // strict classification (`foundation::identity::classify_identity`):
+    // empty, any whitespace (padding or interior) or a control character
+    // names a lookalike no other door can name. `name` is display text,
+    // so blank-only -- presence after the seam's tolerant normalisation.
+    let refuse = |field, bad, message: &str| {
+        if bad {
+            Err(CoreError::Validation {
+                field,
+                message: message.into(),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    let identity_msg = "must not be empty or contain whitespace/control characters";
+    refuse(
+        "tenant_id",
+        classify_identity(tenant).is_err(),
+        identity_msg,
+    )?;
+    refuse("id", classify_identity(id).is_err(), identity_msg)?;
+    refuse(
+        "name",
+        trimmed_identity(Some(name.to_owned())).is_none(),
+        "must not be empty",
+    )?;
+    refuse(
+        "status",
+        !matches!(status, "active" | "inactive"),
+        "must be active or inactive",
+    )
 }
 
 impl Store<'_> {
@@ -68,7 +82,7 @@ impl Store<'_> {
 
     /// Create a Legal Entity with caller-supplied identity and timestamps.
     pub fn create_legal_entity(&self, entity: &LegalEntity) -> Result<LegalEntity, CoreError> {
-        validate_entity_fields(&entity.tenant_id, &entity.name, &entity.status)?;
+        validate_entity(&entity.id, &entity.tenant_id, &entity.name, &entity.status)?;
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO legal_entities
@@ -98,7 +112,7 @@ impl Store<'_> {
         id: &str,
         update: &UpdateLegalEntity,
     ) -> Result<LegalEntity, CoreError> {
-        validate_entity_fields(tenant_id, &update.name, &update.status)?;
+        validate_entity(id, tenant_id, &update.name, &update.status)?;
         let tx = self.conn.unchecked_transaction()?;
         let affected = tx.execute(
             "UPDATE legal_entities

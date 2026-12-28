@@ -8,10 +8,9 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
-use crate::lan_identity::{
-    crdt_batch_belongs_to_store, load_or_create_noise_static, trimmed_lan_value,
-};
+use crate::lan_identity::load_or_create_noise_static;
 use crate::state::AppState;
+use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use platform_core::settings::LanPskState;
 use tauri::{Emitter, Manager};
 
@@ -34,16 +33,15 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         loop {
             match img_app_handle.try_state::<AppState>() {
                 Some(state) => {
-                    let cache_dir = state
-                        .app
-                        .as_ref()
-                        .map(|h| {
-                            h.path()
-                                .app_cache_dir()
-                                .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                        })
-                        .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    manager.run_cycle(&state.db, &cache_dir).await;
+                    // No absolute app cache dir, no cycle: a relative
+                    // fallback would download into and LRU-evict from
+                    // `./images` under the launch CWD (the desktop
+                    // image-push gate refuses the same fallback).
+                    if let Some(cache_dir) = crate::image_download::resolve_image_download_cache_dir(
+                        state.app.as_ref().map(|h| h.path().app_cache_dir()),
+                    ) {
+                        manager.run_cycle(&state.db, &cache_dir).await;
+                    }
                 }
                 None => {
                     tracing::warn!("tablet image download: AppState not available — skipping");
@@ -79,7 +77,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // Trim before dialling: a pasted address with surrounding
                 // whitespace passed the blank filter but failed every
                 // TcpStream::connect verbatim, leaving LAN sync dead.
-                let server_addr = trimmed_lan_value(
+                let server_addr = trimmed_identity(
                     kasirmu_core::Settings::get(&db, "lan_client.server_addr")
                         .ok()
                         .flatten(),
@@ -322,7 +320,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 // both sides keeps a padded stored/wire
                                 // tenant matching the same tenant
                                 // unpadded.
-                                let store_tenant = trimmed_lan_value(
+                                let store_tenant = trimmed_identity(
                                     kasirmu_core::Settings::get(&db, "license.tenant_id")
                                         .ok()
                                         .flatten(),

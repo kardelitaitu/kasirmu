@@ -749,3 +749,210 @@ fn ensure_terminal_addressable_follows_the_device_identity_when_the_id_is_taken(
         "the id-only match must not be rebound — a different device owns term-1"
     );
 }
+
+#[test]
+fn create_terminal_refuses_padded_or_control_identities() {
+    // A padded device_id persists beside the real one: device_id UNIQUE
+    // sees two spellings, while boot/binding lookups trim the candidate
+    // and exact-match, so the padded row is a phantom no device resolves
+    // to and the duplicate-device guard is bypassed. Control spellings
+    // are garbled material no mint door produces. The row id and the
+    // display name take the same refusal (name keeps interior spaces).
+    let conn = fresh();
+    let s = store(&conn);
+    s.create_terminal(&make_terminal("term-real", "Front Register", "dev-1"))
+        .unwrap();
+    for (id, name, device, field) in [
+        ("term-pad", "Pad", " dev-1 ", "device_id"),
+        ("term-ctl", "Ctl", "dev\u{7}1", "device_id"),
+        ("term-tab", "Tab", "\tdev-2", "device_id"),
+        (" term-pad-id ", "Pad Id", "dev-3", "id"),
+        ("term-pad-name", " Front ", "dev-4", "name"),
+        ("term-ctl-name", "Front\u{7}", "dev-5", "name"),
+    ] {
+        let err = s
+            .create_terminal(&make_terminal(id, name, device))
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{id:?}/{name:?}/{device:?} must refuse as {field}: {err:?}"
+        );
+    }
+    assert_eq!(s.count_terminals().unwrap(), 1, "no phantom row persists");
+    assert_eq!(
+        s.get_terminal_by_device_id("dev-1").unwrap().unwrap().id,
+        "term-real",
+        "the exact device identity still resolves to the real row"
+    );
+    // Interior spaces are part of the value (display name, hostname-style
+    // device identity): the mint doors keep them, so the writer must too.
+    s.create_terminal(&make_terminal("term-spaced", "Back Counter", "back pc"))
+        .unwrap();
+    assert_eq!(
+        s.get_terminal_by_device_id("back pc").unwrap().unwrap().id,
+        "term-spaced"
+    );
+}
+
+#[test]
+fn update_terminal_refuses_inexact_identities_and_keeps_the_row() {
+    // The update door must take create_terminal's exact guard: a padded
+    // device_id would replace the real identity with a phantom spelling
+    // exact-match lookups cannot resolve, and blank/control spellings are
+    // garbled material no mint door produces.
+    let conn = fresh();
+    seed_terminals(&conn);
+    let s = store(&conn);
+    let before = s.get_terminal("term-1").unwrap().unwrap();
+
+    for (id, name, device, field) in [
+        (" term-1 ", "Front Register", "dev-001", "id"),
+        ("term\u{7}-1", "Front Register", "dev-001", "id"),
+        ("", "Front Register", "dev-001", "id"),
+        ("   ", "Front Register", "dev-001", "id"),
+        ("term-1", " Front Register ", "dev-001", "name"),
+        ("term-1", "Front\u{7}Register", "dev-001", "name"),
+        ("term-1", "", "dev-001", "name"),
+        ("term-1", "   ", "dev-001", "name"),
+        ("term-1", "Front Register", " dev-001 ", "device_id"),
+        ("term-1", "Front Register", "dev\u{7}001", "device_id"),
+        ("term-1", "Front Register", "", "device_id"),
+        ("term-1", "Front Register", "   ", "device_id"),
+    ] {
+        let err = s
+            .update_terminal(&make_terminal(id, name, device))
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{id:?}/{name:?}/{device:?} must refuse as {field}: {err:?}"
+        );
+    }
+    let after = s.get_terminal("term-1").unwrap().unwrap();
+    assert_eq!(after.name, before.name, "a refused update must not land");
+    assert_eq!(after.device_id, before.device_id);
+    assert_eq!(after.updated_at, before.updated_at);
+
+    // An exact but unknown id is still NotFound, not a validation refusal.
+    let err = s
+        .update_terminal(&make_terminal("term-ghost", "Ghost", "dev-ghost"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::NotFound { entity, id } if *entity == "terminal" && id == "term-ghost"),
+        "{err:?}"
+    );
+
+    // Interior spaces are part of the value and still update exactly.
+    s.update_terminal(&make_terminal("term-1", "Front Counter", "front pc"))
+        .unwrap();
+    let loaded = s.get_terminal("term-1").unwrap().unwrap();
+    assert_eq!(loaded.name, "Front Counter");
+    assert_eq!(loaded.device_id, "front pc");
+}
+
+#[test]
+fn update_terminal_binding_refuses_inexact_identities_and_keeps_the_binding() {
+    // Every binding column is matched verbatim at boot, so a padded,
+    // blank, whitespace-bearing or control spelling can never name the
+    // store/instance/signature it almost spells.
+    let conn = fresh();
+    seed_terminals(&conn);
+    let s = store(&conn);
+    s.update_terminal_binding("term-1", "default", "instance-1", "sig-abc")
+        .unwrap();
+
+    for (terminal, store_id, instance, signature, field) in [
+        (
+            " term-1 ",
+            "default",
+            "instance-1",
+            "sig-abc",
+            "terminal_id",
+        ),
+        (
+            "term\u{7}-1",
+            "default",
+            "instance-1",
+            "sig-abc",
+            "terminal_id",
+        ),
+        ("", "default", "instance-1", "sig-abc", "terminal_id"),
+        (
+            "term-1",
+            " default ",
+            "instance-1",
+            "sig-abc",
+            "bound_store_id",
+        ),
+        (
+            "term-1",
+            "def\u{7}ault",
+            "instance-1",
+            "sig-abc",
+            "bound_store_id",
+        ),
+        ("term-1", "", "instance-1", "sig-abc", "bound_store_id"),
+        (
+            "term-1",
+            "default",
+            " instance-1 ",
+            "sig-abc",
+            "bound_instance_id",
+        ),
+        (
+            "term-1",
+            "default",
+            "instance\u{7}1",
+            "sig-abc",
+            "bound_instance_id",
+        ),
+        ("term-1", "default", "", "sig-abc", "bound_instance_id"),
+        (
+            "term-1",
+            "default",
+            "instance-1",
+            " sig-abc ",
+            "binding_signature",
+        ),
+        (
+            "term-1",
+            "default",
+            "instance-1",
+            "sig\u{7}abc",
+            "binding_signature",
+        ),
+        ("term-1", "default", "instance-1", "", "binding_signature"),
+        (
+            "term-1",
+            "default",
+            "instance-1",
+            "sig abc",
+            "binding_signature",
+        ),
+    ] {
+        let err = s
+            .update_terminal_binding(terminal, store_id, instance, signature)
+            .unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{terminal:?}/{store_id:?}/{instance:?}/{signature:?} must refuse as {field}: {err:?}"
+        );
+    }
+    assert_eq!(
+        s.get_terminal_binding("term-1").unwrap(),
+        Some((
+            "default".to_string(),
+            "instance-1".to_string(),
+            "sig-abc".to_string()
+        )),
+        "a refused binding update must not land"
+    );
+
+    // An exact but unknown terminal is still NotFound.
+    let err = s
+        .update_terminal_binding("term-ghost", "default", "instance-1", "sig-abc")
+        .unwrap_err();
+    assert!(
+        matches!(&err, CoreError::NotFound { entity, id } if *entity == "terminal" && id == "term-ghost"),
+        "{err:?}"
+    );
+}

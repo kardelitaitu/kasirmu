@@ -1984,6 +1984,90 @@ fn ack_order_already_ready_is_noop() {
     assert!(!result, "ack on non-pending order should return false");
 }
 
+#[test]
+fn ack_refuses_inexact_order_and_device_ids() {
+    // acked_by_device is stamped verbatim, so a padded device id used to
+    // advance the ticket under a spelling no device lookup can name; a
+    // padded order id silently read as "another device won" (false). Both
+    // ids are minted/exact: refuse as Validation and leave the order
+    // pending and unstamped.
+    let conn = fresh();
+    let s = store(&conn);
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("SKU-1"), 1, price(100)))
+        .unwrap();
+    let sale = Sale::from_cart_with_user(&cart, None).unwrap();
+    s.create_sale(&sale).unwrap();
+    let kds_order = s
+        .create_kds_order(crate::CreateKdsOrderInput {
+            sale_id: sale.id.clone(),
+            store_id: None,
+            items_summary: "Item".into(),
+            item_count: 1,
+            kitchen_zone: None,
+            notes: String::default(),
+            table_number: None,
+            priority: false,
+        })
+        .unwrap();
+
+    let padded_order = format!(" {} ", kds_order.id);
+    for bad in [padded_order.as_str(), "", "  ", "ord\u{1}er", "ord er"] {
+        let err = s
+            .ack_kds_order(bad, "device-a")
+            .expect_err("an inexact order id must be refused, not false");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "order_id"),
+            "ack order {bad:?}: got {err:?}"
+        );
+    }
+    for bad in [" device-a", "device-a ", "", "  ", "dev\u{1}ice", "dev ice"] {
+        let err = s
+            .ack_kds_order(&kds_order.id, bad)
+            .expect_err("an inexact device id must be refused, not stamped");
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "device_id"),
+            "ack device {bad:?}: got {err:?}"
+        );
+    }
+
+    let (status, acked_by, acked_at, started_at): (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    ) = conn
+        .query_row(
+            "SELECT status, acked_by_device, acked_at, started_at FROM kds_orders WHERE id = ?1",
+            rusqlite::params![kds_order.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        status, "pending",
+        "a refused ack must not advance the order"
+    );
+    assert_eq!(
+        acked_by, None,
+        "a refused ack must not stamp acked_by_device"
+    );
+    assert_eq!(acked_at, None);
+    assert_eq!(started_at, None);
+
+    assert!(
+        s.ack_kds_order(&kds_order.id, "device-a").unwrap(),
+        "exact ids still ack"
+    );
+    let acked_by: Option<String> = conn
+        .query_row(
+            "SELECT acked_by_device FROM kds_orders WHERE id = ?1",
+            rusqlite::params![kds_order.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(acked_by.as_deref(), Some("device-a"));
+}
+
 // ── Multi-KDS plan §7.3 tests ────────────────────────────────
 
 #[test]
@@ -4043,6 +4127,131 @@ fn replicated_line(id: &str, order_id: &str, status: &str) -> KdsLineItem {
         ready_at: None,
         served_at: None,
         created_at: "2026-10-06T09:00:00Z".to_string(),
+    }
+}
+
+/// LAN ingest must refuse a blank, whitespace-padded or control-bearing
+/// identity before it mints the phantom parent sale: a padded sale_id
+/// created a sale row no terminal owns, and a blank order/store/line
+/// identity landed a ticket no reader can exact-match. Refusal is a
+/// Validation naming the field, with zero rows written.
+#[test]
+fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
+    // (mutator label, expected field) — each case poisons one identity.
+    type PoisonCase = (
+        &'static str,
+        &'static str,
+        Box<dyn Fn(&mut KdsOrder, &mut KdsLineItem, &mut Vec<String>)>,
+    );
+    let cases: Vec<PoisonCase> = vec![
+        (
+            "blank order id",
+            "kds_order_id",
+            Box::new(|o, _, _| o.id = "  ".into()),
+        ),
+        (
+            "padded order id",
+            "kds_order_id",
+            Box::new(|o, _, _| o.id = " kds-ingest-1 ".into()),
+        ),
+        (
+            "control order id",
+            "kds_order_id",
+            Box::new(|o, _, _| o.id = "kds\u{1}ingest-1".into()),
+        ),
+        (
+            "blank sale id",
+            "sale_id",
+            Box::new(|o, _, _| o.sale_id = String::new()),
+        ),
+        (
+            "padded sale id",
+            "sale_id",
+            Box::new(|o, _, _| o.sale_id = " sale-1 ".into()),
+        ),
+        (
+            "control sale id",
+            "sale_id",
+            Box::new(|o, _, _| o.sale_id = "sale\t1".into()),
+        ),
+        (
+            "blank store id",
+            "store_id",
+            Box::new(|o, _, _| o.store_id = Some(" ".into())),
+        ),
+        (
+            "padded store id",
+            "store_id",
+            Box::new(|o, _, _| o.store_id = Some(" store-main".into())),
+        ),
+        (
+            "control store id",
+            "store_id",
+            Box::new(|o, _, _| o.store_id = Some("store\u{7f}main".into())),
+        ),
+        (
+            "padded target instance",
+            "target_instance_id",
+            Box::new(|o, _, _| o.target_instance_id = Some(" station-1".into())),
+        ),
+        (
+            "blank line id",
+            "kds_line_id",
+            Box::new(|_, l, _| l.id = String::new()),
+        ),
+        (
+            "padded line order id",
+            "kds_order_id",
+            Box::new(|_, l, _| l.kds_order_id = " kds-ingest-1".into()),
+        ),
+        (
+            "blank line sku",
+            "sku",
+            Box::new(|_, l, _| l.sku = "   ".into()),
+        ),
+        (
+            "padded line sku",
+            "sku",
+            Box::new(|_, l, _| l.sku = " BURGER ".into()),
+        ),
+        (
+            "control line sku",
+            "sku",
+            Box::new(|_, l, _| l.sku = "BUR\u{2}GER".into()),
+        ),
+        (
+            "blank target",
+            "target_instance_id",
+            Box::new(|_, _, t| t[0] = String::new()),
+        ),
+        (
+            "padded target",
+            "target_instance_id",
+            Box::new(|_, _, t| t[0] = "station-1 ".into()),
+        ),
+    ];
+    for (label, want_field, poison) in cases {
+        let conn = fresh();
+        let s = store(&conn);
+        let mut order = replicated_order("kds-ingest-1", "pending");
+        let mut line = replicated_line("kds-ingest-line-1", "kds-ingest-1", "pending");
+        let mut targets = vec!["station-1".to_string()];
+        poison(&mut order, &mut line, &mut targets);
+        let err = s
+            .ingest_kds_order(&order, &[line], &targets)
+            .expect_err(label);
+        match err {
+            CoreError::Validation { field, .. } => {
+                assert_eq!(field, want_field, "{label}");
+            }
+            other => panic!("{label}: expected Validation, got {other:?}"),
+        }
+        for table in ["sales", "kds_orders", "kds_line_items", "kds_order_targets"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{label}: no phantom row in {table}");
+        }
     }
 }
 

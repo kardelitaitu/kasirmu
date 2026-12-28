@@ -1622,6 +1622,12 @@ step "register hygiene self-test" "$PYTHON scripts/checks/check-register-hygiene
 # any future {:?} log; 19 structs fixed in 068d9674f, 22 more at wiring.
 step "secret debug" "$PYTHON scripts/checks/check-secret-debug.py" "$PYTHON" scripts/checks/check-secret-debug.py
 step "secret debug self-test" "$PYTHON scripts/checks/check-secret-debug.py --self-test" "$PYTHON" scripts/checks/check-secret-debug.py --self-test
+# Identity ingress census: 64 fn definitions implemented trim-blank/
+# padded/control identity logic outside foundation::identity, each with
+# its own strictness. Shape-based census; baseline is shrink-only, so
+# migrating a helper to the seam must delete its baseline entry.
+step "identity helpers" "$PYTHON scripts/verify/verify-identity-helpers.py" "$PYTHON" scripts/verify/verify-identity-helpers.py
+step "identity helpers self-test" "$PYTHON scripts/verify/verify-identity-helpers.py --self-test" "$PYTHON" scripts/verify/verify-identity-helpers.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

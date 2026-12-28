@@ -18,6 +18,8 @@
 //! Removed in `20261014_kds_drop_pairing_tokens.sql`; do not reintroduce a
 //! credential here without a consumer that actually checks it.
 
+use foundation::{validate_identity, validate_identity_exact};
+
 use crate::db::Store;
 use crate::error::CoreError;
 use rusqlite::params;
@@ -35,6 +37,16 @@ impl Store<'_> {
         &self,
         input: RegisterKdsDeviceInput,
     ) -> Result<KdsDevice, CoreError> {
+        // Identities are stored and matched verbatim: the POS id by the
+        // list door, station ids by routing, the name by the unique guard
+        // below. A blank/padded/control spelling registers a device no
+        // exact-match consumer can name (or a second " Grill" beside
+        // "Grill"); the name keeps interior space, the ids keep none.
+        validate_identity_exact("name", &input.name)?;
+        validate_identity("restaurant_pos_id", &input.restaurant_pos_id)?;
+        for station_id in &input.station_ids {
+            validate_identity("station_ids", station_id)?;
+        }
         // Enforce unique name per restaurant POS.
         let existing: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM kds_devices WHERE name = ?1 AND restaurant_pos_id = ?2",
@@ -83,6 +95,9 @@ impl Store<'_> {
 
     /// Retrieve a KDS device by ID.
     pub fn get_kds_device(&self, id: &str) -> Result<Option<KdsDevice>, CoreError> {
+        // Minted uuid, matched verbatim: a padded/blank/control spelling
+        // must refuse, not read as None like a device that never existed.
+        validate_identity("id", id)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, name, restaurant_pos_id, station_ids, is_active, last_seen_at, connection_status, created_at, updated_at
              FROM kds_devices WHERE id = ?1",
@@ -99,6 +114,11 @@ impl Store<'_> {
         &self,
         restaurant_pos_id: &str,
     ) -> Result<Vec<KdsDevice>, CoreError> {
+        // Matched verbatim, so blank/padded/control must refuse rather than
+        // silently list nothing — but exact, not strict: the bridge falls
+        // back to the session terminal_id, whose hostname-style spelling may
+        // carry interior space and must keep listing (empty) as itself.
+        validate_identity_exact("restaurant_pos_id", restaurant_pos_id)?;
         let mut stmt = self.conn.prepare(
             "SELECT id, name, restaurant_pos_id, station_ids, is_active, last_seen_at, connection_status, created_at, updated_at
              FROM kds_devices WHERE restaurant_pos_id = ?1 ORDER BY name",
@@ -129,6 +149,7 @@ impl Store<'_> {
         id: &str,
         status: KdsConnectionStatus,
     ) -> Result<(), CoreError> {
+        validate_identity("id", id)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let last_seen = if status == KdsConnectionStatus::Connected {
             Some(now.clone())
@@ -150,6 +171,7 @@ impl Store<'_> {
 
     /// Deactivate a KDS device.
     pub fn deactivate_kds_device(&self, id: &str) -> Result<(), CoreError> {
+        validate_identity("id", id)?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let affected = self.conn.execute(
             "UPDATE kds_devices SET is_active = 0, updated_at = ?1 WHERE id = ?2",

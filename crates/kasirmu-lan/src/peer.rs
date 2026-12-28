@@ -225,9 +225,12 @@ pub fn fuzz_parse_discover_msg(
 /// in [`dispatch_uplink`] (an empty binding is unbound): it must not
 /// manufacture a subscription, erase an identity bound earlier, or
 /// key the offline-replay queue by a shared `Device("")` that every
-/// empty-id peer would drain and fill. Normalising at this single
-/// ingestion point keeps the subscription, the identity binding and
-/// the replay key in agreement.
+/// empty-id peer would drain and fill. Padded/control spellings are
+/// dropped the same way by `kds_sync::subscription_from_wire` (the
+/// strict `foundation::identity` classification), as are malformed
+/// station entries. Normalising at this single ingestion point keeps
+/// the subscription, the identity binding and the replay key in
+/// agreement.
 /// Longest `device_id` that may bind an identity. Real ids are UUIDs or
 /// short terminal names; the id is cloned into replay-queue keys (one
 /// clone per buffered event in the eviction index) and written to logs,

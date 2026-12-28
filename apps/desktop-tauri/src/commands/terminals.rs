@@ -274,3 +274,7 @@ pub async fn clear_device_binding_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "terminals_tests.rs"]
+mod tests;

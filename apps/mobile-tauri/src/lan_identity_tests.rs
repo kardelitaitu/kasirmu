@@ -90,103 +90,15 @@ fn sealed_padded_secret_is_trimmed_before_use() {
 }
 
 #[test]
-fn padded_server_address_is_trimmed_before_dialling() {
-    // setup_lan filtered blank addresses but passed the stored value to
-    // TcpStream::connect verbatim, so an address pasted with surrounding
-    // whitespace failed every dial and LAN sync stayed dead.
-    assert_eq!(
-        trimmed_lan_value(Some("  192.168.1.20:9180\n".to_string())),
-        Some("192.168.1.20:9180".to_string())
-    );
-}
-
-#[test]
-fn blank_lan_values_read_as_absent() {
-    assert_eq!(trimmed_lan_value(None), None);
-    assert_eq!(trimmed_lan_value(Some(String::new())), None);
-    assert_eq!(trimmed_lan_value(Some("   ".to_string())), None);
-}
-
-#[test]
-fn padded_tenant_ids_match_after_trimming() {
-    // The CRDT tenant gate compares exactly; a padded stored
-    // license.tenant_id (or padded wire tenant) mismatched the same
-    // tenant unpadded and every replicated delta was skipped. A
-    // whitespace-only tenant is unstamped, not a tenant named spaces.
-    let store = trimmed_lan_value(Some(" tenant-a ".to_string()));
-    let batch = trimmed_lan_value(Some("tenant-a".to_string()));
-    assert!(kasirmu_lan::crdt_sync::delta_belongs_to_store(
-        store.as_deref(),
-        batch.as_deref()
-    ));
-    assert_eq!(trimmed_lan_value(Some("  ".to_string())), None);
-    // Interior whitespace is part of the value, not paste noise.
-    assert_eq!(
-        trimmed_lan_value(Some(" tenant a ".to_string())),
-        Some("tenant a".to_string())
-    );
-}
-
-#[test]
-fn crdt_batch_mixed_with_another_tenants_item_is_refused() {
-    // The gate judged only the first item, then the whole batch was
-    // inserted into this store's outbox: a batch led by this store's
-    // own item smuggled another tenant's mutations in behind it.
-    assert!(!crdt_batch_belongs_to_store(
-        Some("tenant-a"),
-        ["tenant-a", "tenant-b"]
-    ));
-    assert!(!crdt_batch_belongs_to_store(
-        Some("tenant-a"),
-        ["tenant-a", "tenant-a", "tenant-b"]
-    ));
-}
-
-#[test]
-fn crdt_batch_blank_first_item_does_not_smuggle_another_tenant() {
-    // Blank is unstamped and applies on its own, so a blank first item
-    // waved the rest of the batch through unjudged.
-    assert!(!crdt_batch_belongs_to_store(
-        Some("tenant-a"),
-        ["", "tenant-b"]
-    ));
-    assert!(!crdt_batch_belongs_to_store(
-        Some("tenant-a"),
-        ["  ", "tenant-b"]
-    ));
-}
-
-#[test]
-fn crdt_batch_mixing_two_tenants_is_refused_for_unstamped_store() {
-    // An unstamped store keeps the legacy apply for a single tenant's
-    // batch, but a batch naming two tenants cannot belong to one store.
-    assert!(!crdt_batch_belongs_to_store(None, ["tenant-a", "tenant-b"]));
-    assert!(!crdt_batch_belongs_to_store(
-        Some("  "),
-        ["tenant-a", "tenant-b"]
-    ));
-}
-
-#[test]
-fn crdt_batch_padded_same_tenant_applies() {
-    assert!(crdt_batch_belongs_to_store(
-        Some(" tenant-a "),
-        [" tenant-a", "tenant-a ", ""]
-    ));
-}
-
-#[test]
-fn crdt_batch_single_other_tenant_item_is_refused() {
-    assert!(!crdt_batch_belongs_to_store(Some("tenant-a"), ["tenant-b"]));
-}
-
-#[test]
-fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
-    assert!(crdt_batch_belongs_to_store(Some("tenant-a"), ["", "  "]));
-    assert!(crdt_batch_belongs_to_store(None, ["tenant-a"]));
-    assert!(crdt_batch_belongs_to_store(
-        Some("tenant-a"),
-        std::iter::empty()
-    ));
-    assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
+fn sealed_all_zero_secret_falls_back_to_ephemeral() {
+    // 64 hex zeros pass a length/hex check but are not an identity:
+    // the LAN crate refuses the all-zero static key (StaticKeyZero,
+    // the shape a corrupt or failed write produces), so presenting
+    // it fails every handshake and the reconnect loop retries the
+    // same bricked identity forever instead of falling back to the
+    // ephemeral identity. It is also a known, shared secret: every
+    // tablet that sealed it would present the same pinnable key.
+    let db = kasirmu_core::migrations::fresh_db();
+    seal(&db, &"0".repeat(64));
+    assert!(load_or_create_noise_static(&db).is_none());
 }

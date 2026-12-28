@@ -275,3 +275,40 @@ func TestValidateIDTokenRejectsMalformedTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestExchangeOAuthCodeDoesNotForwardSecretOnRedirect(t *testing.T) {
+	// The form body carries client_secret, the authorization code, and the
+	// PKCE verifier — credentials for the configured token endpoint only.
+	// Go follows 307/308 by re-sending the body (PostForm sets GetBody), so
+	// the default client would hand all three to whatever origin a
+	// Location header names. The production endpoint is a fixed Google
+	// address that never redirects; a redirect is a misconfiguration or a
+	// compromised upstream and must be refused, not followed.
+	var targetHits int
+	var targetForm url.Values
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		if err := r.ParseForm(); err == nil {
+			targetForm = r.PostForm
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id_token":"tok-redirected"}`))
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/token", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	resp, err := exchangeOAuthCode(redirector.URL, "cid", "the-client-secret",
+		"https://x/cb", "the-code", "the-verifier")
+	if err == nil {
+		t.Errorf("a redirect from the token endpoint must be refused, got resp %+v", resp)
+	} else if !strings.Contains(err.Error(), "307") {
+		t.Errorf("error should name the redirect status so the misconfiguration is diagnosable: %v", err)
+	}
+	if targetHits != 0 {
+		t.Errorf("redirect target was contacted %d time(s) with client_secret=%q code=%q code_verifier=%q; the exchange credentials must never leave the configured endpoint",
+			targetHits, targetForm.Get("client_secret"), targetForm.Get("code"), targetForm.Get("code_verifier"))
+	}
+}

@@ -35,6 +35,8 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+use crate::identity::trimmed_identity_ref;
+
 /// What the browser redirect carried back to the loopback listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkCallback {
@@ -483,12 +485,6 @@ pub fn consume_retry_delay(attempt: u32) -> Duration {
     Duration::from_millis(600 * u64::from(attempt))
 }
 
-/// A tenant id as it may be judged: trimmed, with a blank or absent
-/// value meaning "unnamed" rather than a tenant named spaces.
-pub fn normalized_tenant(tenant: Option<&str>) -> Option<&str> {
-    tenant.map(str::trim).filter(|t| !t.is_empty())
-}
-
 /// Whether a pre-session link reply may store its sync credential here.
 ///
 /// A bound install accepts only its own tenant's credential (same-tenant
@@ -505,8 +501,8 @@ pub fn link_store_refused(
     has_credential: bool,
     incoming_tenant: Option<&str>,
 ) -> bool {
-    let incoming = normalized_tenant(incoming_tenant);
-    match normalized_tenant(bound_tenant) {
+    let incoming = trimmed_identity_ref(incoming_tenant);
+    match trimmed_identity_ref(bound_tenant) {
         Some(bound) => incoming != Some(bound),
         None => populated && has_credential,
     }
@@ -521,10 +517,10 @@ pub fn tenant_binding_to_record<'a>(
     bound_tenant: Option<&str>,
     incoming_tenant: Option<&'a str>,
 ) -> Option<&'a str> {
-    if normalized_tenant(bound_tenant).is_some() {
+    if trimmed_identity_ref(bound_tenant).is_some() {
         return None;
     }
-    normalized_tenant(incoming_tenant)
+    trimmed_identity_ref(incoming_tenant)
 }
 
 /// The exact refusal a foreign-tenant link earns at the door. The

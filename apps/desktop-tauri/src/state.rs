@@ -96,6 +96,25 @@ pub(crate) use db_open::{shm_path_for, sqlite_header_uses_wal};
 const COMPUTERNAME_ENV: &str = "COMPUTERNAME";
 const HOSTNAME_ENV: &str = "HOSTNAME";
 
+/// Device id the multi-terminal startup lookup names this machine by:
+/// `COMPUTERNAME` when it names one, else `HOSTNAME`, else none.
+///
+/// Pure decision inner for [`AppState::new`], split from the env reads
+/// so the precedence is testable without mutating process env. Each
+/// candidate goes through the foundation identity seam's
+/// strict-control classifier -- the same one the bridge boot/health
+/// doors use -- so a blank or control-carrying value is no id at all
+/// and must not shadow the next name (an environment exporting
+/// `COMPUTERNAME=` would otherwise leave a bound terminal unpinned at
+/// startup: `terminal_id` stays `None`, so inventory pub/sub and sale
+/// attribution lose the terminal the `HOSTNAME` row names), and a
+/// padded value looks up the trimmed terminal it names instead of
+/// missing the exact-match row.
+fn startup_device_id(computername: Option<String>, hostname: Option<String>) -> Option<String> {
+    foundation::identity::trimmed_identity_strict_control(computername)
+        .or_else(|| foundation::identity::trimmed_identity_strict_control(hostname))
+}
+
 /// Default session TTL when `session.ttl_seconds` is missing,
 /// unparseable, or negative: 24 hours. Missing must never mean
 /// "never expires" — that is an explicit operator choice (exactly
@@ -318,6 +337,17 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// True when the running local API server serves `store_id`.
+    /// Keyed on the serving store recorded on the handle, never the
+    /// persisted selection, which may have diverged from it.
+    pub async fn local_api_serves(&self, store_id: &str) -> bool {
+        self.local_api
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|h| h.serves(store_id))
+    }
+
     /// Open the DB at `<app_data_dir>/kasir.db`, run migrations, and
     /// create the empty driver registry.
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {
@@ -452,10 +482,11 @@ impl AppState {
         let terminal_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let reg = kasirmu_core::Settings::load_features(&conn).unwrap_or_default();
         if reg.is_enabled(kasirmu_core::Feature::MultiTerminal) {
-            let device_id = std::env::var(COMPUTERNAME_ENV)
-                .or_else(|_| std::env::var(HOSTNAME_ENV))
-                .unwrap_or_default();
-            if !device_id.is_empty() {
+            let device_id = startup_device_id(
+                std::env::var(COMPUTERNAME_ENV).ok(),
+                std::env::var(HOSTNAME_ENV).ok(),
+            );
+            if let Some(device_id) = device_id {
                 let store = kasirmu_core::db::Store::new(&conn);
                 if let Ok(Some(terminal)) = store.get_terminal_by_device_id(&device_id) {
                     *terminal_id.blocking_lock() = Some(terminal.id.clone());
@@ -483,8 +514,10 @@ impl AppState {
 
         let registry = Arc::new(DriverRegistry::default());
 
-        // Load plugins from <app_data_dir>/plugins/.
-        let plugins_dir = app.path().app_data_dir().ok().map(|d| d.join("plugins"));
+        // Load plugins from <app_data_dir>/plugins/. A non-absolute
+        // resolution loads NO plugins: plugin code must never come
+        // from a directory relative to the launch CWD.
+        let plugins_dir = resolve_plugins_dir(app.path().app_data_dir());
         // A failed plugin load yields a degraded manager, not None:
         // None means "no plugins", and mapping a broken set to it let
         // checkout proceed unvalidated. The degraded manager fails
@@ -552,13 +585,13 @@ impl AppState {
 
 /// Copy the newest `tenant_subscription` row to the `'default'` key
 /// when that key is missing. Returns `true` when a row was written.
-///
 /// Extracted from [`AppState::new`] so the decision is testable without
 /// a Tauri handle. Errors propagate: the caller logs them (the repair
 /// is non-fatal at boot, but a silent failure leaves quota readers
 /// locked with nothing in the log to explain why). When `'default'`
 /// already exists — or no row exists at all — this is a no-op and the
-/// existing row is never overwritten.
+/// existing row is never overwritten. The legacy cleartext `api_key`
+/// is not copied: the live key lives sealed in settings only.
 fn reconcile_default_tenant_subscription(conn: &Connection) -> Result<bool, rusqlite::Error> {
     let has_default: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM tenant_subscription WHERE tenant_id = 'default')",
@@ -570,7 +603,7 @@ fn reconcile_default_tenant_subscription(conn: &Connection) -> Result<bool, rusq
     }
     let written = conn.execute(
         "INSERT OR IGNORE INTO tenant_subscription (tenant_id, tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key)
-         SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, api_key
+         SELECT 'default', tier_key, status, expires_at, max_locations, max_pos_instances, allowed_types_json, signature, signed_payload, ''
          FROM tenant_subscription
          ORDER BY updated_at DESC
          LIMIT 1",
@@ -589,7 +622,10 @@ fn reconcile_default_tenant_subscription(conn: &Connection) -> Result<bool, rusq
 /// promote it to primary with an explicit `UPDATE`, because an
 /// `INSERT OR IGNORE` cannot change the existing `is_primary` value — leaving
 /// `get_primary_location()` (which queries `is_primary = 1`) returning `None`
-/// and breaking boot on a fresh install.
+/// and breaking boot on a fresh install. The same guarantee covers the
+/// zero-primary state with no `'default'` row at all: exactly one existing
+/// location is promoted (see the repair ordering inline) rather than
+/// booting primary-less.
 fn seed_primary_store(conn: &mut Connection) -> Result<(), rusqlite::Error> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let count: i64 = tx.query_row("SELECT COUNT(*) FROM locations", [], |r| r.get(0))?;
@@ -602,19 +638,43 @@ fn seed_primary_store(conn: &mut Connection) -> Result<(), rusqlite::Error> {
         )?;
         tracing::info!("seeded default primary store profile");
     } else {
-        // Promote the canonical 'default' store to primary. The unique partial
-        // index on is_primary = 1 allows at most one primary store, so only
-        // promote when no other store is already primary (multi-store case).
-        let affected = tx.execute(
-            "UPDATE locations SET is_primary = 1
-             WHERE id = 'default'
-               AND NOT EXISTS (
-                 SELECT 1 FROM locations WHERE is_primary = 1 AND id != 'default'
-               )",
-            [],
-        )?;
-        if affected > 0 {
-            tracing::info!("promoted 'default' store profile to primary");
+        // Locations exist: leave exactly one primary. The unique partial
+        // index on is_primary = 1 allows at most one, so an existing
+        // primary is never displaced. With zero primaries the old code
+        // promoted only the 'default' row and silently booted with NO
+        // primary when that row was absent (deleted while secondary, a
+        // restored/cloud copy with every flag forced to 0) --
+        // get_primary_location() then returns None for the life of the
+        // process. Repair instead, with the 20261214 repair migration's
+        // ordering: a merchant location beats the untouched install
+        // placeholder (promoting that boots into an empty store owning
+        // no workspaces), then the canonical 'default', then the
+        // location owning the most workspaces, oldest first.
+        let promoted: Option<String> = tx
+            .query_row(
+                "UPDATE locations SET is_primary = 1
+                 WHERE id = (
+                   SELECT l.id FROM locations l
+                   ORDER BY
+                     CASE WHEN l.id = 'default'
+                            AND l.name IN ('Main Store', 'Default Store')
+                            AND EXISTS (SELECT 1 FROM locations o WHERE o.id != 'default')
+                          THEN 1 ELSE 0 END,
+                     CASE WHEN l.id = 'default' THEN 0 ELSE 1 END,
+                     (SELECT COUNT(*) FROM workspace_instances wi
+                       WHERE wi.location_id = l.id) DESC,
+                     l.created_at ASC,
+                     l.id ASC
+                   LIMIT 1
+                 )
+                   AND NOT EXISTS (SELECT 1 FROM locations WHERE is_primary = 1)
+                 RETURNING id",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = promoted {
+            tracing::info!(location_id = %id, "promoted store profile to primary");
         }
     }
     tx.commit()?;
@@ -1005,10 +1065,7 @@ fn start_plugin_watcher(
 /// check for a pending restore request; `AppState::new` itself resolves the same
 /// path through here, so both agree on one location.
 pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Internal(format!("resolving app data dir: {e}")))?;
+    let dir = resolve_app_data_dir(app.path().app_data_dir()).map_err(AppError::Internal)?;
 
     // ── Data-dir migration ─────────────────────────────────────────────
     // Before the bundle identifier change (com.ozpos.app → mu.kasir.app),
@@ -1195,6 +1252,67 @@ impl AppState {
         let mut state = Self::for_test();
         state.db_manager = db_manager;
         state
+    }
+}
+
+/// Decide which app data directory the shell may use. A relative,
+/// empty or "." resolution is refused: every consumer (the live
+/// database and its legacy migration copy, the plugins directory)
+/// would otherwise read, write and execute under the launch CWD
+/// instead of the per-user app data directory. Split from the
+/// `AppHandle` lookup so the refusal paths are testable without
+/// mocking Tauri; mirrors `resolve_media_cache_dir`.
+pub(crate) fn resolve_app_data_dir<E: std::fmt::Display>(
+    resolved: Result<PathBuf, E>,
+) -> Result<PathBuf, String> {
+    match resolved {
+        Ok(dir) if dir.is_absolute() => Ok(dir),
+        Ok(dir) => Err(format!(
+            "app data dir {dir:?} is not absolute; refusing to use a directory relative to the launch CWD"
+        )),
+        Err(e) => Err(format!("resolving app data dir: {e}")),
+    }
+}
+
+/// Decide which plugins directory may load executable plugin code.
+/// `None` means no plugins are loaded and none are watched; the
+/// refusal is logged loudly rather than silently mapping to the
+/// same `None` as a healthy no-plugin install.
+fn resolve_plugins_dir<E: std::fmt::Display>(resolved: Result<PathBuf, E>) -> Option<PathBuf> {
+    match resolve_app_data_dir(resolved) {
+        Ok(dir) => Some(dir.join("plugins")),
+        Err(e) => {
+            tracing::warn!("{e}; no plugins loaded");
+            None
+        }
+    }
+}
+
+/// Decide which media cache directory `bridge_ctx` may inject.
+/// `None` means no media root: bridge product-image/avatar doors then
+/// refuse instead of reading, writing and evicting files under a
+/// directory relative to the launch CWD. Split from the `AppHandle`
+/// lookup so the refusal paths are testable without mocking Tauri;
+/// mirrors the mobile shell and `resolve_image_push_cache_dir`.
+/// A missing handle stays silent — headless/test is its normal state
+/// and `bridge_ctx` is built per command.
+pub(crate) fn resolve_media_cache_dir<E: std::fmt::Display>(
+    resolved: Option<Result<PathBuf, E>>,
+) -> Option<PathBuf> {
+    match resolved {
+        Some(Ok(dir)) if dir.is_absolute() => Some(dir),
+        Some(Ok(dir)) => {
+            tracing::warn!(
+                cache_dir = %dir.display(),
+                "app cache dir is not absolute; no media root"
+            );
+            None
+        }
+        Some(Err(e)) => {
+            tracing::warn!("resolving app cache dir: {e}");
+            None
+        }
+        None => None,
     }
 }
 

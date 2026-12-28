@@ -508,6 +508,31 @@ async fn multi_tenant_surface_still_accepts_a_caller_supplied_tenant() {
     );
 }
 
+/// Admin mint must refuse a blank/padded (or otherwise invalid) tenant
+/// claim instead of minting it verbatim into the JWT: a padded tenant
+/// scopes the token to a tenant no other door will ever name.
+#[tokio::test]
+async fn admin_mint_refuses_blank_or_padded_tenant() {
+    for tenant in ["", "   ", " tenant-a", "tenant-a ", "tenant a"] {
+        let response = create_token_handler(
+            State(state_with_admin_key(None)),
+            HeaderMap::new(),
+            None,
+            Json(body_with_tenant("script", tenant)),
+        )
+        .await
+        .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "tenant {tenant:?} must be refused, not minted"
+        );
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "invalid_tenant", "tenant {tenant:?}");
+    }
+}
+
 /// The terminal client-credentials path takes its tenant from the registered
 /// `sync_terminals` row, never the body — so it is unaffected by the C39
 /// refusal, and it is already closed on the embedded surface by

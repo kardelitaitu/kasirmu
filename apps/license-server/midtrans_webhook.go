@@ -410,7 +410,20 @@ func fetchMidtransStatusHTTP(orderID, secret string) (midtransStatusResponse, er
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(secret+":")))
-	client := &http.Client{Timeout: 10 * time.Second}
+	// Never follow redirects: this answer is the server-side
+	// confirmation that a refund/chargeback is genuine before the
+	// handler mutates the subscription and records a revenue
+	// adjustment, so a redirect would let whatever origin the
+	// Location header names mint that confirmation (Go also retains
+	// Authorization on same-domain/subdomain redirects). The Core
+	// API is a fixed Midtrans address; a redirect surfaces below as
+	// its 3xx status error and the clawback fails closed.
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return midtransStatusResponse{}, fmt.Errorf("status API call failed: %w", err)

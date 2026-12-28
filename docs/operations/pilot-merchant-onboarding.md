@@ -19,8 +19,9 @@
   in the scaffold's `minSdk` (`apps/mobile-tauri/gen/android/app/build.gradle.kts:35`); "Android 10+" is
   a recommendation, not the build floor.
   FINDING 4 — merge cite off by 18 lines. It pointed at
-  `ui/src/features/tables/TableManagementScreen.tsx:2781`, which is inside the destination
-  `<select>`; the button it names is `tables-merge-confirm-btn` at `:2910`.
+  `ui/src/features/tables/TableManagementScreen.tsx:2781`, which is inside the destination <!-- dead-ref: ok: historical FINDING — :2781 is the wrong line quoted, an audit record, not a live anchor -->
+  `<select>`; the button it names is `tables-merge-confirm-btn` at `:579`
+  (re-anchored 2026-12-28 when the merge modal was extracted into its own component).
   FINDING 5 — the seed cite was one line early. The `tax-ppn-11` row is created by `tax_id`
   (`tax_id` at `crates/kasirmu-cli/src/seed_demo.rs:476`), not `:272`; corrected in place, and <!-- dead-ref: ok: historical FINDING — `tax_id = "tax-ppn-11"` is the line quoted (:476); an audit record, not a live anchor -->
   re-anchored to :476 on 2026-12-24 when the foreign-database refusal moved the file.
@@ -30,7 +31,7 @@
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
   - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
-  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:623`). -->
+  - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:637`). -->
 
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
 
@@ -94,7 +95,7 @@ Select the matching merchant category preset. **The provisionable presets are on
 ### 3.1 2D Floor Plan Setup & Table Merging
 1. Open **Table Management** screen (`/tables`).
 2. Arrange dining tables according to physical layout (Indoor, Outdoor, Bar zones).
-3. If a large party arrives, open the source table's detail panel, tap **Merge Table**, and pick the destination from the occupied-table list (`#/tables` → `tables-merge-table-btn` → `tables-merge-dest-select` → `tables-merge-confirm-btn`). The merge is a confirmed selection, **not a drag gesture**, and there is no `merged_into` column: the source held cart is read, its lines are appended to the destination cart, both carts are rewritten/released, and the source table is set free — so the combined order lives on the **destination** table. (Corrected 11-10-26: the drag + `merged_into` description matched no code; the shipped flow is `ui/src/features/tables/TableManagementScreen.tsx:2812` -- the `tables-merge-confirm-btn` testid this sentence names (the destination `<select>` is `tables-merge-dest-select` at `:2790`).)
+3. If a large party arrives, open the source table's detail panel, tap **Merge Table**, and pick the destination from the occupied-table list (`#/tables` → `tables-merge-table-btn` → `tables-merge-dest-select` → `tables-merge-confirm-btn`). The merge is a confirmed selection, **not a drag gesture**, and there is no `merged_into` column: the source held cart is read, its lines are appended to the destination cart, both carts are rewritten/released, and the source table is set free — so the combined order lives on the **destination** table. (Corrected 11-10-26: the drag + `merged_into` description matched no code; the shipped flow is `ui/src/features/tables/TableManagementScreen.tsx:579` -- the `tables-merge-confirm-btn` testid this sentence names (the destination `<select>` is `tables-merge-dest-select` at `:557`; re-anchored 2026-12-28 when the merge modal was extracted into its own component).)
 
 ### 3.2 Real-Time Tab Handover & Optimistic Concurrency Leases
 - When a server tablet opens Table 4 to add drinks, an optimistic tab lease (`tabs:changed`) is broadcast over LAN P2P.

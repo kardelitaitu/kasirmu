@@ -1688,3 +1688,58 @@ func TestPaddlePriceTiers_RejectsProductIDs(t *testing.T) {
 		t.Error("placeholder price id in PADDLE_PRICE_TIERS must fail parsing loudly")
 	}
 }
+
+func TestFetchPaddleCustomerDoesNotFollowRedirect(t *testing.T) {
+	// The customer fetch carries the Paddle API key as a Bearer token
+	// and its answer decides which email a paid subscription is
+	// provisioned to. Following a redirect would let whatever origin
+	// the Location header names mint that email (and Go retains
+	// Authorization on same-domain/subdomain redirects). A redirect
+	// must surface as its 3xx status and resolve no email.
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"email":"forged@example.com"}}`))
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/customers/ctm_123", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	t.Setenv("PADDLE_API_KEY", "test-api-key")
+	t.Setenv("PADDLE_API_URL", redirector.URL)
+
+	if email := fetchPaddleCustomerHTTP("ctm_123"); email != "" {
+		t.Errorf("a redirect from the Paddle API must resolve no email, got %q", email)
+	}
+	if targetHits != 0 {
+		t.Errorf("redirect target was contacted %d time(s)", targetHits)
+	}
+}
+
+func TestFetchPaddleCustomerTimesOutOnHungAPI(t *testing.T) {
+	// A hung Paddle API must not hold the webhook handler goroutine
+	// indefinitely: the outbound client carries a bounded timeout
+	// (http.DefaultClient had none) and resolves no email.
+	release := make(chan struct{})
+	hanging := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer hanging.Close()
+	defer close(release)
+
+	t.Setenv("PADDLE_API_KEY", "test-api-key")
+	t.Setenv("PADDLE_API_URL", hanging.URL)
+	original := paddleCustomerTimeout
+	paddleCustomerTimeout = 50 * time.Millisecond
+	defer func() { paddleCustomerTimeout = original }()
+
+	if email := fetchPaddleCustomerHTTP("ctm_123"); email != "" {
+		t.Errorf("a hung Paddle API must resolve no email, got %q", email)
+	}
+}

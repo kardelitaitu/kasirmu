@@ -199,6 +199,76 @@ fn manager_owned_prefixes_follow_the_policy() {
         );
     }
 }
+/// A settings key is a producer-minted identity: every consumer reads the
+/// exact declared spelling, so a blank, padded, interior-whitespace or
+/// control spelling names a phantom row no reader will ever find. The
+/// deny-list fold already refuses near-miss spellings OF A REFUSED key
+/// (`" license.api_key "`), but an ordinary key in sloppy clothing was
+/// ADMITTED by both untrusted lanes: egress exported it verbatim, the
+/// package distinct-key preflight counted each padding variant as a
+/// distinct admitted key (enough variants skip the whole settings arm
+/// aggregated), and the empty key even persisted — the bounds charset
+/// check is vacuously true on `""`. Exact spellings must keep travelling.
+#[test]
+fn inexact_settings_key_spellings_are_refused_by_the_untrusted_lanes() {
+    let conn = fresh();
+    Settings::set(&conn, keys::STORE_NAME, "Warung Sedap").unwrap();
+    for key in [
+        "",
+        "   ",
+        " store.name",
+        "store.name ",
+        "store name",
+        "\tstore.name\n",
+        "store\u{7}.name",
+        "\u{1b}store.name",
+        "store.name\u{7f}",
+        // Deny-list bypass spellings: refused before, must stay refused.
+        " license.api_key ",
+        " machine_id ",
+    ] {
+        for policy in [IngestPolicy::PortablePackage, IngestPolicy::RemoteSync] {
+            assert!(
+                !policy.admits(key),
+                "{policy:?} must refuse the inexact spelling {key:?}"
+            );
+            let written = Settings::set_with_policy(&conn, key, "from-package", policy).unwrap();
+            assert!(!written, "{policy:?} must not persist {key:?}");
+            assert_eq!(
+                Settings::get(&conn, key).unwrap(),
+                None,
+                "{policy:?} created the phantom row {key:?}"
+            );
+        }
+        assert!(
+            IngestPolicy::TrustedLocal.admits(key),
+            "TrustedLocal owns the local table and must not filter {key:?}"
+        );
+        // A phantom row already in the table (legacy or hand-planted)
+        // must not leave in a package either.
+        Settings::set(&conn, key, "phantom").unwrap();
+    }
+    let portable = Settings::load_exportable(&conn).unwrap();
+    assert_eq!(
+        portable,
+        vec![(keys::STORE_NAME.to_string(), "Warung Sedap".to_string())],
+        "only the exact ordinary row may travel"
+    );
+    // Legitimate exact portable keys are untouched, dynamic suffixes too.
+    for key in [
+        keys::STORE_NAME,
+        keys::UI_LOCALE,
+        "tax.rounding_mode",
+        "feature.example",
+        "auth.device_ids.user-1",
+    ] {
+        assert!(
+            IngestPolicy::PortablePackage.admits(key),
+            "exact portable key {key:?} must still travel"
+        );
+    }
+}
+
 // -- SECURITY: can an untrusted lane forge the audit-sweep marker? --------
 //
 // `audit_log_immutable_delete` (migration 20260920) raises UNLESS the
@@ -769,16 +839,7 @@ fn an_ordinary_lowercase_manager_key_is_still_admitted_by_the_manager_door_and_r
         );
     }
     // And the fold did not over-reach: ordinary keys stay non-manager and
-    // still travel on both untrusted lanes, exact or sloppy.
-    //
-    // The third leg is the trim-and-fold leg, and its EXAMPLE moved here on
-    // 13-09-26 - from "  sync_enabled\t" to "  ui.locale\t" - when
-    // sync_enabled went onto keys::PEER_NAMED_HAZARD_KEYS. The leg is the thing
-    // under test (normalisation must not widen a refusal into a name nobody
-    // listed), and sync_enabled had only ever been the exemplar somebody picked
-    // before there was a reason to pick it. Deleting the leg to dodge the
-    // collision would have removed the only proof that the fold leaves ordinary
-    // names alone; the assertion is unchanged, the example is what was wrong.
+    // still travel on both untrusted lanes in their exact spelling.
     //
     // Why ui.locale is safe to pin as ordinary: it is a declared key
     // (keys::UI_LOCALE), it sits on neither SECRET_KEY_DENY_LIST nor
@@ -786,11 +847,24 @@ fn an_ordinary_lowercase_manager_key_is_still_admitted_by_the_manager_door_and_r
     // one of the names ordinary operation replicates - a remote that stopped
     // applying it would break the Settings page for every tenant, which is the
     // property that keeps this leg from being quietly edited away later.
-    for key in [keys::STORE_NAME, "STORE.NAME", "  ui.locale\t"] {
+    for key in [keys::STORE_NAME, keys::UI_LOCALE, "STORE.NAME"] {
         assert!(!is_manager_owned_key(key), "{key:?} is not manager-owned");
         assert!(
             IngestPolicy::PortablePackage.admits(key) && IngestPolicy::RemoteSync.admits(key),
             "an ordinary key must still travel on both untrusted lanes: {key:?}"
+        );
+    }
+    // The padded spelling of that same ordinary key is still not
+    // manager-owned — the fold must not widen a refusal into a name
+    // nobody listed — but it no longer TRAVELS: a settings key is a
+    // producer-minted identity, and the padded spelling is a phantom
+    // row no exact reader finds (see
+    // `inexact_settings_key_spellings_are_refused_by_the_untrusted_lanes`).
+    assert!(!is_manager_owned_key("  ui.locale\t"));
+    for policy in [IngestPolicy::PortablePackage, IngestPolicy::RemoteSync] {
+        assert!(
+            !policy.admits("  ui.locale\t"),
+            "{policy:?} must refuse the padded spelling of an ordinary key"
         );
     }
     // And the fold cuts the other way too, which is the half that matters now
@@ -798,11 +872,23 @@ fn an_ordinary_lowercase_manager_key_is_still_admitted_by_the_manager_door_and_r
     // REFUSED. Trimming and case-folding are one shared step
     // (keys::normalised_candidate), so the RemoteSync arm cannot be walked past
     // by padding a name - the spelling the exclusion lists see is the spelling
-    // every lane sees.
+    // every lane sees. The package lane refuses the padded spellings too,
+    // for their form; the lane asymmetry itself is unchanged, pinned on
+    // the exact spellings below.
     for key in ["  sync_enabled\t", "  SYNC_ENABLED  ", "\tPg_Sync.Host\n"] {
         assert!(
             !IngestPolicy::RemoteSync.admits(key),
             "{key:?} is a peer-named hazard in sloppy clothing and must still be refused"
+        );
+        assert!(
+            !IngestPolicy::PortablePackage.admits(key),
+            "{key:?} is an inexact spelling and must not ride in a package"
+        );
+    }
+    for key in [keys::SYNC_ENABLED, keys::PG_SYNC_HOST] {
+        assert!(
+            !IngestPolicy::RemoteSync.admits(key),
+            "{key:?} is a peer-named hazard and must be refused by RemoteSync"
         );
         assert!(
             IngestPolicy::PortablePackage.admits(key),
@@ -1994,5 +2080,98 @@ fn portable_package_refuses_destination_bearing_keys() {
             .iter()
             .all(|(k, _)| k != "report_schedule"),
         "destination keys do not leave in a package either"
+    );
+}
+
+// ── The delta ledger two failure paths (round 255) ───────────────────────
+
+/// A ledger that refuses every insert.
+///
+/// A trigger is the structural stand-in for the UNIQUE collision the retry
+/// loop exists for: `RAISE(ABORT, ...)` surfaces as `SQLITE_CONSTRAINT_TRIGGER`,
+/// which rusqlite maps to `ErrorCode::ConstraintViolation` - exactly the class
+/// `write_delta_standalone` treats as transient and `write_delta_nested` rolls
+/// its savepoint back for.
+fn fresh_with_a_refusing_ledger() -> rusqlite::Connection {
+    let conn = fresh_with_delta();
+    conn.execute_batch(
+        "CREATE TRIGGER ledger_refuses_every_row
+             BEFORE INSERT ON setting_updated
+         BEGIN
+             SELECT RAISE(ABORT, 'ledger refused this delta');
+         END;",
+    )
+    .unwrap();
+    conn
+}
+
+fn ledger_rows(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM setting_updated", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A nested caller (already inside its own transaction) gets the SAVEPOINT
+/// variant: the failed insert is rolled back to the savepoint, the error is
+/// returned, and the caller transaction keeps working - the point of the
+/// savepoint is that one refused delta does not poison the surrounding batch.
+#[test]
+fn nested_delta_write_rolls_the_savepoint_back_and_leaves_the_transaction_usable() {
+    let conn = fresh_with_a_refusing_ledger();
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = Settings::write_delta(&tx, "receipt.footer", "v1", "term-a")
+        .expect_err("a refused ledger insert must surface to the caller");
+    assert!(
+        matches!(
+            err,
+            PlatformError::Db(rusqlite::Error::SqliteFailure(ref failure, _))
+                if failure.code == rusqlite::ErrorCode::ConstraintViolation
+        ),
+        "expected a constraint-class error, got {err:?}"
+    );
+    assert_eq!(
+        ledger_rows(&tx),
+        0,
+        "ROLLBACK TO must undo the attempted insert"
+    );
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES ('probe.key', 'x')",
+        [],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        Settings::get(&conn, "probe.key").unwrap().as_deref(),
+        Some("x"),
+        "the caller transaction must still commit after a rolled-back delta"
+    );
+}
+
+/// A standalone caller walks the bounded retry: every attempt is transient
+/// (constraint class), so the loop burns all 32 tries and gives up with the
+/// same error - and each attempt's ROLLBACK must leave the connection back in
+/// autocommit, or the next settings write on this connection would fail.
+#[test]
+fn standalone_delta_write_gives_up_after_the_bounded_retries_and_leaves_no_open_transaction() {
+    let conn = fresh_with_a_refusing_ledger();
+    let err = Settings::write_delta(&conn, "receipt.footer", "v1", "term-a")
+        .expect_err("the retry budget must exhaust");
+    assert!(
+        matches!(
+            err,
+            PlatformError::Db(rusqlite::Error::SqliteFailure(ref failure, _))
+                if failure.code == rusqlite::ErrorCode::ConstraintViolation
+        ),
+        "expected the original constraint-class error, got {err:?}"
+    );
+    assert_eq!(ledger_rows(&conn), 0, "no attempt may leave a row behind");
+    assert!(
+        conn.is_autocommit(),
+        "each attempt's ROLLBACK must leave the connection outside a transaction"
+    );
+    Settings::set(&conn, "probe.key", "x").unwrap();
+    assert_eq!(
+        Settings::get(&conn, "probe.key").unwrap().as_deref(),
+        Some("x"),
+        "the connection must stay usable after the give-up"
     );
 }

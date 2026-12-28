@@ -153,6 +153,31 @@ fn s34a_device_id_precedence_and_unknown_fallback() {
     assert_eq!(device_id_from(None, None), "unknown-device");
 }
 
+/// A blank, padded or control-carrying hostname is not a device
+/// identity: blank/control fall through to the next name (the tablet
+/// classifier refuses control outright), padding is paste noise, and
+/// two unusable names degrade to the fallback instead of a blank or
+/// garbled terminal binding every such machine would share.
+#[test]
+fn device_id_blank_padded_or_control_hostname_falls_through() {
+    assert_eq!(
+        device_id_from(Some("   ".into()), Some("unix-box".into())),
+        "unix-box"
+    );
+    assert_eq!(
+        device_id_from(Some("  win-box\n".into()), Some("unix-box".into())),
+        "win-box"
+    );
+    assert_eq!(
+        device_id_from(Some("win\u{7}box".into()), Some("unix-box".into())),
+        "unix-box"
+    );
+    assert_eq!(
+        device_id_from(Some(String::new()), Some("  ".into())),
+        "unknown-device"
+    );
+}
+
 /// Local-IP resolution: a failed bind and a failed connect (an IPv6
 /// socket asked to reach an IPv4 target) both degrade to loopback,
 /// while a routable socket answers a parseable, specified address.

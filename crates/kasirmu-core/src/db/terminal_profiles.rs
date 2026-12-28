@@ -10,6 +10,7 @@ next: none | perf: N/A
 //! rendered and whether navigation is restricted. See the `050_terminal_profiles`
 //! migration for schema details.
 
+use foundation::identity::classify_identity;
 use rusqlite::params;
 
 use crate::error::CoreError;
@@ -52,6 +53,23 @@ impl Store<'_> {
         profile_type: &str,
         locked_screen: Option<&str>,
     ) -> Result<(), CoreError> {
+        // terminal_id keys the row and locked_screen names a screen
+        // verbatim, so classify both before the existence check and the
+        // profile_type vocabulary: a padded/blank/control spelling can
+        // never match what it almost names. `profile_type` itself is
+        // already an exact vocabulary match below.
+        classify_identity(terminal_id).map_err(|_| CoreError::Validation {
+            field: "terminal_id",
+            message: "terminal_id must not be empty or contain whitespace/control characters"
+                .into(),
+        })?;
+        if let Some(locked_screen) = locked_screen {
+            classify_identity(locked_screen).map_err(|_| CoreError::Validation {
+                field: "locked_screen",
+                message: "locked_screen must not be empty or contain whitespace/control characters"
+                    .into(),
+            })?;
+        }
         // Verify the terminal exists.
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM terminals WHERE id = ?1",
@@ -68,7 +86,7 @@ impl Store<'_> {
 
         // MSL-52: the vocabulary is the schema's CHECK, and until this guard it was
         // the ONLY thing enforcing it — the bridge checks non-emptiness only
-        // (`crates/kasirmu-bridge/src/terminals.rs:701`) and the UI types the field as
+        // (`crates/kasirmu-bridge/src/terminals.rs:747`) and the UI types the field as
         // a bare `string`, so an unknown value surfaced as a raw
         // `CHECK constraint failed` naming no field.
         // The front-end branches on `profileType === 'kds_kiosk'`

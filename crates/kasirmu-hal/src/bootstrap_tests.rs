@@ -612,6 +612,46 @@ async fn printer_id_is_trimmed_to_the_lookup_key() {
 }
 
 #[tokio::test]
+async fn control_bearing_ids_and_addresses_are_skipped_not_registered() {
+    // Operator padding is repaired by trimming (the test above), but a
+    // control character inside a registry id or address is garbled
+    // material, not paste noise: registering it verbatim binds a device
+    // under a key no lookup can name. Refusal reads as unconfigured,
+    // the same skip a blank entry gets.
+    let reg = DriverRegistry::default();
+    let cfg = HardwareConfig {
+        printers: vec![
+            printer("def\u{7}ault", Connection::Network { addr: "a:1".into() }),
+            printer(
+                "kitchen",
+                Connection::Serial {
+                    port: "COM\u{7}3".into(),
+                    baud: 9600,
+                },
+            ),
+        ],
+        terminals: vec![TerminalConfig {
+            id: "edc".into(),
+            connection: TerminalConnection::Loopback {
+                address: "loopback\u{7}".into(),
+            },
+            info: info("edc"),
+        }],
+        ..HardwareConfig::default()
+    };
+    let report = apply_config(&reg, &cfg).await;
+    assert_eq!(report.registered_count(), 0, "{report}");
+    assert_eq!(report.skipped.len(), 3, "{report}");
+    assert!(reg.printer_ids().await.is_empty());
+    assert!(reg.terminal_ids().await.is_empty());
+    assert_eq!(
+        claimed_ports(&cfg),
+        vec!["a:1".to_string()],
+        "a garbled port must not claim scanner exclusion either"
+    );
+}
+
+#[tokio::test]
 async fn directly_constructed_blank_connections_are_skipped() {
     // Connection::parse refuses a blank address, but the enum variants
     // are pub: a hand-built config bypassed that guard and registered

@@ -21,6 +21,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
+use foundation::validate_identity;
 use kasirmu_core::Settings;
 use kasirmu_core::crypto::{
     decrypt_license_api_key, encrypt_license_api_key, has_ciphertext_shape,
@@ -102,6 +103,23 @@ pub async fn activate_license(
     bundle_id: Option<String>,
     hardware_fingerprint: Option<String>,
 ) -> Result<bool, BridgeError> {
+    // Minted identities, matched verbatim server-side: machine_id keys
+    // the device registration (and the legacy seal candidate below),
+    // hardware_fingerprint the trial lock, trial_vertical/bundle_id the
+    // trial grant. A blank/padded spelling is a shared or phantom
+    // device, so refuse locally before any seal read or server call.
+    // Key/email/phone stay operator-typed and server-judged.
+    validate_identity("machine_id", &machine_id)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    for (field, value) in [
+        ("trial_vertical", trial_vertical.as_deref()),
+        ("bundle_id", bundle_id.as_deref()),
+        ("hardware_fingerprint", hardware_fingerprint.as_deref()),
+    ] {
+        if let Some(value) = value {
+            validate_identity(field, value).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+        }
+    }
     // H1 audit fix: read the previously-stored (now encrypted) api_key
     // so the server can authenticate the caller as the legitimate tenant
     // admin on re-activations. On first activation this returns None and a
@@ -388,10 +406,23 @@ pub async fn renew_license(ctx: &BridgeCtx<'_>, new_key: String) -> Result<bool,
     // reader, so a pre-M3c row is re-sealed on this write lane too.
     let (tenant_id, api_key, machine_id) = {
         let conn = ctx.lock_global().await;
+        // Stored identities ride the renewal verbatim and are matched
+        // verbatim server-side: a padded/control tenant names no
+        // tenant the server minted, and a padded/control machine is
+        // a phantom device the per-device refusal can never name.
+        // Refuse locally before the seal read or the server call. A
+        // blank tenant row is still simply unactivated, and an empty
+        // machine_id stays allowed: it is the deliberate old-client
+        // spelling the server reads as undecidable, never a refusal.
         let tid = Settings::get(&conn, "license.tenant_id")?
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| BridgeError::Invalid("No license activated. Activate first.".into()))?;
+        validate_identity("tenant_id", &tid).map_err(|e| BridgeError::Invalid(e.to_string()))?;
         let mid = Settings::get(&conn, keys::MACHINE_ID)?.unwrap_or_default();
+        if !mid.is_empty() {
+            validate_identity("machine_id", &mid)
+                .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+        }
         let api_key = sealed_api_key(&conn, &mid)?;
         (tid, api_key, mid)
     };
@@ -441,14 +472,16 @@ pub async fn renew_license(ctx: &BridgeCtx<'_>, new_key: String) -> Result<bool,
     // in sync — if the server issued the renewal for a different
     // tenant (edge case like merged accounts), the stored tenant_id
     // is now correct for subsequent renew/status calls.
-    // An empty tenant in the renewed payload never overwrites the
-    // known tenant row (see the activation lane for the same rule).
+    // Only an exact tenant in the renewed payload overwrites the
+    // known tenant row: an empty or inexact spelling is never
+    // trimmed into Settings (the trimmed form is an identity the
+    // payload did not name), and it never fails a renewal the
+    // server already completed — the known row simply stays.
     let renewed_tenant_id: Option<String> =
         serde_json::from_str::<serde_json::Value>(&resp.signed_payload)
             .ok()
             .and_then(|v| v.get("tenant_id")?.as_str().map(String::from))
-            .map(|tid| tid.trim().to_string())
-            .filter(|tid| !tid.is_empty());
+            .filter(|tid| validate_identity("tenant_id", tid).is_ok());
 
     let mut settings_entries = vec![
         (keys::LICENSE_PAYLOAD.to_string(), resp.signed_payload),

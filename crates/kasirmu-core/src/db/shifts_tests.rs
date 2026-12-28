@@ -1520,3 +1520,31 @@ fn money_ceiling_close_shift_above_ceiling_refused_boundary_accepted() {
     assert_eq!(closed.closing_balance_minor, Some(max));
     assert_eq!(closed.cash_difference_minor, Some(max));
 }
+
+#[test]
+fn open_shift_refuses_inexact_user_and_terminal_identities() {
+    // Shift::new already refuses a padded/blank/garbled user or terminal;
+    // the store door must not diverge by trimming the user into the row
+    // it almost names while storing the terminal verbatim.
+    let conn = fresh();
+    seed_user(&conn);
+    let s = store(&conn);
+    for bad in [" user-1", "user-1 ", "user 1", "user\u{1}1", "   "] {
+        let err = s.open_shift(bad, None, 0).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "user_id"),
+            "user_id {bad:?} must be refused by name, got {err:?}"
+        );
+    }
+    for bad in ["", "   ", " term-1", "term-1 ", "term 1", "term\u{1}1"] {
+        let err = s.open_shift("user-1", Some(bad), 0).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "terminal_id"),
+            "terminal_id {bad:?} must be refused by name, got {err:?}"
+        );
+    }
+    let open: i64 = conn
+        .query_row("SELECT COUNT(*) FROM shifts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(open, 0, "refused opens must write no shift row");
+}

@@ -28,6 +28,7 @@ permission/subscription/licence conditions) keeps the three-attempt budget.
 //! authority. A refusal warns and continues — it never aborts the batch and
 //! never logs the value.
 
+use foundation::identity::{IdentityFault, classify_identity, trimmed_identity};
 use kasirmu_core::db::Store;
 use kasirmu_core::db::offline::SyncStatusSummary;
 use kasirmu_core::db::offline::{validate_offline_enqueue, validate_offline_tenant_id};
@@ -1145,9 +1146,9 @@ impl SyncQueue {
 /// value names nothing and a padded copy misses the match it was
 /// minted for (see the gates at the head of
 /// `apply_remote_atomic_full`). Interior control characters
-/// (NUL, newline, tab, DEL, other C0/C1) and interior whitespace
-/// (a plain space, NBSP) survive trimming, so they need their
-/// own checks: no producer mints an identity carrying either --
+/// (NUL, DEL, other C0/C1) and interior whitespace (a plain
+/// space, NBSP) survive trimming, so they need their own
+/// refusal: no producer mints an identity carrying either --
 /// envelope, sale, and terminal ids are UUIDs, and the tenant is
 /// `default`, a charset-restricted store id, or a server-issued
 /// license tenant -- and verbatim a control aliases in ledger
@@ -1155,32 +1156,33 @@ impl SyncQueue {
 /// space-bearing copy names a store, sale, delivery, or terminal
 /// that does not exist. Optional identities are only checked
 /// when present -- `None` stays the legacy unknown case.
+///
+/// The classification is the strict foundation identity seam
+/// (`classify_identity`); this gate only maps its fault to the
+/// field's message. A whitespace fault is subdivided by the
+/// seam's trimmed verdict into blank ("empty"), padded, and
+/// interior ("contain whitespace"), preserving the established
+/// messages. The one wording change is deliberate: the seam
+/// classifies a tab or newline as whitespace first, so an
+/// interior tab now reads "must not contain whitespace" where
+/// the hand-rolled check order called it a control character;
+/// the refusal and field are unchanged.
 fn refuse_malformed_envelope_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
-    if value.trim().is_empty() {
-        return Err(CoreError::Validation {
-            field,
-            message: format!("sync item {field} must not be empty"),
-        });
-    }
-    if value.trim() != value {
-        return Err(CoreError::Validation {
-            field,
-            message: format!("sync item {field} must not be whitespace-padded"),
-        });
-    }
-    if value.chars().any(char::is_control) {
-        return Err(CoreError::Validation {
-            field,
-            message: format!("sync item {field} must not contain control characters"),
-        });
-    }
-    if value.chars().any(char::is_whitespace) {
-        return Err(CoreError::Validation {
-            field,
-            message: format!("sync item {field} must not contain whitespace"),
-        });
-    }
-    Ok(())
+    let message = match classify_identity(value) {
+        Ok(()) => return Ok(()),
+        Err(IdentityFault::Empty) => format!("sync item {field} must not be empty"),
+        Err(IdentityFault::Control) => {
+            format!("sync item {field} must not contain control characters")
+        }
+        Err(IdentityFault::Whitespace) => match trimmed_identity(Some(value.to_string())) {
+            None => format!("sync item {field} must not be empty"),
+            Some(normalised) if normalised != value => {
+                format!("sync item {field} must not be whitespace-padded")
+            }
+            Some(_) => format!("sync item {field} must not contain whitespace"),
+        },
+    };
+    Err(CoreError::Validation { field, message })
 }
 
 /// G3.1: refuse an envelope from a newer sync version than this build
@@ -1304,9 +1306,16 @@ fn settings_change_of(
 /// it would receipt the delivery and leave the product sellable here
 /// with no trace. A sku naming a product this terminal never had is
 /// still a benign no-op at the call sites.
+///
+/// The blank/padded verdict is the foundation identity seam's
+/// trimmed form, used as a verdict only -- the payload spelling is
+/// returned verbatim, never repaired. A spaced SKU (`TEA 1`) is a
+/// producer-mintable identity (the product door trims and keeps the
+/// interior), so this extractor must not take the strict
+/// classification that refuses every interior whitespace.
 fn product_delete_sku(payload: &Value) -> Result<&str, CoreError> {
     match payload["sku"].as_str() {
-        Some(sku) if !sku.trim().is_empty() && sku.trim() == sku => Ok(sku),
+        Some(sku) if trimmed_identity(Some(sku.to_string())).as_deref() == Some(sku) => Ok(sku),
         _ => Err(CoreError::Validation {
             field: "payload",
             message: "invalid pull payload: product.deleted requires a non-empty sku".to_string(),
@@ -1387,21 +1396,26 @@ fn customer_erasure_identity<'a>(
 /// minted, so padding is payload drift, exactly like the padded
 /// identities the other pull arms refuse. Both dispatchers parse this
 /// arm out of an untyped payload, so both go through here.
+///
+/// The blank/padded verdict is the foundation identity seam's
+/// trimmed form, used as a verdict only -- the payload spelling is
+/// returned verbatim, never repaired. A spaced SKU (`TEA 1`) is a
+/// producer-mintable identity (the product door trims and keeps the
+/// interior), so this extractor must not take the strict
+/// classification that refuses every interior whitespace.
 fn product_created_sku(payload: &Value) -> Result<&str, CoreError> {
     let sku = payload["sku"].as_str().unwrap_or("");
-    if sku.trim().is_empty() {
-        return Err(CoreError::Validation {
+    match trimmed_identity(Some(sku.to_string())) {
+        None => Err(CoreError::Validation {
             field: "sku",
             message: "sku must not be empty".to_string(),
-        });
-    }
-    if sku.trim() != sku {
-        return Err(CoreError::Validation {
+        }),
+        Some(normalised) if normalised != sku => Err(CoreError::Validation {
             field: "sku",
             message: "sku must not be whitespace-padded".to_string(),
-        });
+        }),
+        Some(_) => Ok(sku),
     }
-    Ok(sku)
 }
 
 /// An optional string field of a `product.created` payload, or a refusal.

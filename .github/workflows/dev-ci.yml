@@ -1965,6 +1965,13 @@ jobs:
         run: python3 scripts/checks/check-secret-debug.py
       - name: Secret debug self-test
         run: python3 scripts/checks/check-secret-debug.py --self-test
+      # Identity ingress census: identity trim/blank logic belongs in
+      # foundation::identity; the baseline of today's 64 helpers is
+      # shrink-only and a stale entry fails.
+      - name: Identity helpers
+        run: python3 scripts/verify/verify-identity-helpers.py
+      - name: Identity helpers self-test
+        run: python3 scripts/verify/verify-identity-helpers.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the

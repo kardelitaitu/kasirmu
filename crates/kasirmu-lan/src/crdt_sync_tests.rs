@@ -120,3 +120,23 @@ fn an_empty_tenant_counts_as_unstamped_not_as_a_tenant() {
     // Genuinely different stamped tenants still refuse.
     assert!(!delta_belongs_to_store(Some("tenant-b"), Some("tenant-a")));
 }
+
+/// Surrounding whitespace is paste noise on either side of the
+/// single-delta gate too, exactly as the batch gate already treats
+/// it: a padded stored/wire tenant names the same tenant, and a
+/// whitespace-only tenant is unstamped, not a tenant named spaces
+/// that refuses (or is refused by) every real batch.
+#[test]
+fn a_padded_or_blank_tenant_is_trimmed_before_the_delta_gate() {
+    assert!(delta_belongs_to_store(Some(" tenant-a "), Some("tenant-a")));
+    assert!(delta_belongs_to_store(
+        Some("tenant-a"),
+        Some("\ttenant-a\n")
+    ));
+    assert!(delta_belongs_to_store(Some("   "), Some("tenant-a")));
+    assert!(delta_belongs_to_store(Some("tenant-a"), Some("  ")));
+    assert!(!delta_belongs_to_store(
+        Some(" tenant-b "),
+        Some("tenant-a")
+    ));
+}

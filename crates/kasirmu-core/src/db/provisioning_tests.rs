@@ -1308,3 +1308,172 @@ fn relinking_the_same_tenant_is_idempotent() {
     assert_eq!(again.device_id.as_deref(), Some("cred-1"));
     assert_eq!(again.mode, ProvisioningMode::Linked);
 }
+
+#[test]
+fn a_padded_or_blank_supplied_tenant_is_refused_in_both_modes() {
+    // Linked: a padded tenant used to pass the trim-nonempty check and be
+    // stored verbatim on the location, subscription and marker rows.
+    // Local: a supplied tenant is written by the same rows, so it is held
+    // to the same rule instead of being silently kept or dropped.
+    for mode in [ProvisioningMode::Linked, ProvisioningMode::Local] {
+        for bad in ["", "   ", " tenant-abc", "tenant-abc "] {
+            let conn = fresh();
+            let mut args = args_for("dev-padded-tenant");
+            args.mode = mode;
+            args.tenant_id = Some(bad.to_owned());
+            args.device_credential_id = Some("cred-1".to_owned());
+            let err = provision_device(&conn, &args)
+                .expect_err("a blank/padded supplied tenant must be refused");
+            match err {
+                CoreError::Validation { field, .. } => assert_eq!(field, "tenant_id"),
+                other => panic!("expected tenant_id validation, got {other:?}"),
+            }
+            assert!(
+                !store(&conn).is_provisioned("dev-padded-tenant").unwrap(),
+                "a refused provision ({mode:?}, {bad:?}) must leave no marker"
+            );
+        }
+    }
+}
+
+#[test]
+fn linking_refuses_a_blank_or_padded_tenant() {
+    let conn = seeded();
+    let s = store(&conn);
+    s.provision_terminal(&a_record("dev-link-pad")).unwrap();
+    for bad in ["", "   ", " tenant-abc", "tenant-abc "] {
+        let err = s
+            .link_provisioning("dev-link-pad", bad, "cred-1")
+            .expect_err("a blank/padded link tenant must be refused");
+        match err {
+            CoreError::Validation { field, .. } => assert_eq!(field, "tenant_id"),
+            other => panic!("expected tenant_id validation, got {other:?}"),
+        }
+    }
+    let still = s.get_provisioning("dev-link-pad").unwrap().unwrap();
+    assert_eq!(
+        still.tenant_id, None,
+        "refused links must not stamp a tenant"
+    );
+    assert_eq!(still.mode, ProvisioningMode::Local);
+}
+
+#[test]
+fn inexact_provision_identities_are_refused_by_name_and_write_nothing() {
+    // terminal_id is the idempotency key and the boot lookup key: a padded
+    // spelling provisions a terminal the unpadded boot read can never find.
+    // tenant/device-credential ids are minted elsewhere and matched
+    // verbatim; a control-carrying owner username creates an owner the
+    // login door (which refuses control) can never sign in.
+    let conn = fresh();
+    type Spoiler = fn(&mut ProvisionDeviceArgs);
+    let cases: [(&str, Spoiler); 8] = [
+        ("terminal_id", |a| a.terminal_id = " dev-inexact".into()),
+        ("terminal_id", |a| a.terminal_id = "dev\u{1}inexact".into()),
+        ("tenant_id", |a| a.tenant_id = Some("ten ant".into())),
+        ("tenant_id", |a| a.tenant_id = Some("ten\u{1}ant".into())),
+        ("device_credential_id", |a| {
+            a.device_credential_id = Some(" cred-1".into());
+        }),
+        ("device_credential_id", |a| {
+            a.device_credential_id = Some("cred 1".into());
+        }),
+        ("device_credential_id", |a| {
+            a.device_credential_id = Some(String::new());
+        }),
+        ("owner_username", |a| a.owner_username = "own\u{1}er".into()),
+    ];
+    for (field, spoil) in cases {
+        let mut args = args_for("dev-inexact");
+        spoil(&mut args);
+        let err = provision_device(&conn, &args)
+            .expect_err("an inexact provision identity must be refused");
+        assert!(
+            matches!(err, CoreError::Validation { field: got, .. } if got == field),
+            "expected validation naming {field}, got {err:?}"
+        );
+        assert!(
+            !store(&conn).is_provisioned("dev-inexact").unwrap(),
+            "a refused provision ({field}) must leave no marker"
+        );
+    }
+}
+
+#[test]
+fn inexact_provision_preset_tax_and_feature_slugs_are_refused_and_write_nothing() {
+    // preset is stored verbatim as STORE_PRESET and matched verbatim
+    // (restaurant/cafe sample seed), tax_preset is matched verbatim for
+    // rate seeding, and each feature key is matched verbatim against the
+    // registry. A padded known slug therefore silently degrades: a
+    // phantom preset is stored, no tax rates seed, or the feature is
+    // dropped as if unknown. Blank/interior-whitespace/control
+    // spellings are the same fault, so all three refuse by field name
+    // before any write.
+    let conn = fresh();
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let users_before = count("users");
+    let provisioning_before = count("provisioning");
+    type Spoiler = fn(&mut ProvisionDeviceArgs);
+    let cases: [(&str, Spoiler); 14] = [
+        ("preset", |a| a.preset = " cafe".into()),
+        ("preset", |a| a.preset = "cafe ".into()),
+        ("preset", |a| a.preset = String::new()),
+        ("preset", |a| a.preset = "   ".into()),
+        ("preset", |a| a.preset = "caf e".into()),
+        ("preset", |a| a.preset = "cafe\u{1}".into()),
+        ("tax_preset", |a| a.tax_preset = Some(" ppn11".into())),
+        ("tax_preset", |a| a.tax_preset = Some(String::new())),
+        ("tax_preset", |a| a.tax_preset = Some("ppn 11".into())),
+        ("tax_preset", |a| a.tax_preset = Some("ppn11\u{1}".into())),
+        ("features", |a| a.features = vec![" cash-payment".into()]),
+        ("features", |a| a.features = vec![String::new()]),
+        ("features", |a| a.features = vec!["cash payment".into()]),
+        ("features", |a| {
+            a.features = vec!["cash-payment".into(), "barcode\u{1}scanning".into()];
+        }),
+    ];
+    for (field, spoil) in cases {
+        let mut args = args_for("dev-inexact-preset");
+        spoil(&mut args);
+        let err =
+            provision_device(&conn, &args).expect_err("an inexact provision slug must be refused");
+        assert!(
+            matches!(err, CoreError::Validation { field: got, .. } if got == field),
+            "expected validation naming {field}, got {err:?}"
+        );
+        assert!(
+            !store(&conn).is_provisioned("dev-inexact-preset").unwrap(),
+            "a refused provision ({field}) must leave no marker"
+        );
+        assert_eq!(
+            count("provisioning"),
+            provisioning_before,
+            "a refused provision ({field}) must write no provisioning row"
+        );
+        assert_eq!(
+            count("users"),
+            users_before,
+            "a refused provision ({field}) must write no owner user"
+        );
+    }
+}
+
+#[test]
+fn unknown_exact_provision_slugs_still_provision() {
+    // Only the spelling is judged, never membership: an unknown exact
+    // preset is stored as named, an unknown exact tax preset seeds no
+    // rates (pinned by the retail sample-seed test), and an unknown
+    // exact feature key is skipped, so a wizard newer than this build
+    // still provisions instead of stranding the merchant.
+    let conn = fresh();
+    let mut args = args_for("dev-unknown-slugs");
+    args.preset = "future-preset".into();
+    args.tax_preset = Some("future-tax".into());
+    args.features = vec!["future-feature".into(), "cash-payment".into()];
+    let out = provision_device(&conn, &args).unwrap();
+    assert!(out.created);
+    assert!(store(&conn).is_provisioned("dev-unknown-slugs").unwrap());
+}

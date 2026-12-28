@@ -609,6 +609,100 @@ fn padded_identity_sweep_refuses_instead_of_silent_success() {
     }
 }
 
+/// The refund identity gate covered only the header (id, sale_id): a
+/// blank/padded/control line id, sale_line_id, sku or location_id, or a
+/// blank/padded/control processed_by, still applied — crediting stock
+/// against a SKU/location no reader exact-matches and booking refund
+/// lines under identities nothing can join to. Every identity the
+/// payload carries refuses permanently, naming the field, on BOTH
+/// dispatchers, with no refund row and no receipt.
+#[test]
+fn refund_line_and_processor_identities_refuse_blank_padded_or_control() {
+    let refund = |processed_by: &str,
+                  line_id: &str,
+                  sale_line_id: &str,
+                  sku: &str,
+                  location: &str| {
+        format!(
+            r#"{{"id":"refund-1","sale_id":"sale-absent","total_minor":100,"currency":"USD","reason":"damaged","note":"","processed_by":"{processed_by}","created_at":"2026-01-02T00:00:00Z","lines":[{{"id":"{line_id}","sale_line_id":"{sale_line_id}","sku":"{sku}","qty":1,"unit_minor":100,"line_minor":100,"currency":"USD","created_at":"2026-01-02T00:00:00Z","location_id":{location}}}]}}"#
+        )
+    };
+    let ok = ("user-1", "rl-1", "sl-1", "COLA", r#""loc-1""#);
+    let cases: Vec<(String, &str)> = vec![
+        (refund("", ok.1, ok.2, ok.3, ok.4), "processed_by"),
+        (refund(" user-1 ", ok.1, ok.2, ok.3, ok.4), "processed_by"),
+        (
+            refund(r"user\u00011", ok.1, ok.2, ok.3, ok.4),
+            "processed_by",
+        ),
+        (refund(ok.0, "  ", ok.2, ok.3, ok.4), "refund_line.id"),
+        (refund(ok.0, " rl-1", ok.2, ok.3, ok.4), "refund_line.id"),
+        (
+            refund(ok.0, r"rl\u00021", ok.2, ok.3, ok.4),
+            "refund_line.id",
+        ),
+        (
+            refund(ok.0, ok.1, "", ok.3, ok.4),
+            "refund_line.sale_line_id",
+        ),
+        (
+            refund(ok.0, ok.1, "sl-1 ", ok.3, ok.4),
+            "refund_line.sale_line_id",
+        ),
+        (
+            refund(ok.0, ok.1, r"sl\t1", ok.3, ok.4),
+            "refund_line.sale_line_id",
+        ),
+        (refund(ok.0, ok.1, ok.2, " ", ok.4), "refund_line.sku"),
+        (refund(ok.0, ok.1, ok.2, " COLA ", ok.4), "refund_line.sku"),
+        (
+            refund(ok.0, ok.1, ok.2, r"CO\u007fLA", ok.4),
+            "refund_line.sku",
+        ),
+        (
+            refund(ok.0, ok.1, ok.2, ok.3, r#""""#),
+            "refund_line.location_id",
+        ),
+        (
+            refund(ok.0, ok.1, ok.2, ok.3, r#"" loc-1 ""#),
+            "refund_line.location_id",
+        ),
+        (
+            refund(ok.0, ok.1, ok.2, ok.3, r#""loc\u00031""#),
+            "refund_line.location_id",
+        ),
+    ];
+    for (i, (payload, want_field)) in cases.iter().enumerate() {
+        for legacy in [false, true] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let it = item("refund_sale", payload, &format!("rl{i}-{legacy}"));
+            let result = if legacy {
+                #[allow(deprecated)]
+                queue.apply_remote(&store, &it).map(|_| ())
+            } else {
+                queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+            };
+            match result {
+                Err(CoreError::Validation { field, .. }) => {
+                    assert_eq!(field, *want_field, "payload {payload} (legacy={legacy})")
+                }
+                other => panic!(
+                    "refund {want_field} (legacy={legacy}): expected Validation, got {other:?}"
+                ),
+            }
+            for table in ["refunds", "refund_lines", "sync_applied_items"] {
+                assert_eq!(
+                    count(&conn, table),
+                    0,
+                    "no row in {table} for a refused refund identity (legacy={legacy})"
+                );
+            }
+        }
+    }
+}
+
 /// Mistyped fields must refuse, never coerce: a string/float/bool/null where
 /// the producer sends an integer or string is payload drift. Coercing it to
 /// a plausible default (0, "Unknown", "USD") creates real rows from garbage
@@ -1255,5 +1349,189 @@ fn padded_product_created_identities_refuse_instead_of_landing_verbatim() {
         };
         result.unwrap_or_else(|e| panic!("clean payload (legacy={legacy}) must apply: {e:?}"));
         assert_eq!(count(&conn, "products"), 1, "legacy={legacy}");
+    }
+}
+
+/// Message pins for the envelope identity gate after its move onto
+/// `foundation::identity::classify_identity`: blank still reads
+/// "empty", padding still reads "whitespace-padded", an interior
+/// space still reads "contain whitespace", and a non-whitespace
+/// control still reads "control characters". A tab is whitespace
+/// first in the seam's classification, so an interior tab now reads
+/// "contain whitespace" where the hand-rolled order (control check
+/// before whitespace check) called it a control character; the
+/// refusal, field, and permanence are unchanged.
+#[test]
+fn envelope_identity_fault_messages_are_pinned() {
+    let cases: [(&str, Option<&str>); 9] = [
+        ("tenant-1", None),
+        ("", Some("sync item tenant_id must not be empty")),
+        ("   ", Some("sync item tenant_id must not be empty")),
+        ("\t", Some("sync item tenant_id must not be empty")),
+        (
+            " tenant-1",
+            Some("sync item tenant_id must not be whitespace-padded"),
+        ),
+        (
+            "tenant-1\u{a0}",
+            Some("sync item tenant_id must not be whitespace-padded"),
+        ),
+        (
+            "ten ant",
+            Some("sync item tenant_id must not contain whitespace"),
+        ),
+        (
+            "tenant\t1",
+            Some("sync item tenant_id must not contain whitespace"),
+        ),
+        (
+            "tenant\u{1}1",
+            Some("sync item tenant_id must not contain control characters"),
+        ),
+    ];
+    for (value, want) in cases {
+        match (refuse_malformed_envelope_identity("tenant_id", value), want) {
+            (Ok(()), None) => {}
+            (Err(CoreError::Validation { field, message }), Some(want_message)) => {
+                assert_eq!(field, "tenant_id", "value {value:?}");
+                assert_eq!(message, want_message, "value {value:?}");
+            }
+            (other, _) => panic!("value {value:?}: unexpected result {other:?}"),
+        }
+    }
+}
+
+/// The shared applier identity gate serves fields whose producer
+/// values may carry an interior space -- a spaced SKU is mintable at
+/// the product door (trimmed, non-blank, interior kept), the settings
+/// namespace is open, and an idempotency key is opaque -- so this
+/// gate must NOT take the strict classification that refuses every
+/// interior whitespace. It keeps its exact truth table through the
+/// seam's trimmed verdicts: blank is "empty", padding is
+/// "whitespace-padded", an interior control (tab included) is
+/// "control characters", and an interior space is accepted verbatim.
+#[test]
+fn applier_identity_gate_preserves_spaced_values_and_refuses_control() {
+    use super::appliers_validation::refuse_empty_identity;
+
+    for ok in ["TEA 1", "store name", "key 1", "COLA"] {
+        assert!(
+            refuse_empty_identity("sku", ok).is_ok(),
+            "{ok:?} must stay accepted verbatim"
+        );
+    }
+    let cases: [(&str, &str); 6] = [
+        ("", "sku must not be empty"),
+        ("   ", "sku must not be empty"),
+        (" TEA", "sku must not be whitespace-padded"),
+        ("TEA ", "sku must not be whitespace-padded"),
+        ("TEA\t1", "sku must not contain control characters"),
+        ("TEA\u{7f}1", "sku must not contain control characters"),
+    ];
+    for (value, want_message) in cases {
+        match refuse_empty_identity("sku", value) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "sku", "value {value:?}");
+                assert_eq!(message, want_message, "value {value:?}");
+            }
+            other => panic!("value {value:?}: expected Validation, got {other:?}"),
+        }
+    }
+}
+
+/// The product SKU extractors share the spaced-SKU rule: a SKU the
+/// producer minted with an interior space names a real row and must
+/// extract verbatim on both the created and deleted arms, while a
+/// missing, blank, non-string, or padded SKU keeps each arm's exact
+/// field and message.
+#[test]
+fn product_sku_extractors_preserve_spaced_sku_and_refuse_padding() {
+    let spaced = serde_json::json!({ "sku": "TEA 1" });
+    assert_eq!(product_created_sku(&spaced).unwrap(), "TEA 1");
+    assert_eq!(product_delete_sku(&spaced).unwrap(), "TEA 1");
+
+    let created_cases: [(serde_json::Value, &str); 4] = [
+        (serde_json::json!({}), "sku must not be empty"),
+        (serde_json::json!({ "sku": 42 }), "sku must not be empty"),
+        (serde_json::json!({ "sku": "  " }), "sku must not be empty"),
+        (
+            serde_json::json!({ "sku": " TEA " }),
+            "sku must not be whitespace-padded",
+        ),
+    ];
+    for (payload, want_message) in created_cases {
+        match product_created_sku(&payload) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "sku", "payload {payload}");
+                assert_eq!(message, want_message, "payload {payload}");
+            }
+            other => panic!("payload {payload}: expected Validation, got {other:?}"),
+        }
+    }
+
+    for payload in [
+        serde_json::json!({}),
+        serde_json::json!({ "sku": 42 }),
+        serde_json::json!({ "sku": "  " }),
+        serde_json::json!({ "sku": " TEA " }),
+    ] {
+        match product_delete_sku(&payload) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "payload", "payload {payload}");
+                assert_eq!(
+                    message, "invalid pull payload: product.deleted requires a non-empty sku",
+                    "payload {payload}"
+                );
+            }
+            other => panic!("payload {payload}: expected Validation, got {other:?}"),
+        }
+    }
+}
+
+/// A stock movement's `id`/`item_id`/`store_id` are producer-minted
+/// row identities, never spaced values: an interior space or control
+/// character names a movement, product, or store no producer minted,
+/// exactly like the blank and padded spellings already refused. The
+/// strict seam classification now refuses all four shapes with the
+/// arm's unchanged field and message.
+#[test]
+fn stock_movement_identity_refuses_interior_whitespace_and_control() {
+    use super::appliers_payloads::StockMovementPayload;
+
+    let movement = |id: &str, item_id: &str, store_id: &str| StockMovementPayload {
+        id: id.to_string(),
+        item_id: item_id.to_string(),
+        delta: 5,
+        reason: None,
+        source_terminal_id: None,
+        source_user_id: None,
+        store_id: store_id.to_string(),
+        created_at: "2026-01-01T00:00:00Z".to_string(),
+    };
+    assert!(refuse_empty_stock_movement_identity(&movement("mov-1", "prod-1", "store-a")).is_ok());
+    let cases: [(StockMovementPayload, &str); 6] = [
+        (movement("mov 1", "prod-1", "store-a"), "id"),
+        (movement("mov\t1", "prod-1", "store-a"), "id"),
+        (movement("mov-1", "prod 1", "store-a"), "item_id"),
+        (movement("mov-1", "prod\u{1}1", "store-a"), "item_id"),
+        (movement("mov-1", "prod-1", "store a"), "store_id"),
+        (movement("mov-1", "prod-1", "store\u{7f}a"), "store_id"),
+    ];
+    for (payload, want_field) in cases {
+        match refuse_empty_stock_movement_identity(&payload) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "payload");
+                assert_eq!(
+                    message,
+                    format!(
+                        "invalid pull payload: stock.movement requires a \
+                         non-empty, unpadded {want_field}"
+                    )
+                );
+            }
+            other => panic!(
+                "{want_field} interior whitespace/control: expected Validation, got {other:?}"
+            ),
+        }
     }
 }

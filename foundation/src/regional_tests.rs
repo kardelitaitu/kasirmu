@@ -197,7 +197,7 @@ fn a_blank_market_does_not_shadow_a_declared_one() {
     );
 
     // Whitespace is blank too -- the same rule `pick` applies to the other
-    // three axes, and the one `blank_to_none` implements.
+    // three axes, and the one the identity seam implements.
     let cfg = RegionalConfig::resolve(
         "loc-1",
         None,

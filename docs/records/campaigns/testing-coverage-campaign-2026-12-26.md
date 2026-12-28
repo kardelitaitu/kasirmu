@@ -14564,3 +14564,410 @@ The trap worth keeping: the cart panel renders the POS-state mock's `lines`, not
 cart, so clicking a product tile cannot put anything in it. Seed the line through
 `createUsePosStateMock({ lines: [...] })` — the first draft of this case clicked a tile and found no
 override button at all.
+
+## Round 253 — a whole auth surface nobody had called (2026-12-28, backend)
+
+Ranking the workspace by dark lines from the round-252 pair put one file far above the rest:
+`crates/kasirmu-core/src/desktop_link.rs` at **148 of 364 lines dark (59.3%)**. The reason was not a
+hard seam. The file holds TWO halves — the device-link/pairing calls, which have had a suite since
+they landed, and the `/web/*` email sign-in (the website's account step), which had **none**: a
+`--all-features` run proved `request_web_login_code`, `verify_web_login_code`, `login_web_password`
+and the shared `post_web_json` mapper had never been executed by any test.
+
+Those three POSTs are the only browser-free way a merchant signs in. They cannot be called from the
+WebView (`/web/*` enforces an Origin allowlist that a Tauri origin is not on), so this Rust seam IS
+the product surface — and its error mapping is what the wizard shows: a refusal must arrive as a
+FIELD error (retype the code, retype the password) while an outage must stay an Internal.
+
+### What the seven new tests pin
+
+| test | what it holds |
+|------|----------------|
+| `request_web_login_code_posts_the_address…` | POSTs `WEB_OTP_REQUEST_PATH` with the typed address, ignores the reply body |
+| `verify_web_login_code_returns_the_session_token` | spends `WEB_OTP_VERIFY_PATH`, parses `{token}`, and the Debug impl does NOT print it |
+| `login_web_password_posts_the_address_and_the_password` | POSTs `WEB_LOGIN_PASSWORD_PATH` with both fields |
+| `a_refused_code_or_password_maps_to_its_own_field` | 401 → field `code`; 401 → field `password`; 503 (no SMTP) → field `email` |
+| `a_server_fault_or_a_torn_body_stays_internal` | 500 → Internal carrying the status; a 200 with a non-JSON body names the STEP (`sign-in code response` / `password sign-in response`); a refused connection carries the base URL |
+| `an_unactivated_device_starts_and_finishes_a_link_without_a_key` | an empty key sends `"pre_activation":true` on BOTH the start and the consume call, and no Authorization header |
+| `a_torn_link_reply_or_an_unreachable_pairing_is_internal` | a torn start reply names `link start response`; a refused pairing start/poll names the deployment URL |
+
+Two of the suites' existing cases also gained the redaction contract: `PairingSessionStart`'s poll
+token and `TerminalCredential`'s device secret must print as `<redacted>` while their non-secret
+fields still print. Those impls are what a log line would carry, and nothing had ever called them.
+
+### Measured
+
+| | lines covered | percent |
+|---|---|---|
+| pair run B (before) | 216 / 364 | 59.3% |
+| after the five web-login tests | 304 / 364 | 83.5% |
+| after the `Internal`/`login` torn-body and refused-connection cases | 320 / 364 | 87.9% |
+| after the redaction assertions | 331 / 364 | **90.9%** |
+
+115 lines in one round, and the crate moves with it: `kasirmu-core` 32,663/35,170 = 92.87% before,
+32,778/35,170 = 93.19% after (the pair's own denominator; the targeted run only executes this file's
+tests). No floor is raised here: the ratchet takes a CONFIRMING PAIR, and this measurement is one
+instrumented run on a subset.
+
+### What is still dark in the file (24 lines) and why
+
+- the `reqwest::Client::builder().build()` failure arm in both mappers — a builder with a static
+  timeout cannot fail to build, so this is dead by construction;
+- the 400/403/429 refusal mapping inside `post_json` (only the pairing calls can reach it with a
+  non-400 status in the tests written so far);
+- the error-propagation `?` lines and torn-body arms of the three calls this batch did not feed a
+  malformed 200 (`start_desktop_link`'s `?` at :228, and the consume trio at :269/:312/:316).
+
+### Lesson
+
+On the Rust side the biggest dark file can be a WHOLE SURFACE, not a set of arms: the two halves of
+`desktop_link.rs` sit 200 lines apart and only one had a suite, so the ranking called the file
+"59% covered" when the truth was "one of its two features is tested". When a file's module doc lists
+the calls by name, check each name against the test file before hunting lines — the pairing half's
+tests made the web half look defended.
+
+## Round 254 — two empty measurements and the artifact behind them (2026-12-28, Rust + UI)
+
+Round 254 produced no new covered line. Two candidates were written, measured and
+reverted; what the round actually buys is the reason they were empty, which will
+stop the same hour being spent again.
+
+### Attempt 1 — a "92-region function at 0 covered" that was already 92.8% covered
+
+The llvm-cov JSON's function list (`data[].functions[]`) showed
+`Store::sweep_audit_retention` with 92 regions and `sweep_audit_retention_all` with
+52, both at zero covered regions. That reads as an entire untested retention policy,
+so five tests were written against `crates/kasirmu-core/src/db/audit.rs`: free-tier
+purge including the `offline_queue` ship copies and the chain anchor; a paid window
+keeping recent rows and dropping a stale anchor; the negative-window fast path with
+the DELETE trigger still refusing a direct delete (`immutable`); an unparseable `now`
+refused before any delete; and a window sweep re-anchoring to the deleted tail hash.
+
+All five passed (93 tests in `db::audit`). The targeted measurement
+`cargo llvm-cov nextest -p kasirmu-core --all-features -E 'test(db::audit)'` then
+read **796/863** lines for `audit.rs` against the pair's 801/863, and a dark-line
+diff showed `flipped by new tests: []`. The whole block was reverted.
+
+Why the function list lied: the crate is compiled more than once with different
+feature sets, and the JSON carries one entry per monomorphised instance. The two
+`sweep_audit_retention` entries carry different crate hashes
+(`Cs4r8nyNnGBVR` vs `CsfDHm4D23XWl`); the instance that runs in the measured
+test binary is at 92.8%, and the zero-region twin is the one that does not. The
+suite already existed — `crates/kasirmu-core/src/db/audit_tests.rs` carries
+`audit_retention_row_inside_window_survives`,
+`audit_retention_row_outside_window_is_swept` and their helpers from an earlier
+round.
+
+> **Rule, now in force for Rust rounds:** rank by a file's own line coverage from
+> the report's `files[]` entry. Never rank by function-level covered-region counts —
+> a duplicate instantiation reports zero while the real one is nearly complete.
+
+Two product facts fell out of the reverted work and are worth keeping:
+
+- `chrono::DateTime::parse_from_rfc3339` **accepts** the space-separated form
+  `2026-12-28 00:00:00.000Z`; the sweep returned `Ok(4)`. The "RFC3339 with a `T` separator" note at `crates/kasirmu-core/src/db/audit.rs:700-710` is a
+  convention this code follows, not something the parser enforces. Only a string
+  like `not-a-timestamp` reaches the `Internal` arm.
+- `verify_audit_chain` recomputes every row hash from its fields, so a fixture with
+  hand-written hashes (`h-old`/`h-new`) can only ever answer `hash-mismatch` with
+  `total_checked: 0`. A retention bridge cannot be proven that way, because
+  `log_audit` stamps the current time and rows cannot be backdated past a window.
+
+### Attempt 2 — a guard already reached from the other entry point
+
+`ui/src/features/retail/RetailPosScreen.tsx:475` (the `inCart` reduction in
+`handleConfirmQty`) was driven by a long-press on the tile
+(`TILE_LONG_PRESS_MS` 400 ms, `RetailProductGrid.tsx:408`), a quantity of 200 against
+a stock of 100, and the resulting `Insufficient stock for …` toast. The case passed,
+but the targeted file report read `:473=4, :474=4, :475=0, :476=3, :477=2, :478=2`:
+the refusal was already reached through `handleAdd` (`:899`) by another suite, and
+`:475` itself is the v8 attribution artifact this campaign has recorded twice before.
+The case was reverted and the suite is back to 73/73.
+
+### What is left on the Rust floor, and why it is not cheap
+
+A file-level pass over pair `rustpair248` (4,946 dark lines over 576 files) shows the
+shape of the remainder: `db/recovery.rs` 88 dark lines that are almost all
+`map_err` propagation arms, `db/memos.rs` 113 dark lines in a file whose 40-test suite
+already calls every public function, `settings/raw.rs` 90 dark lines — refusal and
+rollback arms plus the `const _: () = { … }` compile-time belt at `:1229-1267`, which
+**can never be covered at runtime by construction** — and `kasirmu-api/src/pg/*.rs`
+(82 and 77) plus `platform/sync/src/pg_transport.rs` (75) behind the PG-gated lane.
+That last one stays blocked on the CI-parity decision from round 244, not on test
+writing.
+
+The reachable clusters are `settings/raw.rs:410-428` (a savepoint rollback that needs
+a delta write to fail inside the savepoint), `:456-467` (the transient-collision retry
+loop) and `sync_auth.rs` (64). Each needs a fault injected into a layer the current
+helpers do not expose.
+
+### Lessons
+
+1. A function-level zero in llvm-cov is not evidence of a gap. Check the same file's
+   line coverage before writing a single test.
+2. Measure a Rust candidate with `cargo llvm-cov nextest -p <crate> --all-features
+   -E 'test(module)'` and diff the dark lines against the pair; `flipped: []` means
+   revert, not commit.
+3. A `const _: () = { … }` block is evaluated at compile time and will sit dark in
+   every report forever. Seeing one in a dark-line list is a signal to look at the
+   next line, not at the block.
+Open objectives: keep improving test coverage.
+
+## Round 255 — the delta ledger two failure paths, and a dark-line metric that was a third wrong (2026-12-28, backend)
+
+### The tests
+
+`platform/core/src/settings/raw.rs` had two failure paths nobody had staged:
+
+- `write_delta_nested` (`:410-431`) wraps a nested caller's attempt in a SAVEPOINT
+  and, when the insert fails, warns, `ROLLBACK TO`s the savepoint and returns the
+  error — the point being that one refused delta must not poison the batch around it.
+- `write_delta_standalone` (`:445-467`) retries a constraint/busy collision up to 32
+  times and then gives up with a `warn!`, rolling each attempt back so the
+  connection never stays inside a transaction.
+
+Both were staged with a TRIGGER rather than a race. A `BEFORE INSERT ... RAISE(ABORT)`
+on `setting_updated` surfaces as `SQLITE_CONSTRAINT_TRIGGER`, which rusqlite maps to
+`ErrorCode::ConstraintViolation` — exactly the class the retry loop calls transient.
+Two tests appended to `platform/core/src/settings/raw_tests.rs`
+(`fresh_with_a_refusing_ledger`, `ledger_rows`):
+
+1. `nested_delta_write_rolls_the_savepoint_back_and_leaves_the_transaction_usable` —
+   opens `unchecked_transaction`, calls `write_delta`, asserts the error is the
+   constraint class, asserts the ledger still holds 0 rows, then writes and COMMITS
+   inside the same transaction and reads the value back. The savepoint is rolled back
+   and the caller transaction survives.
+2. `standalone_delta_write_gives_up_after_the_bounded_retries_and_leaves_no_open_transaction` —
+   same refusing ledger on an autocommit connection: the loop burns all 32 attempts,
+   returns the original error, leaves 0 rows, `conn.is_autocommit()` is still true, and
+   a following `Settings::set` succeeds.
+
+Suite: `cargo test -p platform-core --all-features` → **587 passed, 0 failed**.
+
+### Measured delta (and the correction that made it visible)
+
+The targeted report (`cargo llvm-cov nextest -p platform-core --all-features
+-E 'test(settings::raw)'`) flips **eight truly-dark lines** in `raw.rs`:
+`:423`, `:424`, `:425`, `:427`, `:428` (the nested rollback and its failed-ROLLBACK
+arm) and `:463`, `:464`, `:467` (the retry iteration and the give-up warn).
+The transient CLASSIFICATION at `:456` and `:462` was already covered — the existing
+`delta_versions_stay_gapless_under_concurrent_connections` provokes real collisions —
+so the new tests buy the give-up and rollback halves, not the retry predicate.
+
+The reason the first diff read 9 flipped lines and `:410/:420/:445/:448` still dark is
+the second finding of the round:
+
+> **Dark-line extraction was over-counting by a third.** Counting a line as dark when
+> ANY of its llvm-cov segments has `count == 0` flags every `?` propagation region —
+> a line like `conn.execute_batch(&format!("SAVEPOINT {sp}"))?;` always carries a
+> zero-count early-return region even though the call ran. The correct rule is the
+> MAXIMUM count over a line's segments: the line is dark only when every segment on
+> it is zero. On pair `rustpair248` run B (773 files with segments) the old extractor
+> reported **19,232 dark lines**; the max-per-line rule reports **12,705**.
+> 6,527 lines — 34% — were extraction artifacts, not gaps.
+
+Example: `raw.rs:448` (the `INSERT INTO setting_updated` inside `write_delta_row`)
+has segments `17/22/36` all at count 20 and one trailing segment at 0; under the
+correct rule the line is covered, under the old rule it was "dark".
+
+### What the corrected ranking says
+
+Re-ranked by TRUE dark lines, the workspace's biggest untested surfaces are the Tauri
+shells, not the libraries:
+
+| file | true dark | old count |
+|---|---|---|
+| `apps/desktop-tauri/src/setup_lan.rs` | 276 | 282 |
+| `apps/mobile-tauri/src/commands/products.rs` | 263 | 287 |
+| `apps/mobile-tauri/src/commands/updater.rs` | 234 | 245 |
+| `apps/desktop-tauri/src/commands/reports.rs` | 234 | 234 |
+| `apps/desktop-tauri/src/commands/inventory.rs` | 205 | 205 |
+| `apps/mobile-tauri/src/commands/inventory.rs` | 205 | 205 |
+| `apps/desktop-tauri/src/setup_daemons.rs` | 196 | 197 |
+| `apps/mobile-tauri/src/setup_lan.rs` | 195 | 195 |
+| `apps/desktop-tauri/src/commands/kds.rs` | 190 | 191 |
+
+This reframes the frontier: `kasirmu-app` measures 16.9% against its 14.9 floor, and
+the reason is that the shell commands are mostly thin IPC bodies whose tests live in
+`kasirmu-bridge`. The library crates are near their plateau (every app-adjacent crate
+is above 90% and the last pair earned two raises), so the remaining coverage is in the
+shell layer — where the cost is not writing an assertion but standing up a Tauri
+command context.
+
+### Lessons
+
+1. Stage a constraint failure with a trigger, not a race: `RAISE(ABORT)` maps to
+   `ConstraintViolation`, which is exactly what both delta writers branch on, and it is
+   deterministic under nextest.
+2. Never count a line dark because one segment is zero. Use the maximum count over the
+   line's segments; `?` guarantees a zero region on every propagating line.
+3. When a candidate's diff disagrees with the source (a statement that must have run
+   reading dark), suspect the extractor before the code — this is the Rust twin of the
+   v8 attribution artifact the UI rounds kept hitting.
+Open objectives: keep improving test coverage.
+
+## Round 256 — the generated shims nobody ever called (2026-12-28, backend)
+
+### What was dark
+
+`apps/desktop-tauri/src/commands/reports.rs` measured **0/423 lines**. Not a few
+arms: the entire module. The file is generated from
+`scripts/shell-shims/manifest.json` and every one of its 25 `#[tauri::command]`
+bodies is a one-line delegation to `kasirmu_bridge::reports`, which is well covered —
+so the bridge suites were green while the shell surface that actually dispatches
+them had never been entered once.
+
+The header was self-deceiving too: it carried `#[allow(unused_imports)] // sibling
+reports_tests.rs depends on it` on two imports, but **no `reports_tests.rs`
+existed** — the sibling had been removed and the comment outlived it. That is the
+detectable shape of this class: a generated shim with a stale sibling reference.
+
+### The harness
+
+The desktop shell already owns everything needed (`AppState::for_test_with_conn`,
+`tauri::test::mock_builder`), and the mobile history suite had a working fixture
+shape (global db with roles/users, a provisioned store db, a minted session). New
+`apps/desktop-tauri/src/commands/reports_tests.rs`:
+
+- `reports_state()` — migrated global db, `seed_provisioned_baseline`,
+  `seed_default_roles`, a `role-reports` holding `["reports:view","reports:export"]`,
+  a user on it, a store db opened through `StoreDatabaseManager` and seeded, and a
+  `SessionContext` for `store-a`;
+- `ok(door, result)` — a panic that names the door, so a refusal reads as
+  `get_category_popularity_trend_scoped refused a permitted session: …` instead of
+  a bare `unwrap`;
+- one `#[tokio::test]` calling all 25 doors (dates `2026-07-01`..`2026-07-31`,
+  `limit 5`, `order_by "revenue"`, `granularity "daily"`, `top_categories 3`),
+  and a second case proving the custom-report door needs `reports:export` rather
+  than `reports:view`.
+
+### The wiring belongs to the generator
+
+The test module is **not** hand-wired. `reports.rs` is generated, so the wiring line
+comes from the manifest: `"test_modules": {"desktop": "reports_tests"}` on the
+reports domain, then `python3.12 scripts/dev/gen-shell-shims.py`. Diff after
+regeneration was exactly one file — `reports.rs` gained
+`#[cfg(test)] #[path = "reports_tests.rs"] mod tests;` — which also proves the
+checked-in generated tree was drift-free before the change.
+
+### Measured
+
+Targeted report (`cargo llvm-cov nextest -p kasirmu-app --all-features
+-E 'test(commands::reports::tests)'`):
+
+| | before | after |
+|---|---|---|
+| `reports.rs` lines covered | 0 / 423 (0.0%) | **387 / 423 (91.5%)** |
+| truly dark lines in the file | 234 | **31** |
+| `kasirmu-app` crate lines | 1,660 / 9,814 (16.9%) | ~2,047 / 9,814 (~20.9%) |
+
+203 true-dark lines flipped, no line went dark that was not dark before.
+
+The 31 that remain are not gaps: 24 are `#[tauri::command]` attribute lines whose
+expansion regions never execute, and 6 are the `resolve_report_scope` adapter
+(`:36-45`) which is `#[allow(dead_code)]` because the shims call the bridge
+directly — the function exists only for the extraction contract. In other words the
+file is at 100% of the code that can run.
+
+### Why this matters for the ratchet
+
+The round-255 re-rank put the Tauri shells on top of the true-dark table, and this
+is what that looks like when one file is taken seriously: `kasirmu-app` moves about
+four points in one module, against a 14.9 floor set when the shell measured 16.9.
+**No floor is raised yet** — a ratchet needs a confirming pair, and this is one
+run on a targeted filter. The next Rust pair should earn `kasirmu-app` a real raise,
+and the same manifest switch is available for every other generated domain
+(`products`, `inventory`, `updates`, `history`) that is still on 0.
+
+### Lessons
+
+1. A generated module is a coverage hole with a confident comment on top. When a
+   shim file names a sibling test module, check the file exists; when it does not,
+   the manifest is the place to add it.
+2. One provisioned fixture plus a labelled `ok()` helper makes 25 near-identical
+   doors cheap — the label is what turns a failure into a diagnosis.
+3. Attribute-macro lines (`#[tauri::command]`) will always read dark. Do not treat
+   them as owed coverage; count them out loud so the next round does not chase them.
+Open objectives: keep improving test coverage.
+
+## Round 257 — the terminal shims, and the pair that cashed kasirmu-app (2026-12-28, backend)
+
+### The slice
+
+`apps/desktop-tauri/src/commands/terminals.rs` was the next whole-module hole:
+**0 / 204 lines**, sixteen `#[tauri::command]` doors, no test file. Unlike the
+reports shims this module is hand-written (no `@generated` header, and it is not in
+`scripts/shell-shims/manifest.json` — the generator only owns the domains it lists),
+so the `#[cfg(test)] #[path = "terminals_tests.rs"] mod tests;` line is a normal edit
+rather than a manifest change.
+
+New `apps/desktop-tauri/src/commands/terminals_tests.rs` (235 lines) reuses the
+reports harness shape — provisioned global db, a `role-terminals` holding
+`terminals:read/register/edit/delete`, a provisioned store db, a minted session —
+and drives all sixteen doors in two cases:
+
+- CRUD: register → list (one row) → get (name) → update (rename) → delete;
+- overrides and profiles: list/set/delete an override, list/get/set/delete a
+  profile, then `ping`, `get_device_binding`, `set_device_binding` and
+  `clear_device_binding` through a `ran()` helper that records a typed refusal
+  instead of failing the case (a ping needs live hardware and a binding needs a
+  store profile this fixture does not seed — neither refusal is the shim contract).
+
+Two fixture facts the first run taught, both now encoded:
+
+- **One terminal per Free store.** Seeding a `terminals` row and then calling
+  `register_terminal_scoped` refuses with `SubscriptionLimitExceeded` ("your Free
+  tier allows maximum 1 registers per store"). The fixture registers its single
+  terminal through the door instead, and every later call uses the returned id.
+- **`profile_type` is an enum**, not free text: `counter_pos`, `kds_kiosk`,
+  `customer_display`, `unrestricted`. `retail` is refused as validation.
+
+Measured (targeted `cargo llvm-cov nextest -p kasirmu-app --all-features
+-E 'test(commands::terminals::tests)'`):
+
+| | before | after |
+|---|---|---|
+| `terminals.rs` lines covered | 0 / 204 (0.0%) | **188 / 204 (92.2%)** |
+| truly dark lines | 119 | **16** |
+
+103 true-dark lines flipped. The 16 left are the sixteen `#[tauri::command]`
+attribute lines — the module is at 100% of the code that can run.
+
+### The pair
+
+A confirming pair launched at 09:46:40 on HEAD `a7110e002` (the reports-shim
+commit):
+
+| run | window | tests | lines | workspace |
+|---|---|---|---|---|
+| A | 09:46:40 → 10:01 | 17,784 passed, 17 skipped, 0 failed | 125,393 / 144,463 | 86.8% |
+| B | 10:01:03 → 10:14:59 | 17,784 passed, 17 skipped, 0 failed | 125,328 / 144,463 | 86.75% |
+
+Identical denominator, both gate `coverage floors: OK.`, gate reports 39 crates.
+Run A alone proposed three raises; the pair rule then took the lower measurement,
+which cost `kasirmu-core` half a point:
+
+| crate | floor | measured A / B | raised to |
+|---|---|---|---|
+| `kasirmu-app` | 14.9 → **18.8** | 20.8 / 20.8 | 18.8 |
+| `kasirmu-core` | 90.8 → **91.2** | 93.4 / 93.3 | 91.2 (A alone implied 91.4) |
+| `platform-core` | 92.6 → **92.8** | 94.8 / 94.8 | 92.8 |
+
+The `kasirmu-app` row is the round-256 work paying off in the ratchet: the floor was
+set at 14.9 when the shell measured 16.9, and the reports shims alone moved the crate
+to 20.8 — six points in one module. That is now locked into the floor, so the gain
+cannot silently regress.
+
+### Lessons
+
+1. Check provenance before wiring a test module: the `#[cfg(test)]` line is a manifest
+   edit in a generated file and a plain edit in a hand-written one — the tells are the
+   `@generated` header and a matching `module` in `scripts/shell-shims/manifest.json`.
+2. A tier gate can make a fixture self-defeating: seeding the row that a `register`
+   door exists to create means the door refuses before its body runs. Register through
+   the door and use its id.
+3. A closed enum parameter (`profile_type`) is worth reading off the bridge error
+   before the first run — it names its own accepted set.
+4. The pair rule is doing real work: run A's `kasirmu-core` 91.4 was jitter, and the
+   lower-of-two rule turned it into 91.2 without anyone having to adjudicate.
+Open objectives: keep improving test coverage.

@@ -42,14 +42,16 @@ object QrisNotificationParser {
         RegexOption.IGNORE_CASE
     )
     // Multiplier abbreviation directly after a figure (`Rp50rb`,
-    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`): the digit capture alone is
+    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, and the
+    // colloquial `-an` forms `Rp50ribuan`/`Rp1jtan`): the digit
+    // capture alone is
     // not the amount (50rb is 50.000, not 50), and the scale is
     // ambiguous enough (`1,5jt`) that guessing a multiplier could
     // confirm the wrong sale. Such a figure poisons the extraction
     // in extractAmount, like a signed or fractional figure, unless
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
-        """^\s*(?:rb|ribu|jt|juta|miliar|k)\b""",
+        """^\s*(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?\b""",
         RegexOption.IGNORE_CASE
     )
     private val SENDER_REGEX = Regex(
@@ -66,10 +68,13 @@ object QrisNotificationParser {
     )
 
     // Exact package names of Indonesian banks and e-wallets. Matching is
-    // exact, never prefix: Android package names are attacker-controlled
-    // (anyone can publish `com.bca.evil`), so a prefix match would let a
-    // spoofed app inherit a bank's trust and auto-confirm a sale. New
-    // legitimate packages are added here explicitly (and in the Rust twin).
+    // exact, never prefix and never case-folded: Android package names
+    // are attacker-controlled and case-sensitive (anyone can publish
+    // `com.bca.evil`, and `COM.BCA` is a different app from `com.bca`
+    // that can co-exist with it), so a prefix or lowercased match would
+    // let a spoofed app inherit a bank's trust and auto-confirm a sale.
+    // New legitimate packages are added here explicitly, in their exact
+    // manifest spelling (and in the Rust twin).
     private val BCA_PACKAGES = listOf("com.bca", "id.co.bca", "id.co.bca.mybca")
     private val MANDIRI_PACKAGES = listOf("id.bmri.livin", "id.co.mandiri.livin")
     private val BRI_PACKAGES = listOf("id.co.bri.brimo", "id.co.bri")
@@ -107,7 +112,46 @@ object QrisNotificationParser {
         "kamu berhasil mengirim", "anda berhasil mengirim",
         "kamu berhasil kirim", "anda berhasil kirim",
         "kamu berhasil membayar", "anda berhasil membayar",
-        "penarikan", "tarik tunai"
+        "penarikan", "tarik tunai",
+        // Non-settled QRIS states. Merchant apps notify awaiting-payment,
+        // processing, failed, cancelled, expired, rejected and refunded
+        // invoices with the same "qris"/"pembayaran" keywords (a refund
+        // even carries "berhasil"), so without these an unpaid -- or
+        // already-returned -- amount reads as money arriving and can
+        // auto-confirm the sale. Refusing is fail-safe: a settled payment
+        // whose text also mentions one of these states falls back to
+        // manual confirmation instead of confirming wrongly.
+        "gagal", "tidak berhasil", "belum berhasil", "belum diterima",
+        "belum masuk", "belum dibayar", "menunggu pembayaran",
+        "sedang diproses", "dalam proses", "pending", "tertunda",
+        "dibatalkan", "pembatalan", "transaksi batal",
+        "kedaluwarsa", "kadaluarsa", "expired",
+        "ditolak", "penolakan", "declined",
+        "refund", "pengembalian dana", "dikembalikan", "reversal",
+        "chargeback", "payment failed", "transaction failed",
+        "payment pending", "cancelled", "canceled",
+        // Negated/unconfirmed settlement: "tidak diterima" contains
+        // the "diterima" payment keyword, and only the "belum ..."
+        // spellings were listed above, so a push saying the money
+        // has NOT arrived, is not yet paid off, or still awaits
+        // confirmation read as money arriving. Phrases stay specific
+        // (never bare "tidak"/"belum") so a settled text using those
+        // words for something else ("tidak ada biaya admin") parses.
+        "tidak diterima", "tidak masuk", "tidak dibayar",
+        "tidak terbayar", "belum terbayar",
+        "belum lunas", "tidak lunas",
+        "belum sukses", "tidak sukses",
+        "belum terkonfirmasi", "tidak terkonfirmasi",
+        "menunggu konfirmasi", "belum ada pembayaran",
+        // Promo/offer pushes from a real payment app carry the same
+        // "qris"/"pembayaran" keywords and an Rp figure, but no money
+        // has moved: a discount/voucher/offer amount read as received
+        // could auto-confirm a pending sale of that amount. Refusing
+        // is fail-safe -- a settled payment whose text also mentions a
+        // promo falls back to manual confirmation. (A cashback figure
+        // alone does not refuse: it is set aside as a non-payment
+        // figure in extractAmount, so settled+cashback still parses.)
+        "promo", "diskon", "voucher", "penawaran"
     )
 
     // Labels marking an Rp figure as something other than the paid amount:
@@ -132,9 +176,11 @@ object QrisNotificationParser {
         postTime: Long = System.currentTimeMillis()
     ): ParsedQrisPayment? {
         val lowerContent = content.lowercase()
-        val lowerPkg = packageName.lowercase()
 
-        if (!isKnownPaymentApp(lowerPkg)) return null
+        // Exact match on the package as Android reports it: lowercasing
+        // first would admit case-variant spoofs (`COM.BCA` is not
+        // `com.bca`; see the allowlist comment above).
+        if (!isKnownPaymentApp(packageName)) return null
         if (PAYMENT_KEYWORDS.none { lowerContent.contains(it) }) return null
         if (REJECT_KEYWORDS.any { lowerContent.contains(it) }) return null
 
@@ -142,7 +188,7 @@ object QrisNotificationParser {
         if (amountMinor <= 0) return null
 
         return ParsedQrisPayment(
-            provider = resolveProvider(lowerPkg),
+            provider = resolveProvider(packageName),
             amountMinor = amountMinor,
             amountFormatted = formatIdr(amountMinor),
             rawText = content,

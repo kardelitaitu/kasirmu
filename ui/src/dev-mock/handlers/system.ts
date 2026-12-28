@@ -97,9 +97,10 @@ const MOCK_ROLE_PERMISSIONS: Record<string, string[]> = {
   ],
   // Staff — checkout-operations only (the tightened preset): sales,
   // payments, in-cart discounts, customers/loyalty at the register,
+  // product read for barcode/SKU lookup (owner ruling 2026-12-28),
   // shifts, table service, and KDS for assigned workspaces. No management.
   'role-staff': [
-    'sales:process', 'sales:view', 'sales:discount', 'sales:split',
+    'sales:process', 'sales:view', 'sales:discount', 'sales:split', 'products:read',
     'payments:cash', 'payments:card', 'payments:settle', 'discounts:apply',
     'customers:create', 'customers:view', 'loyalty:view', 'loyalty:earn', 'loyalty:redeem',
     'shifts:open', 'shifts:close',

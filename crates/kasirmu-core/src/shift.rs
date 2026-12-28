@@ -4,6 +4,7 @@
 //! opening and closing cash balances, expected cash from sales, and
 //! aggregated sales breakdowns by payment method.
 
+use foundation::identity::classify_identity;
 use serde::{Deserialize, Serialize};
 
 /// A cashier shift with opening/closing balance and sales aggregation.
@@ -61,16 +62,34 @@ impl Shift {
     /// Generates a fresh UUID for `id`. All monetary fields default to 0.
     /// Status is `"open"`. `opened_at` is auto-generated.
     ///
+    /// `user_id` and `terminal_id` are foreign-key identities stored and
+    /// matched verbatim, so both take the strict classification
+    /// (`foundation::identity::classify_identity`): a padded, blank or
+    /// garbled spelling is refused, never trimmed into the user or
+    /// terminal it almost names.
+    ///
     /// # Panics
     ///
-    /// Panics if `user_id` is empty after trimming.
+    /// Panics if `user_id` (or a present `terminal_id`) is empty or
+    /// contains whitespace/control characters, or if
+    /// `opening_balance_minor` is negative.
     pub fn new(
         user_id: impl Into<String>,
         terminal_id: Option<impl Into<String>>,
         opening_balance_minor: i64,
     ) -> Self {
-        let user_id = user_id.into().trim().to_owned();
-        assert!(!user_id.is_empty(), "user_id must not be empty");
+        let user_id = user_id.into();
+        assert!(
+            classify_identity(&user_id).is_ok(),
+            "user_id must not be empty or contain whitespace/control characters"
+        );
+        let terminal_id = terminal_id.map(Into::into);
+        if let Some(terminal_id) = &terminal_id {
+            assert!(
+                classify_identity(terminal_id).is_ok(),
+                "terminal_id must not be empty or contain whitespace/control characters"
+            );
+        }
         assert!(
             opening_balance_minor >= 0,
             "opening_balance_minor must be ≥ 0"
@@ -80,7 +99,7 @@ impl Shift {
         Self {
             id: uuid::Uuid::now_v7().to_string(),
             user_id,
-            terminal_id: terminal_id.map(std::convert::Into::into),
+            terminal_id,
             opened_at: now.clone(),
             closed_at: None,
             opening_balance_minor,

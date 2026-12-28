@@ -300,6 +300,11 @@ async fn start_device_pairing_posts_machine_id_and_returns_session() {
     assert_eq!(session.code, "ABCD-1234");
     assert_eq!(session.poll_token, "token-xyz");
     assert_eq!(session.qr_url, "https://kasir.mu/pair?code=ABCD-1234");
+    // The poll token is the terminal's proof of identity for the rest of the pairing;
+    // the Debug impl is what a log line would print, so it must not carry it.
+    let printed = format!("{session:?}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(!printed.contains("token-xyz"), "{printed}");
 }
 
 #[cfg(feature = "sync-http")]
@@ -335,6 +340,12 @@ async fn poll_device_pairing_parses_pending_and_claimed() {
     assert!(term.issued);
     assert_eq!(term.terminal_id.as_deref(), Some("mach-tablet-1"));
     assert_eq!(term.device_secret.as_deref(), Some("sec-123"));
+    // Same rule for the terminal secret, and the fields that must still print (so a
+    // redaction bug cannot be hidden by a Debug impl that prints nothing at all).
+    let printed = format!("{term:?}");
+    assert!(printed.contains("<redacted>"), "{printed}");
+    assert!(!printed.contains("sec-123"), "{printed}");
+    assert!(printed.contains("mach-tablet-1"), "{printed}");
 }
 
 #[test]
@@ -345,4 +356,243 @@ fn generate_link_state_is_long_unguessable_and_fresh() {
     assert_eq!(first.len(), 64, "{first}");
     assert!(first.chars().all(|c| c.is_ascii_hexdigit()), "{first}");
     assert_ne!(first, second, "each attempt gets its own state");
+}
+
+// ── the email account path (website-plan.md §5/§11) ──────────────────
+//
+// These three POSTs are the only way a merchant signs in without a browser, and
+// the wizard's whole account step rests on their error mapping: a refusal has to
+// arrive as a FIELD error (retype the code / the password / the address) while an
+// outage has to stay an Internal, or the UI tells the operator to retype something
+// that was never wrong.
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn request_web_login_code_posts_the_address_and_swallows_the_reply() {
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", r#"{"status":"sent"}"#.to_string());
+    request_web_login_code(&origin, "owner@kasir.mu")
+        .await
+        .expect("request the sign-in code");
+    let request = server.join().expect("server thread");
+
+    assert!(
+        request.starts_with(&format!("POST {WEB_OTP_REQUEST_PATH} ")),
+        "unexpected request line: {request}"
+    );
+    assert!(
+        request.contains(r#""email":"owner@kasir.mu""#),
+        "the address typed in the wizard must be the one the server mails: {request}"
+    );
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn verify_web_login_code_returns_the_session_token() {
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", r#"{"token":"tok-9"}"#.to_string());
+    let session = verify_web_login_code(&origin, "owner@kasir.mu", "123456")
+        .await
+        .expect("spend the code");
+    let request = server.join().expect("server thread");
+
+    assert_eq!(session.token, "tok-9");
+    assert!(
+        request.starts_with(&format!("POST {WEB_OTP_VERIFY_PATH} ")),
+        "unexpected request line: {request}"
+    );
+    assert!(request.contains(r#""code":"123456""#), "{request}");
+    // The debug impl redacts the token: a secret-named field must never print.
+    assert!(!format!("{session:?}").contains("tok-9"));
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn login_web_password_posts_the_address_and_the_password() {
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", r#"{"token":"tok-pw"}"#.to_string());
+    let session = login_web_password(&origin, "owner@kasir.mu", "s3cret-pw")
+        .await
+        .expect("password sign-in");
+    let request = server.join().expect("server thread");
+
+    assert_eq!(session.token, "tok-pw");
+    assert!(
+        request.starts_with(&format!("POST {WEB_LOGIN_PASSWORD_PATH} ")),
+        "unexpected request line: {request}"
+    );
+    assert!(request.contains(r#""email":"owner@kasir.mu""#), "{request}");
+    assert!(request.contains(r#""password":"s3cret-pw""#), "{request}");
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn a_refused_code_or_password_maps_to_its_own_field() {
+    // A wrong or spent code is something the operator can retype, so it must not
+    // collapse into the generic outage message.
+    let (origin, server) = one_shot_server(
+        "HTTP/1.1 401 Unauthorized",
+        r#"{"error":"bad code"}"#.to_string(),
+    );
+    match verify_web_login_code(&origin, "owner@kasir.mu", "000000").await {
+        Err(CoreError::Validation { field, message }) => {
+            assert_eq!(field, "code");
+            assert!(message.contains("bad code"), "{message}");
+        }
+        other => panic!("a refused code must be a field error, got {other:?}"),
+    }
+    server.join().expect("server thread");
+
+    let (origin, server) = one_shot_server(
+        "HTTP/1.1 401 Unauthorized",
+        r#"{"error":"bad password"}"#.to_string(),
+    );
+    match login_web_password(&origin, "owner@kasir.mu", "wrong").await {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "password"),
+        other => panic!("a refused password must be a field error, got {other:?}"),
+    }
+    server.join().expect("server thread");
+
+    // 503 is "no SMTP configured": the address cannot be mailed, so the wizard
+    // offers the password route instead of asking the operator to retry.
+    let (origin, server) = one_shot_server(
+        "HTTP/1.1 503 Service Unavailable",
+        r#"{"error":"smtp off"}"#.to_string(),
+    );
+    match request_web_login_code(&origin, "owner@kasir.mu").await {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "email"),
+        other => panic!("an unmailable address must be an email field error, got {other:?}"),
+    }
+    server.join().expect("server thread");
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn a_server_fault_or_a_torn_body_stays_internal() {
+    // 500 is an outage, not a mistyped password: no field may be blamed.
+    let (origin, server) = one_shot_server(
+        "HTTP/1.1 500 Internal Server Error",
+        r#"{"error":"boom"}"#.to_string(),
+    );
+    match login_web_password(&origin, "owner@kasir.mu", "s3cret-pw").await {
+        Err(CoreError::Internal(message)) => {
+            assert!(
+                message.contains("500"),
+                "the status must survive: {message}"
+            );
+        }
+        other => panic!("a 500 must stay Internal, got {other:?}"),
+    }
+    server.join().expect("server thread");
+
+    // A 200 whose body is not the session it promised: the call must name what it
+    // was doing rather than returning a half-parsed account.
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", "not json at all".to_string());
+    match verify_web_login_code(&origin, "owner@kasir.mu", "123456").await {
+        Err(CoreError::Internal(message)) => {
+            assert!(message.contains("sign-in code response"), "{message}");
+        }
+        other => panic!("a torn body must be Internal, got {other:?}"),
+    }
+    server.join().expect("server thread");
+
+    // The password route names ITSELF in the same failure, so a log line says which
+    // of the two sign-ins tore rather than leaving one message for both.
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", "[]".to_string());
+    match login_web_password(&origin, "owner@kasir.mu", "s3cret-pw").await {
+        Err(CoreError::Internal(message)) => {
+            assert!(message.contains("password sign-in response"), "{message}");
+        }
+        other => panic!("a torn password body must be Internal, got {other:?}"),
+    }
+    server.join().expect("server thread");
+
+    // Nothing listening: a refused connection is an outage too, and the message has
+    // to carry the base URL the wizard was configured with.
+    match request_web_login_code("http://127.0.0.1:1", "owner@kasir.mu").await {
+        Err(CoreError::Internal(message)) => {
+            assert!(message.contains("http://127.0.0.1:1"), "{message}");
+        }
+        other => panic!("a refused connection must be Internal, got {other:?}"),
+    }
+}
+
+// ── pre-activation, and the outsides of the pairing calls ─────────────
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn an_unactivated_device_starts_and_finishes_a_link_without_a_key() {
+    // A device that has not been activated yet has no key, and the server must be told
+    // that explicitly: the flag is what lets it answer "link me first" instead of
+    // reading an empty bearer as a broken tenant. Both calls carry it.
+    let (origin, server) = one_shot_server(
+        "HTTP/1.1 200 OK",
+        r#"{"authorizeUrl":"https://accounts.example/consent"}"#.to_string(),
+    );
+    let url = start_desktop_link(
+        &origin,
+        "",
+        "mach-1",
+        "state-1",
+        "verifier-1",
+        "http://127.0.0.1:9/cb",
+    )
+    .await
+    .expect("start the link");
+    let request = server.join().expect("server thread");
+
+    assert_eq!(url, "https://accounts.example/consent");
+    assert!(request.contains(r#""pre_activation":true"#), "{request}");
+    assert!(
+        !request.to_ascii_lowercase().contains("authorization:"),
+        "there is no key to send: {request}"
+    );
+
+    let (origin, server) = one_shot_server(
+        "HTTP/1.1 200 OK",
+        r#"{"tenantId":"t-1","provider":"google","email":"owner@example.com"}"#.to_string(),
+    );
+    let account = consume_desktop_link(&origin, "", "mach-1", "code-1")
+        .await
+        .expect("consume the link");
+    let request = server.join().expect("server thread");
+
+    assert_eq!(account.tenant_id, "t-1");
+    assert!(request.contains(r#""pre_activation":true"#), "{request}");
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn a_torn_link_reply_or_an_unreachable_pairing_is_internal() {
+    // A 200 whose body is not the reply that was promised: the error must name the
+    // step, or a log line cannot tell which call broke.
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", "not json".to_string());
+    match start_desktop_link(
+        &origin,
+        "key-abc",
+        "mach-1",
+        "s",
+        "v",
+        "http://127.0.0.1:9/cb",
+    )
+    .await
+    {
+        Err(CoreError::Internal(message)) => {
+            assert!(message.contains("link start response"), "{message}");
+        }
+        other => panic!("a torn start reply must be Internal, got {other:?}"),
+    }
+    server.join().expect("server thread");
+
+    // Nothing listening: a refused connection must carry the deployment the wizard was
+    // configured against — "error sending request" alone is unactionable in the field.
+    match start_device_pairing("http://127.0.0.1:1", "mach-1", "Tablet 1").await {
+        Err(CoreError::Internal(message)) => {
+            assert!(message.contains("127.0.0.1:1"), "{message}");
+        }
+        other => panic!("a refused pairing start must be Internal, got {other:?}"),
+    }
+    match poll_device_pairing("http://127.0.0.1:1", "tok-xyz").await {
+        Err(CoreError::Internal(message)) => {
+            assert!(message.contains("127.0.0.1:1"), "{message}");
+        }
+        other => panic!("a refused pairing poll must be Internal, got {other:?}"),
+    }
 }

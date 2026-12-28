@@ -82,8 +82,8 @@ type FamilyDecrypt = fn(&str) -> Result<String, kasirmu_core::crypto::CryptoErro
 
 /// Every family kasirmu-crypto exposes, enumerated because the blind spot this closes
 /// is a mislabelled family: license.api_key used to read CLEARTEXT, no family can
-/// seal this key, while crates/kasirmu-bridge/src/license.rs:151 encrypts it with the
-/// installation machine id. A label that is not evidence is the same defect as a
+/// seal this key, while crates/kasirmu-bridge/src/license.rs:160 seals it under the
+/// install/master key family. A label that is not evidence is the same defect as a
 /// check that stays silent.
 ///
 ///   PORTABLE, derivable in this process with no local state, so ASKED here:

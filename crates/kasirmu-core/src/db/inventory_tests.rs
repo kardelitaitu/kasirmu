@@ -2397,3 +2397,89 @@ fn threshold_upsert_and_failures_keep_prior_state() {
         CoreError::Db(_)
     ));
 }
+
+/// Replacing workspace bindings validates every identity — the
+/// instance, each location, and each supplied binding id — BEFORE the
+/// delete, so a padded or control spelling anywhere in the request
+/// refuses as Validation and the prior bindings survive untouched. An
+/// empty binding id is the one exception: it still mints.
+#[test]
+fn set_workspace_inventory_locations_refuses_inexact_identities_and_keeps_bindings() {
+    let conn = fresh();
+    let s = store(&conn);
+    conn.execute_batch(
+        "INSERT OR IGNORE INTO workspace_types (key, name) VALUES ('retail', 'Retail POS');
+         INSERT INTO workspace_instances (id, type_key, location_id, name)
+             VALUES ('ws-id', 'retail', 'default', 'Identity POS');",
+    )
+    .unwrap();
+    let loc_a = s
+        .create_inventory_location("Id Loc A", "store", "")
+        .unwrap();
+    let loc_b = s
+        .create_inventory_location("Id Loc B", "store", "")
+        .unwrap();
+    let binding = |id: &str, location_id: &str, sort_order: i64| WorkspaceInventoryLocation {
+        id: id.into(),
+        instance_id: "ws-id".into(),
+        location_id: location_id.into(),
+        is_primary: sort_order == 0,
+        allow_negative_stock: false,
+        sort_order,
+    };
+
+    s.set_workspace_inventory_locations("ws-id", &[binding("bind-1", &loc_a, 0)])
+        .unwrap();
+    let snapshot = |s: &Store<'_>| -> Vec<(String, String, bool, i64)> {
+        s.get_workspace_inventory_locations("ws-id")
+            .unwrap()
+            .into_iter()
+            .map(|b| (b.id, b.location_id, b.is_primary, b.sort_order))
+            .collect()
+    };
+    let before = snapshot(&s);
+    assert_eq!(before, vec![("bind-1".to_string(), loc_a.clone(), true, 0)]);
+
+    // (expected field, instance_id, bindings). The bad location sits
+    // second in its list: validating only up to the delete, or only
+    // the first entry, would already have replaced the bindings by
+    // the time it was seen.
+    let padded_loc = format!(" {loc_a} ");
+    let control_loc = format!("{loc_a}\u{7}");
+    let cases: Vec<(&str, &str, Vec<WorkspaceInventoryLocation>)> = vec![
+        ("instance_id", " ws-id ", vec![binding("", &loc_b, 0)]),
+        ("instance_id", "ws-id\u{7}", vec![binding("", &loc_b, 0)]),
+        ("instance_id", "", vec![binding("", &loc_b, 0)]),
+        (
+            "location_id",
+            "ws-id",
+            vec![binding("", &loc_b, 0), binding("", &padded_loc, 1)],
+        ),
+        ("location_id", "ws-id", vec![binding("", &control_loc, 0)]),
+        ("location_id", "ws-id", vec![binding("", "", 0)]),
+        ("id", "ws-id", vec![binding(" bind-2 ", &loc_b, 0)]),
+        ("id", "ws-id", vec![binding("bind\u{7}2", &loc_b, 0)]),
+        ("id", "ws-id", vec![binding("   ", &loc_b, 0)]),
+    ];
+    for (field, instance_id, bindings) in &cases {
+        match s.set_workspace_inventory_locations(instance_id, bindings) {
+            Err(CoreError::Validation { field: got, .. }) => {
+                assert_eq!(got, *field, "refusal must name the {field} field");
+            }
+            other => panic!("inexact {field} must refuse as Validation, got {other:?}"),
+        }
+        assert_eq!(
+            snapshot(&s),
+            before,
+            "refused replacement ({field}) must keep prior bindings"
+        );
+    }
+
+    // Empty binding id still mints a fresh one.
+    s.set_workspace_inventory_locations("ws-id", &[binding("", &loc_b, 0)])
+        .unwrap();
+    let after = snapshot(&s);
+    assert_eq!(after.len(), 1);
+    assert!(!after[0].0.is_empty(), "empty binding id must mint");
+    assert_eq!(after[0].1, loc_b);
+}

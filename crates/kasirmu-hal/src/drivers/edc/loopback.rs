@@ -39,6 +39,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use foundation::identity::{IdentityFault, classify_identity};
 use kasirmu_core::Money;
 
 use crate::error::HalError;
@@ -175,16 +176,30 @@ fn try_parse_loopback_uri(
     Some((behaviour, status, delay))
 }
 
-/// Refuse a blank identifier. Whitespace is not an id: capturing,
-/// refunding or voiding "   " would approve money movement against a
-/// transaction that cannot exist.
+/// Refuse an identifier that is not a minted transaction id verbatim.
+///
+/// Capture/refund/void/inquiry/receipt address a transaction the
+/// terminal already minted (`LOOPBACK-0001`) and echo the id back for
+/// reconciliation, so the strict discipline applies: a blank, padded,
+/// interior-whitespace or control-bearing spelling names a transaction
+/// that cannot exist, and approving money movement against it — or
+/// trimming it into the real id — would settle against a name the
+/// caller did not prove. Classification is the identity seam's; only
+/// the error wording is this driver's.
 fn require_id(name: &str, id: &str) -> Result<(), HalError> {
-    if id.trim().is_empty() {
-        return Err(HalError::Unsupported(format!(
-            "{name} requires a non-blank transaction id"
-        )));
-    }
-    Ok(())
+    classify_identity(id).map_err(|fault| {
+        HalError::Unsupported(match fault {
+            IdentityFault::Empty => {
+                format!("{name} requires a non-blank transaction id")
+            }
+            IdentityFault::Whitespace => {
+                format!("{name} requires a non-blank transaction id without whitespace")
+            }
+            IdentityFault::Control => {
+                format!("{name} requires a transaction id without control characters")
+            }
+        })
+    })
 }
 
 /// Refuse a non-positive amount before any scripted step is consumed,

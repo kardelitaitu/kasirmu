@@ -21,7 +21,7 @@ fn test_select_platform_asset_exact_match() {
         "android-arm64-v8a".to_string(),
         AndroidPlatformAsset {
             url: "https://example.com/arm64.apk".to_string(),
-            sha256: "abc123arm64".to_string(),
+            sha256: "a".repeat(64),
             size_bytes: 50_000_000,
         },
     );
@@ -29,7 +29,7 @@ fn test_select_platform_asset_exact_match() {
         "android-universal".to_string(),
         AndroidPlatformAsset {
             url: "https://example.com/universal.apk".to_string(),
-            sha256: "abc123universal".to_string(),
+            sha256: "b".repeat(64),
             size_bytes: 80_000_000,
         },
     );
@@ -47,7 +47,7 @@ fn test_select_platform_asset_universal_fallback() {
         "android-universal".to_string(),
         AndroidPlatformAsset {
             url: "https://example.com/universal.apk".to_string(),
-            sha256: "abc123universal".to_string(),
+            sha256: "b".repeat(64),
             size_bytes: 80_000_000,
         },
     );
@@ -285,6 +285,66 @@ fn test_get_updates_dir() {
     assert_eq!(
         updates,
         PathBuf::from("/data/data/mu.kasir.mobile/cache/updates")
+    );
+}
+
+/// The updater writes the downloaded APK under `<cache>/updates/` (and
+/// prunes superseded APKs there) and the pre-update vault snapshot under
+/// `<cache>/backups/`. A cache dir that is empty, `.` or otherwise
+/// relative would do all of that under the launch CWD -- including a
+/// full database snapshot outside app-private storage -- so resolution
+/// must refuse it, mirroring `resolve_media_cache_dir` (state.rs) and
+/// `resolve_image_download_cache_dir` (image_download.rs).
+#[test]
+fn updater_cache_dir_relative_path_is_refused() {
+    for dir in ["", ".", "..", "cache", "relative/cache"] {
+        let err = resolve_updater_cache_dir::<&str>(Ok(PathBuf::from(dir)))
+            .expect_err("a non-absolute app cache dir must refuse the update");
+        assert!(
+            matches!(err, AppError::Internal(_)),
+            "refusal for {dir:?} must be the internal resolution error, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn updater_cache_dir_absolute_path_is_kept() {
+    let dir = PathBuf::from("/data/data/mu.kasir.mobile/cache");
+    assert_eq!(
+        resolve_updater_cache_dir::<&str>(Ok(dir.clone())).expect("absolute cache dir"),
+        dir
+    );
+}
+
+#[test]
+fn updater_cache_dir_resolution_failure_is_refused() {
+    let err = resolve_updater_cache_dir::<&str>(Err("no cache dir"))
+        .expect_err("a failed app cache dir resolution must refuse the update");
+    assert!(matches!(err, AppError::Internal(_)), "got {err:?}");
+}
+
+/// The helper only protects the commands if both resolve through it and
+/// no raw cache-dir lookup survives beside it.
+#[test]
+fn both_updater_commands_resolve_the_cache_dir_through_the_guard() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains("resolve_updater_cache_dir(app.path().app_cache_dir())?"))
+            .count(),
+        2,
+        "download and prepare must both guard the resolved cache dir"
+    );
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains("app_cache_dir()"))
+            .count(),
+        2,
+        "no unguarded app cache dir lookup may remain in the updater"
     );
 }
 
@@ -900,7 +960,7 @@ fn a_below_floor_device_still_gets_the_download() {
             "platforms": {
                 "android-arm64-v8a": {
                     "url": "https://example.com/app.apk",
-                    "sha256": "abc",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "size_bytes": 1024
                 }
             }
@@ -1057,6 +1117,60 @@ fn decide_update_falls_back_to_the_universal_asset() {
     assert!(result.update_available);
     assert_eq!(result.abi_matched.as_deref(), Some("android-universal"));
     assert_eq!(result.file_size_bytes, Some(2048));
+}
+
+#[test]
+fn decide_update_falls_back_when_the_exact_asset_is_untrusted() {
+    // The exact-ABI asset rides plain HTTP, so it is outside the trust
+    // boundary -- but the same release carries a trusted universal build
+    // this device can install. Refusing the whole update would strand the
+    // tablet (below the minimum version, worst case) over one bad asset
+    // entry when a safe one sits beside it.
+    let mut manifest = manifest_at("0.0.42", None, Some("http://example.com/arm64.apk"));
+    manifest.platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "https://example.com/universal.apk".to_string(),
+            sha256: "b".repeat(64),
+            size_bytes: 2048,
+        },
+    );
+    let result = decide_update(manifest, "0.0.41", "android-arm64-v8a");
+    assert!(result.update_available);
+    assert_eq!(result.abi_matched.as_deref(), Some("android-universal"));
+    assert_eq!(
+        result.download_url.as_deref(),
+        Some("https://example.com/universal.apk")
+    );
+    assert_eq!(result.sha256.as_deref(), Some("b".repeat(64).as_str()));
+    assert_eq!(result.file_size_bytes, Some(2048));
+    assert!(!result.release_without_asset);
+}
+
+#[test]
+fn decide_update_offers_nothing_when_every_candidate_is_untrusted() {
+    // The fallback must not become a laundering path: an exact asset with a
+    // malformed digest and a universal asset on plain HTTP are both outside
+    // the trust boundary, so there is still nothing installable to offer.
+    let mut manifest = manifest_at("0.0.42", None, Some("https://example.com/arm64.apk"));
+    manifest
+        .platforms
+        .get_mut("android-arm64-v8a")
+        .expect("asset")
+        .sha256 = "not-a-digest".to_string();
+    manifest.platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "http://example.com/universal.apk".to_string(),
+            sha256: "b".repeat(64),
+            size_bytes: 2048,
+        },
+    );
+    let result = decide_update(manifest, "0.0.41", "android-arm64-v8a");
+    assert!(!result.update_available);
+    assert!(result.download_url.is_none());
+    assert!(result.abi_matched.is_none());
+    assert!(result.release_without_asset);
 }
 
 #[test]
@@ -1950,6 +2064,52 @@ fn the_download_stream_is_capped_at_the_expected_size() {
 }
 
 #[test]
+fn an_unknown_expected_size_still_caps_the_download_stream() {
+    // The renderer passes fileSizeBytes ?? 0, so an expected size of 0 means
+    // "unknown", not "unlimited" -- but download_exceeded_expected treats 0
+    // as no cap at all, and the storage pre-flight is skipped for 0 too. A
+    // hostile or compromised manifest server could therefore stream bytes
+    // forever and fill the tablet cache before the checksum ever runs. The
+    // stream must fall back to a hard ceiling, and an absurd advertised
+    // size must not raise the cap past that ceiling either.
+    assert_eq!(download_cap_bytes(0), MAX_APK_DOWNLOAD_BYTES);
+    assert_eq!(download_cap_bytes(1024), 1024);
+    assert_eq!(download_cap_bytes(u64::MAX), MAX_APK_DOWNLOAD_BYTES);
+    assert!(download_exceeded_expected(
+        MAX_APK_DOWNLOAD_BYTES,
+        1,
+        download_cap_bytes(0)
+    ));
+    assert!(!download_exceeded_expected(
+        MAX_APK_DOWNLOAD_BYTES - 1,
+        1,
+        download_cap_bytes(0)
+    ));
+    // The helper only matters if the command actually caps with it: both
+    // the oversized-partial check and the per-chunk check must go through
+    // download_cap_bytes, never the raw renderer-supplied size.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains("download_cap_bytes(expected_size_bytes)"))
+            .count(),
+        2,
+        "partial and per-chunk caps must both use the hard-ceiling cap"
+    );
+    assert!(
+        !live
+            .iter()
+            .any(|line| line.contains("download_exceeded_expected(")
+                && line.contains(", expected_size_bytes)")),
+        "no cap check may use the raw expected size, where 0 means unlimited"
+    );
+}
+
+#[test]
 fn a_partially_malformed_version_never_shifts_its_components() {
     // parse_version used to DROP a component it could not parse and compare
     // the rest shifted one place left: "0.x.2" read as [0, 2], which is
@@ -1963,6 +2123,7 @@ fn a_partially_malformed_version_never_shifts_its_components() {
     assert!(!is_version_newer("0.0.41", "0..42"));
     assert!(!is_version_newer("0.0.41", "0.0.42-beta"));
     assert!(!is_version_newer("0.0.41", "0.0.4294967296"));
+    assert!(!is_version_newer("0.0.41", "0.0.+42"));
     assert!(!is_below_min_supported("0.0.39", Some("0.x.40")));
     assert!(!is_below_min_supported("0.0.39", Some("0..40")));
     // The well-formed spellings the manifest generator emits still parse,
@@ -1978,4 +2139,266 @@ fn a_partially_malformed_version_never_shifts_its_components() {
     );
     assert!(!result.update_available);
     assert!(!result.release_without_asset);
+}
+
+#[test]
+fn update_clients_do_not_honour_env_proxy() {
+    // Both update URLs are validated before the fetch (HTTPS, or loopback
+    // HTTP for a dev server), but reqwest's default client also honours
+    // HTTP_PROXY/HTTPS_PROXY from the environment: the validated request
+    // is then handed to a proxy the URL never named. For the loopback-HTTP
+    // manifest that proxy receives the request in cleartext and can answer
+    // with a manifest of its own -- and because the manifest carries both
+    // the APK url and the sha256 it is verified against, a rewritten
+    // manifest verifies the attacker's APK. For HTTPS the proxy still
+    // learns the update host/timing and can stall or refuse the update.
+    // The image-download and sync clients set `no_proxy` for the same
+    // reason; the updater clients must too. Behavioural proof would need
+    // mutating process env, which races parallel tests building clients,
+    // and reqwest does not expose its proxy config at runtime, so the
+    // property is pinned on the source like the redirect-policy count.
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains(".no_proxy()"))
+            .count(),
+        2,
+        "manifest and download clients must both refuse env/system proxies"
+    );
+}
+
+// ── Manifest body cap ───────────────────────────────────────────────
+//
+// check_app_update read the manifest with response.json().await: reqwest
+// buffers the WHOLE body before parsing, so nothing bounded how much a
+// hostile or compromised manifest server (or the loopback-HTTP dev
+// endpoint) could make the tablet hold in memory inside the 10 s
+// timeout. A real latest-android.json is a few KiB -- version, notes,
+// one asset per ABI -- so the body is capped well above any legitimate
+// manifest and refused past it, declared or streamed.
+
+/// Serve exactly one raw HTTP response (head + body as given), return port.
+async fn serve_raw_response(response: Vec<u8>) -> u16 {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a local listener");
+    let port = listener.local_addr().expect("local addr").port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket.write_all(&response).await;
+        let _ = socket.shutdown().await;
+    });
+    port
+}
+
+async fn fetch_manifest_from(port: u16) -> Result<AndroidUpdateManifest, AppError> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build the client");
+    let response = client
+        .get(format!("http://127.0.0.1:{port}/latest-android.json"))
+        .send()
+        .await
+        .expect("the head arrives");
+    read_manifest(response).await
+}
+
+fn manifest_json_with_notes(notes_len: usize) -> String {
+    format!(
+        "{{\"version\":\"0.0.42\",\"notes\":\"{}\",\"platforms\":{{}}}}",
+        "x".repeat(notes_len)
+    )
+}
+
+#[tokio::test]
+async fn an_oversized_declared_manifest_is_refused_before_reading() {
+    // The server declares a body past the cap and then sends nothing: the
+    // refusal must come from the declared length alone, not from trying
+    // to buffer the body and failing some other way.
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        MAX_MANIFEST_BYTES + 1
+    );
+    let port = serve_raw_response(head.into_bytes()).await;
+    let error = fetch_manifest_from(port)
+        .await
+        .expect_err("a manifest declaring more than the cap must be refused");
+    assert!(
+        error.to_string().contains("exceeds"),
+        "the refusal must name the size cap, got: {error}"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_streamed_manifest_is_refused_without_a_declared_length() {
+    // Chunked transfer declares no length, so only the streaming cap can
+    // stop this: one byte past the cap, delivered as a valid manifest
+    // shape, must refuse on size rather than parse (or buffer) whole.
+    let body = manifest_json_with_notes(MAX_MANIFEST_BYTES as usize);
+    assert!(body.len() as u64 > MAX_MANIFEST_BYTES);
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+    response.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+    response.extend_from_slice(body.as_bytes());
+    response.extend_from_slice(b"\r\n0\r\n\r\n");
+    let port = serve_raw_response(response).await;
+    let error = fetch_manifest_from(port)
+        .await
+        .expect_err("a streamed manifest past the cap must be refused");
+    assert!(
+        error.to_string().contains("exceeds"),
+        "the refusal must name the size cap, got: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_manifest_at_the_cap_still_parses() {
+    // The cap must not refuse a legitimate manifest: a body of exactly
+    // MAX_MANIFEST_BYTES (notes padded to fill it) parses whole.
+    let overhead = manifest_json_with_notes(0).len();
+    let body = manifest_json_with_notes(MAX_MANIFEST_BYTES as usize - overhead);
+    assert_eq!(body.len() as u64, MAX_MANIFEST_BYTES);
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let port = serve_raw_response(response.into_bytes()).await;
+    let manifest = fetch_manifest_from(port)
+        .await
+        .expect("a manifest at the cap is legitimate");
+    assert_eq!(manifest.version, "0.0.42");
+}
+
+#[test]
+fn a_custom_manifest_url_needs_settings_edit_not_just_read() {
+    // Provenance: check_app_update accepted a caller-named manifest under
+    // SETTINGS_READ alone, then returned that manifest's APK URL and
+    // SHA-256 as an available update. A read-only session could point the
+    // tablet at an attacker manifest (and make it fetch any HTTPS host);
+    // the digest an EDIT user later trusted came from the same manifest,
+    // so it verified nothing. Naming a non-default manifest is the same
+    // authority as downloading/installing from it: SETTINGS_EDIT. The
+    // default manifest stays SETTINGS_READ, and blank/default spellings
+    // are not custom. Behavioural session test is impractical here (the
+    // command needs AppState + network), so the classifier is tested
+    // directly and the door wiring is source-pinned, as elsewhere in
+    // this file.
+    assert_eq!(non_default_manifest(None), None);
+    assert_eq!(non_default_manifest(Some("")), None);
+    assert_eq!(non_default_manifest(Some("   ")), None);
+    assert_eq!(non_default_manifest(Some(DEFAULT_MANIFEST_URL)), None);
+    let padded_default = format!("  {DEFAULT_MANIFEST_URL}  ");
+    assert_eq!(non_default_manifest(Some(&padded_default)), None);
+    assert_eq!(
+        non_default_manifest(Some("  https://cdn.example.com/latest.json  ")),
+        Some("https://cdn.example.com/latest.json")
+    );
+
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let start = live
+        .find("pub async fn check_app_update(")
+        .expect("check_app_update must exist");
+    let end = live[start..]
+        .find("fn range_response_plan")
+        .map(|offset| start + offset)
+        .expect("range_response_plan must follow check_app_update");
+    let door = &live[start..end];
+    let read_gate = door
+        .find("permissions::SETTINGS_READ")
+        .expect("the default manifest check keeps its SETTINGS_READ gate");
+    let edit_gate = door
+        .find("permissions::SETTINGS_EDIT")
+        .expect("a custom manifest must additionally require SETTINGS_EDIT");
+    let fetch = door
+        .find(".get(manifest_url)")
+        .expect("the manifest fetch must exist");
+    assert!(
+        door.contains("non_default_manifest(custom_manifest_url.as_deref())"),
+        "the EDIT gate must key off the tested classifier, not a second spelling of the rule"
+    );
+    assert!(
+        read_gate < edit_gate && edit_gate < fetch,
+        "both gates must run before any manifest fetch"
+    );
+}
+
+#[test]
+fn download_and_install_doors_require_settings_edit_not_read() {
+    // Provenance audit: start_apk_download takes a renderer-supplied URL
+    // AND digest, so a self-consistent attacker pair verifies nothing by
+    // itself; what makes that acceptable is that naming the pair needs
+    // the same authority as naming a custom manifest or installing --
+    // SETTINGS_EDIT, never the SETTINGS_READ that suffices for the
+    // default-manifest check. prepare_and_launch_update is the install
+    // door and carries the same gate. The registration census counts a
+    // door as gated for ANY permission, so downgrading either gate to
+    // SETTINGS_READ would stay green without this pin. Behavioural
+    // session tests are impractical here (AppState + network/filesystem),
+    // so the door wiring is source-pinned, as elsewhere in this file.
+    let src = include_str!("updater.rs");
+    let live = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let door = |start_needle: &str, end_needle: Option<&str>| {
+        let start = live.find(start_needle).expect("door must exist");
+        let end = end_needle
+            .map(|needle| {
+                live[start..]
+                    .find(needle)
+                    .map(|offset| start + offset)
+                    .expect("door end must exist")
+            })
+            .unwrap_or(live.len());
+        &live[start..end]
+    };
+    let download = door(
+        "pub async fn start_apk_download(",
+        Some("const PRE_UPDATE_BACKUP_PREFIX"),
+    );
+    let edit_gate = download
+        .find("permissions::SETTINGS_EDIT")
+        .expect("start_apk_download must require SETTINGS_EDIT");
+    assert!(
+        !download.contains("permissions::SETTINGS_READ"),
+        "SETTINGS_READ must not suffice to name an APK URL and digest"
+    );
+    let validate = download
+        .find("validate_update_url(&url")
+        .expect("the download URL validation must exist");
+    assert!(
+        edit_gate < validate,
+        "the EDIT gate must run before any URL/digest handling"
+    );
+
+    let install = door("pub async fn prepare_and_launch_update(", None);
+    let edit_gate = install
+        .find("permissions::SETTINGS_EDIT")
+        .expect("prepare_and_launch_update must require SETTINGS_EDIT");
+    assert!(
+        !install.contains("permissions::SETTINGS_READ"),
+        "SETTINGS_READ must not suffice to install an APK"
+    );
+    let managed = install
+        .find("is_managed_apk_path(&path, &updates_dir)")
+        .expect("the managed-path confinement must exist");
+    assert!(
+        edit_gate < managed,
+        "the EDIT gate must run before the install path is acted on"
+    );
 }

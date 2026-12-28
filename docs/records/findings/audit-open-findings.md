@@ -11525,7 +11525,7 @@ FULL workspace `nextest` **11 082 passed / 69 skipped**. UI type gained the two 
 
 ## `SHIFT-DRAWER-CURRENCY-MIX-01` — a shift that rang up two currencies reports one drawer total (OPEN 2026-12-23 round 87)
 
-**Decision memo:** ADR-77 (`docs/decisions/2026-12-24-adr77-a-total-names-one-currency.md`) is the PROPOSED ruling for this entry with `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01`: group by currency, keep mixed shifts visible.
+**Decision memo:** ADR-77 (`docs/decisions/2026-12-24-adr77-a-total-names-one-currency.md`) is the ACCEPTED (2026-12-25) ruling for this entry with `ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01`: group by currency, keep mixed shifts visible.
 
 **Measured.** One open shift, two completed cash sales (USD 5 000 minor, IDR 500 000 minor) with their `payments`
 rows (5 000 USD cash, 500 000 IDR cash) → `get_shift_report(...).payment_breakdown == [("cash", 505000)]` and
@@ -11639,7 +11639,7 @@ sales-by-hour`, printed once by the shell.
 
 ## ANALYTICS-STAFF-MIXED-CURRENCY-SUM-01 — CLOSED (closed by co-change 2026-12-24; see the dated entry below)
 
-**Decision memo:** See ADR-77 (PROPOSED) for the shared ruling with `SHIFT-DRAWER-CURRENCY-MIX-01`.
+**Decision memo:** See ADR-77 (ACCEPTED 2026-12-25) for the shared ruling with `SHIFT-DRAWER-CURRENCY-MIX-01`.
 
 **Status:** OPEN (2026-12-23, measured; not fixed — needs a currency decision plus a schema field).
 **Severity:** medium — the Staff Performance card ranks cashiers by a number that is a cross-currency addition.
@@ -13643,7 +13643,7 @@ plus `seed_demo_with_an_overflowing_days_window_refuses_before_opening_a_databas
 
 ## `LOYALTY-POINTS-CROSS-CURRENCY-01` — OPEN: a point has no currency (found round 128, guard reverted)
 
-**Decision memo:** ADR-76 (`docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md`) is the PROPOSED ruling for this entry (store-currency denomination, conversion at both doors, additive migration post-freeze).
+**Decision memo:** ADR-76 (`docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md`) is the ACCEPTED (2026-12-25) ruling for this entry (store-currency denomination, conversion at both doors, additive migration post-freeze).
 
 `loyalty_accounts` (`20260813_init.sql:300-308`) has no currency column, and
 `POINTS_TO_MINOR_RATIO = 1` (`crates/kasirmu-core/src/db/loyalty.rs:25`) makes one point worth one
@@ -18034,7 +18034,7 @@ No field in either carries the 50. Split run, same fixture: `paymentSplits` tota
 
 **Repair options (need the owner; this is money semantics, not a mechanical fix).** (1) STRONGEST: carry the redemption in the checkout contract — `loyalty_points` / `loyalty_discount_minor` on `CompleteSaleArgs` — and have the core insert the points tender row AND debit the account inside the sale transaction, retiring the post-commit redeem IPC (`LOYALTY-REDEEM-AMOUNT-REPLAY-01` already made that IPC idempotent). The payments CHECK already admits `other` for a non-cash instrument (`crates/kasirmu-core/migrations/20261107_payments_gift_card_method.sql:24-29`). (2) UI-ONLY: stamp a second split row `method: 'other'` with the points reference so the rows sum to the sale total — smallest change, but the redemption is still a SECOND IPC, so a failed redeem leaves a phantom tender, and every loyalty sale flips to `payment_method = 'split'`. (3) Treat the points as a cart DISCOUNT so `sale.total` drops to what was collected — no new tender row, but revenue under-reports the value delivered and the discount column means two things.
 
-**Cross-references.** `LOYALTY-POINTS-CROSS-CURRENCY-01` (register: a point has no currency; ADR-76 PROPOSED `docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md`) decides WHAT a point is worth; this entry is about whether the till can record what it gave away. Any real repair should land on top of that ADR.
+**Cross-references.** `LOYALTY-POINTS-CROSS-CURRENCY-01` (register: a point has no currency; ADR-76 ACCEPTED 2026-12-25 `docs/decisions/2026-12-24-adr76-a-loyalty-point-is-store-currency.md`) decides WHAT a point is worth; this entry is about whether the till can record what it gave away. Any real repair should land on top of that ADR.
 
 **Honest limits.** The closed-shift overstatement is DEDUCED from `shift_sales_totals` reading `payments.amount_minor` plus the measured payload, not re-measured end to end on a real sale; the EDC charge-then-refuse is likewise established from the call order (`edcSale` at `useEdcTenderPhase.ts:219` before `buildGatewaySale` at `:233`) plus the guard, not from a live terminal.
 

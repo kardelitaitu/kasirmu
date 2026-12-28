@@ -14,6 +14,7 @@
 //! Invariant: every mutation happens inside the single `tx`, and the commit is
 //! the LAST statement — a `?` on any row aborts and rolls back the whole batch.
 
+use foundation::identity::classify_identity;
 use kasirmu_core::subscription::SubscriptionTier;
 use kasirmu_core::workspace_type::{KDS, is_pos_type};
 
@@ -22,6 +23,20 @@ use crate::error::BridgeError;
 use crate::workspaces::CreateInstanceRequest;
 
 use super::super::model::*;
+
+/// Refuse one minted identity that does not classify verbatim.
+///
+/// Creations mint rows and updates/archives address them by exact id,
+/// so a blank, padded or control spelling is malformed input
+/// (`Invalid`), never the `PermissionDenied` an exact but unknown,
+/// foreign or tier-disallowed identity earns.
+fn classify_workspace_identity(field: &str, value: &str) -> Result<(), BridgeError> {
+    classify_identity(value).map_err(|_| {
+        BridgeError::Invalid(format!(
+            "workspace {field} must not be empty or contain whitespace/control characters"
+        ))
+    })
+}
 
 /// Apply the workspace creations/updates/archives of a topology diff in ONE
 /// store-DB transaction.
@@ -49,19 +64,45 @@ pub(super) fn apply_workspace_crud(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = ctx.store(&db);
 
+    // Malformed identities refuse before any permission, quota or
+    // mutation gate, so the whole batch is a no-write: a padded id
+    // must not read as an unknown workspace, a padded store/type as a
+    // foreign store or tier refusal, or a padded purpose as a second
+    // purpose beside the real one. Exact identities fall through to
+    // the PermissionDenied gates below unchanged.
+    for creation in workspace_creations {
+        classify_workspace_identity("id", &creation.id)?;
+        classify_workspace_identity("type_key", &creation.type_key)?;
+        classify_workspace_identity("store_id", &creation.store_id)?;
+        classify_workspace_identity(
+            "purpose_key",
+            creation.purpose_key.as_deref().unwrap_or("general"),
+        )?;
+        // Display name: operator padding trims (interior spaces are
+        // part of the name), but a blank or control-carrying name is
+        // garbled material, not a label. The trimmed name is what the
+        // INSERT below persists.
+        let name = creation.name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err(BridgeError::Invalid(
+                "workspace name must not be blank or contain control characters".into(),
+            ));
+        }
+    }
+    for update in workspace_updates {
+        classify_workspace_identity("id", &update.id)?;
+        if let Some(purpose_key) = update.purpose_key.as_deref() {
+            classify_workspace_identity("purpose_key", purpose_key)?;
+        }
+    }
+    for archive_id in workspace_archives {
+        classify_workspace_identity("id", archive_id)?;
+    }
+
     // Preserve the same subscription and entitlement boundary as the
     // standalone workspace-create command. The topology diff must not
     // become an entitlement bypass just because it batches mutations.
     for creation in workspace_creations {
-        if creation.id.trim().is_empty()
-            || creation.type_key.trim().is_empty()
-            || creation.store_id.trim().is_empty()
-            || creation.name.trim().is_empty()
-        {
-            return Err(BridgeError::Invalid(
-                "workspace creation requires non-empty id, type_key, store_id, and name".into(),
-            ));
-        }
         if creation.store_id != effective_store_id {
             tracing::warn!(
                 workspace_id = %creation.id,
@@ -79,17 +120,6 @@ pub(super) fn apply_workspace_crud(
                 "subscription tier does not allow workspace type {}",
                 creation.type_key
             )));
-        }
-        if creation
-            .purpose_key
-            .as_deref()
-            .unwrap_or("general")
-            .trim()
-            .is_empty()
-        {
-            return Err(BridgeError::Invalid(
-                "workspace purpose_key must not be empty".into(),
-            ));
         }
     }
     for update in workspace_updates {
@@ -260,7 +290,7 @@ pub(super) fn apply_workspace_crud(
                     creation.id,
                     creation.type_key,
                     creation.store_id,
-                    creation.name,
+                    creation.name.trim(),
                     creation.description.as_deref().unwrap_or(""),
                     creation.colour.as_deref(),
                     creation.purpose_key.as_deref().unwrap_or("general"),
@@ -277,11 +307,6 @@ pub(super) fn apply_workspace_crud(
     for update in workspace_updates {
         tx_store.update_workspace_instance(&update.id, &update.name, None, None)?;
         if let Some(purpose_key) = update.purpose_key.as_deref() {
-            if purpose_key.trim().is_empty() {
-                return Err(BridgeError::Invalid(
-                    "workspace purpose_key must not be empty".into(),
-                ));
-            }
             tx.execute(
                     "UPDATE workspace_instances SET purpose_key = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
                     rusqlite::params![update.id, purpose_key],

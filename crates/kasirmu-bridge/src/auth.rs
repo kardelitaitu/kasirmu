@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use foundation::validate_not_empty;
+use foundation::validate_identity_exact;
 use kasirmu_core::Settings;
 use kasirmu_core::auth::LoginSession;
 use kasirmu_core::db::Store;
@@ -505,7 +505,8 @@ async fn staff_login_with(
     verifier: &dyn PinVerifier,
 ) -> Result<StaffLoginResult, BridgeError> {
     let username = args.username.trim().to_lowercase();
-    validate_not_empty("username", &username).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity_exact("username", &username)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     // S1: Enforce minimum 4-digit PIN at the server boundary.
     // Prevents brute-force on short PINs and keeps client/server in sync.

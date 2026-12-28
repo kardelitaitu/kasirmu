@@ -1437,3 +1437,23 @@ fn sync_snapshot_spans_tenants_whole_database_by_design() {
     assert_eq!(pushed_a.recipients.len(), 1);
     assert_eq!(pushed_a.recipients[0].terminal_id, "t-a");
 }
+
+#[test]
+fn normalize_location_ids_trims_drops_blanks_and_dedupes_in_first_order() {
+    // Tolerant normalisation per element: padding is paste noise, a blank
+    // element targets nothing, interior whitespace is part of the id and
+    // is kept, and duplicates collapse to their first occurrence.
+    let ids: Vec<String> = [" loc-b ", "", "   ", "loc-a", "loc-b", "loc a", " loc-a"]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    assert_eq!(
+        normalize_location_ids(&ids),
+        vec![
+            "loc-b".to_string(),
+            "loc-a".to_string(),
+            "loc a".to_string()
+        ]
+    );
+    assert_eq!(normalize_location_ids(&[]), Vec::<String>::new());
+}

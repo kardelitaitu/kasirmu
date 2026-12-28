@@ -11,6 +11,7 @@ findings: close_shift exemplary — all aggregation reads + final write in one t
 next: none for COR-27. | perf: N/A
 */
 
+use foundation::identity::classify_identity;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 
 use crate::Shift;
@@ -40,11 +41,20 @@ impl Store<'_> {
         terminal_id: Option<&str>,
         opening_balance_minor: i64,
     ) -> Result<Shift, CoreError> {
-        if user_id.trim().is_empty() {
-            return Err(CoreError::Validation {
-                field: "user_id",
-                message: "user_id must not be empty".into(),
-            });
+        // Both identities are stored and matched verbatim (the same
+        // strict classification `Shift::new` applies): trimming the
+        // user while storing the terminal verbatim let one door mint
+        // rows the constructor refuses and no exact-match consumer
+        // can name.
+        for (field, value) in [("user_id", Some(user_id)), ("terminal_id", terminal_id)] {
+            if value.is_some_and(|v| classify_identity(v).is_err()) {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!(
+                        "{field} must not be empty or contain whitespace/control characters"
+                    ),
+                });
+            }
         }
         if opening_balance_minor < 0 {
             return Err(CoreError::Validation {
@@ -89,7 +99,7 @@ impl Store<'_> {
             let active: bool = tx
                 .query_row(
                     "SELECT is_active FROM users WHERE id = ?1",
-                    params![user_id.trim()],
+                    params![user_id],
                     |row| row.get::<_, i64>(0),
                 )
                 .map(|v| v != 0)
@@ -113,7 +123,7 @@ impl Store<'_> {
         // write lock taken above, so a rival open cannot overtake it.
         let open_count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM shifts WHERE user_id = ?1 AND status = 'open'",
-            params![user_id.trim()],
+            params![user_id],
             |row| row.get(0),
         )?;
         if open_count > 0 {
@@ -126,7 +136,7 @@ impl Store<'_> {
         tx.execute(
             "INSERT INTO shifts (id, user_id, terminal_id, opening_balance_minor, opened_at, created_at, updated_at, status)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open')",
-            params![id, user_id.trim(), terminal_id, opening_balance_minor, now, now, now],
+            params![id, user_id, terminal_id, opening_balance_minor, now, now, now],
         )?;
 
         tx.commit()?;

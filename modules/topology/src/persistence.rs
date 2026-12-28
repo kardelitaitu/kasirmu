@@ -29,6 +29,7 @@ use platform_core::StoreDatabaseManager;
 
 use crate::revisions::*;
 use crate::semantics::*;
+use foundation::identity::classify_identity;
 use foundation::topology_model::*;
 
 /// Resolve the branch-scoped runtime plan key paired with a topology key;
@@ -834,6 +835,18 @@ pub fn validate_diagram_payloads(nodes: &[Value], wires: &[Value]) -> Result<(),
     validate_topology_structure(&typed_nodes, &typed_wires)
 }
 
+/// Build the `invalid-identity` refusal for one typed identity field,
+/// the same structured code the semantic gate reports.
+fn invalid_identity(node_id: Option<&str>, wire_id: Option<&str>, field: &str) -> TopologyError {
+    topology_validation(
+        "invalid-identity",
+        node_id,
+        wire_id,
+        None,
+        format!("{field} must be a non-empty identity without whitespace or control characters"),
+    )
+}
+
 /// Validate typed node and wire structure without persisting it.
 pub fn validate_topology_structure(
     nodes: &[TopologyNodePayload],
@@ -841,6 +854,13 @@ pub fn validate_topology_structure(
 ) -> Result<(), TopologyError> {
     let mut node_ids = std::collections::HashSet::new();
     for node in nodes {
+        // Typed payloads always carry ids, so there is no legacy
+        // missing-id case: a blank, padded or control spelling is
+        // malformed and refuses before duplicate/type checks can read
+        // it as a distinct node.
+        if classify_identity(&node.id).is_err() {
+            return Err(invalid_identity(Some(&node.id), None, "node id"));
+        }
         if !node_ids.insert(&node.id) {
             return Err(TopologyError::Internal(format!(
                 "duplicate node id: {}",
@@ -856,6 +876,17 @@ pub fn validate_topology_structure(
     }
     let mut wire_ids = std::collections::HashSet::new();
     for wire in wires {
+        if classify_identity(&wire.id).is_err() {
+            return Err(invalid_identity(None, Some(&wire.id), "wire id"));
+        }
+        for (endpoint, node_id) in [
+            ("from_node_id", &wire.from_node_id),
+            ("to_node_id", &wire.to_node_id),
+        ] {
+            if classify_identity(node_id).is_err() {
+                return Err(invalid_identity(Some(node_id), Some(&wire.id), endpoint));
+            }
+        }
         if !wire_ids.insert(&wire.id) {
             return Err(TopologyError::Internal(format!(
                 "duplicate wire id: {}",

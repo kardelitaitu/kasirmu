@@ -266,6 +266,15 @@ async fn shift_commands_refuse_empty_ids_and_unknown_shift() {
             .unwrap_err(),
         BridgeError::Invalid(_)
     ));
+    // Padded/garbled ids are malformed identities, not unknown shifts.
+    for bad in [" shift-1", "shift 1", "shift\u{1}1"] {
+        assert!(matches!(
+            get_shift_scoped(&bridge.ctx(), bad, &view_token)
+                .await
+                .unwrap_err(),
+            BridgeError::Invalid(_)
+        ));
+    }
     assert!(
         get_shift_scoped(&bridge.ctx(), "no-such", &view_token)
             .await

@@ -31,6 +31,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{delete, get};
 use axum::{Json, Router};
+use foundation::identity::classify_identity;
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -175,13 +176,15 @@ pub fn validate_events(events: &[String]) -> Result<(), String> {
 /// (or whitespace) can never match a fan-out for a real tenant, so the
 /// 201 + one-time secret would certify a silently dead subscription.
 /// A padded tenant (" t-1 ") is the same orphan under a look-alike
-/// key. Both refuse loudly instead of being trimmed into a tenant the
-/// caller did not name.
+/// key, and so is one carrying interior whitespace or a control
+/// character: no producer mints such a tenant id. All refuse loudly
+/// instead of being trimmed into a tenant the caller did not name.
+/// The classification is the foundation identity seam's; only the
+/// error wording is this module's.
 pub fn validate_tenant_id(tenant_id: &str) -> Result<(), String> {
-    if tenant_id.trim().is_empty() || tenant_id != tenant_id.trim() {
-        return Err("tenant_id must be a non-blank identity without surrounding whitespace".into());
-    }
-    Ok(())
+    classify_identity(tenant_id).map_err(|_fault| {
+        "tenant_id must be a non-blank identity without surrounding whitespace".to_string()
+    })
 }
 
 /// Generate a per-endpoint signing secret (32 hex chars from a v4 UUID;

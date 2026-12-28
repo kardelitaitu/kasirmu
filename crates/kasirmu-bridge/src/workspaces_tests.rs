@@ -4267,6 +4267,39 @@ fn s32d_boot_device_id_explicit_wins_and_empty_env_does_not_shadow() {
     );
 }
 
+/// Boot lookup must use the same identity classifier as the doors
+/// that mint the id: a padded explicit/env value names the trimmed
+/// terminal, and a blank or control-carrying value is absent, not a
+/// lookup key that can never match (or matches a shared blank row).
+#[test]
+fn boot_device_id_trims_padding_and_skips_blank_or_control_values() {
+    let lookup = |name: &str| match name {
+        "COMPUTERNAME" => Some("   ".to_string()),
+        "HOSTNAME" => Some("  tablet-host\n".to_string()),
+        _ => None,
+    };
+    assert_eq!(
+        resolve_boot_device_id(Some("  tablet-explicit ".into()), lookup),
+        "tablet-explicit"
+    );
+    assert_eq!(resolve_boot_device_id(None, lookup), "tablet-host");
+    assert_eq!(
+        resolve_boot_device_id(Some("  ".into()), lookup),
+        "tablet-host",
+        "a blank explicit id falls through like an empty one"
+    );
+    assert_eq!(
+        resolve_boot_device_id(Some("tablet\u{7}explicit".into()), lookup),
+        "tablet-host",
+        "a control-carrying explicit id is no identity"
+    );
+    assert_eq!(
+        resolve_boot_device_id(None, |_| Some("host\u{7}name".to_string())),
+        "",
+        "control-carrying env values alone are still no device id"
+    );
+}
+
 #[tokio::test]
 async fn s32d_owner_assigning_membership_to_a_ghost_user_refuses_by_name() {
     // An org-global owner passes the staff-reach gate for any
@@ -4392,4 +4425,60 @@ async fn s32d_picker_primary_fallback_read_fault_refuses_not_empty() {
         denied.is_err(),
         "a faulting primary-fallback read must refuse, not list empty: {denied:?}"
     );
+}
+
+/// The scoped create door inherits the core writer's identity refusal:
+/// padded/control id, type, store and purpose spellings never mint a
+/// phantom instance, while a padded display name lands trimmed.
+#[tokio::test]
+async fn create_workspace_instance_scoped_refuses_padded_or_control_identities() {
+    let tb = TestBridge::new();
+    slice5_seed_store_pin_location(&tb);
+    let update = tb.token_granting(permissions::STAFF_UPDATE).await;
+    slice5_seed_org_assignments(&tb, &[("user-pin-staff:update", "role-pin-staff:update")]).await;
+    let ctx = tb.ctx();
+
+    let mut padded_store = slice5_create_req("ws-pad-store", "store-pos");
+    padded_store.store_id = " store-pin ".into();
+    assert!(
+        matches!(
+            create_workspace_instance_scoped(&ctx, &update, padded_store).await,
+            Err(BridgeError::PermissionDenied(_))
+        ),
+        "padded store_id must not match the session store"
+    );
+
+    let mut padded_purpose = slice5_create_req("ws-pad-purpose", "store-pos");
+    padded_purpose.purpose_key = Some(" general ".into());
+    let mut control_name = slice5_create_req("ws-control-name", "store-pos");
+    control_name.name = "POS\u{7}1".into();
+    for req in [
+        slice5_create_req(" ws-pad ", "store-pos"),
+        slice5_create_req("ws\u{7}pad", "store-pos"),
+        slice5_create_req("ws-pad-type", " store-pos "),
+        padded_purpose,
+        control_name,
+    ] {
+        let id = req.id.clone();
+        assert!(
+            create_workspace_instance_scoped(&ctx, &update, req)
+                .await
+                .is_err(),
+            "padded/control identity in create for {id:?} must refuse"
+        );
+        assert!(
+            get_workspace_instance_scoped(&ctx, &update, id)
+                .await
+                .is_err(),
+            "refused create must not persist a phantom row"
+        );
+    }
+
+    // Display-name control: padding trims, interior spaces survive.
+    let mut named = slice5_create_req("ws-trimmed-name", "store-pos");
+    named.name = "  Front Counter POS  ".into();
+    let created = create_workspace_instance_scoped(&ctx, &update, named)
+        .await
+        .unwrap();
+    assert_eq!(created.name, "Front Counter POS");
 }

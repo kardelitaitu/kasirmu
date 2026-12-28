@@ -5,6 +5,7 @@
 //! four formerly-private currency helpers are now `pub(super)` because the
 //! refund and sale/payment families call them — still no wider than `queue`.
 
+use foundation::identity::{trimmed_identity, trimmed_identity_strict_control};
 use kasirmu_core::error::CoreError;
 use kasirmu_core::settings::Settings;
 // `IngestPolicyKind` is the TRAIT that provides `admits()`; importing only the
@@ -55,31 +56,72 @@ pub(super) fn refuse_empty_sale_id(sale_id: &str) -> Result<(), CoreError> {
 /// arms read the resulting zero-row probe as "absent sale / already
 /// applied" and receipt a malformed payload as applied (the refund arm
 /// even credits stock), a padded settings key writes a row no reader
-/// exact-matches, and a padded sku deducts/adjusts nothing. No producer
-/// pads an identity it minted, so padding is payload drift, exactly like
+/// exact-matches, and a padded sku deducts/adjusts nothing. A
+/// control-bearing identity is the same drift one byte deeper: it
+/// exact-matches nothing a producer minted, and an interior tab or DEL
+/// survives the trim test. No producer pads or embeds controls in an
+/// identity it minted, so both shapes are payload drift, exactly like
 /// the padded tombstone identities `product_delete_sku` and
 /// `customer_erasure_identity` already refuse. Refuse permanently,
 /// naming the field.
+///
+/// The verdicts are the foundation identity seam's trimmed forms,
+/// used as verdicts only -- an accepted value is stored verbatim,
+/// never repaired into its trimmed spelling. This gate deliberately
+/// does NOT take the seam's strict classification: it also serves
+/// fields whose producer values may carry an interior space (a
+/// spaced SKU is mintable at the product door, the settings
+/// namespace is open, an idempotency key is opaque), and refusing
+/// every interior whitespace would quarantine legitimate payloads.
+/// The truth table is therefore unchanged: blank is "empty",
+/// padding is "whitespace-padded", an interior control (tab
+/// included) is "control characters", and an interior space is
+/// accepted. The check order is load-bearing for the message: a
+/// padded control-bearing value reads "whitespace-padded", exactly
+/// as before.
 pub(super) fn refuse_empty_identity(field: &'static str, value: &str) -> Result<(), CoreError> {
-    if value.trim().is_empty() {
+    let Some(normalised) = trimmed_identity(Some(value.to_string())) else {
         return Err(CoreError::Validation {
             field,
             message: format!("{field} must not be empty"),
         });
-    }
-    if value.trim() != value {
+    };
+    if normalised != value {
         return Err(CoreError::Validation {
             field,
             message: format!("{field} must not be whitespace-padded"),
         });
     }
+    if trimmed_identity_strict_control(Some(normalised)).is_none() {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("{field} must not contain control characters"),
+        });
+    }
     Ok(())
 }
 
-/// Identity gate for `refund_sale`: its own id and the sale it names.
+/// Identity gate for `refund_sale`: its own id, the sale it names, the
+/// staff identity it attributes the refund to, and every line identity
+/// (line id, sale line, sku and, when present, the location the stock
+/// credit lands at). Header-only gating let a padded line sku/location
+/// credit stock no reader exact-matches and booked lines under ids
+/// nothing can join to; all lines are checked before any credit moves.
+/// An absent `location_id` stays legitimate (older senders, legacy
+/// sales — the credit lands at the canonical default).
 pub(super) fn refuse_empty_refund_identity(payload: &RefundPayload) -> Result<(), CoreError> {
     refuse_empty_identity("id", &payload.id)?;
-    refuse_empty_sale_id(&payload.sale_id)
+    refuse_empty_sale_id(&payload.sale_id)?;
+    refuse_empty_identity("processed_by", &payload.processed_by)?;
+    for line in &payload.lines {
+        refuse_empty_identity("refund_line.id", &line.id)?;
+        refuse_empty_identity("refund_line.sale_line_id", &line.sale_line_id)?;
+        refuse_empty_identity("refund_line.sku", &line.sku)?;
+        if let Some(location_id) = &line.location_id {
+            refuse_empty_identity("refund_line.location_id", location_id)?;
+        }
+    }
+    Ok(())
 }
 
 /// Identity gate for `payment.recorded`: its own id, the sale it names,

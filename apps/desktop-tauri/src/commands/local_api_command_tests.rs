@@ -5,6 +5,23 @@
 use super::*;
 use crate::state::AppState;
 
+/// One-shot start-failure injection for the bind-race rollback tests:
+/// armed with the running server's port, consumed by the next
+/// `start_and_store` on that port (the `cfg(test)` hook there).
+/// A port SET, not a single slot: two rollback tests arm in parallel
+/// and must neither overwrite nor consume each other's injection.
+static FAIL_NEXT_START_PORTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<u16>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn arm_fail_next_start(port: u16) {
+    FAIL_NEXT_START_PORTS.lock().unwrap().insert(port);
+}
+
+pub(super) fn take_fail_next_start(port: u16) -> bool {
+    FAIL_NEXT_START_PORTS.lock().unwrap().remove(&port)
+}
+
 #[tokio::test]
 async fn build_status_reflects_settings_and_slot() {
     let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
@@ -247,6 +264,155 @@ async fn set_port_restarts_running_server_on_new_port() {
 }
 
 #[tokio::test]
+async fn set_port_to_serving_port_aligns_persisted_without_restart() {
+    // Re-saving the port the server already serves must not stop and
+    // restart a working API: that drops in-flight clients and turns a
+    // no-change save into a bind race that can leave the API dead.
+    // It still persists, so a diverged persisted value (rollback
+    // restore failure) is aligned back to the serving port for boot.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let diverged = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert_ne!(diverged, port);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_PORT, &diverged.to_string()).unwrap();
+    }
+    // Any restart attempt on the serving port would consume this and
+    // fail; a same-port save must never attempt one.
+    arm_fail_next_start(port);
+
+    let s = run_set_port(&state, image_dir.clone(), port).await.unwrap();
+    assert!(s.running);
+    assert_eq!(s.port, port);
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        take_fail_next_start(port),
+        "same-port save must not attempt a restart"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(port.to_string()),
+        "persisted port must align to the serving port"
+    );
+}
+
+#[tokio::test]
+async fn set_port_to_persisted_but_not_serving_port_restarts_onto_it() {
+    // The no-op is keyed on the SERVING port, not the persisted one:
+    // when persisted and serving have diverged, setting the persisted
+    // value is the recovery path that moves the server onto it.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let new_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert_ne!(new_port, old_port);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_PORT, &new_port.to_string()).unwrap();
+    }
+
+    let s = run_set_port(&state, image_dir.clone(), new_port)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.port, new_port);
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{new_port}/api/v1"))
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{new_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "server must move onto the persisted port"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn set_port_while_stopped_still_persists_same_resolved_port() {
+    // Stopped, there is no serving port to no-op against: an explicit
+    // set of the already-resolved value must still persist it, here
+    // repairing a garbage stored value that merely resolves to it.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_PORT, "garbage").unwrap();
+    }
+
+    let s = run_set_port(&state, image_dir.clone(), local_api::DEFAULT_PORT)
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.port, local_api::DEFAULT_PORT);
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(local_api::DEFAULT_PORT.to_string())
+    );
+}
+
+#[tokio::test]
+async fn set_port_to_taken_port_rolls_back_to_running_server() {
+    // A failed restart must not kill a working server: the merchant
+    // scripts keep hitting the old port, and the persisted setting
+    // must keep describing the server that is actually up.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    // Squat on the target port so the restart bind fails.
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = squatter.local_addr().unwrap().port();
+    assert_ne!(taken_port, old_port);
+
+    let err = run_set_port(&state, image_dir.clone(), taken_port).await;
+    assert!(err.is_err(), "bind conflict must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must be restored after failed restart"
+    );
+    assert_eq!(s.port, old_port, "persisted port must roll back");
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{old_port}/api/v1"))
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "rolled-back server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(old_port.to_string())
+    );
+    drop(squatter);
+}
+
+#[tokio::test]
 async fn rotate_secret_swaps_key_and_keeps_server_up() {
     let (state, image_dir, port, _scratch) = lifecycle_state();
     run_set_enabled(&state, image_dir.clone(), true)
@@ -325,6 +491,184 @@ async fn set_store_restarts_server_against_new_target() {
     // `_scratch` drops here and removes the whole tree after the store switch completed.
 }
 
+#[tokio::test]
+async fn set_store_to_serving_store_aligns_persisted_without_restart() {
+    // Re-saving the store the server already serves must not stop and
+    // restart a working API (drops in-flight clients, turns a
+    // no-change save into a bind race), nor error via the target
+    // preflight while the running server is fine. It still persists,
+    // so a diverged persisted value is aligned back to the serving
+    // store for the next boot. Keyed on the SERVING store, not the
+    // persisted one (see the persisted-but-not-serving twin below).
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+    // Diverge the persisted selection from the serving store.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    // Make the serving store unopenable for a fresh connection: the
+    // running server keeps its already-open handle, so a same-store
+    // save must not need to reopen it.
+    let store_file = image_dir.parent().unwrap().join("store-default.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+    // Any restart attempt on the serving port would consume this and
+    // fail; a same-store save must never attempt one.
+    arm_fail_next_start(port);
+
+    // Empty = primary store, which is the serving store here.
+    let s = run_set_store(&state, image_dir.clone(), "").await.unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "default");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        take_fail_next_start(port),
+        "same-store save must not attempt a restart"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must keep answering"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some(String::new()),
+        "persisted store must align to the serving store"
+    );
+}
+
+#[tokio::test]
+async fn set_store_to_persisted_but_not_serving_store_restarts_onto_it() {
+    // The no-op is keyed on the SERVING store, not the persisted one:
+    // when persisted and serving have diverged, setting the persisted
+    // value is the recovery path that moves the server onto it.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+
+    let s = run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-b");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        image_dir
+            .parent()
+            .unwrap()
+            .join("store-store-b.sqlite")
+            .exists(),
+        "server must move onto the persisted store"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn build_status_reports_serving_store_while_persisted_diverges() {
+    // Status store_id is documented as the store currently served, and
+    // the UI binds it as the store selector value. Reporting the
+    // persisted selection while the server still serves another store
+    // both misreports what API clients hit and hides the recovery
+    // path: the selector already shows the persisted store, so
+    // re-selecting it (the restart-onto-it door) never fires.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+    // Diverge the persisted selection from the serving store (e.g. a
+    // primary reassignment or an out-of-band settings write).
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running);
+    assert_eq!(
+        s.store_id, "default",
+        "running status must report the serving store, not the persisted selection"
+    );
+
+    // Stopped, there is no serving store: status reports the persisted
+    // selection the next enable/boot will serve.
+    let s = run_set_enabled(&state, image_dir.clone(), false)
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.store_id, "store-b");
+}
+
+#[tokio::test]
+async fn set_store_while_stopped_still_persists_explicit_store() {
+    // Stopped, there is no serving store to no-op against: an explicit
+    // set must still persist for the next enable/boot.
+    let (state, image_dir, _port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let s = run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert!(!s.running);
+    assert_eq!(s.store_id, "store-b");
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string())
+    );
+}
+
 /// Argument-trust residual: the served store is caller-supplied, so a
 /// branch-scoped `settings:edit` holder must not point the local API at
 /// a store outside their assignment branches — including via the empty
@@ -386,4 +730,584 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
         authorize_set_store_target(&state, &session, "").await,
         Err(AppError::PermissionDenied(_))
     ));
+}
+
+#[tokio::test]
+async fn set_store_to_unopenable_store_keeps_running_server() {
+    // A registered store whose database file cannot be opened (corrupt
+    // file, wrong permissions, a directory in its place) must not kill
+    // a working server: merchant scripts keep hitting the old store,
+    // and the persisted setting must keep describing the server that
+    // is actually up — otherwise boot auto-start retries the dead
+    // store forever while the API stays down.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+
+    // Make store-b's database unopenable before the switch.
+    std::fs::create_dir(image_dir.parent().unwrap().join("store-store-b.sqlite")).unwrap();
+
+    let err = run_set_store(&state, image_dir.clone(), "store-b").await;
+    assert!(err.is_err(), "unopenable store must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must stay up after failed store switch"
+    );
+    assert_eq!(s.store_id, "default", "persisted store must not move");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_ne!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string()),
+        "persisted setting must not point at the dead store"
+    );
+}
+
+#[tokio::test]
+async fn rotate_secret_with_unopenable_served_store_keeps_server_and_old_secret() {
+    // Rotation persists the new secret BEFORE restarting today: if the
+    // restart then fails (served store became unopenable since boot),
+    // the working server is killed AND the credential silently changed
+    // even though the command reported Err — old tokens/admin key dead,
+    // API down. A failed rotation must leave both untouched.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+
+    // Make the served store ("default") unopenable for a fresh
+    // connection: move its file aside and put a directory in its place.
+    // The running server keeps its already-open handle.
+    let store_file = image_dir.parent().unwrap().join("store-default.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+
+    let err = run_rotate_secret(&state, image_dir.clone()).await;
+    assert!(err.is_err(), "unopenable served store must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "old server must stay up after failed rotation");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        local_api::load_or_create_secret(&db).unwrap(),
+        old_secret,
+        "failed rotation must not change the persisted secret"
+    );
+}
+
+#[tokio::test]
+async fn set_port_with_unopenable_served_store_keeps_server_and_old_port() {
+    // Port change is the one running-server setter without a restart
+    // preflight (rotate/store both validate before mutating): it
+    // persists the new port, stops the working server, and only then
+    // discovers the restart inputs no longer resolve — the rollback
+    // restart hits the same failure, so a reported Err leaves the API
+    // dead. A failed port change must leave server and setting
+    // untouched, exactly as a failed rotation does.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let new_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert_ne!(new_port, old_port);
+
+    // Make the served store ("default") unopenable for a fresh
+    // connection: move its file aside and put a directory in its place.
+    // The running server keeps its already-open handle.
+    let store_file = image_dir.parent().unwrap().join("store-default.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+
+    let err = run_set_port(&state, image_dir.clone(), new_port).await;
+    assert!(err.is_err(), "unopenable served store must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must stay up after failed port change"
+    );
+    assert_eq!(s.port, old_port, "persisted port must not move");
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{old_port}/api/v1"))
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(old_port.to_string())
+    );
+}
+
+#[tokio::test]
+async fn rotate_secret_restart_failure_restores_old_secret_and_server() {
+    // Bind-race residue: preflight passes and the new secret persists,
+    // then the restart bind fails (another process grabbed the port in
+    // the stop-to-start window). Reporting Err while the credential
+    // silently changed and the API is dead is the bug: a failed
+    // rotation must restore the old secret AND restart the old server
+    // on the same port.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+
+    arm_fail_next_start(port);
+    let err = run_rotate_secret(&state, image_dir.clone()).await;
+    assert!(err.is_err(), "restart failure must surface as Err");
+
+    {
+        let db = state.db.lock().await;
+        assert_eq!(
+            local_api::load_or_create_secret(&db).unwrap(),
+            old_secret,
+            "failed rotation must restore the old secret"
+        );
+    }
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must be restarted after failed rotation"
+    );
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "rolled-back server must answer on the old port"
+    );
+}
+
+#[tokio::test]
+async fn set_store_restart_failure_restores_previous_store_and_server() {
+    // Bind-race residue: preflight proves the target store opens and
+    // the new selection persists, then the restart bind fails (another
+    // process grabbed the port in the stop-to-start window). Reporting
+    // Err while the persisted setting points at the new store and the
+    // API is dead is the bug: boot auto-start would retry the new
+    // store while merchant scripts hit a dead port. A failed switch
+    // must restore the previous persisted selection AND restart the
+    // old server on the same port — in both directions (the rollback
+    // target is the previous selection, not always the primary).
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+
+    arm_fail_next_start(port);
+    let err = run_set_store(&state, image_dir.clone(), "store-b").await;
+    assert!(err.is_err(), "restart failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must be restarted after failed store switch"
+    );
+    assert_eq!(s.store_id, "default", "persisted store must roll back");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "rolled-back server must answer on the old port"
+    );
+    {
+        let db = state.db.lock().await;
+        assert_ne!(
+            kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+            Some("store-b".to_string()),
+            "persisted setting must not point at the unswitched store"
+        );
+    }
+
+    // Reverse direction: from store-b, a failed reset to primary must
+    // restore store-b, not the empty/primary selection.
+    run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "store-b");
+    arm_fail_next_start(port);
+    let err = run_set_store(&state, image_dir.clone(), "").await;
+    assert!(err.is_err(), "restart failure must surface as Err");
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "store-b server must be restarted");
+    assert_eq!(s.store_id, "store-b", "previous selection must restore");
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string())
+    );
+}
+
+/// Fault injection: refuse every write of the enabled setting, so the
+/// persist step of a toggle fails deterministically (disk-full shape)
+/// without touching the running server or other settings.
+async fn refuse_enabled_persist(state: &AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_enabled_insert BEFORE INSERT ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_enabled_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        key = local_api::SETTINGS_ENABLED
+    ))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disable_persist_failure_keeps_server_running_and_enabled() {
+    // Disabling stops the server BEFORE persisting enabled=0 today: if
+    // the persist then fails, the command reports Err while the API is
+    // dead and the setting still says enabled — boot auto-start
+    // resurrects a server the operator just tried to turn off, and
+    // status lies until then. A failed disable must leave the working
+    // server and the persisted intent describing each other.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    refuse_enabled_persist(&state).await;
+
+    let err = run_set_enabled(&state, image_dir.clone(), false).await;
+    assert!(err.is_err(), "persist failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "failed disable must not stop the server");
+    assert!(s.enabled, "persisted intent must stay enabled");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_ENABLED).unwrap(),
+        Some("1".into())
+    );
+}
+
+#[tokio::test]
+async fn enable_persist_failure_stops_just_started_server() {
+    // Twin direction: enabling binds first (so a port conflict never
+    // persists on), then persists enabled=1. If that persist fails,
+    // reporting Err while the just-started server keeps serving —
+    // with the setting still off, so the next boot silently drops an
+    // API that is up right now — is the same half-apply. A failed
+    // enable must stop what it started.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    refuse_enabled_persist(&state).await;
+
+    let err = run_set_enabled(&state, image_dir.clone(), true).await;
+    assert!(err.is_err(), "persist failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(!s.running, "failed enable must stop the started server");
+    assert!(!s.enabled, "persisted intent must stay disabled");
+    assert!(s.base_url.is_none());
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_err(),
+        "rolled-back server must not answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_ne!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_ENABLED).unwrap(),
+        Some("1".into()),
+        "persisted setting must not claim enabled"
+    );
+}
+
+/// Fault injection: refuse every write of the secret setting, so the
+/// persist step of a rotation fails deterministically (disk-full
+/// shape) without touching the running server or other settings.
+async fn refuse_secret_persist(state: &AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_secret_insert BEFORE INSERT ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_secret_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        key = local_api::SETTINGS_SECRET
+    ))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rotate_secret_persist_failure_keeps_server_and_old_secret() {
+    // Persisting the new secret is the rotation's first mutation: if
+    // that write fails, the command must report Err with BOTH the
+    // persisted secret and the running server still on the old key.
+    // Anything else silently changes the credential (old tokens/admin
+    // key dead) or leaves minting and validation disagreeing about
+    // which secret is current, while the operator believes the
+    // rotation simply did not happen.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    refuse_secret_persist(&state).await;
+
+    let err = run_rotate_secret(&state, image_dir.clone()).await;
+    assert!(err.is_err(), "persist failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "failed rotation must not stop the server");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        local_api::load_or_create_secret(&db).unwrap(),
+        old_secret,
+        "failed rotation must not change the persisted secret"
+    );
+}
+
+/// Fault injection: allow the first write of `key` (the mutation
+/// itself) and refuse every later one (the rollback restore), so a
+/// restart failure can be paired with a restore failure
+/// deterministically. The settings row must already exist (callers
+/// seed it where needed), so each upsert fires the UPDATE trigger
+/// exactly once.
+async fn refuse_second_setting_persist(state: &AppState, key: &str) {
+    let db = state.db.lock().await;
+    db.execute_batch(&format!(
+        "CREATE TABLE setting_write_count (n INTEGER NOT NULL); \
+         INSERT INTO setting_write_count VALUES (0); \
+         CREATE TRIGGER refuse_second_setting_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN \
+           UPDATE setting_write_count SET n = n + 1; \
+           SELECT RAISE(ABORT, 'refused') \
+             WHERE (SELECT n FROM setting_write_count) >= 2; \
+         END;"
+    ))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rotate_secret_rollback_restore_failure_restarts_with_persisted_secret() {
+    // Double fault: the new secret persists, the restart bind fails,
+    // and restoring the old secret fails too. The persisted credential
+    // has already moved, so leaving the server down preserves nothing
+    // — boot auto-start would serve the new secret anyway — it only
+    // kills a working API. The rollback must still restart the server
+    // (serving the persisted secret, so persisted and running state
+    // describe each other) while reporting the failure.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    refuse_second_setting_persist(&state, local_api::SETTINGS_SECRET).await;
+    arm_fail_next_start(port);
+
+    let err = run_rotate_secret(&state, image_dir.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("rollback"),
+        "restore failure must be reported, got: {err}"
+    );
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "server must restart with the persisted secret after a failed restore"
+    );
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "restarted server must answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_ne!(
+        local_api::load_or_create_secret(&db).unwrap(),
+        old_secret,
+        "the refused restore leaves the rotated secret persisted"
+    );
+}
+
+#[tokio::test]
+async fn set_port_rollback_restore_failure_restarts_on_old_port() {
+    // Double fault, port direction: the new port persists, the restart
+    // bind on it fails, and restoring the previous port fails too. The
+    // persisted port has already moved, so leaving the server down
+    // preserves nothing — boot auto-start would bind the new port
+    // anyway — it only kills a working API. The rollback must still
+    // restart the server on the old (known-bindable) port while
+    // reporting the failure, exactly as the secret rotation does.
+    let (state, image_dir, old_port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let new_port = probe.local_addr().unwrap().port();
+    drop(probe);
+    assert_ne!(new_port, old_port);
+    refuse_second_setting_persist(&state, local_api::SETTINGS_PORT).await;
+    arm_fail_next_start(new_port);
+
+    let err = run_set_port(&state, image_dir.clone(), new_port)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("rollback"),
+        "restore failure must be reported, got: {err}"
+    );
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "server must restart on the old port after a failed restore"
+    );
+    assert_eq!(
+        s.base_url,
+        Some(format!("http://127.0.0.1:{old_port}/api/v1"))
+    );
+    assert_eq!(
+        s.port, new_port,
+        "the refused restore leaves the new port persisted"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{old_port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "restarted server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_PORT).unwrap(),
+        Some(new_port.to_string())
+    );
+}
+
+#[tokio::test]
+async fn set_store_rollback_restore_failure_restarts_with_persisted_store() {
+    // Double fault, store direction: the new selection persists, the
+    // restart bind fails, and restoring the previous selection fails
+    // too. The persisted selection has already moved, so leaving the
+    // server down preserves nothing — boot auto-start would serve the
+    // new store anyway — it only kills a working API. The rollback
+    // must still restart the server (serving the persisted store, so
+    // persisted and running state describe each other) while
+    // reporting the failure, exactly as the secret rotation does.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+        // Seed the selection row (empty = primary) so the mutation and
+        // the restore are both UPDATEs the fault injection can count.
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+    refuse_second_setting_persist(&state, local_api::SETTINGS_STORE).await;
+    arm_fail_next_start(port);
+
+    let err = run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("rollback"),
+        "restore failure must be reported, got: {err}"
+    );
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "server must restart with the persisted store after a failed restore"
+    );
+    assert_eq!(s.store_id, "store-b");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "restarted server must answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string()),
+        "the refused restore leaves the new selection persisted"
+    );
 }

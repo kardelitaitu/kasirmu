@@ -26,6 +26,7 @@ use crate::AppState;
 use crate::auth::ApiTokenClaims;
 use crate::auth::TokenResponse;
 use crate::revocation::{self, RevocationOutcome};
+use crate::routes::validate::valid_tenant;
 
 /// A request marker the SINGLE-TENANT embedder inserts so this route knows
 /// which surface it is serving (C39).
@@ -285,6 +286,19 @@ pub async fn create_token_handler(
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({"error": "invalid_admin_key"})),
+        )
+            .into_response();
+    }
+
+    // A supplied tenant claim must be a tenant id every other door
+    // accepts (`valid_tenant`): blank/padded claims used to mint verbatim
+    // into the JWT, scoping the token to a tenant nothing else names.
+    if let Some(tenant) = body.tenant_id.as_deref()
+        && !valid_tenant(tenant)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid_tenant", "tenant": tenant})),
         )
             .into_response();
     }

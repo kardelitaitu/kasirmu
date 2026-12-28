@@ -848,7 +848,7 @@ async fn off15_multi_terminal_couples_cloud_sync_and_registers_terminal() {
     auto.sort();
     assert_eq!(auto, vec!["cloud-sync".to_string(), "multi-store".into()]);
 
-    let device_id = device_hostname();
+    let device_id = crate::health::device_hostname();
     assert_ne!(device_id, "");
     let first_id = {
         let db = ctx.lock_global().await;

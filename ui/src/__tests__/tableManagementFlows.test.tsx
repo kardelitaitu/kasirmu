@@ -560,7 +560,7 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     expect(screen.getAllByText('Main').length).toBeGreaterThan(0);
   });
 
-  it('adds a new section and reports the failure when the settings write is refused', async () => {
+  it('rolls back a new section and lets the retry persist when the settings write is refused', async () => {
     mockSetSetting.mockRejectedValueOnce(new Error('settings locked'));
     await openManageSections(['Main'], [makeTable({ id: 't-1', name: 'Table 1' })]);
     const input = (await screen.findByTestId('tables-new-section-input')) as HTMLInputElement;
@@ -578,6 +578,18 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     // The field keeps its text so the operator can retry without retyping.
     await waitFor(() => expect(input.value).toBe('Patio'));
     expect(await screen.findByText('Could not update this table.')).toBeDefined();
+    // The optimistic entry must not survive the refusal: a phantom 'Patio'
+    // in local state makes the retry below hit the duplicate-name branch,
+    // which selects the section WITHOUT persisting it — the section then
+    // vanishes on reload despite the operator having "added" it twice.
+    expect(screen.queryByTestId('tables-manage-section-Patio')).toBeNull();
+
+    // Retry with the write now succeeding: it must reach the settings
+    // store a second time, not short-circuit as a duplicate.
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    await waitFor(() => expect(mockSetSetting).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(input.value).toBe(''));
+    expect(screen.getByTestId('tables-manage-section-Patio')).toBeDefined();
   });
 
   // ── Detail panel: print the tab, seat a reservation, release a table ────
@@ -741,6 +753,33 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     // RESERVATION-SEAT-READ-FAILS-OPEN-01: a failed read is not an empty booking.
     expect(mockHoldCart).not.toHaveBeenCalled();
     expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+  });
+
+  it('refuses to seat a party when the reservation read resolves null, before any write', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    // The contract is Promise<HeldCartFull | null>: a held cart deleted or
+    // expired between the open-bills list and this read resolves null, it
+    // does not reject. Null must refuse exactly like a failed read — falling
+    // through parks an EMPTY tab at total 0 and then deletes the reservation
+    // id, seating the party against nothing (RESERVATION-SEAT-READ-FAILS-OPEN-01).
+    mockGetHeldCart.mockResolvedValue(null);
+    await openDetail(table);
+    const listCallsBefore = mockListTables.mock.calls.length;
+
+    await userEvent.click(await screen.findByTestId('tables-seat-guests-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Could not read this reservation'),
+    );
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('Guests seated at');
+    // Same stale-plan refresh as the rejection path.
+    await waitFor(() =>
+      expect(mockListTables.mock.calls.length).toBeGreaterThan(listCallsBefore),
+    );
   });
 
   it('releases an occupied table only after the release banner is confirmed', async () => {

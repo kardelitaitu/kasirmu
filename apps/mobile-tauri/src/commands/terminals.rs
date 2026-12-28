@@ -11,6 +11,7 @@ use tauri::{State, command};
 use kasirmu_core::{Store, Terminal, TerminalFeatureOverride};
 
 use foundation::validate_not_empty;
+use foundation::{validate_identity, validate_identity_exact};
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user};
 use crate::error::AppError;
@@ -325,11 +326,11 @@ pub(crate) fn run_set_device_binding(
     source: &Terminal,
     args: &SetDeviceBindingArgs,
 ) -> Result<(), AppError> {
-    validate_not_empty("terminal_id", &args.terminal_id)
+    validate_identity("terminal_id", &args.terminal_id)
         .map_err(|e| AppError::Invalid(e.to_string()))?;
-    validate_not_empty("bound_store_id", &args.bound_store_id)
+    validate_identity("bound_store_id", &args.bound_store_id)
         .map_err(|e| AppError::Invalid(e.to_string()))?;
-    validate_not_empty("bound_instance_id", &args.bound_instance_id)
+    validate_identity("bound_instance_id", &args.bound_instance_id)
         .map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let store = Store::new(conn);
@@ -426,7 +427,7 @@ pub async fn get_terminal_scoped(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<Option<TerminalDto>, AppError> {
-    validate_not_empty("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_READ).await?;
@@ -458,7 +459,7 @@ pub async fn register_terminal_scoped(
     state: State<'_, AppState>,
 ) -> Result<RegisterTerminalResult, AppError> {
     validate_not_empty("name", &args.name).map_err(|e| AppError::Invalid(e.to_string()))?;
-    validate_not_empty("device_id", &args.device_id)
+    validate_identity_exact("device_id", &args.device_id)
         .map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let mut terminal = Terminal::new(args.name, args.device_id);
@@ -511,7 +512,7 @@ pub async fn update_terminal_scoped(
     args: UpdateTerminalArgs,
     state: State<'_, AppState>,
 ) -> Result<UpdateTerminalResult, AppError> {
-    validate_not_empty("id", &args.id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("id", &args.id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_EDIT).await?;
@@ -537,7 +538,7 @@ pub async fn update_terminal_scoped(
         terminal.name = name;
     }
     if let Some(device_id) = args.device_id {
-        validate_not_empty("device_id", &device_id)
+        validate_identity_exact("device_id", &device_id)
             .map_err(|e| AppError::Invalid(e.to_string()))?;
         terminal.device_id = device_id;
     }
@@ -567,7 +568,7 @@ pub async fn ping_terminal_scoped(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    validate_not_empty("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_READ).await?;
@@ -595,7 +596,7 @@ pub async fn delete_terminal_scoped(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    validate_not_empty("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_DELETE).await?;
@@ -627,8 +628,7 @@ pub async fn list_terminal_overrides_scoped(
     terminal_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<TerminalFeatureOverride>, AppError> {
-    validate_not_empty("terminal_id", &terminal_id)
-        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("terminal_id", &terminal_id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_READ).await?;
@@ -656,9 +656,8 @@ pub async fn set_terminal_override_scoped(
     enabled: bool,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    validate_not_empty("terminal_id", &terminal_id)
-        .map_err(|e| AppError::Invalid(e.to_string()))?;
-    validate_not_empty("feature", &feature).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("terminal_id", &terminal_id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("feature", &feature).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_EDIT).await?;
@@ -694,9 +693,8 @@ pub async fn delete_terminal_override_scoped(
     feature: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    validate_not_empty("terminal_id", &terminal_id)
-        .map_err(|e| AppError::Invalid(e.to_string()))?;
-    validate_not_empty("feature", &feature).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("terminal_id", &terminal_id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("feature", &feature).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::TERMINALS_EDIT).await?;

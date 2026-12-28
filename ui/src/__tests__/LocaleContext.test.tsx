@@ -8,7 +8,7 @@
  * controlled navigator + localStorage.
  */
 
-import { describe, expect, it, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { LocaleProvider } from '@/i18n/LocaleContext';
@@ -84,6 +84,40 @@ describe('LocaleProvider', () => {
       // After the bundle swap, a known shared id resolves.
       expect(result.current.getLocaleLabel('id')).toBe('locale-id');
     });
+  });
+
+  it('boots from the browser language when localStorage reads throw', () => {
+    // Blocked/full storage (SecurityError on access) must not blank the
+    // app: the legacy-key migration already tolerates unavailable
+    // storage, so boot resolution must too — no stored choice exists,
+    // and the browser heuristic (en-US here) answers.
+    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+      throw new DOMException('storage unavailable', 'SecurityError');
+    });
+    try {
+      const { result } = renderHook(() => useContext(LocaleContext), { wrapper });
+      expect(result.current.locale).toBe('en');
+      // No explicit choice could be read, so the org default may join.
+      act(() => result.current.setOrgDefaultLocale('id-ID'));
+      expect(result.current.locale).toBe('id');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('setLocale still switches in-session when persisting throws', () => {
+    // QuotaExceededError on write: the language switch the user just
+    // asked for must apply for this session, not surface as a crash.
+    const { result } = renderHook(() => useContext(LocaleContext), { wrapper });
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota exceeded', 'QuotaExceededError');
+    });
+    try {
+      act(() => result.current.setLocale('id'));
+      expect(result.current.locale).toBe('id');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('exposes available locales and the label helper', () => {

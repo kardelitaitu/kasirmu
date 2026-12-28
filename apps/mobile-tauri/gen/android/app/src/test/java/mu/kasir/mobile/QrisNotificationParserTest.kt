@@ -147,6 +147,33 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun rejectsPackageCaseVariantSpoof() {
+        // Android package names are case-sensitive and may contain
+        // uppercase letters, so "COM.BCA" is a different app from
+        // "com.bca" and can co-exist with it on the tablet. The
+        // allowlist match must be exact, not lowercased first: a
+        // case-variant spoof posting payment text used to inherit
+        // the bank's trust and could auto-confirm a pending sale.
+        for (pkg in listOf("COM.BCA", "Com.Bca", "ID.DANA", "Id.Dana", "OVO.ID")) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = "BCA mobile",
+                content = "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima",
+                postTime = 1726400000000L
+            ))
+        }
+        // The exact lowercase packages still parse.
+        val settled = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "Pembayaran QRIS sebesar Rp 50.000 berhasil diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
+    @Test
     fun knownAppWithoutPaymentKeywordRefused() {
         assertNull(QrisNotificationParser.parse(
             packageName = "com.bca",
@@ -397,6 +424,152 @@ class QrisNotificationParserTest {
             "QRIS masuk Rp 50.000 ke rekening kamu"))
         assertEquals(50000L, QrisNotificationParser.extractAmount(
             "Pembayaran QRIS Rp 50.000,- berhasil diterima"))
+    }
+
+    @Test
+    fun miliarAndSuffixedAbbreviationsNeverTruncateToSmallFigure() {
+        // The multiplier refusal covered rb/ribu/jt/juta/miliar/k, but
+        // the miliar shorthand "M" and the colloquial "-an" forms were
+        // missing, and the trailing word-boundary meant "ribuan"/"jtan"
+        // slipped past too: "Rp2M" read as a 2-rupiah payment and
+        // "Rp50ribuan" as 50 rupiah. A truncated figure is a wrong
+        // amount that could auto-confirm a mismatched sale, so these
+        // abbreviated figures refuse like the covered spellings.
+        for (text in listOf(
+            "Pembayaran QRIS Rp2M berhasil diterima",
+            "Pembayaran QRIS Rp 2 M berhasil diterima",
+            "Pembayaran QRIS Rp1,500M berhasil diterima",
+            "Pembayaran QRIS Rp50ribuan berhasil diterima",
+            "Pembayaran QRIS Rp1jtan berhasil diterima",
+            "Pembayaran QRIS Rp50rbu berhasil diterima",
+            "Pembayaran QRIS Rp2 miliaran berhasil diterima"
+        )) {
+            assertNull(QrisNotificationParser.extractAmount(text))
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // An abbreviated labelled balance beside a real payment stays
+        // set aside, and ordinary m-words after a plain figure are not
+        // multipliers.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 2M. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 masuk ke saldo kamu"))
+    }
+
+    @Test
+    fun nonSettledQrisStatesNeverParseAsPayment() {
+        // Merchant apps also notify the non-settled states of a QRIS
+        // invoice: awaiting payment, processing, failed, cancelled,
+        // expired, rejected, refunded. Those texts carry the same
+        // payment keywords ("qris", "pembayaran", even "berhasil" on a
+        // refund), so they used to parse as money arriving and could
+        // auto-confirm a sale nobody has paid for yet -- or one whose
+        // money is on its way back to the customer.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 gagal",
+            "Transaksi QRIS Rp 50.000 tidak berhasil",
+            "Menunggu pembayaran QRIS Rp 50.000",
+            "Pembayaran QRIS Rp 50.000 sedang diproses",
+            "Transaksi QRIS Rp 50.000 dibatalkan",
+            "QRIS Rp 50.000 kedaluwarsa, pembayaran belum diterima",
+            "Refund pembayaran QRIS Rp 50.000 berhasil dikembalikan ke pelanggan",
+            "Pengembalian dana QRIS Rp 50.000 berhasil",
+            "Pembayaran QRIS Rp 50.000 ditolak oleh bank",
+            "QRIS payment Rp 50.000 pending"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled payment still parses.
+        val settled = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
+    @Test
+    fun negatedSettlementNeverParsesAsPayment() {
+        // Negated/unconfirmed settlement phrasing carries the same
+        // payment keywords ("pembayaran", "qris", even "diterima"
+        // inside "tidak diterima"), and the reject list only had the
+        // "belum diterima/masuk/dibayar" spellings. A merchant push
+        // saying the money has NOT arrived, is not yet paid off, or
+        // is still awaiting confirmation therefore parsed as money
+        // arriving and could auto-confirm an unpaid sale.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 tidak diterima",
+            "Pembayaran QRIS Rp 50.000 tidak masuk ke saldo",
+            "QRIS Rp 50.000 belum terbayar",
+            "Pembayaran QRIS Rp 50.000 belum lunas",
+            "Transaksi QRIS Rp 50.000 belum sukses",
+            "Pembayaran QRIS Rp 50.000 menunggu konfirmasi",
+            "Pembayaran QRIS Rp 50.000 belum terkonfirmasi",
+            "Belum ada pembayaran QRIS Rp 50.000 yang masuk"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled payment still parses, including one whose text
+        // uses "tidak" for something other than the settlement.
+        val settled = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "Pembayaran QRIS Rp 50.000 berhasil diterima, " +
+                "tidak ada biaya admin",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
+    @Test
+    fun promoOfferPushesNeverParseAsPayment() {
+        // Promo/offer pushes from a real payment app carry the same
+        // "qris"/"pembayaran" keywords and an Rp figure, but no money
+        // has moved: the discount/voucher/offer amount used to parse
+        // as money arriving and could auto-confirm a pending sale of
+        // that amount.
+        for ((pkg, text) in listOf(
+            "id.dana" to "Promo QRIS! Diskon Rp 50.000 untuk pembayaran berikutnya",
+            "com.bca" to "Penawaran spesial: pembayaran QRIS hingga Rp 50.000 bebas biaya",
+            "id.dana" to "Voucher QRIS Rp 50.000 sudah masuk ke akun kamu",
+            "com.gojek.merchant" to "Promo pembayaran QRIS Rp 25.000 untuk merchant baru",
+            "ovo.id" to "Diskon pembayaran QRIS Rp 20.000 hari ini saja"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled payment still parses, including one that mentions a
+        // cashback figure (set aside, not a promo refusal).
+        val settled = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "QRIS masuk Rp 50.000 dari BUDI. Cashback Rp 1.000",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
     }
 
     @Test

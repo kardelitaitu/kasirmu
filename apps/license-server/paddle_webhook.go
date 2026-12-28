@@ -47,6 +47,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -275,6 +276,11 @@ func verifyPaddleSignature(header string, rawBody []byte, secret string) bool {
 // API call. Production impl: fetchPaddleCustomerHTTP.
 var fetchPaddleCustomer = fetchPaddleCustomerHTTP
 
+// paddleCustomerTimeout bounds the outgoing customer fetch so a hung
+// Paddle API cannot hold the webhook handler goroutine indefinitely.
+// A var so tests can shrink it.
+var paddleCustomerTimeout = 10 * time.Second
+
 // fetchPaddleCustomerHTTP resolves a customer's email from the Paddle
 // Billing API (GET /customers/{id}) using PADDLE_API_KEY. Returns "" when
 // the API key is unset, the customer is not found, or the call fails.
@@ -287,13 +293,27 @@ func fetchPaddleCustomerHTTP(customerID string) string {
 	if base == "" {
 		base = "https://api.paddle.com"
 	}
-	req, err := http.NewRequest(http.MethodGet, base+"/customers/"+customerID, nil)
+	req, err := http.NewRequest(http.MethodGet, base+"/customers/"+url.PathEscape(customerID), nil)
 	if err != nil {
 		log.Printf("paddle webhook: customer fetch request build failed for %q: %v", customerID, err)
 		return ""
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
-	resp, err := http.DefaultClient.Do(req)
+	// Never follow redirects, and bound the call: the request carries
+	// the Paddle API key and the answer decides which email a paid
+	// subscription is provisioned to, so a redirect would let whatever
+	// origin the Location header names mint that email (Go retains
+	// Authorization on same-domain/subdomain redirects), and a hung
+	// API would hold the webhook handler goroutine indefinitely. The
+	// Paddle API is a fixed address; a redirect surfaces below as its
+	// 3xx status and resolves no email.
+	client := &http.Client{
+		Timeout: paddleCustomerTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("paddle webhook: customer fetch failed for %q: %v", customerID, err)
 		return ""

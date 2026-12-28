@@ -61,6 +61,7 @@ live work.
 //!
 //! # Contents
 //!
+//! - [`assignments`] — role-assignment scope types and fail-closed grant rules
 //! - [`audit_dto`] — audit wire DTOs/args, cursor/review/date rules, CSV rows
 //! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
@@ -72,6 +73,7 @@ live work.
 //! - [`errors`] — shared error types
 //! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
 //! - [`desktop_link`] — device-link callback shapes, browser pages, redirect parsing and link policy
+//! - [`identity`] — identity normalisation/classification seam and the CRDT tenant gate
 //! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
 //! - [`rate_limiter`] — sliding-window login PIN rate limiter
 //! - [`topology`] — semantic validation for the topology graph
@@ -88,6 +90,7 @@ live work.
 #![deny(unsafe_code)]
 
 pub mod analytics;
+pub mod assignments;
 pub mod audit;
 pub mod audit_dto;
 pub mod audit_security;
@@ -108,6 +111,7 @@ pub mod enums;
 pub mod errors;
 pub mod events;
 pub mod gift_card;
+pub mod identity;
 pub mod inventory;
 pub mod kds;
 pub mod lan_passphrase;
@@ -157,6 +161,7 @@ pub use contracts::{EventHandler, HandlerType, Module, ModuleContext, Service};
 pub use customer::Customer;
 pub use enums::{InvalidTransition, PaymentMethod, SaleStatus};
 pub use errors::{ConflictError, NotFoundError, ValidationError};
+pub use identity::{validate_identity, validate_identity_exact};
 pub use inventory::{
     CANONICAL_DEFAULT_LOCATION_UUID, Category, Inventory, InventoryLocation, InventoryShift,
     LocationId, Product, ProductType, StockThreshold, WorkspaceInventoryLocation,

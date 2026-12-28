@@ -8,6 +8,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -477,4 +478,83 @@ func TestAdminStats_ACleanTenantProducesNoIntegrityItems(t *testing.T) {
 	}
 
 	_ = tenant
+}
+
+func TestFetchFxRateLiveRefusesUntrustworthyResponses(t *testing.T) {
+	// The fetched rate is persisted into revenue_events /
+	// revenue_adjustments conversions (amount_idr / amount_usd) and
+	// drives admin money figures, so a forged, error-status, or
+	// absurd rate is a money bug, not a display glitch: it must fall
+	// back (0, false) instead of being trusted as live.
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"error status with plausible rates", http.StatusInternalServerError, `{"result":"success","base_code":"USD","rates":{"IDR":16500}}`},
+		{"result error", http.StatusOK, `{"result":"error","error-type":"quota-reached","rates":{"IDR":16500}}`},
+		{"wrong base currency", http.StatusOK, `{"result":"success","base_code":"EUR","rates":{"IDR":18000}}`},
+		{"negative rate", http.StatusOK, `{"result":"success","base_code":"USD","rates":{"IDR":-16500}}`},
+		{"absurd rate", http.StatusOK, `{"result":"success","base_code":"USD","rates":{"IDR":1e12}}`},
+		{"near-zero rate", http.StatusOK, `{"result":"success","base_code":"USD","rates":{"IDR":0.0001}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			orig := fxRateURL
+			fxRateURL = srv.URL
+			defer func() { fxRateURL = orig }()
+
+			if rate, live := fetchFxRateLive(); live || rate != 0 {
+				t.Errorf("untrustworthy FX response trusted as live: rate=%v live=%v, want fallback", rate, live)
+			}
+		})
+	}
+}
+
+func TestFetchFxRateLiveDoesNotFollowRedirect(t *testing.T) {
+	// A redirect would let whatever origin the Location header names
+	// mint the rate that gets persisted into revenue conversions.
+	var targetHits int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":"success","base_code":"USD","rates":{"IDR":1}}`))
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/v6/latest/USD", http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	orig := fxRateURL
+	fxRateURL = redirector.URL
+	defer func() { fxRateURL = orig }()
+
+	if rate, live := fetchFxRateLive(); live || rate != 0 {
+		t.Errorf("redirected FX response trusted as live: rate=%v live=%v, want fallback", rate, live)
+	}
+	if targetHits != 0 {
+		t.Errorf("redirect target was contacted %d time(s)", targetHits)
+	}
+}
+
+func TestFetchFxRateLiveAcceptsSaneRate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"result":"success","base_code":"USD","rates":{"IDR":16543.21}}`))
+	}))
+	defer srv.Close()
+	orig := fxRateURL
+	fxRateURL = srv.URL
+	defer func() { fxRateURL = orig }()
+
+	if rate, live := fetchFxRateLive(); !live || rate != 16543.21 {
+		t.Errorf("sane FX response refused: rate=%v live=%v, want 16543.21/live", rate, live)
+	}
 }

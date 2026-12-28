@@ -16,6 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
+use foundation::identity::classify_identity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -67,9 +68,12 @@ pub fn hash_secret(secret: &str) -> String {
 ///
 /// Extracted from the register handler so the revoke handler cannot drift from
 /// it: a device that registered under this rule must be revocable under the
-/// same rule. Callers pass an already-trimmed id.
+/// same rule. Callers pass an already-trimmed id; the wrapper itself is
+/// strict -- the empty/whitespace/control refusal is the identity seam
+/// (`foundation::identity::classify_identity`), and the charset plus the
+/// 64-byte cap are the domain rules layered on top of it.
 fn valid_terminal_id(id: &str) -> bool {
-    !id.is_empty()
+    classify_identity(id).is_ok()
         && id.len() <= 64
         && id
             .bytes()

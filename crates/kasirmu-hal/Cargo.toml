@@ -25,6 +25,7 @@ test-support = []
 
 [dependencies]
 kasirmu-core = { workspace = true }
+foundation = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
