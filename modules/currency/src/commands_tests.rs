@@ -128,3 +128,26 @@ fn create_exchange_rate_args_debug() {
     let d = format!("{args:?}");
     assert!(d.contains("F"));
 }
+
+#[test]
+fn exchange_rate_dto_from_row_maps_every_field() {
+    // Survivor: swapping source/effective_date (or id/created_at) in the
+    // From impl passed, because the older test asserted only two fields.
+    let row = ExchangeRateRow {
+        id: "e9".into(),
+        from_currency: "JPY".into(),
+        to_currency: "USD".into(),
+        rate_millionths: 7_000,
+        source: "manual".into(),
+        effective_date: "2025-03-01".into(),
+        created_at: "2025-03-01T00:00:00.000Z".into(),
+    };
+    let dto = ExchangeRateDto::from(row);
+    assert_eq!(dto.id, "e9");
+    assert_eq!(dto.from_currency, "JPY");
+    assert_eq!(dto.to_currency, "USD");
+    assert_eq!(dto.rate_millionths, 7_000);
+    assert_eq!(dto.source, "manual");
+    assert_eq!(dto.effective_date, "2025-03-01");
+    assert_eq!(dto.created_at, "2025-03-01T00:00:00.000Z");
+}

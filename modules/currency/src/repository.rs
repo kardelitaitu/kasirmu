@@ -12,6 +12,13 @@ use crate::commands::CurrencyDto;
 use crate::error::CurrencyError;
 use crate::models::ExchangeRateRow;
 
+/// Canonical stored form of a currency code: trimmed and uppercased.
+/// Writes and pair lookups must agree on this, or a code spelling the
+/// write path accepts cannot read its own row back.
+fn normalize_currency_code(code: &str) -> String {
+    code.trim().to_uppercase()
+}
+
 /// Database access repository for currency and exchange-rate data.
 pub struct CurrencyRepository<'a> {
     conn: &'a Connection,
@@ -142,6 +149,8 @@ impl<'a> CurrencyRepository<'a> {
         from_currency: &str,
         to_currency: &str,
     ) -> Result<Vec<ExchangeRateRow>, CurrencyError> {
+        let from_currency = normalize_currency_code(from_currency);
+        let to_currency = normalize_currency_code(to_currency);
         let mut stmt = self.conn.prepare(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
@@ -179,6 +188,9 @@ impl<'a> CurrencyRepository<'a> {
         to_currency: &str,
         as_of_date: &str,
     ) -> Result<Option<ExchangeRateRow>, CurrencyError> {
+        let from_currency = normalize_currency_code(from_currency);
+        let to_currency = normalize_currency_code(to_currency);
+        let as_of_date = as_of_date.trim();
         // 1. Most recent rate effective on or before the requested date.
         let on_or_before = self.conn.query_row(
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
@@ -298,8 +310,23 @@ impl<'a> CurrencyRepository<'a> {
         // accepts mixed case ("usd") and trims for emptiness, but lookups
         // (get_latest, CUR-08) compare exact stored codes — a lowercase
         // row would be invisible to the uppercase form.
-        let from_currency = from_currency.trim().to_uppercase();
-        let to_currency = to_currency.trim().to_uppercase();
+        let from_currency = normalize_currency_code(from_currency);
+        let to_currency = normalize_currency_code(to_currency);
+        // A same-currency pair is refused after normalization, not only
+        // by exact string compare at the bridge: "USD" -> "usd" would
+        // otherwise persist a USD->USD rate that latest-rate selection
+        // could apply instead of the identity rate.
+        if from_currency == to_currency {
+            return Err(CurrencyError::validation(
+                "to_currency",
+                "from_currency and to_currency must differ",
+            ));
+        }
+        // Source and effective_date are stored trimmed like the codes:
+        // a padded date would evade the (from, to, effective_date)
+        // uniqueness rule and sort before every clean date.
+        let source = source.trim();
+        let effective_date = effective_date.trim();
         // MSL-49: refuse an unknown code here, naming the field, rather than
         // letting the FK surface it as an opaque storage failure.
         for (field, code) in [
@@ -388,8 +415,23 @@ impl<'a> CurrencyRepository<'a> {
         let id = uuid::Uuid::now_v7().to_string();
         // Normalize currency codes (same as create): "USD " / "usd" must be
         // stored as "USD" so lookups by the trimmed uppercase code match.
-        let from_currency = from_currency.trim().to_uppercase();
-        let to_currency = to_currency.trim().to_uppercase();
+        let from_currency = normalize_currency_code(from_currency);
+        let to_currency = normalize_currency_code(to_currency);
+        // A same-currency pair is refused after normalization, not only
+        // by exact string compare at the bridge: "USD" -> "usd" would
+        // otherwise persist a USD->USD rate that latest-rate selection
+        // could apply instead of the identity rate.
+        if from_currency == to_currency {
+            return Err(CurrencyError::validation(
+                "to_currency",
+                "from_currency and to_currency must differ",
+            ));
+        }
+        // Source and effective_date are stored trimmed like the codes:
+        // a padded date would evade the (from, to, effective_date)
+        // uniqueness rule and sort before every clean date.
+        let source = source.trim();
+        let effective_date = effective_date.trim();
         // MSL-49: same membership check as create — see `currency_exists`.
         for (field, code) in [
             ("from_currency", &from_currency),
