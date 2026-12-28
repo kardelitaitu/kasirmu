@@ -121,8 +121,8 @@ ui/src/
 ├── types/
 │   └── domain.ts        # Money, CartId, Sku, LineId, Product, formatMoney
 ├── __tests__/           # Per-screen test files (1020 .test.* files under ui/src —
-├── App.tsx              #   re-measured 2026-12-28 with `find`; 997 entries under this directory,
-├── main.tsx             #   all of them test files, no .json fixture — a 2026-10-11 reading;
+├── App.tsx              #   re-measured 2026-12-28 with `find`; 997 entries under this
+├── main.tsx             #   directory: 977 test files + 20 helpers/fixtures (incl. 1 .json);
 └── main.mobile.tsx      # Entry for the tablet shell (index.mobile.html)
 ```
 
@@ -157,6 +157,11 @@ ui/src/
 - **Vitest** + `@testing-library/react`
 - Each feature screen has a `__tests__/<Screen>.test.tsx` file
 - IPC is mocked via `vi.hoisted()` → `vi.mock('@tauri-apps/api/core')`
+- jsdom suites run against an in-memory `localStorage`/`sessionStorage`
+  installed by `src/test-setup.ts`, so storage-failure injection
+  (`vi.spyOn(localStorage, …)`) is spyable on every Node/jsdom pairing;
+  node-environment files only get the fallback when storage is missing or
+  methodless.
 - Fluent strings are provided inline via `FluentBundle` + `FluentResource`
 - Run: `npm run test` (**1020** `.test.*` files under `ui/src` — re-measured 2026-12-28 with
   `find ui/src -name '*.test.*' | wc -l`; the tree held 714 at the 2026-10-11 commit, when the

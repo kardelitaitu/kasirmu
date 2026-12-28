@@ -3550,7 +3550,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 94,
+   "lines": 96,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3566,7 +3566,7 @@
     "Language",
     "Session Lock"
    ],
-   "keywords": "again applies available backoff barcode buttons cannot card cart cashier change confirm discount diskon enter item lanjutkan left mark min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retur saved screen select struk swipe tab tap ticket urgent workspace",
+   "keywords": "again applies available back backoff buttons cannot card cart cashier change enter lanjutkan left min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select size struk swipe tab table tap ticket urgent workspace",
    "audited": "2026-10-11"
   },
   {
