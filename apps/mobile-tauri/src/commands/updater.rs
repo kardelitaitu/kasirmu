@@ -294,6 +294,28 @@ pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
     matches!((parse_version(current), floor), (Some(r), Some(f)) if r < f)
 }
 
+/// Decide which cache directory the updater commands may use. The
+/// download writes and prunes APKs under `<cache>/updates/` and the
+/// install step writes a full vault snapshot under `<cache>/backups/`,
+/// so a non-absolute resolution (empty, `.`, relative) would do that
+/// under the launch CWD, outside app-private storage. Refuse it
+/// instead; mirrors `resolve_media_cache_dir` (state.rs) and
+/// `resolve_image_download_cache_dir` (image_download.rs). Split from
+/// the `AppHandle` lookup so the refusal paths are testable without
+/// mocking Tauri.
+fn resolve_updater_cache_dir<E: std::fmt::Display>(
+    resolved: Result<PathBuf, E>,
+) -> Result<PathBuf, AppError> {
+    match resolved {
+        Ok(dir) if dir.is_absolute() => Ok(dir),
+        Ok(dir) => Err(AppError::Internal(format!(
+            "Resolve cache dir: not absolute: {}",
+            dir.display()
+        ))),
+        Err(e) => Err(AppError::Internal(format!("Resolve cache dir: {e}"))),
+    }
+}
+
 /// Resolve updates cache directory: `$APPCACHE/updates/`.
 pub fn get_updates_dir(cache_root: &Path) -> PathBuf {
     cache_root.join("updates")
@@ -831,10 +853,7 @@ pub async fn start_apk_download(
     validate_update_url(&url, "APK download")?;
     validate_expected_sha256(&expected_sha256)?;
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| AppError::Internal(format!("Resolve cache dir: {e}")))?;
+    let cache_dir = resolve_updater_cache_dir(app.path().app_cache_dir())?;
 
     let updates_dir = get_updates_dir(&cache_dir);
     tokio::fs::create_dir_all(&updates_dir)
@@ -1390,10 +1409,7 @@ pub async fn prepare_and_launch_update(
         )));
     }
 
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| AppError::Internal(format!("Resolve cache dir: {e}")))?;
+    let cache_dir = resolve_updater_cache_dir(app.path().app_cache_dir())?;
 
     let updates_dir = get_updates_dir(&cache_dir);
     if !is_managed_apk_path(&path, &updates_dir).await {

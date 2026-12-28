@@ -288,6 +288,66 @@ fn test_get_updates_dir() {
     );
 }
 
+/// The updater writes the downloaded APK under `<cache>/updates/` (and
+/// prunes superseded APKs there) and the pre-update vault snapshot under
+/// `<cache>/backups/`. A cache dir that is empty, `.` or otherwise
+/// relative would do all of that under the launch CWD -- including a
+/// full database snapshot outside app-private storage -- so resolution
+/// must refuse it, mirroring `resolve_media_cache_dir` (state.rs) and
+/// `resolve_image_download_cache_dir` (image_download.rs).
+#[test]
+fn updater_cache_dir_relative_path_is_refused() {
+    for dir in ["", ".", "..", "cache", "relative/cache"] {
+        let err = resolve_updater_cache_dir::<&str>(Ok(PathBuf::from(dir)))
+            .expect_err("a non-absolute app cache dir must refuse the update");
+        assert!(
+            matches!(err, AppError::Internal(_)),
+            "refusal for {dir:?} must be the internal resolution error, got {err:?}"
+        );
+    }
+}
+
+#[test]
+fn updater_cache_dir_absolute_path_is_kept() {
+    let dir = PathBuf::from("/data/data/mu.kasir.mobile/cache");
+    assert_eq!(
+        resolve_updater_cache_dir::<&str>(Ok(dir.clone())).expect("absolute cache dir"),
+        dir
+    );
+}
+
+#[test]
+fn updater_cache_dir_resolution_failure_is_refused() {
+    let err = resolve_updater_cache_dir::<&str>(Err("no cache dir"))
+        .expect_err("a failed app cache dir resolution must refuse the update");
+    assert!(matches!(err, AppError::Internal(_)), "got {err:?}");
+}
+
+/// The helper only protects the commands if both resolve through it and
+/// no raw cache-dir lookup survives beside it.
+#[test]
+fn both_updater_commands_resolve_the_cache_dir_through_the_guard() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains("resolve_updater_cache_dir(app.path().app_cache_dir())?"))
+            .count(),
+        2,
+        "download and prepare must both guard the resolved cache dir"
+    );
+    assert_eq!(
+        live.iter()
+            .filter(|line| line.contains("app_cache_dir()"))
+            .count(),
+        2,
+        "no unguarded app cache dir lookup may remain in the updater"
+    );
+}
+
 #[test]
 fn test_deserialize_manifest_json() {
     let json_data = r#"{
