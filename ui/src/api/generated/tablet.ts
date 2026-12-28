@@ -2220,8 +2220,11 @@ export const commands = {
 	/**
 	 *  Dispatched when Android OS reports memory pressure (onTrimMemory / onLowMemory).
 	 * 
-	 *  Levels >= 10 (`TRIM_MEMORY_RUNNING_LOW` or higher) cause background sync
-	 *  to back off, conserving process memory and thread pool resources for cashier checkout.
+	 *  Levels >= 40 (`TRIM_MEMORY_BACKGROUND` or higher) cause background
+	 *  sync to skip ticks, conserving process memory for cashier checkout;
+	 *  the reported level halves every 60s with no fresher report, so a
+	 *  stale trim event cannot wedge sync. Below 40 the cashier is active
+	 *  and the queue keeps draining.
 	 */
 	notifyMemoryPressure: (level: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("notify_memory_pressure", { level }, options),
 	/**
