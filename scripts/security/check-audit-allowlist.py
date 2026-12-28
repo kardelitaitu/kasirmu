@@ -96,12 +96,68 @@ def npm_findings(dirs: list[str]) -> set[str]:
             raise SystemExit(
                 f"npm audit in {d} produced no JSON (exit {proc.returncode}): "
                 + (proc.stderr or proc.stdout)[:400])
-        for vuln in (data.get("vulnerabilities") or {}).values():
-            if vuln.get("severity") not in ("high", "critical"):
+        found |= parse_npm_audit(data, d)
+    return found
+
+
+def parse_npm_audit(data: object, where: str) -> set[str]:
+    """GHSA ids of high/critical advisories in one npm audit payload.
+
+    Fail CLOSED on every shape that is not a completed audit. npm reports
+    its own failures (no lockfile, unreachable registry) as a JSON
+    {"error": {...}} payload with no "vulnerabilities" key and a nonzero
+    exit; grading that as an empty finding set made a broken audit leg
+    indistinguishable from a clean one (measured 2026-12-28, ENOLOCK
+    directory exited 0). A blocking advisory that carries no GHSA url
+    likewise cannot be allowlist-graded, so it refuses instead of
+    vanishing. String "via" entries are transitive pointers whose
+    advisory object rides on the root package entry; a payload with
+    blocking entries but no advisory id anywhere is therefore also a
+    shape this parser cannot grade, and refuses.
+    """
+    if not isinstance(data, dict):
+        raise SystemExit(f"npm audit in {where}: payload is not an object")
+    error = data.get("error")
+    if error:
+        detail = ""
+        if isinstance(error, dict):
+            detail = ": " + str(error.get("code") or error.get("summary")
+                                 or error)
+        raise SystemExit(
+            f"npm audit in {where} errored{detail}; refusing to grade an "
+            "audit that did not run as a clean one")
+    vulns = data.get("vulnerabilities")
+    if not isinstance(vulns, dict):
+        raise SystemExit(
+            f"npm audit in {where}: payload has no vulnerabilities object; "
+            "refusing to grade it as a clean audit")
+    found: set[str] = set()
+    blocking = 0
+    for name, vuln in vulns.items():
+        if not isinstance(vuln, dict):
+            raise SystemExit(
+                f"npm audit in {where}: vulnerability entry {name!r} is "
+                "not an object")
+        if vuln.get("severity") not in ("high", "critical"):
+            continue
+        blocking += 1
+        via = vuln.get("via")
+        if not isinstance(via, list):
+            raise SystemExit(
+                f"npm audit in {where}: blocking entry {name!r} has no "
+                "via list to grade")
+        for item in via:
+            if isinstance(item, str):
                 continue
-            for via in vuln.get("via", []):
-                if isinstance(via, dict) and via.get("url"):
-                    found.add(via["url"].rstrip("/").rsplit("/", 1)[-1])
+            if not isinstance(item, dict) or not item.get("url"):
+                raise SystemExit(
+                    f"npm audit in {where}: blocking advisory on {name!r} "
+                    "carries no GHSA url, so it cannot be allowlist-graded")
+            found.add(item["url"].rstrip("/").rsplit("/", 1)[-1])
+    if blocking and not found:
+        raise SystemExit(
+            f"npm audit in {where}: blocking entries present ({blocking}) "
+            "but no advisory id anywhere; refusing to grade it as clean")
     return found
 
 
@@ -173,10 +229,46 @@ def self_test() -> int:
     failures, _ = verdict("npm", {"GO-2026-0001"}, entries, today)
     if not failures:
         bad.append("tool scoping: govulncheck entry must not cover npm")
+    # npm payload parsing: an audit that ERRORED must never read as an audit
+    # that found nothing. Measured 2026-12-28: pointing the npm leg at a
+    # directory with no lockfile made npm emit {"error": {"code": "ENOLOCK"}}
+    # with no "vulnerabilities" key, and the gate exited 0 reporting no
+    # blocking findings -- the self-test graded verdict() only, so the
+    # parser fail-open had no negative case. These are that case.
+    def refused(label, payload):
+        try:
+            parse_npm_audit(payload, "fixture")
+        except SystemExit:
+            return
+        bad.append(f"npm payload must be refused: {label}")
+
+    refused("error payload (ENOLOCK shape)",
+            {"error": {"code": "ENOLOCK",
+                       "summary": "This command requires an existing lockfile."}})
+    refused("payload with no vulnerabilities key", {})
+    refused("high advisory with no GHSA url to grade",
+            {"vulnerabilities": {"pkg": {"severity": "high", "via": [
+                {"name": "pkg", "severity": "high"}]}}})
+    refused("high entry whose only via is a transitive pointer",
+            {"vulnerabilities": {"pkg": {"severity": "high",
+                                         "via": ["other-pkg"]}}})
+    good = parse_npm_audit({"vulnerabilities": {
+        "pkg": {"severity": "high", "via": [
+            {"name": "pkg", "severity": "high",
+             "url": "https://github.com/advisories/GHSA-xxxx"}]},
+        "dependent": {"severity": "high", "via": ["pkg"]},
+        "mild": {"severity": "moderate", "via": [
+            {"name": "mild", "severity": "moderate",
+             "url": "https://github.com/advisories/GHSA-yyyy"}]},
+    }}, "fixture")
+    if good != {"GHSA-xxxx"}:
+        bad.append(f"npm payload: high GHSA extracted, moderate ignored: {good}")
+    if parse_npm_audit({"vulnerabilities": {}}, "fixture") != set():
+        bad.append("npm payload: empty vulnerabilities is a clean audit")
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (7 cases)")
+    print("SELF-TEST OK (13 cases)")
     return 0
 
 
