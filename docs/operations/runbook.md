@@ -129,7 +129,7 @@ HTTP 429s in its access logs.
 ### 3.3 Webhook 5xx (payments)
 
 - **Symptom:** `webhook_5xx_total` increases.
-- **Action:** Webhooks are the payment-authenticity boundary — a 5xx means Stripe/Square events failed server-side. Check `STRIPE_WEBHOOK_SECRET` / `SQUARE_WEBHOOK_SIGNATURE_KEY` first (a misconfigured secret is the most common cause), then DB errors. Stripe redelivers with backoff, so the damage self-heals once the root cause is fixed.
+- **Action:** Webhooks are the payment-authenticity boundary — a 5xx means Stripe/Square events failed server-side. Check `STRIPE_WEBHOOK_SECRET` / `SQUARE_WEBHOOK_SIGNATURE_KEY` and `SQUARE_WEBHOOK_URL` first (a blank `SQUARE_WEBHOOK_URL` counts as unset and answers 500 not-configured; padded values are trimmed) (a misconfigured secret is the most common cause), then DB errors. Stripe redelivers with backoff, so the damage self-heals once the root cause is fixed.
 - **Escalation:** any sustained increase over 15 min → on-call (payment/plan state may be stale).
 
 ### 3.4 Token-mint brute force
@@ -497,7 +497,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_API_SECRET` | `openssl rand -hex 32` | required when `OZ_PRODUCTION=1` |
 | `OZ_ADMIN_KEY` | `openssl rand -hex 32` | **required in every environment** (ADR-83) — the server refuses to start without it, `OZ_PRODUCTION` or not; `ops/docker/docker-compose.yml` also fails at parse time when unset. Gates token mint, admin settings, plan changes, the webhook registry |
 | `OZ_ADMIN_EMAIL` | the admin tenant's email | web-dashboard admin identity — the gate compares this to the signed-in tenant's email, and falls back to a compiled-in inbox when unset. **Set it before the admin-identity repair ships — see directly below the table** |
-| `OZ_PRODUCTION` | `1` | environment shaping only: additional requirement that both secrets are set, implies `OZ_DB_REQUIRE_TLS=1`, JSON logs. The posture gates of §6.2 hold with or without it (ADR-83) |
+| `OZ_PRODUCTION` | `1` | licence server: `1`/`true`/`yes`/`on` (case/padding forgiven) = production, unset/`0`/`false`/`no`/`off` = not, any other value refuses boot; the Rust sync service accepts the same true spellings but does not refuse typos — set `1`. Environment shaping only: additional requirement that both secrets are set, implies `OZ_DB_REQUIRE_TLS=1`, JSON logs. The posture gates of §6.2 hold with or without it (ADR-83) |
 | `OZ_ALLOW_OPEN_MINT` | unset | `1`/`true`/`on` waives the mandatory `OZ_ADMIN_KEY` — open token mint. Local development only; logged at ERROR every boot, `/health` reports `posture_ok:false` |
 | `OZ_ALLOW_RLS_UNENFORCED` | unset | `1`/`true`/`on` waives the mandatory RLS posture (`OZ_ALLOW_INERT_RLS` is the legacy alias). Cutover window / local development only; logged at ERROR, reported on `/health` |
 | `OZ_ENFORCE_PLANS` | `1` | reject free-plan sync (403 plan_required) |
@@ -515,7 +515,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `PADDLE_API_URL` | `https://api.paddle.com` (default) / `https://sandbox-api.paddle.com` | Paddle API base for webhook customer lookups; use the sandbox URL until the live catalog exists |
 | `PADDLE_API_KEY` | optional | server-side API key — fallback `GET /customers/{id}` when `custom_data.email` is absent (checkout passes it, so rarely needed) |
 | `PADDLE_WEBHOOK_MAX_AGE` | `5m` | webhook timestamp replay window; accepted `1m`–`1h`, otherwise `5m` |
-| `OZ_SMTP_HOST` / `OZ_SMTP_PORT` / `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` / `OZ_SMTP_FROM` | Brevo relay creds | OTP + license-key receipt emails. Port 465 = implicit TLS, anything else = STARTTLS. `OZ_SMTP_FROM` required at boot once `OZ_SMTP_HOST` is set (sender must be verified with the relay) |
+| `OZ_SMTP_HOST` / `OZ_SMTP_PORT` / `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` / `OZ_SMTP_FROM` | Brevo relay creds | OTP + license-key receipt emails. Port 465 (including `0465` or padded, canonicalised numerically) = implicit TLS, other valid ports = STARTTLS; a non-decimal or out-of-range `OZ_SMTP_PORT` is refused, never guessed — boot fails when `OZ_SMTP_HOST` is set. `OZ_SMTP_FROM` required at boot once `OZ_SMTP_HOST` is set (sender must be verified with the relay) |
 | `OZ_WEB_ALLOWED_ORIGINS` | optional | unset = defaults already include the deployed site + localhost |
 | `OZ_WEB_SESSION_TTL` | `24h` | web session lifetime (Go duration); must be positive and within the 30-day absolute cap — invalid values fail boot in production, and sliding refresh never extends a session past 30 days from issuance |
 | `STRIPE_PRO_PRICE_IDS` | unset = fail-closed | comma-separated Stripe `price_...` ids that entitle cloud sync Pro; empty/unset grants nothing on subscription events (downgrades still apply), and `checkout.session.completed` alone never grants |

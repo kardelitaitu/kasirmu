@@ -107,4 +107,10 @@ a payments row; redelivery after the sale lands applies the owed tender
 exactly once, and redelivery while the sale is still absent stays
 suppressed.
 
-> last audited 19-10-26 by docs-auditor
+A `refund_sale` consumed before its sale arrives credits stock and is
+receipted without a refunds row; redelivery after the sale lands applies the
+owed refunds-row, loyalty, spend, and audit half exactly once without
+re-crediting stock, and redelivery while the sale is still absent stays
+suppressed.
+
+> last audited 2026-12-28 by docs-auditor

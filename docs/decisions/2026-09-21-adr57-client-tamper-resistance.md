@@ -256,7 +256,12 @@ is distributed across both servers according to the data each naturally holds:
 
 1. **Licence Server (`apps/license-server/quota_effect.go` & `build_integrity_alerts.go`)**:
    Monitors active device terminals (`tenant_machines`) against the subscription's `max_pos_instances`
-   and emails the operator daily on violations.
+   and emails the operator daily on violations. Current status (2026-12-28):
+   the `pos_over_quota` alert shares the 7-day per-tenant cooldown;
+   alert-state collections created before the quota condition existed are
+   repaired at boot (previously every quota cooldown write failed validation
+   and the alert repeated daily), and a future-dated `last_alert_at` fails
+   open and alerts.
 2. **Cloud Server (`apps/cloud-server/src/quota_detector.rs`)**:
    Implements **Option A**. The cloud server holds the synced entity tables (`products` and `users`)
    and evaluates them directly against the canonical `kasirmu_core::SubscriptionTier` numeric caps

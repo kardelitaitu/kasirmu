@@ -126,8 +126,9 @@ Notes:
   swap to `https://api.paddle.com`, a `pdl_live_…` key, and live `pri_…` ids.
 - `OZ_LICENSE_PRIVATE_KEY` is already set — leave it untouched.
 - Do **not** set `OZ_SMTP_STARTTLS` / `OZ_SMTP_IMPLICIT_TLS` — they are not read by the
-  code; the transport is chosen by `OZ_SMTP_PORT` alone (465 = implicit TLS, anything
-  else = STARTTLS).
+  code; the transport is chosen by `OZ_SMTP_PORT` alone (465, including `0465`/padded
+  canonicalised, = implicit TLS; other valid ports = STARTTLS; a non-decimal or
+  out-of-range port is refused, and boot fails when `OZ_SMTP_HOST` is set).
 
 ---
 

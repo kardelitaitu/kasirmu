@@ -1992,7 +1992,7 @@
    "path": "docs/decisions/2026-09-21-adr57-client-tamper-resistance.md",
    "class": "claims",
    "title": "ADR #57: Client Tamper Resistance Without Play Integrity",
-   "lines": 1204,
+   "lines": 1209,
    "headings": [
     "ADR #57: Client Tamper Resistance Without Play Integrity",
     "1. Context",
@@ -3990,7 +3990,7 @@
    "path": "docs/operations/docker-deployment.md",
    "class": "claims",
    "title": "Docker Deployment Guide — Full-Stack kasir.mu",
-   "lines": 674,
+   "lines": 678,
    "headings": [
     "Docker Deployment Guide — Full-Stack kasir.mu",
     "Architecture Overview",
@@ -4029,7 +4029,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth binary both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host kasirmu licence lisensi migrate min missing msys must name needs network never open ops ozpos parse password pengguna pocketbase pos private project rate read secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
+   "keywords": "adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host kasirmu licence lisensi migrate min missing msys must name needs network never open ops ozpos password pengguna pocketbase pos private project rate read secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
    "audited": "2026-10-11"
   },
   {
@@ -4069,7 +4069,7 @@
    "path": "docs/operations/go-live-checklist.md",
    "class": "claims",
    "title": "kasir.mu Go-Live — Northflank Env Checklist",
-   "lines": 217,
+   "lines": 218,
    "headings": [
     "kasir.mu Go-Live — Northflank Env Checklist",
     "0. Current state (probed 2026-08-17 against https://license.ozpos.my.id)",
@@ -4080,7 +4080,7 @@
     "4. Post-deploy verification",
     "5. Remaining go-live items outside Northflank (pointers)"
    ],
-   "keywords": "api boot brevo cashier checkout code configured default disabled enabled endpoint fails false group harga ids key licence lisensi midtrans mode pos price sandbox secret sender server service set smtp tiers tokens true url v1 verified webhook yml",
+   "keywords": "api boot brevo cashier checkout code configured default disabled enabled endpoint fails false group harga host ids key licence lisensi midtrans mode port pos price sandbox secret sender server set smtp tiers true url v1 verified webhook yml",
    "audited": "2026-12-08"
   },
   {
@@ -4269,7 +4269,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default derive dev directory dispatch docker drops edit either email empty envelope exactly false form function github grep holds host image init itself job json kasirmu keep licence license limiter line lisensi local longer means measured mobile must name names needs none note nothing open origin outlet paddle password path pembayaran permission platform probe production push rather read records recovery registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume warning web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carries cashier client cloud code column commands compose copy core count crates database day default derive dev dispatch docker drops edit either email empty envelope exactly false function github grep holds host image init itself job json kasirmu keep licence license limiter line lisensi local longer means measured mobile must name names needs non none note nothing open origin outlet paddle password path pembayaran permission platform probe production push rather read records recovery refuses registered release reports restart role scripts section server session set settings shell since sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume warning web window without workflow yml",
    "audited": "2026-12-17"
   },
   {

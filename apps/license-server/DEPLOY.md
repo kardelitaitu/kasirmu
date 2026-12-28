@@ -258,7 +258,7 @@ The license server requires the RSA private key as an environment variable. **Ne
    - **Value:** The **Discord channel webhook URL** (Discord → channel → Settings → Integrations → Webhooks → New Webhook). This is what `/api/v1/web/contact` forwards website support-form messages to. **Never expose this URL to the browser** — the website only talks to the license server, which keeps the secret server-side. If it is unset — or set to anything that is not an `https://discord.com/api/webhooks/{id}/{token}` URL (validated in `env_url.go`; loopback is accepted for local testing only) — `/api/v1/web/contact` returns `503 not configured` and the website's contact form falls back to a mailto link. The support message is never forwarded to a non-Discord origin.
 5. Add the **OTP email sender** (required for the website dashboard login — without it `POST /api/v1/web/request-otp` returns `503 email delivery is not configured` and the login page shows its "not configured" state):
    - **Key:** `OZ_SMTP_HOST` — your relay's hostname
-   - **Key:** `OZ_SMTP_PORT` — default `587` (TLS/STARTTLS) if unset
+   - **Key:** `OZ_SMTP_PORT` — default `587` (TLS/STARTTLS) if unset. The value is canonicalised numerically (`0465` or padded means 465, implicit TLS); only plain decimal digits in 1–65535 are accepted — a malformed or out-of-range port is refused at send/probe and fails boot when `OZ_SMTP_HOST` is set, never guessed.
    - **Key:** `OZ_SMTP_USER` / `OZ_SMTP_PASSWORD` — credentials for the relay (omit for unauthenticated relays)
    - **Key:** `OZ_SMTP_FROM` — sender address. **Must be set explicitly and verified with your relay.** The code defaults to `no-reply@kasir.mu`, which is a real verified sender on Brevo and works once that domain's DKIM and DMARC records are in place — so leaving it unset is not an error by itself, it is a promise that the default domain is yours. **Boot gate:** when `OZ_SMTP_HOST` is set, the server runs a sender-identity probe at startup (auth + `MAIL FROM` only — nothing is ever queued). An unset `OZ_SMTP_FROM` falls back to that default and the probe then decides; the server **fails fast** only when the relay permanently rejects the sender (e.g. Brevo `550 Sender address is not verified`). A transient relay outage only logs a warning, so a brief hiccup can't block a deploy. Unset `OZ_SMTP_HOST` skips the gate entirely (the endpoint answers 503 by design then).
 
@@ -518,7 +518,7 @@ Read from the admin surface:
 - **`OZ_ADMIN_EMAIL`** — the email of the admin tenant, falling back to
   `defaultAdminEmail` when unset. Authentication reads it in four places
   (`addon_admin.go:278`, `admin_dashboard.go:87`, `admin_tenant_lifecycle.go`,
-  `password_rotation.go:176`) and each anchors on **one** address: the env value, else the
+  `password_rotation.go:190`) and each anchors on **one** address: the env value, else the
   compiled default. The tenant-lifecycle guard is deliberately **wider**: `isAdminTenantRecord`
   tests membership in `reservedAdminEmails` — env UNION compiled default — so the guard is a
   superset of the auth anchor and is never unknown. Consequences worth knowing before you
@@ -577,7 +577,7 @@ Read from the admin surface:
 #### 7.7.1 Precondition: set `OZ_ADMIN_EMAIL` before the admin-gate repair ships
 
 Web admin identity is an email comparison on this value (`admin_dashboard.go:87-91`, duplicated at
-`addon_admin.go:278-282`, `admin_tenant_lifecycle.go`, `password_rotation.go:176`); unset, the
+`addon_admin.go:278-282`, `admin_tenant_lifecycle.go`, `password_rotation.go:190`); unset, the
 target is the built-in `defaultAdminEmail` (`password_rotation.go:42`) and no compose file or workflow
 sets it. So set it — and be clear about what setting it does and does not do, because the
 guard semantics changed twice in one day:
