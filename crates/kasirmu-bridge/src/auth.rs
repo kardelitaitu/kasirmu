@@ -1268,7 +1268,8 @@ pub async fn create_session(
     // A paid tenant must re-authenticate within the last 3 days before expiry.
     // Outside that window it operates locally on its stored signature; Free tenants
     // and perpetual/lifetime licenses owe no check.
-    // Inside the window (now_ledger <= expires_at && now_ledger >= expires_at - 3 days),
+    // Inside the window (effective now <= expires_at && effective now >= expires_at - 3 days,
+    // where effective now is the later of the wall clock and the ledger floor),
     // an online status check is triggered. Per §2.4, transport failures fail open into
     // grace, so an outage does not brick the till; but a successful check refreshes
     // the lease or returns an authoritative revocation/downgrade verdict.
@@ -1440,11 +1441,20 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
         // §2.3 only makes the status REFRESH happen. The two checks that actually
         // refuse a session are outside it — §2.4a.2's device-revocation read of the
         // cached verdict, and §2.5's tenant revocation — and both still run.
-        let now_ledger = {
+        // The ledger is a floor, not a freeze — the same rule core's
+        // grace verdicts use (`effective_now` in subscription.rs):
+        // effective now is the LATER of the wall clock and the
+        // ledger maximum. The ledger alone froze an idle till at its
+        // last sale, so a tenant whose wall clock had honestly
+        // entered the window never ran the check and a revocation
+        // verdict never reached it; the wall clock alone would
+        // reopen the rollback bypass. An unreadable ledger still
+        // skips (above), never substitutes the wall clock alone.
+        let effective_now = {
             let db = ctx.lock_global().await;
             match TenantSubscription::compute_max_ledger_timestamp(&db) {
                 Ok(ts) => match chrono::DateTime::parse_from_rfc3339(&ts) {
-                    Ok(dt) => Some(dt.with_timezone(&chrono::Utc)),
+                    Ok(dt) => Some(dt.with_timezone(&chrono::Utc).max(chrono::Utc::now())),
                     Err(e) => {
                         tracing::warn!(
                             tenant_id = %sub.tenant_id,
@@ -1464,9 +1474,9 @@ async fn refresh_subscription_in_pre_expiry_window<T, F>(
                 }
             }
         };
-        let in_window = now_ledger.is_some_and(|now_ledger| {
+        let in_window = effective_now.is_some_and(|effective_now| {
             let window_start = expiry - chrono::Duration::days(3);
-            now_ledger >= window_start && now_ledger <= expiry
+            effective_now >= window_start && effective_now <= expiry
         });
         if in_window {
             tracing::info!(

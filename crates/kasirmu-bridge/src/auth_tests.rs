@@ -4713,6 +4713,35 @@ async fn s21a_pre_expiry_unreadable_ledger_skips_the_window() {
 }
 
 #[tokio::test]
+async fn s21a_pre_expiry_stale_ledger_does_not_freeze_the_window() {
+    // The ledger is the anti-rollback FLOOR for "now", never a
+    // freeze — the same rule core's grace verdicts took in
+    // `effective_now` (max of wall clock and ledger). An idle till
+    // whose last sale predates the 3-day window, while the wall
+    // clock has honestly entered it, still owes the re-auth check:
+    // reading the ledger alone would skip the window entirely, so a
+    // revocation/downgrade verdict would never reach the device
+    // until some write happened to advance the ledger.
+    let (app, mut sub) = s21a_paid_app(Some(s21a_expiry(1))).await;
+    {
+        let db = app.ctx().lock_global().await;
+        let last_sale = (chrono::Utc::now() - chrono::Duration::days(10)).to_rfc3339();
+        db.execute(
+            "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at)
+             VALUES ('s-stale-ledger', 'completed', 500, 'USD', 1, ?1, ?1)",
+            rusqlite::params![last_sale],
+        )
+        .unwrap();
+    }
+    let (ran, check) = s21a_check(Ok(()));
+    refresh_subscription_in_pre_expiry_window(&app.ctx(), &mut sub, check).await;
+    assert!(
+        ran.load(Ordering::SeqCst),
+        "wall clock inside the window owes the check even when the ledger is stale"
+    );
+}
+
+#[tokio::test]
 async fn s21a_pre_expiry_check_failure_keeps_the_stored_row() {
     // Inside the window the check runs; its failure fails open into
     // grace (§2.4) — the stored row is kept exactly as loaded.
