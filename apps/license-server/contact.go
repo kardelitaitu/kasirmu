@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/mail"
@@ -88,7 +89,16 @@ func handleContact(app core.App) func(e *core.RequestEvent) error {
 			Message string `json:"message"`
 			Website string `json:"website"` // honeypot
 		}
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		dec := json.NewDecoder(e.Request.Body)
+		if err := dec.Decode(&req); err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "invalid JSON body",
+			})
+		}
+		// Exactly one JSON value: trailing data after the form object
+		// is not a form submission and must not ride along ignored.
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "invalid JSON body",
 			})
@@ -157,8 +167,28 @@ func handleContact(app core.App) func(e *core.RequestEvent) error {
 // spaces and backticks become apostrophes; the text itself stays
 // readable for staff. Mentions are separately disabled via
 // allowed_mentions in postToDiscord.
+
+// discordMarkdownEscaper neutralizes markdown metacharacters in an
+// inline field (see discordInlineField).
+var discordMarkdownEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	"`", "'",
+	"*", `\*`,
+	"_", `\_`,
+	"~", `\~`,
+	"|", `\|`,
+	"[", `\[`,
+	"]", `\]`,
+	"<", `\<`,
+	">", `\>`,
+)
+
 func discordInlineField(s string) string {
-	s = strings.ReplaceAll(s, "`", "'")
+	// Escape markdown metacharacters as well as flattening controls:
+	// the name renders outside the code fence in the staff channel,
+	// so an unescaped [text](url) mints a clickable phishing link and
+	// ** mints forged bold labels.
+	s = discordMarkdownEscaper.Replace(s)
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
@@ -239,7 +269,14 @@ func postToDiscord(webhook, name, email, message string) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		// Drain a bounded prefix so the shared transport can reuse
+		// the connection; the body itself is never read for content
+		// and an unbounded drain would let a hostile upstream pin
+		// the goroutine until the client timeout.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024))
+		resp.Body.Close()
+	}()
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		return &webhookStatusError{code: resp.StatusCode}
 	}
@@ -250,5 +287,10 @@ func postToDiscord(webhook, name, email, message string) error {
 type webhookStatusError struct{ code int }
 
 func (e *webhookStatusError) Error() string {
-	return "discord webhook returned " + http.StatusText(e.code)
+	// Include the numeric code: a nonstandard status (a proxy's 599)
+	// has no StatusText, and "returned " alone is undiagnosable.
+	if text := http.StatusText(e.code); text != "" {
+		return fmt.Sprintf("discord webhook returned %d %s", e.code, text)
+	}
+	return fmt.Sprintf("discord webhook returned %d", e.code)
 }

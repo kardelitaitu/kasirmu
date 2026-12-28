@@ -205,3 +205,62 @@ func TestSignSubscription_FeaturesOmitempty(t *testing.T) {
 		t.Fatalf("unexpected key in features block: %s", withGrants)
 	}
 }
+
+// TestFeatureGrantsForTenant_FiltersStoredKeysToAllowlist: the admin
+// endpoint validates keys on write, but the read path grafts whatever is
+// persisted straight into a SIGNED payload. A row written any other way
+// (PocketBase admin UI, a migration, a manual DB edit) must not be able
+// to mint quota-named or unknown feature keys into that payload.
+func TestFeatureGrantsForTenant_FiltersStoredKeysToAllowlist(t *testing.T) {
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	subID := grantSubID(t, app, "fg-filter@test.com")
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	sub.Set("feature_grants", map[string]any{
+		"supports_analytics":  true,
+		"supports_cloud_sync": false,
+		"locations":           true,
+		"not_a_real_feature":  true,
+	})
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("save sub: %v", err)
+	}
+
+	got := featureGrantsForTenant(app, sub.GetString("tenant_id"))
+	if len(got) != 2 || !got["supports_analytics"] || got["supports_cloud_sync"] {
+		t.Errorf("grants = %v, want only the two allowlisted keys", got)
+	}
+	if _, ok := got["locations"]; ok {
+		t.Errorf("quota key survived the read path into a signed payload: %v", got)
+	}
+}
+
+// TestFeatureGrantsForTenant_MalformedStoredGrantsFailClosed: a stored
+// grant map that cannot be parsed must not silently drop an admin's
+// withhold (false) instructions and hand the tier's answer back — that
+// re-enables a feature an admin deliberately turned off. Unreadable
+// grants withhold every grantable feature until the row is repaired.
+func TestFeatureGrantsForTenant_MalformedStoredGrantsFailClosed(t *testing.T) {
+	app, _ := dashboardMux(t)
+	defer app.Cleanup()
+	subID := grantSubID(t, app, "fg-malformed@test.com")
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	sub.Set("feature_grants", map[string]any{"supports_cloud_sync": "yes"})
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("save sub: %v", err)
+	}
+
+	got := featureGrantsForTenant(app, sub.GetString("tenant_id"))
+	for _, k := range FeatureGrantKeys {
+		v, ok := got[k]
+		if !ok || v {
+			t.Errorf("malformed grants: %s = %v (present %v), want explicit withhold (false)", k, v, ok)
+		}
+	}
+}

@@ -32,7 +32,11 @@ type CrlEntry struct {
 	TenantID string `json:"tenant_id,omitempty"`
 	// RFC 3339 timestamp when the key was revoked
 	RevokedAt string `json:"revoked_at"`
-	// Reason or notes associated with the revocation
+	// Reason is retained for wire compatibility with older clients
+	// (which parse it as optional) but is NEVER populated: the only
+	// source was the license_keys.notes column, internal operator
+	// text that can name people and disputes, and this payload is
+	// public and unauthenticated.
 	Reason string `json:"reason,omitempty"`
 }
 
@@ -58,17 +62,33 @@ type CrlResponse struct {
 	Signature string `json:"signature"`
 }
 
+// crlPageSize is the per-query page size for CRL collection scans.
+// It is a page size, not a cap: findAllCrlRecords pages until a short
+// page, because a signed CRL silently truncated at one page would
+// un-revoke every entity past the cap for every trusting client.
+const crlPageSize = 5000
+
+// findAllCrlRecords returns every record matching filter, paging by
+// crlPageSize. The id tiebreaker in sort keeps page boundaries stable
+// when many rows share a revoked_at/updated timestamp.
+func findAllCrlRecords(app core.App, collection, filter, sort string) ([]*core.Record, error) {
+	var all []*core.Record
+	for offset := 0; ; offset += crlPageSize {
+		page, err := app.FindRecordsByFilter(collection, filter, sort, crlPageSize, offset, nil)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if len(page) < crlPageSize {
+			return all, nil
+		}
+	}
+}
+
 // buildCrlPayload queries the database for all revoked entities and constructs a CrlPayload.
 func buildCrlPayload(app core.App) (*CrlPayload, error) {
 	// 1. Revoked license keys
-	keyRecords, err := app.FindRecordsByFilter(
-		"license_keys",
-		"revoked_at != ''",
-		"-revoked_at",
-		5000,
-		0,
-		nil,
-	)
+	keyRecords, err := findAllCrlRecords(app, "license_keys", "revoked_at != ''", "-revoked_at,id")
 	if err != nil {
 		// Fail closed: signing a list built from a failed query would
 		// silently un-revoke everyone until the next fetch.
@@ -90,19 +110,11 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 			KeyHash:   hex.EncodeToString(h[:]),
 			TenantID:  rec.GetString("activated_by"),
 			RevokedAt: revokedAt,
-			Reason:    rec.GetString("notes"),
 		})
 	}
 
 	// 2. Revoked tenants
-	tenantRecords, err := app.FindRecordsByFilter(
-		"tenants",
-		"status = 'revoked'",
-		"-updated",
-		5000,
-		0,
-		nil,
-	)
+	tenantRecords, err := findAllCrlRecords(app, "tenants", "status = 'revoked'", "-updated,id")
 	if err != nil {
 		// Fail closed: signing a list built from a failed query would
 		// silently un-revoke everyone until the next fetch.
@@ -115,14 +127,7 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 	}
 
 	// 3. Revoked devices
-	machineRecords, err := app.FindRecordsByFilter(
-		"tenant_machines",
-		"revoked_at != ''",
-		"-revoked_at",
-		5000,
-		0,
-		nil,
-	)
+	machineRecords, err := findAllCrlRecords(app, "tenant_machines", "revoked_at != ''", "-revoked_at,id")
 	if err != nil {
 		// Fail closed: signing a list built from a failed query would
 		// silently un-revoke everyone until the next fetch.
@@ -150,7 +155,7 @@ func buildCrlPayload(app core.App) (*CrlPayload, error) {
 // a per-second signal (clients also cache the list offline), and a
 // minute of staleness buys the endpoint immunity from being used as an
 // unauthenticated CPU amplifier: without the cache every request ran
-// three DB queries (up to 5000 rows each) plus an RSA-2048 signature.
+// three paged DB scans plus an RSA-2048 signature.
 const crlCacheTTL = time.Minute
 
 // crlCache holds the last signed CRL response for one app instance.

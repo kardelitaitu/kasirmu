@@ -9,8 +9,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
+
+// healthProcessStart anchors uptime_secs to process start.
+// handleHealth is rebuilt per request by bindHealthOverride, so a
+// start time captured at handler construction pinned uptime at ~0.
+var healthProcessStart = time.Now()
 
 // handleHealth returns the server health status.
 //
@@ -23,17 +29,18 @@ import (
 //
 // Used by Docker healthcheck and monitoring systems.
 func handleHealth(app core.App) func(e *core.RequestEvent) error {
-	startTime := time.Now()
-
 	return func(e *core.RequestEvent) error {
-		uptime := time.Since(startTime).Seconds()
+		uptime := time.Since(healthProcessStart).Seconds()
 
 		// Quick DB connectivity check via PocketBase's internal DB.
 		dbConnected := true
 		dbErr := ""
 		if _, err := app.DB().NewQuery("SELECT 1").Execute(); err != nil {
 			dbConnected = false
-			dbErr = err.Error()
+			// Generic on the wire: /api/health is public and the raw
+			// driver error can carry filesystem paths. The detail
+			// stays in the server log.
+			dbErr = "database ping failed"
 			log.Printf("/health: DB ping failed: %v", err)
 		}
 
@@ -110,8 +117,8 @@ func handleHealth(app core.App) func(e *core.RequestEvent) error {
 // (no auth — see handleHealth) and the admin identity is the one account an
 // attacker needs to be able to name. Only the shape is reported.
 //
-// Read per request, no cache: unlike the SMTP probe this costs one pass
-// over the tenants table, not a network round trip to a relay.
+// Read per request, no cache: unlike the SMTP probe this costs one
+// COUNT query, not a network round trip to a relay.
 func adminEmailHealthSnapshot(app core.App) map[string]any {
 	source := "fallback"
 	address := strings.TrimSpace(os.Getenv("OZ_ADMIN_EMAIL"))
@@ -123,20 +130,22 @@ func adminEmailHealthSnapshot(app core.App) map[string]any {
 
 	// -1 means "could not count" — an unreadable tenants collection must
 	// never be reported as the 0 that means "configured, but no such row".
+	// A COUNT query, not FindAllRecords: /api/health is public and
+	// unauthenticated, so it must not materialize the whole tenants
+	// table (every row, every column) per request. lower() on both
+	// sides keeps the case-insensitive anchor comparison authentication
+	// uses; the guard is a wider set membership test
+	// (reservedAdminEmails, normalized lowercase), so it can protect
+	// rows this count does not include.
 	matching := -1
-	if rows, err := app.FindAllRecords("tenants"); err != nil {
-		log.Printf("/health: admin email snapshot could not read tenants: %v", err)
+	var count int
+	err := app.DB().NewQuery(
+		"SELECT COUNT(*) FROM tenants WHERE lower(email) = lower({:email})",
+	).Bind(dbx.Params{"email": address}).Row(&count)
+	if err != nil {
+		log.Printf("/health: admin email snapshot could not count tenants: %v", err)
 	} else {
-		matching = 0
-		for _, r := range rows {
-			// EqualFold on the ANCHOR address — what authentication maps a
-			// session to. The guard is a set membership test
-			// (reservedAdminEmails, normalized lowercase), so it can protect
-			// rows this count does not include.
-			if strings.EqualFold(r.GetString("email"), address) {
-				matching++
-			}
-		}
+		matching = count
 	}
 
 	return map[string]any{

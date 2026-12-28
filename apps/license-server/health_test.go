@@ -12,6 +12,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/pocketbase/pocketbase/core"
 )
 
 // getHealth builds the mux with the health override bound and issues a GET
@@ -389,5 +392,72 @@ func TestHealth_MarketPriceMapsConfiguredAndMalformed(t *testing.T) {
 	}
 	if !strings.Contains(body.MarketPrices.Errors["BROKEN"], "PRICE_TIERS_BROKEN") {
 		t.Errorf("expected the malformed market's parse error to surface, got %v", body.MarketPrices.Errors)
+	}
+}
+
+// TestHealth_UptimeReflectsProcessStart: bindHealthOverride must not
+// rebuild the handler per request — handleHealth captures its start
+// time at construction, so rebuilding it inside the middleware pinned
+// uptime_secs at ~0 forever and monitors could not tell a fresh deploy
+// from a long-lived process.
+func TestHealth_UptimeReflectsProcessStart(t *testing.T) {
+	resetSMTPHealthCache()
+	t.Setenv("OZ_SMTP_HOST", "")
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	bindHealthOverride(app, se)
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux: %v", err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		UptimeSecs int `json:"uptime_secs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if body.UptimeSecs < 1 {
+		t.Errorf("uptime_secs = %d, want >= 1 (handler rebuilt per request resets the clock)", body.UptimeSecs)
+	}
+}
+
+// TestAdminEmailHealthSnapshot_CountsCaseInsensitive pins the snapshot
+// semantics the health payload documents: matching_rows counts tenants
+// rows carrying the anchored address case-insensitively, verified only
+// for an env-named address with exactly one row, and no address echoed.
+func TestAdminEmailHealthSnapshot_CountsCaseInsensitive(t *testing.T) {
+	app, se := setupDirectApp(t)
+	_ = se
+	defer app.Cleanup()
+
+	col, err := app.FindCollectionByNameOrId("tenants")
+	if err != nil {
+		t.Fatalf("tenants collection: %v", err)
+	}
+	tenant := core.NewRecord(col)
+	tenant.Set("email", "Admin@Example.com")
+	tenant.Set("api_key", "health-admin-key")
+	tenant.Set("status", "active")
+	if err := app.Save(tenant); err != nil {
+		t.Fatalf("save tenant: %v", err)
+	}
+
+	t.Setenv("OZ_ADMIN_EMAIL", "admin@example.com")
+	snap := adminEmailHealthSnapshot(app)
+	if snap["source"] != "env" || snap["matching_rows"] != 1 || snap["verified"] != true {
+		t.Errorf("snapshot = %v, want source=env matching_rows=1 verified=true", snap)
+	}
+
+	t.Setenv("OZ_ADMIN_EMAIL", "nobody@example.com")
+	snap = adminEmailHealthSnapshot(app)
+	if snap["matching_rows"] != 0 || snap["verified"] != false {
+		t.Errorf("snapshot = %v, want matching_rows=0 verified=false", snap)
 	}
 }
