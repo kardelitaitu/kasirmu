@@ -294,6 +294,21 @@ impl Settings {
     ///
     /// Returns `true` when the row was written, `false` when the policy
     /// refused it. The warn line names the key and the policy, never the value.
+    ///
+    /// For a filtering policy the typed VALUE is gated too, through
+    /// [`Settings::validated_value`] — the same gate the local tracked
+    /// funnel and the sync receiving door apply. Without it the package
+    /// doors admitted values every other door refuses (a negative
+    /// `credit.max_limit` reading as NO ceiling, a garbage
+    /// `currency.default` re-denominating the store): the CLI import
+    /// was fixed door-locally first (CLI-IMPORT-TYPED-SETTINGS-01),
+    /// its bridge twin still planted them, so the gate now lives in
+    /// this funnel and every untrusted lane inherits it. An admitted
+    /// row stores the gate's canonical value; a typed refusal is
+    /// `Ok(false)` like a policy refusal. Hazard keys are never asked
+    /// (the policy refusal above keeps its semantics and ordering),
+    /// and `TrustedLocal` is unchanged. The terminal id is only the
+    /// gate's non-empty identity check — this funnel stamps no origin.
     pub fn set_with_policy(
         conn: &Connection,
         key: &str,
@@ -308,6 +323,27 @@ impl Settings {
             );
             return Ok(false);
         }
+        let canonical;
+        let value = if policy.is_trusted_local() {
+            value
+        } else {
+            match Self::validated_value(key, value, "ingest-policy") {
+                Ok(v) => {
+                    canonical = v;
+                    &canonical
+                }
+                Err(_) => {
+                    // The gate error embeds the value; warn key + policy
+                    // only, like every other refusal in this funnel.
+                    tracing::warn!(
+                        key,
+                        policy = policy.label(),
+                        "settings value refused by the typed-value gate (skipped, batch continues)"
+                    );
+                    return Ok(false);
+                }
+            }
+        };
         if !policy.is_trusted_local() {
             if let Some(message) = settings_bounds_refusal(key, value) {
                 tracing::warn!(

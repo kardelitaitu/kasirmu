@@ -1416,7 +1416,12 @@ pub async fn import_data(
     // collapsed here: `Ok(false)` is a REFUSAL (nothing was written, the
     // accessor already warned with key + policy and never the value, the batch
     // continues), `Err` is a real SQL failure and aborts the import, and only
-    // `Ok(true)` counts as imported.
+    // `Ok(true)` counts as imported. The funnel also gates the typed VALUE
+    // for filtering policies (`Settings::validated_value`, canonicalising
+    // what it admits), so this door cannot plant a negative
+    // `credit.max_limit` or a garbage `currency.default` the way it could
+    // before the gate moved into the funnel (bridge twin of
+    // CLI-IMPORT-TYPED-SETTINGS-01).
     let mut settings_imported = 0;
     let mut settings_refused = 0;
     if let Some(ref settings) = payload.settings

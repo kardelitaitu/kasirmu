@@ -4779,6 +4779,93 @@ async fn import_data_settings_ingress_admits_portable_and_refuses_planted_keys()
 }
 
 #[tokio::test]
+async fn import_data_refuses_typed_settings_values_the_readers_cannot_use() {
+    // Twin of CLI-IMPORT-TYPED-SETTINGS-01 (fd97a689a): this door wrote
+    // through `set_with_policy(PortablePackage)`, which checks the KEY
+    // but never the typed VALUE, so a hand-edited package planted
+    // values the local funnel and sync door refuse via
+    // `Settings::validated_value`: `credit.max_limit = "-1"` reads as
+    // NO ceiling (checkout only enforces a limit > 0), a garbage
+    // `currency.default` re-denominates the store, and an unknown
+    // `tax.rounding_mode` silently falls back at read time. Refused
+    // rows are skipped, existing values survive, the ordinary row
+    // still lands and is the only one counted.
+    use crate::testing::TestBridge;
+    let bridge = TestBridge::new();
+    let token = bridge.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = bridge.ctx();
+    {
+        let conn = ctx.db.lock().await;
+        kasirmu_core::Settings::set(&conn, "credit.max_limit", "50000").unwrap();
+        kasirmu_core::Settings::set(&conn, "currency.default", "IDR").unwrap();
+        kasirmu_core::Settings::set(&conn, "tax.rounding_mode", "half_up").unwrap();
+    }
+    let payload = |settings: Vec<serde_json::Value>| kasirmu_core::kasirpkg::KasirpkgPayload {
+        categories: Vec::new(),
+        products: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: Some(settings),
+    };
+    let (_dir, path) = import_fixture_package(
+        "kasirmu-bridge-import-typed-settings",
+        &payload(vec![
+            serde_json::json!({ "key": "store.name", "value": "Imported Store" }),
+            serde_json::json!({ "key": "credit.max_limit", "value": "-1" }),
+            serde_json::json!({ "key": "currency.default", "value": "not-a-currency" }),
+            serde_json::json!({ "key": "tax.rounding_mode", "value": "round-half-even-ish" }),
+        ]),
+    );
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("refused typed rows must not abort the import");
+    assert_eq!(result.settings_imported, 1, "only the ordinary row counts");
+    {
+        let conn = ctx.db.lock().await;
+        let get = |key: &str| kasirmu_core::Settings::get(&conn, key).unwrap();
+        assert_eq!(get("credit.max_limit").as_deref(), Some("50000"));
+        assert_eq!(get("currency.default").as_deref(), Some("IDR"));
+        assert_eq!(get("tax.rounding_mode").as_deref(), Some("half_up"));
+        assert_eq!(get("store.name").as_deref(), Some("Imported Store"));
+    }
+    // The gate is a filter, not a deleted arm: a valid typed value
+    // still restores, canonicalised as the typed reader parses it.
+    let (_dir, path) = import_fixture_package(
+        "kasirmu-bridge-import-typed-settings-ok",
+        &payload(vec![
+            serde_json::json!({ "key": "credit.max_limit", "value": " 25000 " }),
+        ]),
+    );
+    let result = super::import_data(
+        &ctx,
+        &token,
+        ImportDataArgs {
+            file_path: path.to_string_lossy().into_owned(),
+            password: "pw".into(),
+        },
+    )
+    .await
+    .expect("a valid typed row must import");
+    assert_eq!(result.settings_imported, 1);
+    let conn = ctx.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, "credit.max_limit")
+            .unwrap()
+            .as_deref(),
+        Some("25000"),
+        "a valid credit ceiling restores canonicalised, not padded"
+    );
+}
+
+#[tokio::test]
 async fn import_data_reimport_updates_category_and_customer_without_touching_balance() {
     use crate::testing::TestBridge;
     let bridge = TestBridge::new();

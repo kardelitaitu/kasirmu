@@ -827,9 +827,9 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
     // the table may hold is skipped AGGREGATED (one refusal, no
     // per-row work) rather than turning quadratic.
     //
-    // CLI-IMPORT-TYPED-SETTINGS-01: `set_with_policy` checks the KEY
-    // (policy, bounds, capacity) but never the typed VALUE, so this
-    // door admitted values the local tracked funnel and the sync
+    // CLI-IMPORT-TYPED-SETTINGS-01: `set_with_policy` then checked
+    // the KEY (policy, bounds, capacity) but never the typed VALUE,
+    // so this door admitted values the local tracked funnel and sync
     // receiving door both refuse through `Settings::validated_value`:
     // a negative `credit.max_limit` parses in the getter and checkout
     // only enforces a ceiling above zero, so it read as NO ceiling; a
@@ -843,7 +843,10 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
     // `set_with_policy` keeps its established semantics and ordering,
     // mirroring the sync receiving door. The terminal id is only the
     // gate's non-empty identity check -- a package carries no origin
-    // terminal and nothing here stamps one.
+    // terminal and nothing here stamps one. The funnel has since
+    // gained the same gate for filtering policies (its bridge twin
+    // still planted typed garbage), so this ask is now defence in
+    // depth with identical semantics, not the only barrier.
     let mut settings_skipped = 0usize;
     let mut settings_failed = 0usize;
     let mut settings_over_cap = false;
