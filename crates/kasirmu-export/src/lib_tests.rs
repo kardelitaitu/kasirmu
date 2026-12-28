@@ -551,19 +551,21 @@ fn bundle_csv_reexport_removes_stale_section_files() {
 }
 
 #[test]
-fn bundle_csv_failed_export_leaves_no_metadata_marker() {
-    // metadata.json is the bundle's completeness marker: a refused
-    // export must not leave a (stale or fresh) metadata.json beside
-    // partial sections for a directory reader to trust.
+fn bundle_csv_failed_export_preserves_previous_metadata_marker() {
+    // A refused export installs nothing: the previous bundle's
+    // metadata.json completeness marker stays with the previous
+    // sections, untouched, instead of being stripped by an in-place
+    // writer that then fails partway.
     let scratch = kasirmu_test_support::ScratchDir::new("export-lib-partial");
-    std::fs::write(scratch.path().join("metadata.json"), b"{}").unwrap();
+    std::fs::write(scratch.path().join("metadata.json"), b"sentinel").unwrap();
     std::fs::create_dir_all(scratch.path().join("daily_revenue.csv")).unwrap();
     let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
         .expect_err("an unwritable section file must refuse");
     assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
-    assert!(
-        !scratch.path().join("metadata.json").exists(),
-        "failed export left a metadata.json completeness marker"
+    assert_eq!(
+        std::fs::read(scratch.path().join("metadata.json")).unwrap(),
+        b"sentinel",
+        "failed export must leave the previous marker untouched"
     );
 }
 
@@ -605,6 +607,204 @@ fn bundle_csv_refuses_when_section_path_is_a_directory() {
     // metadata.json is the completeness marker, written last: a
     // refused export leaves no marker beside partial sections.
     assert!(!scratch.path().join("metadata.json").exists());
+}
+
+#[test]
+fn bundle_csv_failed_reexport_preserves_previous_bundle() {
+    // Failure injection: a directory squatting on a section name
+    // refuses the re-export. The previous good bundle (and unrelated
+    // files beside it) must survive untouched — writing in place
+    // removed the metadata marker and overwrote earlier sections
+    // before hitting the squatting name, destroying the old bundle
+    // without installing a new one. No staging leftovers either.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-preserve");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(dest.join("weekly_revenue.csv")).unwrap();
+    std::fs::write(dest.join("metadata.json"), b"sentinel-metadata").unwrap();
+    std::fs::write(dest.join("daily_revenue.csv"), b"sentinel-daily").unwrap();
+    std::fs::write(dest.join("keep.txt"), b"keep").unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), dest.to_str().unwrap())
+        .expect_err("a squatting section directory must refuse");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    assert_eq!(
+        std::fs::read(dest.join("metadata.json")).unwrap(),
+        b"sentinel-metadata",
+        "failed re-export destroyed the previous metadata marker"
+    );
+    assert_eq!(
+        std::fs::read(dest.join("daily_revenue.csv")).unwrap(),
+        b"sentinel-daily",
+        "failed re-export overwrote a previous section"
+    );
+    assert_eq!(std::fs::read(dest.join("keep.txt")).unwrap(), b"keep");
+    let mut parent_entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    parent_entries.sort();
+    assert_eq!(
+        parent_entries,
+        vec!["bundle".to_string()],
+        "staging/aside directories must be cleaned up"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_csv_reexport_replaces_readonly_section_atomically() {
+    // A read-only previous section cannot be truncated in place, so
+    // in-place writing failed partway (marker already removed,
+    // earlier sections already replaced). Staging elsewhere and
+    // swapping installs the complete new bundle instead: the result
+    // is never a partial mix of old and new.
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-readonly");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("metadata.json"), b"sentinel-metadata").unwrap();
+    std::fs::write(dest.join("daily_revenue.csv"), b"sentinel-daily").unwrap();
+    std::fs::write(dest.join("weekly_revenue.csv"), b"sentinel-weekly").unwrap();
+    std::fs::set_permissions(
+        dest.join("weekly_revenue.csv"),
+        std::fs::Permissions::from_mode(0o444),
+    )
+    .unwrap();
+    let files = write_analytics_bundle_csv(&full_bundle(), dest.to_str().unwrap())
+        .expect("staged swap must install the complete new bundle");
+    assert_eq!(files.len(), 11);
+    assert!(
+        read_exported(&files, "weekly_revenue.csv").contains("2025-12-29,70000"),
+        "weekly section must be the new bundle's"
+    );
+    assert!(
+        read_exported(&files, "daily_revenue.csv").contains("2026-01-02,15000"),
+        "daily section must be the new bundle's"
+    );
+    assert!(
+        read_exported(&files, "metadata.json").contains("\"tenant_id\": \"t1\""),
+        "metadata must be the new bundle's"
+    );
+    let mut parent_entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    parent_entries.sort();
+    assert_eq!(parent_entries, vec!["bundle".to_string()]);
+}
+
+#[test]
+fn bundle_csv_reexport_preserves_unrelated_files() {
+    // The destination may hold files that are not part of the bundle;
+    // a directory swap must carry them over, not delete them, while
+    // stale bundle sections still disappear.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-unrelated");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(dest.join("notes")).unwrap();
+    std::fs::write(dest.join("keep.txt"), b"keep").unwrap();
+    std::fs::write(dest.join("notes/note.txt"), b"note").unwrap();
+    std::fs::write(dest.join("daily_revenue.csv"), b"sentinel-daily").unwrap();
+    let files = write_analytics_bundle_csv(&empty_bundle(), dest.to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::read(dest.join("keep.txt")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(dest.join("notes/note.txt")).unwrap(), b"note");
+    assert!(
+        !dest.join("daily_revenue.csv").exists(),
+        "stale section must not survive the swap"
+    );
+    assert!(dest.join("metadata.json").exists());
+    let mut parent_entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    parent_entries.sort();
+    assert_eq!(parent_entries, vec!["bundle".to_string()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_csv_symlinked_destination_writes_through_link() {
+    // A symlinked destination keeps its link: the bundle lands in the
+    // target directory instead of the link being replaced by a real
+    // directory.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-symlink");
+    let real = scratch.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(real.join("keep.txt"), b"keep").unwrap();
+    let link = scratch.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let files = write_analytics_bundle_csv(&full_bundle(), link.to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 11);
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "destination symlink must not be replaced"
+    );
+    assert!(real.join("metadata.json").exists());
+    assert!(real.join("daily_revenue.csv").exists());
+    assert_eq!(std::fs::read(real.join("keep.txt")).unwrap(), b"keep");
+    let mut real_entries: Vec<_> = std::fs::read_dir(&real)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    real_entries.sort();
+    assert_eq!(
+        real_entries.len(),
+        12,
+        "11 bundle files + keep.txt: {real_entries:?}"
+    );
+}
+
+#[test]
+fn bundle_csv_trailing_slash_destination_reexports() {
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-slash");
+    let dest = scratch.path().join("bundle");
+    let dest_slash = format!("{}/", dest.display());
+    let files = write_analytics_bundle_csv(&full_bundle(), &dest_slash).unwrap();
+    assert_eq!(files.len(), 11);
+    let again = write_analytics_bundle_csv(&empty_bundle(), &dest_slash).unwrap();
+    assert_eq!(again.len(), 1);
+    assert!(dest.join("metadata.json").exists());
+    assert!(!dest.join("daily_revenue.csv").exists());
+    let mut parent_entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    parent_entries.sort();
+    assert_eq!(parent_entries, vec!["bundle".to_string()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_csv_readonly_destination_dir_reexports_and_keeps_permissions() {
+    // The swap only needs a writable parent, so a read-only
+    // destination directory re-exports successfully, unrelated files
+    // are carried over, and the directory permissions are restored.
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-rodir");
+    let dest = scratch.path().join("bundle");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("keep.txt"), b"keep").unwrap();
+    std::fs::write(dest.join("daily_revenue.csv"), b"sentinel-daily").unwrap();
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let result = write_analytics_bundle_csv(&full_bundle(), dest.to_str().unwrap());
+    let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+    let keep = std::fs::read(dest.join("keep.txt")).unwrap_or_default();
+    let daily = std::fs::read_to_string(dest.join("daily_revenue.csv")).unwrap_or_default();
+    // Restore writability so the scratch guard can clean up.
+    let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+    let files = result.expect("read-only destination dir must re-export via swap");
+    assert_eq!(files.len(), 11);
+    assert_eq!(keep, b"keep");
+    assert!(daily.contains("2026-01-02,15000"), "daily: {daily}");
+    assert_eq!(mode, 0o555, "destination permissions must be restored");
+    let mut parent_entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    parent_entries.sort();
+    assert_eq!(parent_entries, vec!["bundle".to_string()]);
 }
 
 // ── Custom report builder ──────────────────────────────────────
