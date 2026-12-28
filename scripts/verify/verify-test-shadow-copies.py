@@ -268,6 +268,14 @@ def collect_prod_consts(dirs=None):
             for fn in files:
                 if not fn.endswith((".ts", ".tsx")):
                     continue
+                # Same test-file exclusion as collect_prod: a colocated suite
+                # (features/terminals/TerminalManagementScreen.branches.test.tsx)
+                # is not production, so its generic fixture consts (bundle,
+                # l10n, BOUND/UNBOUND) must not make every sibling suite that
+                # declares the same names a shadow copy -- that read as 54
+                # findings, all test-vs-test.
+                if fn.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
+                    continue
                 path = os.path.join(root, fn)
                 for name, entries in consts_in(read(path)).items():
                     for val, kind, _ln in entries:
@@ -624,6 +632,26 @@ def shell_ladder() -> int:
         if rc != 2 or "no test directory found" not in said:
             print("  x rung 5: a missing fixture __tests__ dir must refuse rc 2 "
                   "(rc=%r said=%r)" % (rc, said[-200:]), file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 6: a colocated suite beside its subject is not production for
+        # the CONST pass either -- its generic fixture consts must not make a
+        # sibling suite declaring the same name/value a shadow copy (the
+        # branches.test.tsx bundle/l10n false-positive class, 54 findings).
+        root = build(tmp,
+                     test_body=("const bundle = makeBundle();\n"
+                                "function helperThing(x: number): number {"
+                                " return x + 1; }\n"))
+        colocated = os.path.join(root, "ui", "src", "features", "terminals")
+        os.makedirs(colocated, exist_ok=True)
+        with open(os.path.join(colocated, "Widget.branches.test.tsx"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("const bundle = makeBundle();\n")
+        rc, said = run(root)
+        if rc != 0 or "verify-test-shadow-copies: OK" not in said:
+            print("  x rung 6: a colocated test file's consts are not "
+                  "production, rc 0 (rc=%r said=%r)" % (rc, said[-200:]),
+                  file=sys.stderr)
             return 1
         shell += 1
 

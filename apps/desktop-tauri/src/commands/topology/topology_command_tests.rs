@@ -1344,7 +1344,7 @@ async fn stale_revision_apply_is_rejected_without_residue_end_to_end() {
     // suggested a compensation: this Apply wrote no journal at all (it returned
     // at the revision gate). The journal it finds gone is the FIRST, successful
     // Apply's, finalized by recover_pending_topology_apply at
-    // kasirmu-bridge/src/topology/persistence.rs:552
+    // modules/topology/src/persistence.rs:472-475
     // through the "apply completed, just finalize" branch. So this is a
     // recovery-finalization check, not a compensation check.
     assert!(

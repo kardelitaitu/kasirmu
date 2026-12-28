@@ -65,7 +65,7 @@
    "path": "docs/architecture/codebase-map.md",
    "class": "generated",
    "title": "Codebase map — what each component is, and what it depends on",
-   "lines": 116,
+   "lines": 117,
    "headings": [
     "Codebase map — what each component is, and what it depends on",
     "The five tiers",

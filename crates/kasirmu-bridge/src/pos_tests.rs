@@ -1894,7 +1894,7 @@ async fn stale_attempt_id_on_a_different_cart_settles_a_new_sale() {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the
@@ -2086,7 +2086,7 @@ fn replay_guard_bridge() -> crate::testing::TestBridge {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the

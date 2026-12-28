@@ -636,7 +636,8 @@ fn set_device_binding_args_debug() {
 // handle_invoke\|ipc::Command' -- apps/mobile-tauri apps/desktop-tauri
 // ui/src` returns NO files: not one test in this repository crosses the IPC
 // boundary. So the `user_id: String` that made five of these commands
-// unreachable on a real tablet — rejected by `command.rs:100` before their
+// comment-citation: allow: vendored Tauri source, resolved in the cargo registry, not this tree
+// unreachable on a real tablet — rejected by `tauri-2.11.3/src/ipc/command.rs:100` before their
 // bodies ran, twice in this programme now, settings then terminals — is
 // undetectable by any test that exists, and no test in this file will ever
 // detect its return. See the argument-shape gate proposed in the plan file.
