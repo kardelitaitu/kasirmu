@@ -33,6 +33,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 | `dto`, `contact`, `customer`, `inventory`, `loyalty`, `sales`, `tax`, `terminal` | DTOs and value types for those domains. |
 | `barcode`, `validation`, `constants`, `events` | Parsing, range checks, shared constants, event payloads. |
 | `identity` | Identity normalisation/classification seam (`trimmed_identity`, strict-control variant, `classify_identity`) and the CRDT tenant gate. |
+| `ledger_stamp` | Ledger-stamp parsing and candidate choice for the licence anti-rollback floor (`parse_ledger_stamp`, `choose_ledger_max`). |
 
 Production tests live in sibling `*_tests.rs` files (`money.rs` → `money_tests.rs`),
 wired at the bottom of each production file. Property tests are the
@@ -43,6 +44,10 @@ wired at the bottom of each production file. Property tests are the
 - **Money is `i64` minor units.** The arithmetic in `money.rs` and `percentage.rs`
   is overflow-checked (`checked_*`), currency mismatch returns `None`, and
   `format_minor` is safe for `i64::MIN`.
+- **Cart totals conserve.** `subtotal == total + discount_amount`; a persisted
+  negative fixed discount reads as no fixed discount in both `total` and
+  `discount_amount`, and the fixed-discount cap is floored at zero so it can
+  never raise a payable.
 - **No IO in this tier.** A change that adds a driver, a runtime or a platform
   call breaks the boundary the whole workspace depends on.
 - `#![deny(unsafe_code)]` at the crate root.

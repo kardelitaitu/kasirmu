@@ -560,6 +560,20 @@ docker compose --project-directory . -f ops/docker/docker-compose.yml exec pos-c
   /app/kasirmu-cloud --validate-config
 ```
 
+When the schema is applied to an existing PostgreSQL database, the
+reconcile block also converges column **types** for the lossless legacy
+pairs it names (boolean/integer flags to `BIGINT`, integer/real to
+`DOUBLE PRECISION`, varchar/uuid/integer/timestamp/date to `TEXT`), so a
+database from the earlier hand-ported generation boots instead of rolling
+back on `boolean = integer`. Predicate/expression indexes blocking a type
+change are dropped with a `WARNING` and the declared indexes are recreated
+by the DDL that follows; legacy defaults are replaced by the declared ones
+(a serial `nextval` default is preserved). A type pair with no declared
+lossless conversion is left unchanged and named in a `WARNING`, never
+guessed at — a later DDL failure then names the column that caused it.
+Watch the startup log for `oz schema reconcile:` warnings after upgrading
+an older database; every convergence and index drop is logged, none silent.
+
 A one-off SQLite→PostgreSQL copy is a **separate binary**, \`migrate_sqlite_to_pg\`
 (\`apps/cloud-server/src/bin/migrate_sqlite_to_pg/\`), whose flags are
 \`--sqlite <path>\`, \`--pg <url>\`, \`--tables <list>\`, \`--batch <n>\` and \`--dry-run\`

@@ -161,9 +161,9 @@ Each row is evidence, not intent. Verified against the tree on the date above.
 | Verification at *every* consumer, not just boot | `auth.rs:617`, `inventory.rs:112`, `history.rs:76` | IMPLEMENTED |
 | Fail-closed tier projection | `entitlements.rs:35,78,86` — unknown/absent/tampered → Free | IMPLEMENTED |
 | Canceled never in grace; out-of-grace reverts to Free | `subscription.rs:7` module findings, `:691` | IMPLEMENTED |
-| Clock-rollback detection, ledger-based | `subscription.rs:588`, `:550`; tolerance 30s (`:28`) | IMPLEMENTED |
-| Read-only lock, failing closed on an unreadable ledger | `subscription.rs:1027-1031` (`Err(_) => true` at `:1030`) | IMPLEMENTED |
-| Per-tier bounded offline grace | `subscription.rs:338`; Free 7 / Plus 14 / Pro 14 / Premium 30 / Enterprise 60 (`subscription_tests.rs:1199-1207`) | IMPLEMENTED |
+| Clock-rollback detection, ledger-based | `subscription.rs:598` (`compute_max_ledger_timestamp`), `:663` (`validate_clock_rollback`); tolerance 30s (`:29`) | IMPLEMENTED |
+| Read-only lock, failing closed on an unreadable ledger | `subscription.rs:1169` (`pos_read_only_for_connection`, `is_none_or`) | IMPLEMENTED |
+| Per-tier bounded offline grace | `subscription/tier.rs:283` (`offline_grace_days`); Free 7 / Plus 14 / Pro 14 / Premium 30 / Enterprise 60 (`subscription_tests.rs:1329-1337`) | IMPLEMENTED |
 | Quota gates on every capped dimension | **6 bridge call sites** (corrected 2026-09-22 — this row said 7 while listing six, and §2.4's own note below had already recorded the correction): `bridge/products.rs:701`, `staff.rs:1094`, `locations.rs:259`, `terminals.rs:455`, `workspaces.rs:324`, `inventory.rs:127`. The gate *definitions* live in `kasirmu-core/src/db/*.rs` (`enforce_product_quota`, `enforce_staff_quota`, …); what this row counts is the bridge call sites that invoke them | IMPLEMENTED |
 | Secrets/device keys denied in settings and export | `platform/core/src/settings/keys.rs:282` (`SECRET_KEY_DENY_LIST`) and `:312` (`NON_EXPORTABLE_DEVICE_KEYS`) | IMPLEMENTED |
 | API key sealed to machine identity | Encrypt: `license.rs:141` (`encrypt_api_key(&resp.api_key, &machine_id_for_encryption)`). Decrypt: `license.rs:188` (`sealed_api_key` → `decrypt_api_key` at `:191`). Both halves are `crates/kasirmu-bridge/src/license.rs` | IMPLEMENTED |
@@ -233,8 +233,13 @@ grace window of the tier they legitimately hold: 14 days (Plus/Pro), 30 (Premium
 Grace, effective tier, and POS read-only state are evaluated at
 `max(wall clock, monotonic ledger timestamp)` (`effective_now` in
 `crates/kasirmu-core/src/subscription.rs`; the ledger is
-`compute_max_ledger_timestamp`, `MAX` over `sales.created_at` and
-`audit_log.created_at`). The ledger is a **floor, not a freeze**: rolling the OS
+`compute_max_ledger_timestamp`, the maximum ledger **instant** over
+`sales.created_at` and `audit_log.created_at` — ranked by instant, not
+spelling: offset, `Z`, SQLite space, and bare-date spellings parse through
+`foundation::ledger_stamp`, because string order understates the floor by
+hours. An unparseable newest-spelled stamp surfaces raw and fails closed;
+garbage below the string maximum neither raises the floor nor is forgiven
+into it). The ledger is a **floor, not a freeze**: rolling the OS
 clock back cannot go below it (and trips `validate_clock_rollback`), while an
 idle till cannot stay in grace past the deadline on a stale ledger. An
 unreadable or unparseable ledger fails closed — no grace, Free tier, read-only.
