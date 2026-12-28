@@ -14,7 +14,8 @@ citation inside a sentence carrying a negation cue is counted separately and nev
 stale. That is a heuristic, it is labelled as one in the output, and it errs in the direction of
 silence: the safe reading of any hit here is "go look", not "this row is wrong".
 
-Line numbers cited in backticks (`file.rs:123`) are deliberately NOT checked. They were checked
+Line numbers cited in backticks (`file.rs:123`) are deliberately NOT checked -- the PATH
+before the colon is, so a line-cited row is graded on existence like any other. They were checked
 once by hand this session and one of them had already rotted (a peer deleted a file and shifted
 the rest), and a tool that reports stale line numbers on every row would drown the path findings in
 noise this ledger's own convention already disowns: names carry, lines rot.
@@ -48,7 +49,14 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 
 ROW_RE = re.compile(r"^[ \t]*[-*][ \t]+\[[ \t]\][ \t]+(.*)$", re.M)
-CITE_RE = re.compile(r"`((?:ui|apps|crates|scripts|docs|packages|modules|platform|tests)/[A-Za-z0-9_./+-]*)`")
+# The optional :line / :line-line suffix is INSIDE the backticks but OUTSIDE the capture:
+# line numbers are not graded (header), the path is. Without the suffix group the closing
+# backtick never follows the path characters, so a line-cited row matched NOTHING and was
+# silently ungraded -- measured 2026-12-29, 3 of 6 fixture citations invisible.
+CITE_RE = re.compile(
+    r"`((?:ui|apps|crates|scripts|docs|packages|modules|platform|tests)/[A-Za-z0-9_./+-]*?)"
+    r"(?::\d+(?:-\d+)?)?`"
+)
 # Cues that the sentence is ASSERTING an absence. Deliberately narrow: a lead worth reading is a
 # path cited as present whose file is gone, and mis-firing in that direction costs a wasted look.
 NEGATION_RE = re.compile(
@@ -61,6 +69,14 @@ NEGATION_RE = re.compile(
 def classify(text: str, start: int, end: int) -> str:
     """Was this citation asserted as absent by its own sentence?"""
     lo = max(start - 240, text.rfind("\n", 0, start) + 1)
+    # The cue must belong to the citation's OWN sentence (docstring): a "deleted" in the
+    # sentence before a plain citation reclassified it as asserted-absent and the stale
+    # path was never reported -- measured 2026-12-29. Advance lo past the last sentence
+    # boundary before the citation; offsets are relative to the ORIGINAL lo, so collect
+    # them before moving it (moving lo inside the loop double-counts later boundaries).
+    boundaries = [m.end() for m in re.finditer(r"[.!?]\s", text[lo:start])]
+    if boundaries:
+        lo += boundaries[-1]
     hi = text.find(".", end)
     hi = len(text) if hi < 0 else min(hi + 1, len(text), end + 240)
     return "asserted-absent" if NEGATION_RE.search(text[lo:hi]) else "asserted-present"
@@ -154,6 +170,36 @@ def self_test() -> int:
         case("plan-citation: ok suppresses and is counted, same-line and line-above",
              n_supp == 2 and "ui/src/old.ts" not in stale and "ui/src/new.ts" not in stale)
         case("pragma does not leak to the next row", "ui/src/gone3.ts" in stale)
+
+        # Second fixture: citation SPELLINGS and cue SCOPE. A citation carrying a line
+        # number (`file.rs:123`, `file.rs:10-20`) is the ledger's commonest receipt
+        # shape; the header says line numbers are not graded, but the PATH still is --
+        # a spelling the regex cannot see is a row this gate silently never grades.
+        # And a negation cue belongs to its own sentence: "deleted" in the sentence
+        # BEFORE a plain citation must not reclassify that citation as asserted-absent.
+        plan2 = root / "plan2.md"
+        plan2.write_text(
+            "\n".join([
+                "- [ ] **L · line cite gone.** Writes into `ui/src/gone-line.ts:42` today.",
+                "- [ ] **M · line cite present.** Calls `ui/src/real.ts:7` today.",
+                "- [ ] **O · range cite gone.** See `ui/src/gone-range.ts:10-20` for detail.",
+                "- [ ] **N · prior-sentence cue.** The old helper was deleted. Now writes `ui/src/gone-prior.ts` plainly.",
+                "- [ ] **P · same-sentence cue first.** No such file as `ui/src/none2.ts` remains in the tree.",
+                "- [ ] **R · cue after two sentences.** First was deleted. Second was removed. No such file as `ui/src/none3.ts` remains.",
+            ]),
+            encoding="utf-8",
+        )
+        n_rows2, n_cited2, n_present2, (n_cues2, n_supp2, stale2) = check(plan2)
+        case(f"line/range citations are population (rows={n_rows2}, citations={n_cited2})",
+             n_rows2 == 6 and n_cited2 == 6)
+        case("a line-cited absent path IS reported", "ui/src/gone-line.ts" in stale2)
+        case("a range-cited absent path IS reported", "ui/src/gone-range.ts" in stale2)
+        case("a line-cited present path is counted present",
+             n_present2 == 1 and "ui/src/real.ts" not in stale2)
+        case("a negation cue in the prior sentence does not suppress",
+             "ui/src/gone-prior.ts" in stale2)
+        case("a same-sentence cue before the citation still suppresses, counted",
+             "ui/src/none2.ts" not in stale2 and "ui/src/none3.ts" not in stale2 and n_cues2 == 2)
     return ok, bad  # type: ignore[return-value]
 
 
