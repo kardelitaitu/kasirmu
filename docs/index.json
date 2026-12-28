@@ -16459,7 +16459,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 16114,
+   "lines": 16165,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16762,9 +16762,10 @@
     "Round 277 — the floor-plan doors, and the sale row a table cannot sit without (2026-12-28, kasirmu-app)",
     "Round 278 — the tablet device-link doors, driven against a loopback origin (2026-12-28, kasirmu-app)",
     "Round 279 — the half of the device-link doors that needs a credential (2026-12-28, kasirmu-app)",
-    "Round 280 — the tablet terminal doors, and the binding that needs a keyring (2026-12-28, kasirmu-app)"
+    "Round 280 — the tablet terminal doors, and the binding that needs a keyring (2026-12-28, kasirmu-app)",
+    "Round 281 — the license doors, and the probe that answers instead of erroring (2026-12-28, kasirmu-app)"
    ],
-   "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
+   "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

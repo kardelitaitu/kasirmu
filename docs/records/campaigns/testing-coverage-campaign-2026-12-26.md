@@ -16111,3 +16111,54 @@ Lessons:
   freshly registered terminal is asserting the wrong thing.
 - Close braces inside `Store` helper regions read dark in the JSON even when the surrounding
   statements run hot; that is the max-count rule again, not a gap.
+
+## Round 281 — the license doors, and the probe that answers instead of erroring (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/license.rs` measured 38/135 lines and had NO test file at all —
+its module doc even said so ("there is no `license_tests.rs` in this crate"), because the three
+pure helpers moved to `crates/kasirmu-bridge/src/license_tests.rs`. Every door was a thin
+delegate, which is exactly the shape that stays dark forever: the bridge suite proves the body,
+nobody proves the wiring.
+
+Five cases in a new `license_tests.rs` (fresh db + provisioned baseline + seeded roles, a real
+`StoreDatabaseManager`, owner and `reports:view` viewer sessions):
+
+1. **the local identity doors answer without a network** — machine id is non-empty and STABLE
+   across two calls (persisted, not minted per read), the hardware fingerprint is `hw_` + 64 hex,
+   and the license status answers from the db (the provisioned baseline is active, and names its
+   tier).
+2. **the scoped identity doors need a live session** — scoped machine id equals the unscoped one,
+   scoped fingerprint is `hw_`-shaped, and an unknown token refuses with `InvalidSession` on both.
+3. **the settings gated doors refuse a viewer before any network call** — `renew`, `check`,
+   `get_license_status_scoped`, `pause` and `resume` each return `PermissionDenied` for a
+   `reports:view` session; the gate precedes the server call, which is what makes the case fast
+   and offline.
+4. **the activation door refuses a phantom device before the server** — a blank `machine_id` and
+   a padded `hardware_fingerprint` both refuse locally (the shared-device rule is a local
+   validation, not a server verdict).
+5. **the health probe reports the server state it reached** — `OZ_LICENSE_SERVER_URL` points at a
+   loopback server answering the health payload; the door returns `ok: true`, a "Connected"
+   status, a latency, and its request is `GET /api/health` (the unauthenticated path a lock
+   screen may call before any key exists).
+
+| Before | After |
+|---|---|
+| 38/135 lines (28.1%) | **124/135 (91.9%)** |
+| no shell suite | 5 door cases |
+
+The eleven remaining dark lines are the eleven `#[tauri::command]` attribute lines. Nothing else
+in the file is unexecuted.
+
+The module doc sentence was corrected in the same commit: it claimed no sibling suite exists,
+which was true when written and is not true now. A doc that describes the test layout is a
+claim the next reader will trust.
+
+Lessons:
+
+- A file of pure delegates is the cheapest coverage in the tree: one fixture reaches every door,
+  and the suite that "already tests it" is in another crate and reaches none of them.
+- Put the permission expectation on the ERROR VARIANT (`PermissionDenied`), not just on `is_err` —
+  five doors in one array is enough to show every gate is wired to the same tier.
+- A health probe answers a STATUS for an unreachable server (`ok: false`), not an `Err`; a case
+  that asserts `is_err` would encode the opposite contract. The seam here is the same origin
+  override as the device-link doors.
