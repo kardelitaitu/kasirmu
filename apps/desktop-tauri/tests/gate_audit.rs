@@ -674,22 +674,14 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // STAFF_READ_IDENTITY/STAFF_UPDATE are measured on the desktop pin.
     ("staff", 0, &[]),
     ("stock_transfers", 0, &[]),
-    (
-        "subscription",
-        3,
-        &[
-            "ANALYTICS_VIEW",
-            "INVENTORY_LOCATIONS_MANAGE",
-            "LOYALTY_VIEW",
-            "REPORTS_VIEW",
-            "SALES_PROCESS",
-            "SALES_VIEW",
-            "SETTINGS_READ",
-            "STAFF_CREATE",
-            "SYNC_MANAGE",
-            "TOPOLOGY_WRITE",
-        ],
-    ),
+    // 10 -> 1 permission key: `5cfccc9cf` moved the tablet copy of the
+    // capability projection (whose `gate_permission` names every feature's
+    // permission) into kasirmu_bridge::subscription::SubscriptionReadPolicy, so
+    // the three tablet doors left in this module require settings:read and
+    // nothing else. The feature-to-permission map is measured under the bridge
+    // now (crates/kasirmu-bridge/src/subscription.rs); the desktop pin row above
+    // carries the same key set.
+    ("subscription", 3, &["SETTINGS_READ"]),
     // 8 -> 0: generated shim over the bridge (see the auth row above).
     ("sync", 0, &[]),
     (
