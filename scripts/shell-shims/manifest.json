@@ -433,7 +433,11 @@
         "desktop": [
           "#[cfg(test)]",
           "#[path = \"edc_tests.rs\"]",
-          "mod tests;"
+          "mod tests;",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"edc_shim_tests.rs\"]",
+          "mod shim_tests;"
         ]
       },
       "commands": [
@@ -692,7 +696,11 @@
           "",
           "#[cfg(test)]",
           "#[path = \"staff_role_holders_tests.rs\"]",
-          "mod role_holders_tests;"
+          "mod role_holders_tests;",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"staff_shim_tests.rs\"]",
+          "mod shim_tests;"
         ]
       },
       "commands": [
