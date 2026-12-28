@@ -16499,3 +16499,36 @@ Lessons:
   the CORE store helpers, so 46% of the desktop file stayed dark until the doors were driven.
 - The retained `run_*` / `require_*` adapters are real coverage: they carry a gate and a query,
   and a suite that reaches them through `super::*` is the only reason they still exist.
+
+## Round 291 — the pair that finally sampled the shim campaign (2026-12-28, kasirmu-app)
+
+`rustpair287` ran on the repaired HEAD (the round-288 fixture break) at 21:55:45:
+
+| Run | Window | Tests | Result |
+|---|---|---|---|
+| A | 21:55:45 → 22:14 | 18,228 | 18,228 passed, 17 skipped |
+| B | 22:14:14 → 22:31 | 18,228 | 18,228 passed (1 flaky), 17 skipped |
+
+Identical denominator (146,099 lines both runs), workspace **90.3% / 90.2%** (131,904 / 131,839
+lines), gate `coverage floors: OK.` on BOTH reports, 39 crates graded. The one flaky test was a
+rerun of the same case, not a failure.
+
+`--suggest --also` (the LOWER run minus 2.0, raises only) proposed four, all applied:
+
+| Crate | Floor | Measured (A / B) |
+|---|---|---|
+| kasirmu-app | 42.1 → **50.5** | 52.5 / 52.5 |
+| kasirmu-mobile | 50.6 → **60.9** | 62.9 / 62.9 |
+| kasirmu-api | 92.4 → **92.6** | 94.6 / 94.6 |
+| modules-terminal | 91.2 → **92.1** | 94.1 / 94.1 |
+
+`kasirmu-app` moved **8.4 points** on the strength of rounds 263–290 alone, and the two shells now
+sit at 52.5% / 62.9% with every generated shim domain they carry driven to the low nineties. After
+the write: gate OK on both, `--suggest --also` silent.
+
+Lessons:
+
+- The shim campaign paid exactly where it was aimed: a generated module that measures 0.0% is a
+  whole domain of doors, and each one is worth its weight in a crate the floor was ignoring.
+- The ratchet needs a CONFIRMING pair — this one denied nothing because both runs agreed to the
+  digit, which is what a quiet tree buys.
