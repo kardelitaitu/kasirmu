@@ -698,6 +698,15 @@ async fn offline_queue_status_summary_scoped_reads_the_session_store() {
     use tauri::Manager as _;
     let conn = kasirmu_core::migrations::fresh_db();
     kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    kasirmu_core::Store::new(&conn)
+        .seed_default_roles()
+        .unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
     let temp_dir = tempdir();
     let mut state = AppState::for_test_with_conn(conn);
     state.db_manager = StoreDatabaseManager::new(temp_dir.path().to_path_buf(), migrations::ALL);
@@ -1003,6 +1012,9 @@ use tauri::Manager as _;
 
 const OFFLINE_TOKEN: &str = "tok-offline-shim";
 const OFFLINE_VIEWER_TOKEN: &str = "tok-offline-viewer";
+const OFFLINE_SYNC_TOKEN: &str = "tok-offline-sync-only";
+const OFFLINE_SALES_TOKEN: &str = "tok-offline-sales-only";
+const OFFLINE_SETTINGS_TOKEN: &str = "tok-offline-settings-only";
 
 fn offline_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let dir = tempdir();
@@ -1028,6 +1040,20 @@ fn offline_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) 
     )
     .unwrap();
 
+    // One single-key role per arm of the count/summary any-of gate, so
+    // each arm is proven on its own rather than through the owner wildcard.
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, permissions, created_at, updated_at) VALUES
+            ('role-offline-sync', 'Sync Only', '[\"sync:manage\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-offline-sales', 'Sales Only', '[\"sales:process\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-offline-settings', 'Settings Only', '[\"settings:read\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-offline-sync', 'offline-sync', 'hash', 'Sync', 'role-offline-sync', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-offline-sales', 'offline-sales', 'hash', 'Sales', 'role-offline-sales', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-offline-settings', 'offline-settings', 'hash', 'Settings', 'role-offline-settings', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+
     let mut state = crate::state::AppState::for_test_with_conn(conn);
     state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
     {
@@ -1043,6 +1069,17 @@ fn offline_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) 
                 OFFLINE_VIEWER_TOKEN,
                 "user-offline-viewer",
                 "role-offline-viewer",
+            ),
+            (OFFLINE_SYNC_TOKEN, "user-offline-sync", "role-offline-sync"),
+            (
+                OFFLINE_SALES_TOKEN,
+                "user-offline-sales",
+                "role-offline-sales",
+            ),
+            (
+                OFFLINE_SETTINGS_TOKEN,
+                "user-offline-settings",
+                "role-offline-settings",
             ),
         ] {
             sessions.insert(
@@ -1293,14 +1330,38 @@ async fn every_queue_door_refuses_a_session_without_sync_manage() {
     assert!(matches!(no_pending, Err(AppError::PermissionDenied(_))));
     let no_all = list_all_offline_scoped(viewer.clone(), state.clone()).await;
     assert!(matches!(no_all, Err(AppError::PermissionDenied(_))));
-    // The summary door is tablet-native and carries NO gate: it resolves the store
-    // scope and reads counts, so a viewer may call it. That is a recorded
-    // divergence from its eight neighbours, not an oversight this suite can fix.
-    let summary = offline_queue_status_summary_scoped(viewer.clone(), state.clone()).await;
+    // The count/summary reads are any-of gated (sync:manage for the queue
+    // screen's own operators, sales:process for the StatusBar conflict
+    // badge every register session polls, settings:read for the settings
+    // screens): a reports:view-only viewer holds none of the three.
+    let no_count = pending_offline_count_scoped(viewer.clone(), state.clone()).await;
     assert!(
-        summary.is_ok(),
-        "the summary door is ungated by design, got {summary:?}"
+        matches!(no_count, Err(AppError::PermissionDenied(_))),
+        "count must refuse a session with no queue-read key, got {no_count:?}"
     );
+    let no_summary = offline_queue_status_summary_scoped(viewer.clone(), state.clone()).await;
+    assert!(
+        matches!(no_summary, Err(AppError::PermissionDenied(_))),
+        "summary must refuse a session with no queue-read key, got {no_summary:?}"
+    );
+    for token in [
+        OFFLINE_SYNC_TOKEN,
+        OFFLINE_SALES_TOKEN,
+        OFFLINE_SETTINGS_TOKEN,
+    ] {
+        let count = pending_offline_count_scoped(token.into(), state.clone()).await;
+        assert!(count.is_ok(), "{token} must read the count, got {count:?}");
+        let summary = offline_queue_status_summary_scoped(token.into(), state.clone()).await;
+        assert!(
+            summary.is_ok(),
+            "{token} must read the summary, got {summary:?}"
+        );
+    }
+    let bogus_count = pending_offline_count_scoped("not-a-session".into(), state.clone()).await;
+    assert!(matches!(bogus_count, Err(AppError::InvalidSession)));
+    let bogus_summary =
+        offline_queue_status_summary_scoped("not-a-session".into(), state.clone()).await;
+    assert!(matches!(bogus_summary, Err(AppError::InvalidSession)));
     let no_delete =
         delete_offline_item_scoped(viewer.clone(), "item-1".into(), state.clone()).await;
     assert!(matches!(no_delete, Err(AppError::PermissionDenied(_))));

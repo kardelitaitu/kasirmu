@@ -3,58 +3,23 @@
 //! These commands allow the front-end to enqueue, list, and sync
 //! transactions that were created while the network was unavailable.
 //!
-//! # ADR #49 status — measured 2026-09-16, `verify-body-parity.py` → **8 / 12**
+//! # ADR #49 status — re-measured 2026-12-28
 //!
-//! Read the two filters in order, because they disagree here. The parity
-//! instrument compares **bodies**: four of the eight doors are
-//! statement-identical and four diverge. A body match is necessary but **not
-//! sufficient** — §1's ledger rule filters next, and
-//! `registration_gate_debt.generated.rs:170-182` lists **four** of these doors
-//! as case 2: they resolve a session and name no permission. Delegating a case-2
-//! door flips it to `Gated` and **erases debt**, so those stay put even though
-//! their bodies already match the twin.
+//! Only [`list_all_offline_scoped`] delegates to `kasirmu_bridge::offline`;
+//! the other eight doors are tablet-native bodies. Every door is gated:
+//! enqueue, list-pending, retry, delete, requeue and list-remote-failures
+//! require `SYNC_MANAGE`; the count and summary reads accept any of
+//! `SYNC_MANAGE` (queue-screen operators), `SALES_PROCESS` (the StatusBar
+//! conflict badge every register session polls; Staff holds no
+//! `settings:read`) or `SETTINGS_READ` (settings screens; Auditor holds
+//! no `sales:process`). No preset except Owner holds `sync:manage`, so a
+//! `SYNC_MANAGE`-only gate on the reads would break those callers, while
+//! the any-of covers every non-empty preset.
 //!
-//! **One door is ported.** [`list_all_offline_scoped`](kasirmu_bridge::offline::list_all_offline_scoped) is the only door that is
-//! both body-identical *and* gated — it enforces `SYNC_MANAGE`
-//! (`crates/kasirmu-bridge/src/offline.rs:266-268`), which is what makes the
-//! delegation ledger-neutral. `OfflineQueueItemDto` crossed the boundary with it.
-//!
-//! **Seven doors are REFUSED, on four separate grounds.** This module is the
-//! campaign's clearest evidence that §4's pinned surfaces are not only the SQL:
-//!
-//! - **Case 2, debt erasure** — [`enqueue_offline_scoped`](kasirmu_bridge::offline::enqueue_offline_scoped),
-//!   [`list_pending_offline_scoped`](kasirmu_bridge::offline::list_pending_offline_scoped), [`pending_offline_count_scoped`](kasirmu_bridge::offline::pending_offline_count_scoped) and
-//!   [`list_remote_failures_scoped`](kasirmu_bridge::offline::list_remote_failures_scoped). Each resolves a session via
-//!   `resolve_scope` and enforces nothing, so a delegation would silently
-//!   retire a real ledger row. Gating them is an owner ruling, not part of an
-//!   extraction.
-//! - **Added statements** — [`enqueue_offline_scoped`](kasirmu_bridge::offline::enqueue_offline_scoped) on a second, independent
-//!   ground: the bridge runs three statements this shell never has,
-//!   `TenantSubscription::load` against the global db then `verify_signature()`
-//!   and `enforce_pos_writable()` (`crates/kasirmu-bridge/src/offline.rs:233-236`).
-//! - **Storage source** — [`retry_offline_sync_scoped`](kasirmu_bridge::offline::retry_offline_sync_scoped). **FIXED under C59; this
-//!   entry described a live defect until 2026-09-25 and no longer does.** Phase 3
-//!   used to write the outcomes to `state.db`, which on this shell is the **global
-//!   identity** database (`<app_data_dir>/kasir.db`), while the bridge re-resolves
-//!   the session and writes to the store database
-//!   (`<data_dir>/store-<id>.sqlite`, `platform/core/src/database/manager.rs:167`).
-//!   Two different files, so the ids Phase 1 read did not exist in the file Phase 3
-//!   wrote: `mark_offline_synced` returned `NotFound` and the `?` inside
-//!   `apply_sync_outcomes` aborted the command AFTER the push had reached the
-//!   server, leaving the store's rows `pending` so **every retry re-sent them — a
-//!   permanent duplicate-push loop**. Phase 3 now re-resolves the scope and writes
-//!   to the same store database Phase 1 read (`:363-381`). The `?` is still there
-//!   and is still correct: now that both phases address one file, a `NotFound` means
-//!   the row genuinely vanished and aborting is right.
-//! - **Log text** — [`delete_offline_item_scoped`](kasirmu_bridge::offline::delete_offline_item_scoped) and
-//!   [`requeue_remote_failure_scoped`](kasirmu_bridge::offline::requeue_remote_failure_scoped), and *nothing else* differs. The bridge
-//!   appends `" (scoped)"` where this shell says `"offline queue item deleted"`
-//!   (`:486` vs bridge `:418`) and `"dead-lettered remote item requeued for sync
-//!   retry"` (`:520` vs bridge `:440`) — both re-measured 2026-09-25, because the
-//!   pointers here had rotted by ~40 lines each. §4 pins log text byte-identical — the
-//!   `resolve_boot_store` refusal set that precedent — so these two are a
-//!   **decision rather than work**: reconcile the suffix and both doors become
-//!   portable with no body left to change.
+//! The native bodies stay native for the reasons their doc comments
+//! record (enqueue's subscription-check divergence from the bridge twin,
+//! retry's store-database phases, delete/requeue log text); gating the
+//! reads paid their gate-debt rows rather than erasing them by delegation.
 
 use tauri::{State, command};
 
@@ -144,30 +109,32 @@ fn run_list_remote_failures(
         .collect())
 }
 
+/// Any-of gate for the queue count/summary reads; see the module header
+/// for why no single key covers every legitimate caller.
+async fn require_queue_read_permission(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+) -> Result<(), AppError> {
+    for key in [permissions::SALES_PROCESS, permissions::SETTINGS_READ] {
+        if require_permission_for_session(state, session, key)
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    // Last, so a refusal names the queue operators' own key.
+    require_permission_for_session(state, session, permissions::SYNC_MANAGE).await
+}
+
 /// Manually enqueue a transaction for later sync resolved from a session token. ADR #7.
 ///
-/// # ADR #49 NOT APPLIED, deliberately — refused twice over
-///
-/// Refused 2026-09-16 on two independent grounds.
-///
-/// 1. **Case 2, not case 1.** The door resolves a session (`resolve_scope`
-///    below) and names **no** permission, so it is on the debt ledger
-///    (`registration_gate_debt.generated.rs:170`). Its body already matches the
-///    bridge twin, so a delegation would flip the ledger row to `Gated` and
-///    **erase debt** rather than pay it (§1).
-/// 2. **An added enforcement block.** The twin runs three statements this shell
-///    has never executed — `TenantSubscription::load` against the global db,
-///    then `verify_signature()` and `enforce_pos_writable()`
-///    (`crates/kasirmu-bridge/src/offline.rs:233-236`). §4 forbids adding a statement
-///    inside an extraction as plainly as removing one, and this one can start
-///    refusing enqueues the shell accepts.
-///
-/// Ground 2 is a **parity gap rather than a policy question** — the desktop
-/// shell already delegated this module, so the bridge's checks *are* desktop's
-/// shipped behaviour. Whether an offline-first tablet should verify a cloud
-/// subscription before queueing a sale it cannot yet send is an owner ruling;
-/// it is not an extraction, and it must land in its own commit together with the
-/// ledger row it pays.
+/// Requires `SYNC_MANAGE`. Tablet-native rather than delegated: the bridge
+/// twin also loads the tenant subscription and enforces POS-writable
+/// before queueing, which this shell has never done — whether an
+/// offline-first tablet should verify a cloud subscription before
+/// queueing a sale it cannot yet send is an owner ruling, not an
+/// extraction.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]
@@ -207,17 +174,7 @@ pub async fn enqueue_offline_scoped(
 
 /// List all pending (unsynced) offline queue items, oldest first resolved from a session token. ADR #7.
 ///
-/// # ADR #49 NOT APPLIED, deliberately
-///
-/// Refused 2026-09-16 — **case 2**. The body is already statement-identical to
-/// [`kasirmu_bridge::offline::list_pending_offline_scoped`], so this looks portable
-/// and is not: the door resolves a session via `resolve_scope` and names **no**
-/// permission, so it sits on the debt ledger
-/// (`registration_gate_debt.generated.rs:174`). Delegating would flip the row to
-/// `Gated` and **erase debt** rather than pay it (§1), because the ledger
-/// classifier reads this shell's own source and would no longer see the
-/// `resolve_scope` call. Gating the command is an owner ruling, not an
-/// extraction.
+/// Requires `SYNC_MANAGE`, like its queue-mutating neighbours.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]
@@ -231,8 +188,7 @@ pub async fn list_pending_offline_scoped(
     let db_guard = conn_arc
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let db = &*db_guard;
-    run_list_pending_offline(&db)
+    run_list_pending_offline(&db_guard)
 }
 
 /// List all offline queue items (most recent first) resolved from a session token. ADR #7.
@@ -258,13 +214,10 @@ pub async fn list_all_offline_scoped(
 
 /// Get the count of pending offline items resolved from a session token. ADR #7.
 ///
-/// # ADR #49 NOT APPLIED, deliberately
-///
-/// Refused 2026-09-16 — **case 2**, on the same ground as
-/// [`list_pending_offline_scoped`]: the body already matches its twin, but the
-/// door resolves a session and names no permission
-/// (`registration_gate_debt.generated.rs:182`), so delegating would erase a real
-/// ledger row instead of paying it (§1).
+/// Any-of gated on `SYNC_MANAGE`|`SALES_PROCESS`|`SETTINGS_READ`
+/// (`require_queue_read_permission`): the offline-queue screen and the
+/// updater safety gate read it from settings/register sessions that do
+/// not hold `sync:manage`.
 #[allow(clippy::needless_borrow, dropping_references)]
 #[command]
 #[specta::specta]
@@ -272,13 +225,13 @@ pub async fn pending_offline_count_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<i64, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_queue_read_permission(&state, &session).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
-    let count = store.pending_offline_count()?;
+    let count = Store::new(&db_guard).pending_offline_count()?;
     drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(count)
 }
@@ -289,14 +242,18 @@ pub async fn pending_offline_count_scoped(
 /// screen's read failed with "Command offline_queue_status_summary_scoped
 /// not found" twice per visit and the section rendered its empty state —
 /// measured by the device walk's IPC recorder. Tablet-native, like its
-/// neighbours here: it resolves the session through `resolve_scope` and
-/// reads the STORE database.
+/// neighbours here: it reads the STORE database, any-of gated on
+/// `SYNC_MANAGE`|`SALES_PROCESS`|`SETTINGS_READ`
+/// (`require_queue_read_permission`) because the StatusBar polls it for
+/// every register session.
 #[command]
 #[specta::specta]
 pub async fn offline_queue_status_summary_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<OfflineQueueSummaryDto, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_queue_read_permission(&state, &session).await?;
     let (_session, conn_arc) = state.resolve_scope(&session_token)?;
     let db_guard = conn_arc
         .lock()
@@ -327,11 +284,9 @@ pub async fn offline_queue_status_summary_scoped(
 ///
 /// Refused 2026-09-16 on the storage source, which was the one real difference.
 /// **That divergence is FIXED (C59): Phase 3 now writes the STORE database.** The
-/// delegation is still not made, for the reason the gate file gives — this body names
-/// its permission through the shell's own `require_permission_for_session` rather than
-/// the bridge's `ctx.require_session_permission`, and delegating would flip the
-/// registration-gate row from debt to `Gated`, paying debt by moving the body rather
-/// than by gating it (§1).
+/// delegation is still not made: this body is already gated on
+/// `SYNC_MANAGE` through the shell's own `require_permission_for_session`,
+/// so delegating would be a body move with no gate-debt row left to pay.
 ///
 /// # The live bug this body carried
 ///
@@ -483,9 +438,7 @@ pub async fn delete_offline_item_scoped(
     let db_guard = conn_arc
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
-    store.delete_offline_item(&id)?;
+    Store::new(&db_guard).delete_offline_item(&id)?;
     drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     tracing::info!(id, "offline queue item deleted");
@@ -518,8 +471,7 @@ pub async fn requeue_remote_failure_scoped(
     let db_guard = conn_arc
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let db = &*db_guard;
-    run_requeue_remote_failure(&db, &args.item_id)?;
+    run_requeue_remote_failure(&db_guard, &args.item_id)?;
     drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
     tracing::info!(item_id = %args.item_id, "dead-lettered remote item requeued for sync retry");
@@ -528,13 +480,7 @@ pub async fn requeue_remote_failure_scoped(
 
 /// List retained remote-application failures (dead-letter discovery) resolved from a session token. ADR #7.
 ///
-/// # ADR #49 NOT APPLIED, deliberately
-///
-/// List retained remote-application failures (dead-letter discovery) resolved from a session token. ADR #7.
-///
-/// Requires `SYNC_MANAGE` — a manager-only view. Gating this pays the
-/// debt-ledger row rather than erasing it (§1): the door's body already
-/// matches its bridge twin, so adding the gate is the narrowest repair.
+/// Requires `SYNC_MANAGE` — a manager-only view.
 #[command]
 #[specta::specta]
 pub async fn list_remote_failures_scoped(
@@ -547,10 +493,7 @@ pub async fn list_remote_failures_scoped(
     let db_guard = conn_arc
         .lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))?;
-    let db = &*db_guard;
-    let failures = run_list_remote_failures(db)?;
-    let _ = db;
-    Ok(failures)
+    run_list_remote_failures(&db_guard)
 }
 
 #[cfg(test)]
