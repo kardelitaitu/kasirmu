@@ -187,6 +187,7 @@ ui/src/
 | Presentational components, hooks own behavior | Code review |
 | Every screen has a test file | Code review — **no runner computes this** (Note 2) |
 | Money displayed via `formatMoney()` | Code review — the money-format gate does not scan `ui/` (Note 3); the import is from `types/domain.ts` |
+| Unparseable timestamps shown raw, never `Invalid Date` | Code review + screen test (`TerminalStatusPanel` prints raw `lastSeenAt` and counts the terminal offline; same rule on the terminal management table) |
 
 ### Note 1 — what a build refuses about a11y, and what a human has to notice
 
