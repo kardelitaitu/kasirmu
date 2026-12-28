@@ -14019,3 +14019,21 @@ rust-cov-preflight: OK (three pin suites green under --all-features)
 ```
 
 Under a minute warm; a wasted pair is ~35 minutes per run, so the trade is obvious.
+
+### Round 239 — the pair rule moved into the grader
+
+`--suggest` has decided every raise since round 196, but the *pair* rule -- take the lower of two
+confirming runs, never one run's number -- lived in the operator's head and in ad-hoc scripts. A
+crate can read half a point apart between two runs of the same tree (one flipped branch in a shared
+helper is enough), so the rule is not a formality.
+
+`verify-coverage-floors.py --suggest --json A --also B` now applies it: one row per crate, the
+proposal computed from `min(measured A, measured B)`, with both measurements printed. Two self-test
+cases pin it -- agreeing runs still propose `measured - 2`, and a crate that reads 100% in one run
+and 91% in the other proposes nothing at all.
+
+```
+$ python3.12 scripts/verify/verify-coverage-floors.py --suggest --json cov/a.json --also cov/b.json
+ratchet candidates from the PAIR (lower run - 2.0, floored to 0.1; RAISES only):
+  raise  foundation                    97.0 ->  97.4   (measured 99.5% / 99.5%)
+```

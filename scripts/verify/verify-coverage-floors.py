@@ -461,6 +461,33 @@ def suggestions(report: dict, floors: dict[str, float],
     return out
 
 
+def suggestions_pair(report_a: dict, report_b: dict, floors: dict[str, float],
+                   excludes: dict[str, tuple[str, ...]] | None = None
+                   ) -> list[tuple[str, float, float, float, float]]:
+    """The same proposal, taken from the LOWER of two confirming runs.
+
+    A confirming pair is two full runs of the same tree; a crate can read half a
+    point apart between them (one flipped branch in a shared helper is enough).
+    The ratchet takes the minimum, so a floor never rises on a measurement only
+    one run produced. Returns (crate, floor, proposed, measured_a, measured_b).
+    """
+    excludes = excludes or {}
+    out: list[tuple[str, float, float, float, float]] = []
+    for crate in sorted(floors):
+        prefix = CRATE_PREFIXES.get(crate)
+        if prefix is None:
+            continue
+        a = crate_line_pct(report_a, prefix, excludes.get(crate, ()))
+        b = crate_line_pct(report_b, prefix, excludes.get(crate, ()))
+        if a is None or b is None:
+            continue
+        pct = min(a[0], b[0])
+        proposed = math.floor((pct - 2.0) * 10 + 1e-9) / 10
+        if proposed > floors[crate]:
+            out.append((crate, floors[crate], proposed, a[0], b[0]))
+    return out
+
+
 def _self_test_suggest_cases(expect) -> None:
     """--suggest in both directions: a crate two points clear earns a raise, a
     crate at or below its floor earns nothing, and the one-decimal rounding never
@@ -478,6 +505,17 @@ def _self_test_suggest_cases(expect) -> None:
     tiny = _report({"crates/kasirmu-core/src/a.rs": (924, 1000)})
     expect("suggest: 92.4% against a 90.4 floor proposes exactly the floor -> silence",
            suggestions(tiny, {"kasirmu-core": 90.4}) == [])
+
+    # A confirming PAIR takes the lower run: a crate that reads 100% in one and
+    # 91% in the other earns nothing here, because the minimum cannot support it.
+    b_report = _report({"crates/kasirmu-core/src/a.rs": (910, 1000)})
+    pair = suggestions_pair(report, b_report, {"kasirmu-core": 90.4})
+    expect("suggest-pair: the LOWER run decides (100 vs 91 proposes nothing)",
+           pair == [])
+    pair2 = suggestions_pair(report, _report({"crates/kasirmu-core/src/a.rs": (1000, 1000)}),
+                             {"kasirmu-core": 90.4})
+    expect("suggest-pair: agreeing runs still propose measured-2",
+           pair2 == [("kasirmu-core", 90.4, 98.0, 100.0, 100.0)])
 
 
 def _self_test_grade_cases(expect) -> None:
@@ -1235,6 +1273,8 @@ def main(argv=None, root=None) -> int:
                     help="floors manifest (default: <root>/scripts/coverage-floors.json)")
     ap.add_argument("--suggest", action="store_true",
                     help="print the floor raises the report supports, then exit 0")
+    ap.add_argument("--also", type=Path, default=None,
+                    help="second confirming report; --suggest then takes the LOWER run")
     ap.add_argument("--self-test", action="store_true",
                     help="prove the gate fires in both directions, then exit")
     ns = ap.parse_args(argv)
@@ -1272,6 +1312,24 @@ def main(argv=None, root=None) -> int:
             print(f"FAIL  cannot read the report {ns.json}: {e}", file=sys.stderr)
             return 1
         rows = suggestions(report, floors, {})
+        if ns.also is not None:
+            other = against_base(ns.also) or ns.json
+            try:
+                report_b = json.loads(other.read_text())
+            except (OSError, ValueError) as e:
+                print(f"FAIL  cannot read the second report {other}: {e}", file=sys.stderr)
+                return 1
+            pair_rows = suggestions_pair(report, report_b, floors, {})
+            if not pair_rows:
+                print("coverage floors --suggest: nothing to raise "
+                      "(the LOWER of the two runs is within 2.0 points of every floor).")
+                return 0
+            print("ratchet candidates from the PAIR (lower run - 2.0, floored to 0.1;"
+                  " RAISES only):")
+            for crate, floor, proposed, ma, mb in pair_rows:
+                print(f"  raise  {crate:28s} {floor:5.1f} -> {proposed:5.1f}"
+                      f"   (measured {ma:.1f}% / {mb:.1f}%)")
+            return 0
         if not rows:
             print("coverage floors --suggest: nothing to raise "
                   "(every crate is within 2.0 points of its floor).")
