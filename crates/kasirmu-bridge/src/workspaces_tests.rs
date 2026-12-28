@@ -5326,6 +5326,160 @@ async fn workspace_instance_write_doors_refuse_a_trashed_but_active_account() {
 }
 
 #[tokio::test]
+async fn workspace_surplus_and_membership_doors_refuse_a_trashed_but_active_account() {
+    // Surplus/membership analogue of the instance write doors above:
+    // recover/suspend gate on WORKSPACES_SWITCH, set/get/list-all on
+    // STAFF_UPDATE/STAFF_READ, and every one of those gates checks
+    // is_active only (authorize_with via get_user, which never selects
+    // deleted_at). A trashed-but-active admin's stale session could
+    // therefore restore quota-suspended registers, suspend surplus
+    // ones, rewrite another user's workspace membership, read it back,
+    // and enumerate the type catalogue. The doors must refuse directly;
+    // session revalidation is windowed/fail-open.
+    let tb = picker_state(|conn| {
+        Store::new(conn)
+            .set_assignment(
+                "user-owner",
+                "role-owner",
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec!["store-a".into()],
+                    workspaces_all: false,
+                    workspaces: vec!["store-pos".into()],
+                    scope_type: ScopeType::Location,
+                    scope_id: Some("store-a".into()),
+                },
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE users SET deleted_at = '2026-07-31T01:00:00.000Z' \
+             WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    });
+    {
+        // A quota-suspended register with the Free slot free: recover
+        // would restore it pre-fix, so refusal must leave it suspended.
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "UPDATE workspace_instances SET status = 'quota_suspended' \
+             WHERE id = 'ws-a-1'",
+            [],
+        )
+        .unwrap();
+    }
+    mint_session(&tb, "trashed-token", "user-owner", "role-owner", "store-a");
+    let ctx = tb.ctx();
+
+    for (door, result) in [
+        (
+            "set_user",
+            set_user_workspace_instances_scoped(
+                &ctx,
+                "trashed-token",
+                "user-owner".into(),
+                vec!["ws-a-1".into()],
+                Some("ws-a-1".into()),
+            )
+            .await,
+        ),
+        (
+            "get_user",
+            get_user_workspace_instances_scoped(&ctx, "trashed-token", "user-owner".into())
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_all",
+            list_all_workspaces_scoped(&ctx, "trashed-token")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "recover",
+            recover_workspace_instances_scoped(&ctx, "trashed-token", None)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "suspend",
+            suspend_surplus_workspace_instances_scoped(&ctx, "trashed-token", None)
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door}: a trashed-but-active account must be refused: {result:?}"
+        );
+    }
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let (status, memberships): (String, i64) = db
+            .query_row(
+                "SELECT (SELECT status FROM workspace_instances WHERE id = 'ws-a-1'), \
+                        (SELECT COUNT(*) FROM user_workspace_instances)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (status.as_str(), memberships),
+            ("quota_suspended", 0),
+            "refused doors must restore nothing and assign nothing"
+        );
+    }
+
+    // Control: untrashing the same account admits every door, proving
+    // the fixture/session were otherwise live.
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE users SET deleted_at = NULL WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        recover_workspace_instances_scoped(&ctx, "trashed-token", None)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        suspend_surplus_workspace_instances_scoped(&ctx, "trashed-token", None)
+            .await
+            .unwrap(),
+        0
+    );
+    set_user_workspace_instances_scoped(
+        &ctx,
+        "trashed-token",
+        "user-owner".into(),
+        vec!["ws-a-1".into()],
+        Some("ws-a-1".into()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        get_user_workspace_instances_scoped(&ctx, "trashed-token", "user-owner".into())
+            .await
+            .unwrap(),
+        vec!["ws-a-1".to_string()]
+    );
+    assert!(
+        !list_all_workspaces_scoped(&ctx, "trashed-token")
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn set_user_workspace_instances_refuses_rows_outside_the_assignment() {
     // Membership-write analogue of the instance write doors: the
     // STAFF_UPDATE gate scope-checks the SESSION context (store-a /

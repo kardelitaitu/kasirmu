@@ -199,11 +199,7 @@ fn require_store_access(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     if has_access_rows && !allowed {
-        tracing::warn!(
-            user_id = %user_id,
-            store_id = %store_id,
-            "workspace listing denied — store outside the caller access"
-        );
+        tracing::warn!(user_id = %user_id, store_id = %store_id, "workspace listing denied");
         return Err(BridgeError::PermissionDenied(
             "store is outside the caller access".into(),
         ));
@@ -749,6 +745,9 @@ async fn authorize_remediation_target(
 ) -> Result<(), BridgeError> {
     let global_db = ctx.lock_global().await;
     let global_store = Store::new(&global_db);
+    // Live-account check: the permission gate checks is_active only,
+    // so a trashed-but-active admin would otherwise recover/suspend.
+    live_role_id(&global_store, &session.user_id)?;
     ctx.require_user_permission_scoped(
         &global_store,
         &session.user_id,
@@ -883,13 +882,16 @@ async fn authorize_workspace_target_user(
 ) -> Result<(), BridgeError> {
     let global = ctx.lock_global().await;
     let store = Store::new(&global);
+    // Live-account check, as in authorize_remediation_target: the
+    // STAFF_READ/UPDATE gates check is_active only, never deleted_at.
+    live_role_id(&store, &session.user_id)?;
     let reach = crate::staff::caller_staff_reach(&store, &session.user_id)?;
-    if !crate::staff::staff_within_reach(&store, &reach, target_user_id)? {
-        return Err(BridgeError::PermissionDenied(
-            "target user is outside your staff scope".into(),
-        ));
+    if crate::staff::staff_within_reach(&store, &reach, target_user_id)? {
+        return Ok(());
     }
-    Ok(())
+    Err(BridgeError::PermissionDenied(
+        "target user is outside your staff scope".into(),
+    ))
 }
 
 /// Replace all instance assignments for a user. Caller permission from session. ADR #7.
@@ -1077,6 +1079,8 @@ pub async fn list_all_workspaces_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_READ)
         .await?;
+    // Live-account check: STAFF_READ checks is_active only.
+    live_role_id(&Store::new(&*ctx.lock_global().await), &session.user_id)?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
