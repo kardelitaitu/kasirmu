@@ -144,6 +144,11 @@ func midtransOrderID(tier string) string {
 // call (mirrors fetchPaddleCustomer / sendOTPEmail).
 var createMidtransSnap = createMidtransSnapHTTP
 
+// midtransSnapTimeout bounds the outgoing Snap call so a hung Midtrans
+// API cannot hold a checkout handler goroutine indefinitely. A var so
+// tests can shorten it; production never reassigns it.
+var midtransSnapTimeout = 10 * time.Second
+
 // createMidtransSnapHTTP calls the Midtrans Snap API
 // (POST {base}/snap/v1/transactions, Basic auth with the server key) and
 // returns the snap token + redirect URL.
@@ -191,7 +196,21 @@ func createMidtransSnapHTTP(charge midtransSnapCharge) (midtransSnapResult, erro
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(key+":")))
 
-	resp, err := http.DefaultClient.Do(req)
+	// Never follow redirects: the request carries the server key
+	// (Basic auth) and the buyer email/order payload for the
+	// configured Snap API only, and Go re-sends the body on 307/308
+	// (strings.Reader sets GetBody) — following one would hand that
+	// payload to whatever origin the Location header names, and a
+	// token minted there would be handed to the buyer as if Midtrans
+	// issued it. The Snap API is a fixed Midtrans address; a redirect
+	// surfaces below as its 3xx status error.
+	client := &http.Client{
+		Timeout: midtransSnapTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return midtransSnapResult{}, fmt.Errorf("snap API call failed: %w", err)
 	}
