@@ -229,41 +229,43 @@ pub fn select_platform_asset(
 ///
 /// One parser for both rules below, so "is there an update" and "is this build
 /// still supported" cannot disagree about what `0.0.42` means.
-fn parse_version(v: &str) -> Vec<u32> {
-    v.trim_start_matches('v')
-        .split('.')
-        .filter_map(|part| part.parse::<u32>().ok())
+fn parse_version(v: &str) -> Option<Vec<u32>> {
+    let v = v.trim();
+    let v = v.strip_prefix('v').unwrap_or(v);
+    v.split('.')
+        .map(|part| {
+            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| part.parse::<u32>().ok())
+                .flatten()
+        })
         .collect()
 }
 
 /// Compare two semver version strings (e.g. "0.0.41" and "0.0.42").
-/// Returns true if remote is strictly newer than current.
+/// Returns true if remote is strictly newer than current. A version that
+/// does not parse whole offers no update: dropping its malformed component
+/// used to shift the rest left, so "0.x.2" read as [0, 2] and outranked a
+/// running 0.1.0.
 pub fn is_version_newer(current: &str, remote: &str) -> bool {
-    parse_version(remote) > parse_version(current)
+    match (parse_version(current), parse_version(remote)) {
+        (Some(current), Some(remote)) => remote > current,
+        _ => false,
+    }
 }
 
 /// Whether `current` is older than `minimum`.
 ///
-/// Fail-OPEN on a version it cannot parse: `parse_version` yields an empty Vec
-/// for anything non-numeric, and an empty Vec compares below every real one. A
-/// manifest that ships a typo in `min_supported_version` must not lock every
-/// tablet in the field out of the update flow — the operator can still install.
-/// Returns false when the manifest states no minimum at all.
+/// Fail-OPEN on a version it cannot parse whole: a manifest that ships a
+/// typo in `min_supported_version` must not lock every tablet in the field
+/// out of the update flow — the operator can still install. Returns false
+/// when the manifest states no minimum at all.
 pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
     let Some(minimum) = minimum else {
         return false;
     };
-    if minimum.trim().is_empty() {
+    let (Some(running), Some(floor)) = (parse_version(current), parse_version(minimum)) else {
         return false;
-    }
-    let floor = parse_version(minimum);
-    if floor.is_empty() {
-        return false;
-    }
-    let running = parse_version(current);
-    if running.is_empty() {
-        return false;
-    }
+    };
     running < floor
 }
 
