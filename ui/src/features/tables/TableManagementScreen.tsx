@@ -1154,7 +1154,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // reservation, so a party booked for 75.000 of pre-ordered food was seated
           // against nothing while the toast said they were seated. The move and merge
           // handlers above refuse on an unreadable record; this one must too, and it
-          // must refuse BEFORE the first write.
+          // must refuse BEFORE the first write. A RESOLVED null is the same refusal:
+          // the contract is Promise<HeldCartFull | null> (bridge Result<Option<_>>),
+          // so a reservation deleted/expired between the open-bills list and this
+          // read resolves null rather than rejecting — and null used to fall through
+          // to the empty-tab-at-total-0 seating below just like the swallowed
+          // rejection did. The move/merge/print handlers already throw on !full.
           let reservationUnreadable = false;
           const resFull =
             resPromise && typeof resPromise.then === 'function'
@@ -1163,7 +1168,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                   return null;
                 })
               : null;
-          if (reservationUnreadable) {
+          if (reservationUnreadable || !resFull) {
             addToast({
               message: l10n.getString('tables-toast-reservation-unreadable'),
               type: 'error',

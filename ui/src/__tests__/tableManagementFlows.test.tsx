@@ -743,6 +743,33 @@ describe('TableManagementScreen — resize, consent and modal dismissal', () => 
     expect(mockDeleteHeldCart).not.toHaveBeenCalled();
   });
 
+  it('refuses to seat a party when the reservation read resolves null, before any write', async () => {
+    const table = makeTable({ id: 't-1', name: 'Table 1', status: 'reserved' });
+    mockListOpenBills.mockResolvedValue([makeBill()]);
+    // The contract is Promise<HeldCartFull | null>: a held cart deleted or
+    // expired between the open-bills list and this read resolves null, it
+    // does not reject. Null must refuse exactly like a failed read — falling
+    // through parks an EMPTY tab at total 0 and then deletes the reservation
+    // id, seating the party against nothing (RESERVATION-SEAT-READ-FAILS-OPEN-01).
+    mockGetHeldCart.mockResolvedValue(null);
+    await openDetail(table);
+    const listCallsBefore = mockListTables.mock.calls.length;
+
+    await userEvent.click(await screen.findByTestId('tables-seat-guests-btn'));
+
+    await waitFor(() =>
+      expect(document.body.textContent).toContain('Could not read this reservation'),
+    );
+    expect(mockHoldCart).not.toHaveBeenCalled();
+    expect(mockDeleteHeldCart).not.toHaveBeenCalled();
+    expect(mockUpdateTableStatus).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain('Guests seated at');
+    // Same stale-plan refresh as the rejection path.
+    await waitFor(() =>
+      expect(mockListTables.mock.calls.length).toBeGreaterThan(listCallsBefore),
+    );
+  });
+
   it('releases an occupied table only after the release banner is confirmed', async () => {
     const table = makeTable({ id: 't-1', name: 'Table 1', status: 'occupied' });
     mockListOpenBills.mockResolvedValue([makeBill()]);
