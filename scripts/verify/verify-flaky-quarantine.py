@@ -289,12 +289,151 @@ def shell_ladder() -> int:
         _LADDER_RUNNING = False
 
 
+def _ladder_rungs_1_to_5(entry, put, run, base, manifest, past, future) -> bool:
+    # rung 1 -- the KILLING rung: an expired entry must fail rc 1 naming EXPIRED
+    put([entry(expiry=past)])
+    rc, text = run(root=base)
+    if rc != 1 or "EXPIRED on " + past not in text:
+        print("  x rung 1: an expired entry must fail rc 1 naming the expiry (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 2 -- clean single-entry manifest PASS
+    put([entry()])
+    rc, text = run(root=base)
+    if rc != 0 or "PASS: quarantine manifest valid (1 entries" not in text:
+        print("  x rung 2: a clean single-entry manifest must PASS (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 3 -- --report still gates and prints INFO line
+    rc, text = run("--report", root=base)
+    if rc != 0 or "INFO: 1 quarantined test(s), 0 expired" not in text:
+        print("  x rung 3: --report must still gate and print the INFO line (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 4 -- missing required field fails rc 1
+    put([entry(owner=None)])
+    rc, text = run(root=base)
+    if rc != 1 or "missing required field 'owner'" not in text:
+        print("  x rung 4: a missing required field must fail rc 1 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 5 -- free-text issue ref fails rc 1
+    put([entry(issue="see the tracker")])
+    rc, text = run(root=base)
+    if rc != 1 or "must be a URL or #NN" not in text:
+        print("  x rung 5: a free-text issue ref must fail rc 1 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rungs_6_to_10(entry, put, run, base, manifest, past, future) -> bool:
+    # rung 6 -- unparseable manifest fails rc 1
+    put([entry()], raw="{not json")
+    rc, text = run(root=base)
+    if rc != 1 or "not valid JSON" not in text:
+        print("  x rung 6: an unparseable manifest must fail rc 1 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 7 -- zero corpus behind manifest refuses rc 1
+    put([])
+    import shutil as _sh
+    _sh.rmtree(base / "crates")
+    rc, text = run(root=base)
+    if rc != 1 or "no test corpus behind it" not in text:
+        print("  x rung 7: an empty corpus must refuse rc 1 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+    (base / "crates" / "demo").mkdir(parents=True)
+    (base / "crates" / "demo" / "lib.rs").write_text("pub fn x() {}\n", encoding="utf-8")
+
+    # rung 8 -- manifest-less root refuses rc 1
+    manifest.unlink()
+    rc, text = run(root=base)
+    if rc != 1 or "was not found under the contract root" not in text:
+        print("  x rung 8: a manifest-less root must refuse rc 1 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 9 -- unknown dashed flag refuses rc 2
+    rc, text = run("--anything-else", root=base)
+    if rc != 2 or "unrecognised argument --anything-else" not in text:
+        print("  x rung 9: an unknown dashed flag must refuse rc 2 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 10 -- nested --self-test passes through argv under re-entry guard
+    rc, text = run("--self-test", root=base)
+    if rc != 0 or "SELF-TEST OK" not in text or "LADDER OK" in text:
+        print("  x rung 10: nested --self-test must exit 0 without running duplicate ladder (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+    return True
+
+
+def _ladder_rungs_11_to_14(entry, put, run, base, manifest, past, future) -> bool:
+    # rung 11 -- a manifest with no 'entries' key at all must refuse rc 1,
+    # not default to an empty registry. The typo'd-key shape is the live
+    # hazard: 'entires' carrying an EXPIRED entry used to read as
+    # "0 entries, none expired" PASS -- the registry vanished and the
+    # gate printed clean over it. An explicit "entries": [] stays valid
+    # (that is the real manifest's shape); a missing key is malformed.
+    put([], raw=json.dumps({"version": 1, "entires": [entry(expiry=past)]}))
+    rc, text = run(root=base)
+    if rc != 1 or "'entries' is missing" not in text:
+        print("  x rung 11: a manifest missing 'entries' must refuse rc 1 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+
+    # rung 12 -- a non-integer 'version' must refuse rc 1 naming the
+    # field. bool is an int subclass in Python and 1.0 == 1, so
+    # {"version": true} and {"version": 1.0} both used to read as
+    # version 1 and PASS -- a malformed manifest judged clean.
+    for bad_version in (True, 1.0, "1"):
+        put([], raw=json.dumps({"version": bad_version, "entries": []}))
+        rc, text = run(root=base)
+        if rc != 1 or "'version' must be the integer 1" not in text or "PASS" in text:
+            print("  x rung 12: version %r must refuse rc 1 naming 'version' (rc=%r text=%r)"
+                  % (bad_version, rc, text[-90:]), file=sys.stderr)
+            return False
+
+    # rung 13 -- a calendar-invalid date/expiry must refuse rc 1 naming
+    # the field. "2026-02-30" matches the YYYY-MM-DD shape, so expiry
+    # used to reach date.fromisoformat unguarded and die with a
+    # traceback, while the same value in 'date' was never parsed at
+    # all and PASSed. Neither is a clean refusal.
+    for field in ("expiry", "date"):
+        put([entry(**{field: "2026-02-30"})])
+        rc, text = run(root=base)
+        if rc != 1 or ("'%s' is not a real calendar date" % field) not in text or "PASS" in text:
+            print("  x rung 13: calendar-invalid %s must refuse rc 1 naming it (rc=%r text=%r)"
+                  % (field, rc, text[-90:]), file=sys.stderr)
+            return False
+
+    # rung 14 -- non-string issue/expiry must refuse rc 1, not traceback.
+    # The required-field check already records the violation, but the
+    # issue/date checks then called .strip()/DATE_RE.match on the raw
+    # value and crashed before the violations could print.
+    put([entry(issue=42, expiry=20260230)])
+    rc, text = run(root=base)
+    if rc != 1 or "missing required field 'issue'" not in text or "PASS" in text:
+        print("  x rung 14: non-string issue/expiry must refuse rc 1 (rc=%r text=%r)"
+              % (rc, text[-90:]), file=sys.stderr)
+        return False
+    return True
+
+
 def _shell_ladder_body() -> int:
     """Grade main()'s shell on fixture trees outside this repository."""
     import contextlib as _ctx
     import io as _io
 
-    shell = 0
+    shell = 14
     today = datetime.date.today()
     future = (today + datetime.timedelta(days=30)).isoformat()
     past = (today - datetime.timedelta(days=1)).isoformat()
@@ -326,152 +465,109 @@ def _shell_ladder_body() -> int:
                 return se.code, out.getvalue() + err.getvalue()
             return rc, out.getvalue() + err.getvalue()
 
-        # rung 1 -- the KILLING rung: an expired entry must fail rc 1 naming EXPIRED
-        shell += 1
-        put([entry(expiry=past)])
-        rc, text = run(root=base)
-        if rc != 1 or "EXPIRED on " + past not in text:
-            print("  x rung 1: an expired entry must fail rc 1 naming the expiry (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 2 -- clean single-entry manifest PASS
-        shell += 1
-        put([entry()])
-        rc, text = run(root=base)
-        if rc != 0 or "PASS: quarantine manifest valid (1 entries" not in text:
-            print("  x rung 2: a clean single-entry manifest must PASS (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 3 -- --report still gates and prints INFO line
-        shell += 1
-        rc, text = run("--report", root=base)
-        if rc != 0 or "INFO: 1 quarantined test(s), 0 expired" not in text:
-            print("  x rung 3: --report must still gate and print the INFO line (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 4 -- missing required field fails rc 1
-        shell += 1
-        put([entry(owner=None)])
-        rc, text = run(root=base)
-        if rc != 1 or "missing required field 'owner'" not in text:
-            print("  x rung 4: a missing required field must fail rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 5 -- free-text issue ref fails rc 1
-        shell += 1
-        put([entry(issue="see the tracker")])
-        rc, text = run(root=base)
-        if rc != 1 or "must be a URL or #NN" not in text:
-            print("  x rung 5: a free-text issue ref must fail rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 6 -- unparseable manifest fails rc 1
-        shell += 1
-        put([entry()], raw="{not json")
-        rc, text = run(root=base)
-        if rc != 1 or "not valid JSON" not in text:
-            print("  x rung 6: an unparseable manifest must fail rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 7 -- zero corpus behind manifest refuses rc 1
-        shell += 1
-        put([])
-        import shutil as _sh
-        _sh.rmtree(base / "crates")
-        rc, text = run(root=base)
-        if rc != 1 or "no test corpus behind it" not in text:
-            print("  x rung 7: an empty corpus must refuse rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-        (base / "crates" / "demo").mkdir(parents=True)
-        (base / "crates" / "demo" / "lib.rs").write_text("pub fn x() {}\n", encoding="utf-8")
-
-        # rung 8 -- manifest-less root refuses rc 1
-        shell += 1
-        manifest.unlink()
-        rc, text = run(root=base)
-        if rc != 1 or "was not found under the contract root" not in text:
-            print("  x rung 8: a manifest-less root must refuse rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 9 -- unknown dashed flag refuses rc 2
-        shell += 1
-        rc, text = run("--anything-else", root=base)
-        if rc != 2 or "unrecognised argument --anything-else" not in text:
-            print("  x rung 9: an unknown dashed flag must refuse rc 2 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 10 -- nested --self-test passes through argv under re-entry guard
-        shell += 1
-        rc, text = run("--self-test", root=base)
-        if rc != 0 or "SELF-TEST OK" not in text or "LADDER OK" in text:
-            print("  x rung 10: nested --self-test must exit 0 without running duplicate ladder (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 11 -- a manifest with no 'entries' key at all must refuse rc 1,
-        # not default to an empty registry. The typo'd-key shape is the live
-        # hazard: 'entires' carrying an EXPIRED entry used to read as
-        # "0 entries, none expired" PASS -- the registry vanished and the
-        # gate printed clean over it. An explicit "entries": [] stays valid
-        # (that is the real manifest's shape); a missing key is malformed.
-        shell += 1
-        put([], raw=json.dumps({"version": 1, "entires": [entry(expiry=past)]}))
-        rc, text = run(root=base)
-        if rc != 1 or "'entries' is missing" not in text:
-            print("  x rung 11: a manifest missing 'entries' must refuse rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
-
-        # rung 12 -- a non-integer 'version' must refuse rc 1 naming the
-        # field. bool is an int subclass in Python and 1.0 == 1, so
-        # {"version": true} and {"version": 1.0} both used to read as
-        # version 1 and PASS -- a malformed manifest judged clean.
-        shell += 1
-        for bad_version in (True, 1.0, "1"):
-            put([], raw=json.dumps({"version": bad_version, "entries": []}))
-            rc, text = run(root=base)
-            if rc != 1 or "'version' must be the integer 1" not in text or "PASS" in text:
-                print("  x rung 12: version %r must refuse rc 1 naming 'version' (rc=%r text=%r)"
-                      % (bad_version, rc, text[-90:]), file=sys.stderr)
+        for rungs in (_ladder_rungs_1_to_5, _ladder_rungs_6_to_10,
+                      _ladder_rungs_11_to_14):
+            if not rungs(entry, put, run, base, manifest, past, future):
                 return 1
-
-        # rung 13 -- a calendar-invalid date/expiry must refuse rc 1 naming
-        # the field. "2026-02-30" matches the YYYY-MM-DD shape, so expiry
-        # used to reach date.fromisoformat unguarded and die with a
-        # traceback, while the same value in 'date' was never parsed at
-        # all and PASSed. Neither is a clean refusal.
-        shell += 1
-        for field in ("expiry", "date"):
-            put([entry(**{field: "2026-02-30"})])
-            rc, text = run(root=base)
-            if rc != 1 or ("'%s' is not a real calendar date" % field) not in text or "PASS" in text:
-                print("  x rung 13: calendar-invalid %s must refuse rc 1 naming it (rc=%r text=%r)"
-                      % (field, rc, text[-90:]), file=sys.stderr)
-                return 1
-
-        # rung 14 -- non-string issue/expiry must refuse rc 1, not traceback.
-        # The required-field check already records the violation, but the
-        # issue/date checks then called .strip()/DATE_RE.match on the raw
-        # value and crashed before the violations could print.
-        shell += 1
-        put([entry(issue=42, expiry=20260230)])
-        rc, text = run(root=base)
-        if rc != 1 or "missing required field 'issue'" not in text or "PASS" in text:
-            print("  x rung 14: non-string issue/expiry must refuse rc 1 (rc=%r text=%r)"
-                  % (rc, text[-90:]), file=sys.stderr)
-            return 1
 
     print("LADDER OK (%d rungs: expired-kill, clean-pass, report-info, missing-field, bad-issue, unparseable-json, empty-corpus, manifest-less, unknown-flag, nested-selftest, missing-entries, non-integer-version, calendar-invalid-date, non-string-fields)" % shell)
     return 0
+
+
+def _contract_root(root):
+    """Resolve the root main() grades; (root, source) or (None, None)."""
+    if root is None:
+        cand_root, root_source, probed = resolve_root()
+        if cand_root is None:
+            # No manifest anywhere: the gate has read none of the tree it polices. Say so with
+            # the paths it looked at, so nobody reads a refusal as a pass on an empty registry.
+            print("FAIL: flaky-quarantine.json was found under none of the roots this gate "
+                  "probed, so it has read nothing -- an unread manifest is not a clean one.")
+            print(f"  manifest looked for        : {'/'.join(MANIFEST_REL)} (under each root below)")
+            for cand in probed:
+                print(f"    - {cand}")
+            return None, None
+        return Path(cand_root).resolve(), root_source
+    return Path(root).resolve(), "the contract root argument"
+
+
+def _load_entries(manifest: Path):
+    """The manifest entries list, or None after printing the refusal."""
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        print(f"FAIL: manifest is not valid JSON: {exc}  ({manifest})")
+        return None
+    if not isinstance(data, dict):
+        print("FAIL: manifest must be an object with 'version' = 1")
+        return None
+    # type(...) is int, not == 1: bool is an int subclass in Python and
+    # 1.0 == 1, so {"version": true} and {"version": 1.0} both used to
+    # read as version 1 and PASS. A non-integer version is a malformed
+    # manifest, refused naming the field, like every other unread input.
+    if type(data.get("version")) is not int or data["version"] != 1:
+        print(f"FAIL: manifest 'version' must be the integer 1 "
+              f"(got {data.get('version')!r})")
+        return None
+    # A missing 'entries' key is a malformed manifest, not an empty registry:
+    # defaulting it to [] read a typo'd key ('entires', carrying an expired
+    # entry) as "0 entries, none expired" PASS -- the registry vanished and
+    # the gate printed clean over it. An explicit "entries": [] is the valid
+    # empty shape and still passes; absent is refused, like every other
+    # input this gate cannot read.
+    if "entries" not in data:
+        print("FAIL: manifest 'entries' is missing -- an absent registry is not "
+              "an empty one; refusing to read it as 0 entries")
+        return None
+    entries = data["entries"]
+    if not isinstance(entries, list):
+        print("FAIL: manifest 'entries' must be a list")
+        return None
+    return entries
+
+
+def _date_violations(label, entry, today, violations) -> int:
+    """Grade the date/expiry fields; return the expired count."""
+    expired = 0
+    for field in ("date", "expiry"):
+        value = entry.get(field)
+        if not isinstance(value, str) or not value:
+            continue  # already recorded as a missing required field
+        if not DATE_RE.match(value):
+            violations.append(f"{label}: '{field}' must be YYYY-MM-DD (got '{value}')")
+            continue
+        try:
+            parsed = datetime.date.fromisoformat(value)
+        except ValueError:
+            violations.append(
+                f"{label}: '{field}' is not a real calendar date (got '{value}')")
+            continue
+        if field == "expiry" and parsed < today:
+            expired += 1
+            violations.append(
+                f"{label}: EXPIRED on {value} — re-investigate the flake, "
+                f"fix it, or renew the quarantine with an updated issue"
+            )
+    return expired
+
+
+def _grade_entries(entries, today):
+    violations = []
+    expired = 0
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            violations.append(f"entry[{i}] is not an object")
+            continue
+        label = entry.get("test") or f"entry[{i}]"
+        for field in REQUIRED_FIELDS:
+            value = entry.get(field)
+            if not isinstance(value, str) or not value.strip():
+                violations.append(f"{label}: missing required field '{field}'")
+        issue = entry.get("issue")
+        if isinstance(issue, str) and issue and not ISSUE_RE.match(issue.strip()):
+            violations.append(f"{label}: 'issue' must be a URL or #NN (got '{issue}')")
+        expired += _date_violations(label, entry, today, violations)
+    return violations, expired
 
 
 def main(argv=None, root=None) -> int:
@@ -488,22 +584,9 @@ def main(argv=None, root=None) -> int:
         return reject_unknown_flag(flag)
     report_only = "--report" in argv
 
+    root, root_source = _contract_root(root)
     if root is None:
-        cand_root, root_source, probed = resolve_root()
-        if cand_root is None:
-            # No manifest anywhere: the gate has read none of the tree it polices. Say so with
-            # the paths it looked at, so nobody reads a refusal as a pass on an empty registry.
-            print("FAIL: flaky-quarantine.json was found under none of the roots this gate "
-                  "probed, so it has read nothing -- an unread manifest is not a clean one.")
-            print(f"  manifest looked for        : {'/'.join(MANIFEST_REL)} (under each root below)")
-            for cand in probed:
-                print(f"    - {cand}")
-            return 1
-        root = cand_root
-    else:
-        root_source = "the contract root argument"
-        probed = [Path(root).resolve()]
-    root = Path(root).resolve()
+        return 1
     if not root.joinpath(*MANIFEST_REL).is_file():
         print("FAIL: flaky-quarantine.json was not found under the contract root "
               "this gate was handed, so it has read nothing -- an unread manifest "
@@ -524,78 +607,10 @@ def main(argv=None, root=None) -> int:
               "not a passing one.")
         return 1
 
-    try:
-        data = json.loads(manifest.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        print(f"FAIL: manifest is not valid JSON: {exc}  ({manifest})")
+    entries = _load_entries(manifest)
+    if entries is None:
         return 1
-
-    if not isinstance(data, dict):
-        print("FAIL: manifest must be an object with 'version' = 1")
-        return 1
-    # type(...) is int, not == 1: bool is an int subclass in Python and
-    # 1.0 == 1, so {"version": true} and {"version": 1.0} both used to
-    # read as version 1 and PASS. A non-integer version is a malformed
-    # manifest, refused naming the field, like every other unread input.
-    if type(data.get("version")) is not int or data["version"] != 1:
-        print(f"FAIL: manifest 'version' must be the integer 1 "
-              f"(got {data.get('version')!r})")
-        return 1
-
-    # A missing 'entries' key is a malformed manifest, not an empty registry:
-    # defaulting it to [] read a typo'd key ('entires', carrying an expired
-    # entry) as "0 entries, none expired" PASS -- the registry vanished and
-    # the gate printed clean over it. An explicit "entries": [] is the valid
-    # empty shape and still passes; absent is refused, like every other
-    # input this gate cannot read.
-    if "entries" not in data:
-        print("FAIL: manifest 'entries' is missing -- an absent registry is not "
-              "an empty one; refusing to read it as 0 entries")
-        return 1
-    entries = data["entries"]
-    if not isinstance(entries, list):
-        print("FAIL: manifest 'entries' must be a list")
-        return 1
-
-    today = datetime.date.today()
-    violations = []
-    expired = 0
-
-    for i, entry in enumerate(entries):
-        if not isinstance(entry, dict):
-            violations.append(f"entry[{i}] is not an object")
-            continue
-
-        label = entry.get("test") or f"entry[{i}]"
-
-        for field in REQUIRED_FIELDS:
-            value = entry.get(field)
-            if not isinstance(value, str) or not value.strip():
-                violations.append(f"{label}: missing required field '{field}'")
-
-        issue = entry.get("issue")
-        if isinstance(issue, str) and issue and not ISSUE_RE.match(issue.strip()):
-            violations.append(f"{label}: 'issue' must be a URL or #NN (got '{issue}')")
-
-        for field in ("date", "expiry"):
-            value = entry.get(field)
-            if not isinstance(value, str) or not value:
-                continue  # already recorded as a missing required field
-            if not DATE_RE.match(value):
-                violations.append(f"{label}: '{field}' must be YYYY-MM-DD (got '{value}')")
-                continue
-            try:
-                parsed = datetime.date.fromisoformat(value)
-            except ValueError:
-                violations.append(
-                    f"{label}: '{field}' is not a real calendar date (got '{value}')")
-                continue
-            if field == "expiry" and parsed < today:
-                expired += 1
-                violations.append(
-                    f"{label}: EXPIRED on {value} — re-investigate the flake, "
-                    f"fix it, or renew the quarantine with an updated issue"
-                )
+    violations, expired = _grade_entries(entries, datetime.date.today())
 
     if report_only:
         print(f"INFO: {len(entries)} quarantined test(s), {expired} expired, "

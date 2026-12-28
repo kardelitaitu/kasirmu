@@ -40,6 +40,68 @@ SOURCE_PREFIX = "crates/kasirmu-core/src/"
 DEFAULT_BASELINE = REPO / "scripts/verify/clippy-allow-budget-baseline.json"
 
 
+def _parse_diagnostic_line(number: int, line: str) -> dict:
+    try:
+        item = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"diagnostics line {number} is not JSON ({exc}); the stream is "
+            "truncated or corrupt, so its counts would understate the budget"
+        ) from exc
+    if not isinstance(item, dict):
+        raise ValueError(
+            f"diagnostics line {number} is not a Cargo JSON object; refusing "
+            "to guess what measurement it came from"
+        )
+    return item
+
+
+def _is_fresh_core_artifact(item: dict) -> bool:
+    manifest = str(item.get("manifest_path") or "").replace("\\", "/")
+    package = str(item.get("package_id") or "")
+    return item.get("fresh") is False and (
+        manifest.endswith("crates/kasirmu-core/Cargo.toml")
+        or "kasirmu-core" in package
+    )
+
+
+def _clippy_lint_of(number: int, item: dict) -> str | None:
+    message = item.get("message")
+    if not isinstance(message, dict):
+        raise ValueError(f"diagnostics line {number}: compiler-message has no message object")
+    code = message.get("code")
+    lint = code.get("code") if isinstance(code, dict) else None
+    if not isinstance(lint, str) or not lint.startswith("clippy::"):
+        return None
+    return lint
+
+
+def _primary_span_keys(number: int, item: dict, lint: str):
+    spans = item["message"].get("spans")
+    if not isinstance(spans, list):
+        raise ValueError(f"diagnostics line {number}: compiler-message spans is not a list")
+    for span in spans:
+        if not isinstance(span, dict):
+            raise ValueError(f"diagnostics line {number}: span is not an object")
+        if not span.get("is_primary"):
+            continue
+        file_name = str(span.get("file_name") or "").replace("\\", "/")
+        if SOURCE_PREFIX not in file_name:
+            continue
+        # Cargo may print either a relative path or an absolute path.
+        file_name = file_name[file_name.index(SOURCE_PREFIX):]
+        line_number = span.get("line_start")
+        column = span.get("column_start")
+        if (
+            isinstance(line_number, bool) or not isinstance(line_number, int)
+            or isinstance(column, bool) or not isinstance(column, int)
+        ):
+            raise ValueError(
+                f"diagnostics line {number}: span line/column is not an integer"
+            )
+        yield (lint, file_name, line_number, column)
+
+
 def parse_diagnostics(lines: list[str]) -> dict:
     """Return deduplicated per-lint counts and unique source locations."""
     seen: set[tuple[str, str, int, int]] = set()
@@ -50,64 +112,21 @@ def parse_diagnostics(lines: list[str]) -> dict:
     for number, line in enumerate(lines, 1):
         if not line.strip():
             continue
-        try:
-            item = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"diagnostics line {number} is not JSON ({exc}); the stream is "
-                "truncated or corrupt, so its counts would understate the budget"
-            ) from exc
-        if not isinstance(item, dict):
-            raise ValueError(
-                f"diagnostics line {number} is not a Cargo JSON object; refusing "
-                "to guess what measurement it came from"
-            )
+        item = _parse_diagnostic_line(number, line)
         if item.get("reason") == "compiler-artifact":
-            manifest = str(item.get("manifest_path") or "").replace("\\", "/")
-            package = str(item.get("package_id") or "")
-            if item.get("fresh") is False and (
-                manifest.endswith("crates/kasirmu-core/Cargo.toml")
-                or "kasirmu-core" in package
-            ):
-                fresh_core_artifact = True
+            fresh_core_artifact = fresh_core_artifact or _is_fresh_core_artifact(item)
             continue
         if item.get("reason") != "compiler-message":
             continue
         compiler_messages += 1
-        message = item.get("message")
-        if not isinstance(message, dict):
-            raise ValueError(f"diagnostics line {number}: compiler-message has no message object")
-        code = message.get("code")
-        lint = code.get("code") if isinstance(code, dict) else None
-        if not isinstance(lint, str) or not lint.startswith("clippy::"):
+        lint = _clippy_lint_of(number, item)
+        if lint is None:
             continue
-        spans = message.get("spans")
-        if not isinstance(spans, list):
-            raise ValueError(f"diagnostics line {number}: compiler-message spans is not a list")
-        for span in spans:
-            if not isinstance(span, dict):
-                raise ValueError(f"diagnostics line {number}: span is not an object")
-            if not span.get("is_primary"):
-                continue
-            file_name = str(span.get("file_name") or "").replace("\\", "/")
-            if SOURCE_PREFIX not in file_name:
-                continue
-            # Cargo may print either a relative path or an absolute path.
-            file_name = file_name[file_name.index(SOURCE_PREFIX):]
-            line_number = span.get("line_start")
-            column = span.get("column_start")
-            if (
-                isinstance(line_number, bool) or not isinstance(line_number, int)
-                or isinstance(column, bool) or not isinstance(column, int)
-            ):
-                raise ValueError(
-                    f"diagnostics line {number}: span line/column is not an integer"
-                )
-            key = (lint, file_name, line_number, column)
+        for key in _primary_span_keys(number, item, lint):
             if key in seen:
                 continue
             seen.add(key)
-            locations.add((file_name, line_number, column))
+            locations.add(key[1:])
             counts[lint] += 1
     if compiler_messages == 0 and not fresh_core_artifact:
         raise ValueError(
