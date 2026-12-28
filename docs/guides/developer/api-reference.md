@@ -292,7 +292,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`create_backup_scoped`** [D] — Create backup, resolved from a session token (the ungated `create_backup` was deleted 2026-12-26).
 - **`export_data`** [D+T] — Export data.
 - **`get_backup_status_scoped`** [D] — Get backup status, resolved from a session token (the ungated `get_backup_status` was deleted 2026-12-26).
-- **`import_data`** [D+T] — Import data. Preflight refuses a package carrying a negative product price/cost or a negative customer loyalty-points/total-spent value, naming the row (e.g. `package customer {id} carries negative loyalty points ({v})`); nothing is imported. Settings rows are filtered per row, not preflight-refused: an admitted portable row must also pass the typed-value gate in the shared ingest funnel (`Settings::set_with_policy` under a filtering policy, the same gate the local tracked funnel and the sync receiving door apply), its canonical value is stored, and a value the readers cannot use (a negative `credit.max_limit`, a garbage `currency.default`, an unknown `tax.rounding_mode`) is skipped — counted as refused, never as imported, with any existing value left standing and the rest of the import continuing; the warning names the key and policy, never the value.
+- **`import_data`** [D+T] — Import data. Preflight refuses a package carrying a negative product price/cost or a negative customer loyalty-points/total-spent value, naming the row (e.g. `package customer {id} carries negative loyalty points ({v})`); nothing is imported. Settings rows are filtered per row, not preflight-refused: an admitted portable row must also pass the typed-value gate in the shared ingest funnel (`Settings::set_with_policy` under a filtering policy, the same gate the local tracked funnel and the sync receiving door apply), its canonical value is stored, and a value the readers cannot use (a negative `credit.max_limit`, `receipt.margin_*`, or `credit.reminder_interval`, a garbage `currency.default`, an unknown `tax.rounding_mode`) is skipped — counted as refused, never as imported, with any existing value left standing and the rest of the import continuing; the warning names the key and policy, never the value.
 - **`import_preview`** [D+T] — Import preview. Runs the same preflight, so the same negative product/customer values refuse here too.
 
 - **`create_backup_to`** [T] — Backup the database to an operator-chosen destination (tablet only).
@@ -771,9 +771,9 @@ compiled cold-boot market profile.
 - **`get_store_settings_scoped`** [D+T] — Get store settings resolved from a session token. ADR #7.
 - **`get_user_preferences_scoped`** [D+T] — Get user preferences resolved from a session token. ADR #7.
 - **`list_credit_sales_scoped`** [D+T] — List credit sales for the store resolved from a session token. ADR #7.
-- **`set_credit_settings_scoped`** [D+T] — Set credit settings resolved from a session token. ADR #7.
+- **`set_credit_settings_scoped`** [D+T] — Set credit settings resolved from a session token. ADR #7. A negative credit reminder interval or credit max limit is refused and nothing is written; a stored negative reminder interval reads back as the default (24 h), while a planted negative max limit still reads back (only the write doors refuse it).
 - **`set_hardware_settings_scoped`** [D+T] — Set hardware settings resolved from a session token. ADR #7.
-- **`set_receipt_settings_scoped`** [D+T] — Set receipt settings resolved from a session token. ADR #7.
+- **`set_receipt_settings_scoped`** [D+T] — Set receipt settings resolved from a session token. ADR #7. Negative receipt margins are refused and nothing is written; a stored negative margin reads back as the default (0 mm).
 - **`set_setting_scoped`** [D+T] — Write (or overwrite) a single setting value resolved from a session token. ADR #7.
 - **`set_settings_scoped`** [D+T] — Write (or overwrite) multiple settings in a single transaction, resolved from a session token. ADR #7.
 - **`set_store_settings_scoped`** [D+T] — Set store settings resolved from a session token. ADR #7.

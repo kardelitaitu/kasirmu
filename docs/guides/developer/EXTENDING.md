@@ -188,8 +188,20 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 | GET | `/api/sync/status` | JWT | pending/conflict counts |
 | GET | `/api/sync/snapshot` | JWT | full snapshot pull (ETag/304, 15-min per-tenant cache) |
 | POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only |
+| POST | `/api/webhooks/midtrans` | SHA-512 signature | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
 | GET/POST | `/api/webhooks` · DELETE `/api/webhooks/{id}` | admin key | **outbound** webhook endpoint registry for your scripts (§7.4) |
 
+> `transaction_status` is not part of the Midtrans signature (which covers
+> `order_id`, `status_code`, `gross_amount`, and the server key), so the
+> cloud handler never trusts it alone: settlement requires the signed
+> `status_code` to be `200`, and a `refund`/`void` status on any other signed
+> code (e.g. a replayed pending `201` or expire `203` notification with the
+> status flipped) is answered `200 ignored` (`money_back_not_signed`)
+> without touching the ledger, so it cannot mint a terminal money-back
+> record that would block the genuine settlement. A flipped copy of the
+> settlement notification itself carries identical signed fields and remains
+> a fail-closed, operator-reconcilable residual.
+>
 > The OpenAPI spec also declares tag groups (Inventory, Orders, Reports,
 > Customers, Notifications, Analytics) with **no paths behind them** —
 > forward-looking labels, not endpoints. Do not code against them.

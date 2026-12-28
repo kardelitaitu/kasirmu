@@ -1828,7 +1828,7 @@
    "path": "docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
    "class": "claims",
    "title": "ADR #51: Sealed Settings Ingest Policy",
-   "lines": 202,
+   "lines": 212,
    "headings": [
     "ADR #51: Sealed Settings Ingest Policy",
     "Context",
@@ -1837,7 +1837,7 @@
     "Accepted losses",
     "What this does not do"
    ],
-   "keywords": "admits api bridge cli core crates device door every funnel kasirmu key lane lanes list local name never package platform raw read refusal rows server set sinkronisasi src still sync tests typed value",
+   "keywords": "admits api bridge cli core crates device door every funnel kasirmu key lane lanes list local never package platform raw read refusal rows server set sinkronisasi src still sync tests typed value write",
    "audited": "2026-10-11"
   },
   {
@@ -2697,7 +2697,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 564,
+   "lines": 576,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2726,7 +2726,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amplop any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev envelope events every exchange full http images install internal invalid inventory json kasirmu kategori lib limit list live memos never openapi opname panel penjualan permission plan pos post preset primary products produk pull push rates reference refund register retur returns revision router sales scope scripts secret served settings sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid",
+   "keywords": "against amplop any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev envelope events every exchange full http images install internal invalid inventory json kasirmu kategori lib limit list live memos never openapi opname panel penjualan permission plan pos post preset primary products produk push rates reference refund register retur returns revision router sales scope scripts secret served settings signed sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid",
    "audited": "2026-12-09"
   },
   {
@@ -2858,7 +2858,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps assignment bindings blank both caller cancel cannot card cashier check count create delete desktop device dinamis entity every gift instance jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed live local lokasi loyalitas name never opname order pajak pause payment pelanggan pembayaran pengguna penjualan produk profile quota rate read refused registered requires resolved resume retur returns row sale sales scoped sections server session set sinkronisasi specta src status stock stok store stored summary table tablet tauri tenant token toko update url user variant workspace write",
+   "keywords": "account active adr any apps assignment bindings blank both caller cancel card cashier check count create delete desktop device dinamis entity every gift instance jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed live local lokasi loyalitas name never opname order pajak pause payment pelanggan pembayaran pengguna penjualan produk profile quota rate read receipt refused registered requires resolved resume retur returns row sale sales scoped sections server session set sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko update url user variant workspace write",
    "audited": "2026-10-11"
   },
   {
