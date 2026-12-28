@@ -14425,3 +14425,21 @@ that toasts `payment-toast-kds-failed` (`1218-1222` and `2009-2013`). That catch
 Every failure is already reported by the callee, and nothing between them can throw (a Map set and
 an array map over plain values). So the four statements are dead, and the toast they would raise is
 already raised by each callee with the same message.
+
+## Round 250 — the swipe that goes back (2026-12-28)
+
+The tablet's back gesture on the payment dialog is a `useSwipe` right handler that calls
+`animateLeave(onClose)` when the sale is neither committing nor done (`PaymentModal.tsx:334-336`).
+The call had never executed: every dismissal case used a pointer, and the gesture is touch-only.
+
+One case now drives it, and pins the threshold from the other side in the same test:
+
+| gesture | expectation |
+|---|---|
+| touchstart 10 -> touchend 40 (30 px) | nothing happens, no exit class |
+| touchstart 10 -> touchend 140 (130 px, 4 px vertical drift) | the dialog closes |
+
+`useSwipe` (ui/src/hooks/useSwipe.ts) qualifies a swipe only when the horizontal distance exceeds
+BOTH the vertical drift and 50 px, and the gesture lasts at most 300 ms; `fireEvent.touchStart` with
+`touches` and `fireEvent.touchEnd` with `changedTouches` is enough under jsdom — no timers needed
+beyond the dialog's own 300 ms exit. Measured: `:336` 0 -> 1.

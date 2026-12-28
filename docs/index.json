@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 14428,
+   "lines": 14446,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16723,7 +16723,8 @@
     "Round 246 — the Redis pair lands, and five crate floors move (2026-12-28)",
     "Round 247 — a legacy replay test, worth one line and one contract (2026-12-28)",
     "Round 248 — how the payment dialog closes, and a census that drifted again (2026-12-28)",
-    "Round 249 — the shortfall parser's four gates, and a catch that cannot run (2026-12-28)"
+    "Round 249 — the shortfall parser's four gates, and a catch that cannot run (2026-12-28)",
+    "Round 250 — the swipe that goes back (2026-12-28)"
    ],
    "keywords": "amplop bindings cabang case disabled diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

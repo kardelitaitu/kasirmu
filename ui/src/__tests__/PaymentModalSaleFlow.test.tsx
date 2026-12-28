@@ -6023,6 +6023,33 @@ describe('PaymentModal — dismissal semantics (round 248)', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('closes on a right swipe, and ignores one that is too short', async () => {
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+
+    // Under the 50 px floor: nothing happens.
+    fireEvent.touchStart(overlay, { touches: [{ clientX: 10, clientY: 10 }] });
+    fireEvent.touchEnd(overlay, { changedTouches: [{ clientX: 40, clientY: 12 }] });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+
+    // A qualifying right swipe (distance > vertical drift, > 50 px, < 300 ms).
+    fireEvent.touchStart(overlay, { touches: [{ clientX: 10, clientY: 10 }] });
+    fireEvent.touchEnd(overlay, { changedTouches: [{ clientX: 140, clientY: 14 }] });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  });
+
   it('leaves a nested customer-search dialog to own the click', async () => {
     // The roster reader must answer with an ARRAY: the overlay renders a derived
     // list, so the shared mock's {""} default would throw on .map.
