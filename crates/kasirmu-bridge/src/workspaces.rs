@@ -192,28 +192,21 @@ fn require_store_access(
     user_id: &str,
     store_id: &str,
 ) -> Result<(), BridgeError> {
-    let has_access_rows: bool = conn.query_row(
-        "SELECT COUNT(*) > 0 FROM user_location_access WHERE user_id = ?1",
-        rusqlite::params![user_id],
-        |row| row.get(0),
+    let (has_access_rows, allowed): (bool, bool) = conn.query_row(
+        "SELECT COUNT(*) > 0, COALESCE(MAX(location_id = ?2), 0) \
+         FROM user_location_access WHERE user_id = ?1",
+        rusqlite::params![user_id, store_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if has_access_rows {
-        let allowed: bool = conn.query_row(
-            "SELECT COUNT(*) > 0 FROM user_location_access \
-             WHERE user_id = ?1 AND location_id = ?2",
-            rusqlite::params![user_id, store_id],
-            |row| row.get(0),
-        )?;
-        if !allowed {
-            tracing::warn!(
-                user_id = %user_id,
-                store_id = %store_id,
-                "workspace listing denied — store outside the caller access"
-            );
-            return Err(BridgeError::PermissionDenied(
-                "store is outside the caller access".into(),
-            ));
-        }
+    if has_access_rows && !allowed {
+        tracing::warn!(
+            user_id = %user_id,
+            store_id = %store_id,
+            "workspace listing denied — store outside the caller access"
+        );
+        return Err(BridgeError::PermissionDenied(
+            "store is outside the caller access".into(),
+        ));
     }
     Ok(())
 }
@@ -276,11 +269,15 @@ fn require_instance_row_scope(
 }
 
 /// The caller's assignment from the global identity DB (write doors).
+/// The account must be live: the permission gate checks `is_active`
+/// only, so a trashed-but-active admin would otherwise rename/archive.
 async fn caller_assignment(
     ctx: &BridgeCtx<'_>,
     user_id: &str,
 ) -> Result<Option<Assignment>, BridgeError> {
-    Ok(Store::new(&*ctx.lock_global().await).assignment_for_user(user_id)?)
+    let global = ctx.lock_global().await;
+    live_role_id(&Store::new(&global), user_id)?;
+    Ok(Store::new(&global).assignment_for_user(user_id)?)
 }
 
 /// Live account-row role (missing/inactive/trashed refused):
@@ -596,6 +593,7 @@ pub async fn create_workspace_instance_scoped(
         let global = ctx.lock_global().await;
         let sub = load_subscription(&global, true)?;
         let assignment = Store::new(&global).assignment_for_user(&session.user_id)?;
+        live_role_id(&Store::new(&global), &session.user_id)?;
         (sub, assignment)
     };
     require_write_scope(&assignment, &req.store_id, &req.type_key)?;
