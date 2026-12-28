@@ -212,15 +212,20 @@ pub fn detect_device_abi() -> &'static str {
 }
 
 /// Select matching asset from platforms map: exact ABI -> android-universal.
+///
+/// Only assets inside the trust boundary (trusted URL, well-formed digest)
+/// are candidates, in that order: an untrusted exact-ABI entry must not
+/// shadow a trusted universal build the device could install instead.
 pub fn select_platform_asset(
     platforms: &HashMap<String, AndroidPlatformAsset>,
     device_abi: &str,
 ) -> Option<(String, AndroidPlatformAsset)> {
-    if let Some(asset) = platforms.get(device_abi) {
-        return Some((device_abi.to_string(), asset.clone()));
-    }
-    if let Some(asset) = platforms.get("android-universal") {
-        return Some(("android-universal".to_string(), asset.clone()));
+    for abi in [device_abi, "android-universal"] {
+        if let Some(asset) = platforms.get(abi).filter(|asset| {
+            update_url_is_trusted(&asset.url) && sha256_hex_is_well_formed(&asset.sha256)
+        }) {
+            return Some((abi.to_string(), asset.clone()));
+        }
     }
     None
 }
@@ -397,14 +402,12 @@ pub fn decide_update(
     device_abi: &str,
 ) -> UpdateCheckResult {
     let newer = is_version_newer(current_version, &manifest.version);
-    let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
-
     // An asset outside the trust boundary (plain-HTTP url, malformed digest)
     // is not installable: offering it would let a rewritten manifest verify
-    // its own APK. It reads as release_without_asset, not as up to date.
-    let selected_asset = selected_asset.filter(|(_, asset)| {
-        update_url_is_trusted(&asset.url) && sha256_hex_is_well_formed(&asset.sha256)
-    });
+    // its own APK. Selection skips such assets, so a trusted universal build
+    // still serves the device; with none trusted it reads as
+    // release_without_asset, not as up to date.
+    let selected_asset = select_platform_asset(&manifest.platforms, device_abi);
     let (abi_matched, download_url, file_size_bytes, sha256) = match selected_asset {
         Some((platform, asset)) => (
             Some(platform),

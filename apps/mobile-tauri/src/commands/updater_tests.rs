@@ -21,7 +21,7 @@ fn test_select_platform_asset_exact_match() {
         "android-arm64-v8a".to_string(),
         AndroidPlatformAsset {
             url: "https://example.com/arm64.apk".to_string(),
-            sha256: "abc123arm64".to_string(),
+            sha256: "a".repeat(64),
             size_bytes: 50_000_000,
         },
     );
@@ -29,7 +29,7 @@ fn test_select_platform_asset_exact_match() {
         "android-universal".to_string(),
         AndroidPlatformAsset {
             url: "https://example.com/universal.apk".to_string(),
-            sha256: "abc123universal".to_string(),
+            sha256: "b".repeat(64),
             size_bytes: 80_000_000,
         },
     );
@@ -47,7 +47,7 @@ fn test_select_platform_asset_universal_fallback() {
         "android-universal".to_string(),
         AndroidPlatformAsset {
             url: "https://example.com/universal.apk".to_string(),
-            sha256: "abc123universal".to_string(),
+            sha256: "b".repeat(64),
             size_bytes: 80_000_000,
         },
     );
@@ -900,7 +900,7 @@ fn a_below_floor_device_still_gets_the_download() {
             "platforms": {
                 "android-arm64-v8a": {
                     "url": "https://example.com/app.apk",
-                    "sha256": "abc",
+                    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                     "size_bytes": 1024
                 }
             }
@@ -1057,6 +1057,60 @@ fn decide_update_falls_back_to_the_universal_asset() {
     assert!(result.update_available);
     assert_eq!(result.abi_matched.as_deref(), Some("android-universal"));
     assert_eq!(result.file_size_bytes, Some(2048));
+}
+
+#[test]
+fn decide_update_falls_back_when_the_exact_asset_is_untrusted() {
+    // The exact-ABI asset rides plain HTTP, so it is outside the trust
+    // boundary -- but the same release carries a trusted universal build
+    // this device can install. Refusing the whole update would strand the
+    // tablet (below the minimum version, worst case) over one bad asset
+    // entry when a safe one sits beside it.
+    let mut manifest = manifest_at("0.0.42", None, Some("http://example.com/arm64.apk"));
+    manifest.platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "https://example.com/universal.apk".to_string(),
+            sha256: "b".repeat(64),
+            size_bytes: 2048,
+        },
+    );
+    let result = decide_update(manifest, "0.0.41", "android-arm64-v8a");
+    assert!(result.update_available);
+    assert_eq!(result.abi_matched.as_deref(), Some("android-universal"));
+    assert_eq!(
+        result.download_url.as_deref(),
+        Some("https://example.com/universal.apk")
+    );
+    assert_eq!(result.sha256.as_deref(), Some("b".repeat(64).as_str()));
+    assert_eq!(result.file_size_bytes, Some(2048));
+    assert!(!result.release_without_asset);
+}
+
+#[test]
+fn decide_update_offers_nothing_when_every_candidate_is_untrusted() {
+    // The fallback must not become a laundering path: an exact asset with a
+    // malformed digest and a universal asset on plain HTTP are both outside
+    // the trust boundary, so there is still nothing installable to offer.
+    let mut manifest = manifest_at("0.0.42", None, Some("https://example.com/arm64.apk"));
+    manifest
+        .platforms
+        .get_mut("android-arm64-v8a")
+        .expect("asset")
+        .sha256 = "not-a-digest".to_string();
+    manifest.platforms.insert(
+        "android-universal".to_string(),
+        AndroidPlatformAsset {
+            url: "http://example.com/universal.apk".to_string(),
+            sha256: "b".repeat(64),
+            size_bytes: 2048,
+        },
+    );
+    let result = decide_update(manifest, "0.0.41", "android-arm64-v8a");
+    assert!(!result.update_available);
+    assert!(result.download_url.is_none());
+    assert!(result.abi_matched.is_none());
+    assert!(result.release_without_asset);
 }
 
 #[test]
