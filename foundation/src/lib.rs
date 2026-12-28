@@ -72,6 +72,7 @@ live work.
 //! - [`errors`] — shared error types
 //! - [`data_paths`] — data-management path policy (output-path protection, export arms/window)
 //! - [`desktop_link`] — device-link callback shapes, browser pages, redirect parsing and link policy
+//! - [`identity`] — identity normalisation/classification seam and the CRDT tenant gate
 //! - [`pre_pull_backup`] — pre-pull backup naming, retention and disposal
 //! - [`rate_limiter`] — sliding-window login PIN rate limiter
 //! - [`topology`] — semantic validation for the topology graph
@@ -105,6 +106,7 @@ pub mod enums;
 pub mod errors;
 pub mod events;
 pub mod gift_card;
+pub mod identity;
 pub mod inventory;
 pub mod lan_passphrase;
 pub mod loyalty;

@@ -13,6 +13,7 @@
 use tauri::{Manager, command};
 
 use crate::error::AppError;
+use foundation::identity::trimmed_identity_strict_control;
 
 pub use kasirmu_bridge::diagnostics::{CrashReport, DiagnosticExportResult};
 pub use kasirmu_bridge::health::VersionInfo;
@@ -100,14 +101,12 @@ pub(crate) async fn resolve_device_id(state: &crate::state::AppState) -> Result<
     Ok(id)
 }
 
-/// The identity this root writer may return or persist: trimmed, with
-/// blank read as absent (the boot/LAN classifier), and control chars
-/// refused outright — a garbled identity is no identity, and persisting
-/// one verbatim would flip or share the terminal binding between the
-/// consumers that trim and the ones that trust the stored value.
-fn normalized_device_id(id: Option<String>) -> Option<String> {
-    crate::state::normalize_terminal_id(id).filter(|id| !id.chars().any(char::is_control))
-}
+// The identity this root writer may return or persist is classified
+// by `trimmed_identity_strict_control` (foundation identity seam):
+// trimmed, blank read as absent, control chars refused outright — a
+// garbled identity is no identity, and persisting one verbatim would
+// flip or share the terminal binding between the consumers that trim
+// and the ones that trust the stored value.
 
 pub(crate) fn resolve_persistent_device_id(
     conn: &rusqlite::Connection,
@@ -115,7 +114,7 @@ pub(crate) fn resolve_persistent_device_id(
 ) -> Result<String, AppError> {
     if !is_android
         && let Ok(id) = std::env::var(COMPUTERNAME_ENV).or_else(|_| std::env::var(HOSTNAME_ENV))
-        && let Some(id) = normalized_device_id(Some(id))
+        && let Some(id) = trimmed_identity_strict_control(Some(id))
     {
         return Ok(id);
     }
@@ -125,7 +124,7 @@ pub(crate) fn resolve_persistent_device_id(
     // must not look like "first boot", because the code below would then mint
     // a fresh random device id and report an identity the tablet never stored.
     if let Some(raw_id) = kasirmu_core::Settings::get(conn, "device.terminal_id")?
-        && let Some(id) = normalized_device_id(Some(raw_id.clone()))
+        && let Some(id) = trimmed_identity_strict_control(Some(raw_id.clone()))
     {
         // Repair a padded stored spelling in place: returning the trimmed
         // id while leaving the padded one persisted keeps the flip alive
@@ -149,7 +148,7 @@ pub(crate) fn resolve_persistent_device_id(
     // identity every such tablet shares, so blank/control-char rows fall
     // through to the fresh-install UUID like zero/multiple rows do.
     let id = match existing_rows.as_slice() {
-        [only] => normalized_device_id(Some(only.clone())),
+        [only] => trimmed_identity_strict_control(Some(only.clone())),
         _ => None,
     }
     .unwrap_or_else(|| format!("android-{}", uuid::Uuid::new_v4().simple()));

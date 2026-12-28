@@ -6,6 +6,7 @@
 //! starts the forwarders once state exists.
 
 use crate::state::AppState;
+use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use tauri::{Emitter, Manager};
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -322,7 +323,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                                     && let Ok(db) = conn.lock()
                                 {
-                                    let store_tenant = trimmed_tenant_id(
+                                    let store_tenant = trimmed_identity(
                                         kasirmu_core::Settings::get(&db, "license.tenant_id")
                                             .ok()
                                             .flatten(),
@@ -516,56 +517,6 @@ fn resolve_lan_bind_addr(bind: &str, has_operator_psk: bool) -> String {
         return LOOPBACK.to_string();
     }
     std::net::SocketAddr::new(ip, 9180).to_string()
-}
-
-/// Normalize a stored/wire tenant id before the exact-match CRDT
-/// tenant gate compares it: surrounding whitespace is operator paste
-/// noise (a padded stored `license.tenant_id` or wire tenant
-/// mismatched the same tenant unpadded and every replicated delta
-/// was skipped), and a blank value is unstamped, not a tenant named
-/// spaces. Mirrors the mobile shell's `trimmed_lan_value`.
-fn trimmed_tenant_id(value: Option<String>) -> Option<String> {
-    value
-        .map(|tenant| tenant.trim().to_string())
-        .filter(|tenant| !tenant.is_empty())
-}
-
-/// Whether a replicated CRDT batch belongs to this store, judged on
-/// EVERY item in the batch.
-///
-/// `apply_crdt_delta_batch` inserts the whole batch into the store's
-/// outbox, so judging only the first item (the previous gate) let a
-/// batch whose first item was this store's — or blank — carry another
-/// tenant's sale/stock mutations into this store and on to the cloud.
-/// A blank item tenant is unstamped (queued before tenant stamping)
-/// and keeps the legacy apply; any stamped item naming a different
-/// tenant than a stamped store refuses the batch, and a batch mixing
-/// two stamped tenants refuses even for an unstamped store — it
-/// cannot belong to one store. Surrounding whitespace is paste noise
-/// on both sides. Mirrors the mobile shell's
-/// `crdt_batch_belongs_to_store`; hoisting both into `kasirmu-lan`
-/// beside `delta_belongs_to_store` is the recorded follow-up.
-fn crdt_batch_belongs_to_store<'a>(
-    store_tenant: Option<&str>,
-    item_tenants: impl IntoIterator<Item = &'a str>,
-) -> bool {
-    let store = store_tenant.map(str::trim).filter(|t| !t.is_empty());
-    let mut batch_tenant: Option<&str> = None;
-    for item in item_tenants {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match batch_tenant {
-            None => batch_tenant = Some(item),
-            Some(seen) if seen != item => return false,
-            _ => {}
-        }
-    }
-    match (store, batch_tenant) {
-        (Some(store), Some(batch)) => store == batch,
-        _ => true,
-    }
 }
 
 /// Setting that holds the sealed noise-psk-v2 material for this terminal:

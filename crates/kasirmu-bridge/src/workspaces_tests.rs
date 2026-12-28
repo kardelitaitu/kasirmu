@@ -4267,6 +4267,39 @@ fn s32d_boot_device_id_explicit_wins_and_empty_env_does_not_shadow() {
     );
 }
 
+/// Boot lookup must use the same identity classifier as the doors
+/// that mint the id: a padded explicit/env value names the trimmed
+/// terminal, and a blank or control-carrying value is absent, not a
+/// lookup key that can never match (or matches a shared blank row).
+#[test]
+fn boot_device_id_trims_padding_and_skips_blank_or_control_values() {
+    let lookup = |name: &str| match name {
+        "COMPUTERNAME" => Some("   ".to_string()),
+        "HOSTNAME" => Some("  tablet-host\n".to_string()),
+        _ => None,
+    };
+    assert_eq!(
+        resolve_boot_device_id(Some("  tablet-explicit ".into()), lookup),
+        "tablet-explicit"
+    );
+    assert_eq!(resolve_boot_device_id(None, lookup), "tablet-host");
+    assert_eq!(
+        resolve_boot_device_id(Some("  ".into()), lookup),
+        "tablet-host",
+        "a blank explicit id falls through like an empty one"
+    );
+    assert_eq!(
+        resolve_boot_device_id(Some("tablet\u{7}explicit".into()), lookup),
+        "tablet-host",
+        "a control-carrying explicit id is no identity"
+    );
+    assert_eq!(
+        resolve_boot_device_id(None, |_| Some("host\u{7}name".to_string())),
+        "",
+        "control-carrying env values alone are still no device id"
+    );
+}
+
 #[tokio::test]
 async fn s32d_owner_assigning_membership_to_a_ghost_user_refuses_by_name() {
     // An org-global owner passes the staff-reach gate for any

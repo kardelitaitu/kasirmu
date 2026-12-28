@@ -550,7 +550,7 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
 /// that trusts the cache verbatim can present a blank/padded identity
 /// that the next boot would read back trimmed or absent.
 pub(crate) fn normalize_terminal_id(id: Option<String>) -> Option<String> {
-    crate::lan_identity::trimmed_lan_value(id)
+    foundation::identity::trimmed_identity(id)
 }
 
 /// The persisted terminal identity (`device.terminal_id`, written by the

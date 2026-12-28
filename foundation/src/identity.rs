@@ -1,0 +1,136 @@
+//! The one identity seam: how a stored or wire identity string is
+//! normalised, and when it is refused instead.
+//!
+//! Identity helpers had diverged per consumer — the tablet and desktop
+//! LAN shells each carried a trim-and-blank classifier plus a copy of
+//! the CRDT tenant gate, the tablet health flow layered a control-char
+//! refusal on top, the cloud materializer spelled the strict rule
+//! inline, and the bridge hostname/boot doors used weaker
+//! empty-only checks that let a blank or padded name win verbatim.
+//! Two spellings of one identity are two identities to every
+//! exact-match consumer downstream (terminal binding, tenant gate,
+//! idempotency key), so the classifiers live here, in the bottom
+//! tier every consumer already depends on, and the copies are gone.
+//!
+//! # Two disciplines, deliberately distinct
+//!
+//! - **Tolerant normalisation** ([`trimmed_identity`],
+//!   [`trimmed_identity_strict_control`]): for values an operator or a
+//!   legacy install may have padded — surrounding whitespace is paste
+//!   noise, a blank value is an absent one. The strict-control variant
+//!   additionally refuses control characters outright: a garbled
+//!   identity is no identity, and persisting one verbatim would flip
+//!   or share the binding between consumers that trim and consumers
+//!   that trust the stored value.
+//! - **Strict classification** ([`classify_identity`]): for values a
+//!   producer minted and a consumer stores or matches verbatim. Such
+//!   an identity is never trimmed into one the payload did not name —
+//!   `" sale-1 "` materialising beside `sale-1` is a second sale, not
+//!   a spelling variant — so any whitespace or control character, or
+//!   emptiness, is a fault the caller maps to its own error.
+
+/// Why a strict identity ([`classify_identity`]) was refused.
+///
+/// The caller maps the fault to its own error type, keeping the
+/// field/line context only it knows; the variant says which rule the
+/// value broke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IdentityFault {
+    /// The value is empty: an identity that names nothing.
+    Empty,
+    /// The value carries whitespace — padding a producer never mints,
+    /// or an interior gap no exact-match row can carry.
+    Whitespace,
+    /// The value carries a control character: garbled material, never
+    /// part of a minted identity.
+    Control,
+}
+
+/// Normalize a stored/wire identity before it is compared, dialled or
+/// persisted: surrounding whitespace is operator paste noise, and a
+/// blank value is an absent one, never an identity named spaces that
+/// every such install would share. Interior whitespace is part of
+/// the value and is kept.
+pub fn trimmed_identity(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// [`trimmed_identity`], plus control characters refused outright.
+///
+/// For device/terminal identities: padding is repaired by trimming,
+/// but a value carrying a control character after trimming is garbled
+/// material, not an identity — returning it verbatim would let it
+/// flip or share the terminal binding between consumers that trim
+/// and consumers that trust the stored value. Refusal reads as
+/// absent, so the caller's next candidate (or fresh provisioning)
+/// takes over.
+pub fn trimmed_identity_strict_control(value: Option<String>) -> Option<String> {
+    trimmed_identity(value).filter(|v| !v.chars().any(char::is_control))
+}
+
+/// Classify a producer-minted identity a consumer stores or matches
+/// verbatim: it must be non-empty and free of whitespace and control
+/// characters, and is never trimmed into an identity the payload did
+/// not name. No producer pads or embeds a control in an identity it
+/// minted, so such a spelling can never exact-match the row it
+/// almost names — a padded id links to a phantom row, or
+/// materialises beside the real one.
+///
+/// The fault is the first offending character's class, scanning left
+/// to right; a character that is both whitespace and control (tab,
+/// newline) reports as [`IdentityFault::Whitespace`].
+pub fn classify_identity(id: &str) -> Result<(), IdentityFault> {
+    if id.is_empty() {
+        return Err(IdentityFault::Empty);
+    }
+    for c in id.chars() {
+        if c.is_whitespace() {
+            return Err(IdentityFault::Whitespace);
+        }
+        if c.is_control() {
+            return Err(IdentityFault::Control);
+        }
+    }
+    Ok(())
+}
+
+/// Whether a replicated CRDT batch belongs to this store, judged on
+/// EVERY item in the batch.
+///
+/// The apply path inserts the whole batch into this store's outbox,
+/// so judging only the first item let a batch whose first item was
+/// this store's — or blank — carry another tenant's sale/stock
+/// mutations into this store and on to the cloud. A blank item tenant
+/// is unstamped (queued before tenant stamping) and keeps the legacy
+/// apply; any stamped item naming a different tenant than a stamped
+/// store refuses the batch, and a batch mixing two stamped tenants
+/// refuses even for an unstamped store — it cannot belong to one
+/// store. Surrounding whitespace is paste noise on both sides.
+pub fn crdt_batch_belongs_to_store<'a>(
+    store_tenant: Option<&str>,
+    item_tenants: impl IntoIterator<Item = &'a str>,
+) -> bool {
+    let store = store_tenant.map(str::trim).filter(|t| !t.is_empty());
+    let mut batch_tenant: Option<&str> = None;
+    for item in item_tenants {
+        let item = item.trim();
+        if item.is_empty() {
+            continue;
+        }
+        match batch_tenant {
+            None => batch_tenant = Some(item),
+            Some(seen) if seen != item => return false,
+            _ => {}
+        }
+    }
+    match (store, batch_tenant) {
+        (Some(store), Some(batch)) => store == batch,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+#[path = "identity_tests.rs"]
+mod tests;

@@ -1,0 +1,169 @@
+//! Identity-seam tests: the tolerant normalisers, the strict
+//! classifier, and the CRDT tenant gate ported from the tablet and
+//! desktop shell copies this module replaces. The shell tests pinned
+//! these cases per copy; they now pin the one implementation every
+//! consumer shares, so a drift here fails once, here.
+
+use super::*;
+
+#[test]
+fn padded_identity_is_trimmed_before_use() {
+    // A pasted server address / tenant id with surrounding whitespace
+    // failed every dial verbatim, and mismatched the same tenant
+    // unpadded at the exact-match CRDT gate.
+    assert_eq!(
+        trimmed_identity(Some("  192.168.1.20:9180\n".to_string())),
+        Some("192.168.1.20:9180".to_string())
+    );
+    assert_eq!(
+        trimmed_identity(Some(" tenant-a \n".to_string())),
+        Some("tenant-a".to_string())
+    );
+    // Interior whitespace is part of the value, not paste noise.
+    assert_eq!(
+        trimmed_identity(Some(" tenant a ".to_string())),
+        Some("tenant a".to_string())
+    );
+}
+
+#[test]
+fn blank_identity_reads_as_absent() {
+    assert_eq!(trimmed_identity(None), None);
+    assert_eq!(trimmed_identity(Some(String::new())), None);
+    assert_eq!(trimmed_identity(Some("   ".to_string())), None);
+    assert_eq!(trimmed_identity(Some("\t\n".to_string())), None);
+}
+
+#[test]
+fn strict_control_identity_trims_padding_but_refuses_control() {
+    assert_eq!(
+        trimmed_identity_strict_control(Some("  android-abc123\n".to_string())),
+        Some("android-abc123".to_string())
+    );
+    assert_eq!(trimmed_identity_strict_control(None), None);
+    assert_eq!(
+        trimmed_identity_strict_control(Some("   ".to_string())),
+        None
+    );
+    // A control character surviving the trim is garbled material:
+    // refused as absent, never returned verbatim to flip or share a
+    // terminal binding.
+    assert_eq!(
+        trimmed_identity_strict_control(Some("android-\u{7}abc".to_string())),
+        None
+    );
+    assert_eq!(
+        trimmed_identity_strict_control(Some("\u{1b}[31mred".to_string())),
+        None
+    );
+    assert_eq!(
+        trimmed_identity_strict_control(Some("host\u{7f}name".to_string())),
+        None
+    );
+    // The tolerant form keeps what the strict form refuses: the two
+    // disciplines are distinct on purpose.
+    assert_eq!(
+        trimmed_identity(Some("android-\u{7}abc".to_string())),
+        Some("android-\u{7}abc".to_string())
+    );
+}
+
+#[test]
+fn classify_identity_accepts_a_minted_identity_verbatim() {
+    assert_eq!(classify_identity("sale-1"), Ok(()));
+    assert_eq!(classify_identity("tenant-a"), Ok(()));
+    assert_eq!(classify_identity("default"), Ok(()));
+    // Non-ASCII letters are not whitespace or control: a minted id
+    // carrying them is still a clean identity.
+    assert_eq!(classify_identity("toko-é"), Ok(()));
+}
+
+#[test]
+fn classify_identity_refuses_empty_whitespace_and_control() {
+    assert_eq!(classify_identity(""), Err(IdentityFault::Empty));
+    // Padding is refused, never trimmed into the identity the
+    // payload almost named.
+    assert_eq!(classify_identity(" sale-1"), Err(IdentityFault::Whitespace));
+    assert_eq!(classify_identity("sale-1 "), Err(IdentityFault::Whitespace));
+    assert_eq!(classify_identity("sale 1"), Err(IdentityFault::Whitespace));
+    assert_eq!(classify_identity("   "), Err(IdentityFault::Whitespace));
+    // Tab/newline are both whitespace and control; whitespace wins.
+    assert_eq!(classify_identity("sale\t1"), Err(IdentityFault::Whitespace));
+    assert_eq!(classify_identity("sale\n1"), Err(IdentityFault::Whitespace));
+    assert_eq!(classify_identity("sale\u{7}1"), Err(IdentityFault::Control));
+    assert_eq!(classify_identity("\u{1b}sale"), Err(IdentityFault::Control));
+    assert_eq!(classify_identity("sale\u{7f}"), Err(IdentityFault::Control));
+    // First offending character decides the fault class.
+    assert_eq!(
+        classify_identity("sale\u{7} 1"),
+        Err(IdentityFault::Control)
+    );
+    assert_eq!(
+        classify_identity("sale \u{7}1"),
+        Err(IdentityFault::Whitespace)
+    );
+}
+
+#[test]
+fn crdt_batch_mixed_with_another_tenants_item_is_refused() {
+    // The gate judged only the first item, then the whole batch was
+    // inserted into this store's outbox: a batch led by this store's
+    // own item smuggled another tenant's mutations in behind it.
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["tenant-a", "tenant-b"]
+    ));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["tenant-a", "tenant-a", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_blank_first_item_does_not_smuggle_another_tenant() {
+    // Blank is unstamped and applies on its own, so a blank first item
+    // waved the rest of the batch through unjudged.
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["", "tenant-b"]
+    ));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["  ", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_mixing_two_tenants_is_refused_for_unstamped_store() {
+    // An unstamped store keeps the legacy apply for a single tenant's
+    // batch, but a batch naming two tenants cannot belong to one store.
+    assert!(!crdt_batch_belongs_to_store(None, ["tenant-a", "tenant-b"]));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("  "),
+        ["tenant-a", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_padded_same_tenant_applies() {
+    assert!(crdt_batch_belongs_to_store(
+        Some(" tenant-a "),
+        [" tenant-a", "tenant-a ", ""]
+    ));
+}
+
+#[test]
+fn crdt_batch_single_other_tenant_item_is_refused() {
+    assert!(!crdt_batch_belongs_to_store(Some("tenant-a"), ["tenant-b"]));
+}
+
+#[test]
+fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
+    assert!(crdt_batch_belongs_to_store(Some("tenant-a"), ["", "  "]));
+    assert!(crdt_batch_belongs_to_store(None, ["tenant-a"]));
+    assert!(crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        std::iter::empty()
+    ));
+    assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
+}

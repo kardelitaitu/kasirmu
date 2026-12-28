@@ -75,6 +75,7 @@
 //! no peer can apply.
 
 use foundation::Currency;
+use foundation::identity::classify_identity;
 use serde::{Deserialize, Deserializer};
 
 /// Deserialize a nullable field whose KEY must be present: `null` is a
@@ -404,10 +405,9 @@ fn check_sale_id(sale_id: &str) -> Result<(), RederiveError> {
 /// location that does not exist, and a padded refund/line id
 /// materializes beside (or misses) the real row.
 fn check_identity(field: &'static str, line: Option<usize>, id: &str) -> Result<(), RederiveError> {
-    if id.is_empty() || id.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(RederiveError::InvalidIdentity { field, line });
-    }
-    Ok(())
+    // The classification is the foundation identity seam's; only the
+    // field/line context is this module's to attach.
+    classify_identity(id).map_err(|_fault| RederiveError::InvalidIdentity { field, line })
 }
 
 /// Validate a parsed [`RefundSalePayload`] before materialize. Today

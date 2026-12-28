@@ -32,6 +32,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 | `errors` | Shared error types. |
 | `dto`, `contact`, `customer`, `inventory`, `loyalty`, `sales`, `tax`, `terminal` | DTOs and value types for those domains. |
 | `barcode`, `validation`, `constants`, `events` | Parsing, range checks, shared constants, event payloads. |
+| `identity` | Identity normalisation/classification seam (`trimmed_identity`, strict-control variant, `classify_identity`) and the CRDT tenant gate. |
 
 Production tests live in sibling `*_tests.rs` files (`money.rs` → `money_tests.rs`),
 wired at the bottom of each production file. Property tests are the

@@ -79,18 +79,32 @@ pub async fn version_scoped(
 /// to `"unknown-device"`. This is used by WorkspaceContext to populate
 /// the `terminal_id` field when creating session tokens (ADR #7).
 pub async fn get_device_id() -> Result<String, BridgeError> {
-    Ok(device_id_from(
+    Ok(device_hostname())
+}
+
+/// This machine's device identity from the environment: the one home
+/// for the `COMPUTERNAME`/`HOSTNAME` read, shared by the health
+/// command and the multi-terminal auto-registration in `features`
+/// (which carried its own copy, so the two could name different
+/// devices for one machine).
+pub(crate) fn device_hostname() -> String {
+    device_id_from(
         std::env::var(COMPUTERNAME_ENV).ok(),
         std::env::var(HOSTNAME_ENV).ok(),
-    ))
+    )
 }
 
 /// Device-id precedence over already-read env values, split from the
 /// env reads so every arm (either name, neither name) is testable
-/// without mutating process-global environment state.
+/// without mutating process-global environment state. Each candidate
+/// goes through the foundation identity seam's strict-control
+/// classifier — the same one the tablet mints its id with — so a
+/// blank or control-carrying name falls through to the next instead
+/// of winning verbatim as a shared/garbled terminal binding, and
+/// padding is trimmed rather than persisted.
 fn device_id_from(computername: Option<String>, hostname: Option<String>) -> String {
-    computername
-        .or(hostname)
+    foundation::identity::trimmed_identity_strict_control(computername)
+        .or_else(|| foundation::identity::trimmed_identity_strict_control(hostname))
         .unwrap_or_else(|| "unknown-device".to_string())
 }
 
