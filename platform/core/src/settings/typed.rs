@@ -229,6 +229,27 @@ impl Settings {
         )
     }
 
+    /// Write a non-negative integer setting, refusing a negative
+    /// value with [`PlatformError::Validation`] naming the key and
+    /// writing nothing. The margin/reminder readers fold a planted
+    /// negative to their default, so admitting one at this door
+    /// would be a save that returns Ok and silently never takes
+    /// effect; every other door for these keys (the scoped layout
+    /// write path, the settings card) refuses negatives outright.
+    fn set_non_negative(
+        conn: &Connection,
+        key: &'static str,
+        value: i64,
+    ) -> Result<(), PlatformError> {
+        if value < 0 {
+            return Err(PlatformError::Validation {
+                field: key,
+                message: format!("{key} must not be negative, got {value}"),
+            });
+        }
+        Self::set(conn, key, &value.to_string())
+    }
+
     /// Margin from paper top edge in mm. Default `"0"`.
     pub fn get_receipt_margin_top(conn: &Connection) -> Result<i64, PlatformError> {
         // Negative margins fold to 0 like garbage: the scoped layout
@@ -240,9 +261,10 @@ impl Settings {
             .unwrap_or(0))
     }
 
-    /// Set the top margin.
+    /// Set the top margin. A negative margin is refused and
+    /// nothing is written (see [`Self::set_non_negative`]).
     pub fn set_receipt_margin_top(conn: &Connection, mm: i64) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_MARGIN_TOP, &mm.to_string())
+        Self::set_non_negative(conn, keys::RECEIPT_MARGIN_TOP, mm)
     }
 
     /// Margin from paper bottom edge in mm. Default `"0"`.
@@ -256,9 +278,10 @@ impl Settings {
             .unwrap_or(0))
     }
 
-    /// Set the bottom margin.
+    /// Set the bottom margin. A negative margin is refused and
+    /// nothing is written (see [`Self::set_non_negative`]).
     pub fn set_receipt_margin_bottom(conn: &Connection, mm: i64) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_MARGIN_BOTTOM, &mm.to_string())
+        Self::set_non_negative(conn, keys::RECEIPT_MARGIN_BOTTOM, mm)
     }
 
     /// Margin from paper left edge in mm. Default `"0"`.
@@ -272,9 +295,10 @@ impl Settings {
             .unwrap_or(0))
     }
 
-    /// Set the left margin.
+    /// Set the left margin. A negative margin is refused and
+    /// nothing is written (see [`Self::set_non_negative`]).
     pub fn set_receipt_margin_left(conn: &Connection, mm: i64) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_MARGIN_LEFT, &mm.to_string())
+        Self::set_non_negative(conn, keys::RECEIPT_MARGIN_LEFT, mm)
     }
 
     /// Margin from paper right edge in mm. Default `"0"`.
@@ -288,9 +312,10 @@ impl Settings {
             .unwrap_or(0))
     }
 
-    /// Set the right margin.
+    /// Set the right margin. A negative margin is refused and
+    /// nothing is written (see [`Self::set_non_negative`]).
     pub fn set_receipt_margin_right(conn: &Connection, mm: i64) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_MARGIN_RIGHT, &mm.to_string())
+        Self::set_non_negative(conn, keys::RECEIPT_MARGIN_RIGHT, mm)
     }
 
     /// Tax rounding mode: `"half_up"` or `"truncate"`. Default `"half_up"`.
@@ -380,12 +405,14 @@ impl Settings {
             .unwrap_or(24))
     }
 
-    /// Set credit reminder interval in hours.
+    /// Set credit reminder interval in hours. A negative interval
+    /// is refused and nothing is written (see
+    /// [`Self::set_non_negative`]).
     pub fn set_credit_reminder_interval(
         conn: &Connection,
         hours: i64,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CREDIT_REMINDER_INTERVAL, &hours.to_string())
+        Self::set_non_negative(conn, keys::CREDIT_REMINDER_INTERVAL, hours)
     }
 
     /// Get maximum credit limit in minor units (0 = no limit).
