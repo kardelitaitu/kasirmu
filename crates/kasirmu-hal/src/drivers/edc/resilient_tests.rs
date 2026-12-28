@@ -649,3 +649,46 @@ async fn resilient_a_stale_failure_does_not_reopen_or_unwedge_a_half_open_probe(
         .await
         .expect("recovered terminal serves again");
 }
+
+#[tokio::test]
+async fn resilient_a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
+    // The single HalfOpen probe is admitted, reaches the terminal, and
+    // then its caller goes away (task abort / outer timeout / UI cancel)
+    // before any outcome is recorded. Cancellation must release the
+    // probe slot: otherwise probe_in_flight stays true for the life of
+    // the process and every later card sale fails fast with Timeout(0)
+    // even though the terminal has recovered.
+    let gate_probe = Arc::new(Notify::new());
+    let fake = FakeTerminal::new(vec![
+        FakeOutcome::Err(HalError::Timeout(5)),
+        FakeOutcome::Err(HalError::Timeout(5)),
+        FakeOutcome::GatedOk(gate_probe.clone()),
+    ]);
+    let resilient = Arc::new(ResilientEdcTerminal::with_config(
+        fake.clone(),
+        fast_config(2, 60, 5000),
+    ));
+    let _ = resilient.sale(idr(1000), None).await;
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(resilient.state().await, CircuitState::Open);
+
+    tokio::time::sleep(Duration::from_millis(90)).await;
+    let probe = {
+        let resilient = resilient.clone();
+        tokio::spawn(async move { resilient.sale(idr(1000), None).await })
+    };
+    wait_for_calls(&fake, 3).await;
+    assert_eq!(resilient.state().await, CircuitState::HalfOpen);
+
+    probe.abort();
+    let cancelled = probe.await.expect_err("aborted probe task");
+    assert!(cancelled.is_cancelled(), "probe task must be cancelled");
+
+    // The next caller becomes the new probe and reaches the terminal.
+    resilient
+        .sale(idr(1000), None)
+        .await
+        .expect("a cancelled probe must not lock out the recovered terminal");
+    assert_eq!(fake.calls(), 4, "the replacement probe must be admitted");
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+}

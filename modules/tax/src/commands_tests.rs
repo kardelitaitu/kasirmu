@@ -1128,3 +1128,274 @@ fn delete_and_counts_garbled_or_unknown_ids_refuse_and_preserve_the_rate() {
         .unwrap();
     assert_eq!(orphans, 0, "no orphan junction row was written");
 }
+
+// ── Mutation pins: flag projection, scope exclusivity, window routing ─
+
+/// `is_default` and `is_inclusive` are distinct money flags (the
+/// inclusive flag drives tax extraction from the shelf price), so
+/// every arm must forward and project them unswapped: legacy and
+/// scoped create, legacy and scoped update, and the list DTO.
+/// Mutation-proven: swapping the pair in `to_dto` or in either
+/// legacy forwarding call previously survived the whole crate.
+#[test]
+fn default_and_inclusive_flags_round_trip_unswapped_on_every_arm() {
+    let conn = temp_conn();
+
+    let mut create = create_args("Legacy flags", 1100);
+    create.is_default = true;
+    create.is_inclusive = false;
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+    assert!(
+        created.is_default && !created.is_inclusive,
+        "legacy create DTO swapped the flags"
+    );
+    let stored = Store::new(&conn)
+        .get_tax_rate(&created.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        stored.is_default && !stored.is_inclusive,
+        "legacy create stored swapped flags"
+    );
+
+    let mut update = update_args(&created.id, "Legacy flags 2", 1100);
+    update.is_default = false;
+    update.is_inclusive = true;
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    assert!(
+        !updated.is_default && updated.is_inclusive,
+        "legacy update DTO swapped the flags"
+    );
+    let stored = Store::new(&conn)
+        .get_tax_rate(&created.id)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !stored.is_default && stored.is_inclusive,
+        "legacy update stored swapped flags"
+    );
+
+    let mut scoped = create_args("Scoped flags", 900);
+    scoped.is_default = true;
+    scoped.is_inclusive = false;
+    scoped.location_id = Some("default".into());
+    let scoped = run_create_tax_rate(&conn, &scoped).unwrap();
+    assert!(
+        scoped.is_default && !scoped.is_inclusive,
+        "scoped create DTO swapped the flags"
+    );
+
+    let mut scoped_update = update_args(&scoped.id, "Scoped flags 2", 900);
+    scoped_update.is_default = false;
+    scoped_update.is_inclusive = true;
+    scoped_update.location_id = Some("default".into());
+    let scoped_updated = run_update_tax_rate(&conn, &scoped_update).unwrap();
+    assert!(
+        !scoped_updated.is_default && scoped_updated.is_inclusive,
+        "scoped update DTO swapped the flags"
+    );
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    let legacy = rows.iter().find(|r| r.id == created.id).unwrap();
+    assert!(!legacy.is_default && legacy.is_inclusive);
+    let scoped_row = rows.iter().find(|r| r.id == scoped.id).unwrap();
+    assert!(!scoped_row.is_default && scoped_row.is_inclusive);
+}
+
+/// A scoped DTO names exactly one scope target: the opposite
+/// field stays `None`, so a consumer routing on whichever field
+/// is present can never read a location rate as entity-scoped
+/// (or the reverse). Mutation-proven: populating both fields in
+/// either `scope_dto` arm previously survived.
+#[test]
+fn scoped_dto_names_exactly_one_scope_target() {
+    let conn = temp_conn();
+
+    let mut loc = create_args("Loc only", 700);
+    loc.location_id = Some("default".into());
+    let loc = run_create_tax_rate(&conn, &loc).unwrap();
+    let scope = loc.scope.as_ref().unwrap();
+    assert_eq!(scope.location_id.as_deref(), Some("default"));
+    assert!(
+        scope.legal_entity_id.is_none(),
+        "location scope must not also name a legal entity"
+    );
+
+    let mut ent = create_args("Ent only", 700);
+    ent.legal_entity_id = Some("default:default-legal-entity".into());
+    let ent = run_create_tax_rate(&conn, &ent).unwrap();
+    let scope = ent.scope.as_ref().unwrap();
+    assert_eq!(
+        scope.legal_entity_id.as_deref(),
+        Some("default:default-legal-entity")
+    );
+    assert!(
+        scope.location_id.is_none(),
+        "entity scope must not also name a location"
+    );
+
+    for row in run_list_tax_rates(&conn).unwrap() {
+        let scope = row.scope.as_ref().unwrap();
+        assert!(
+            scope.legal_entity_id.is_none() || scope.location_id.is_none(),
+            "listed scope for {} names both targets",
+            row.name
+        );
+    }
+}
+
+/// Window-only routing is symmetric: an `effective_to`-only
+/// create and an `effective_from`-only update both take the
+/// scoped arm and store the window, instead of falling into the
+/// legacy arm that drops it. Mutation-proven: dropping
+/// `effective_to` from the create routing predicate survived
+/// (the update twin was already pinned by the refusal matrix).
+#[test]
+fn window_only_create_to_and_update_from_keep_the_window() {
+    let conn = temp_conn();
+
+    let mut create = create_args("To only", 1100);
+    create.effective_to = Some("2027-01-01".into());
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+    assert_eq!(created.scope.as_ref().unwrap().scope, "global");
+    let window = created.window.as_ref().unwrap();
+    assert!(window.effective_from.is_none());
+    assert_eq!(window.effective_to.as_deref(), Some("2027-01-01"));
+
+    let mut update = update_args(&created.id, "From only", 1100);
+    update.effective_from = Some("2026-06-01".into());
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    let window = updated.window.as_ref().unwrap();
+    assert_eq!(window.effective_from.as_deref(), Some("2026-06-01"));
+    assert!(window.effective_to.is_none());
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].window.as_ref().unwrap().effective_from.as_deref(),
+        Some("2026-06-01"),
+        "the stored window agrees with the update DTO"
+    );
+}
+
+/// The garbled-id refusal covers EVERY id in a batch, not only
+/// the last: a garbled first id with a valid neighbour behind it
+/// refuses the whole rounding-mode read (a padded spelling of a
+/// directive-carrying rate must not read as "preference applies")
+/// and the whole category assignment (no partial write).
+/// Mutation-proven: checking only the last id in either loop
+/// previously survived.
+#[test]
+fn garbled_first_id_refuses_the_whole_batch() {
+    let conn = temp_conn();
+    seed_rounding_rows(&conn);
+    match run_list_tax_rate_rounding_modes(&conn, &[" r-trunc", "r-half"]) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "rate_ids"),
+        other => panic!("expected Validation on rate_ids, got {other:?}"),
+    }
+
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+    match run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![format!(" {} ", rate.id), rate.id.clone()],
+        },
+    ) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "tax_rate_ids"),
+        other => panic!("expected Validation on tax_rate_ids, got {other:?}"),
+    }
+    assert_eq!(
+        run_list_category_tax_rates(&conn).unwrap()[0].tax_rate_ids,
+        vec![rate.id],
+        "the refused set left the existing assignment untouched"
+    );
+}
+
+/// Dependency counts project each reference kind onto its own
+/// field: with one product, two categories and no sale lines
+/// the tuple is exactly (1, 2, 0), so any pairwise field swap
+/// in the DTO projection is visible. Mutation-proven: swapping
+/// products/sale_lines previously survived on (0, 1, 0) counts.
+#[test]
+fn dependency_counts_project_each_kind_onto_its_own_field() {
+    use std::str::FromStr;
+
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+
+    store
+        .create_product(
+            "SKU-DEP",
+            "Counted Product",
+            kasirmu_core::Money {
+                minor_units: 1000,
+                currency: foundation::Currency::from_str("USD").unwrap(),
+            },
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+    store
+        .set_product_tax_rates("SKU-DEP", std::slice::from_ref(&rate.id))
+        .unwrap();
+    for cat in ["cat-a", "cat-b"] {
+        store.create_category(cat, cat, "#000000", "tag").unwrap();
+        run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: cat.into(),
+                tax_rate_ids: vec![rate.id.clone()],
+            },
+        )
+        .unwrap();
+    }
+
+    let counts = run_tax_rate_dependency_counts(&conn, &rate.id).unwrap();
+    assert_eq!(
+        (counts.products, counts.categories, counts.sale_lines),
+        (1, 2, 0)
+    );
+}
+
+/// The category row preserves the core batch order (assignment
+/// `created_at` order) instead of reversing or re-sorting it:
+/// the junction rows are seeded with distinct timestamps so the
+/// expected order is deterministic. Mutation-proven: reversing
+/// the ids in the row projection previously survived.
+#[test]
+fn category_row_preserves_assignment_order() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let first = run_create_tax_rate(&conn, &create_args("First", 500)).unwrap();
+    let second = run_create_tax_rate(&conn, &create_args("Second", 700)).unwrap();
+    // Seed in reverse creation order with explicit timestamps:
+    // `second` was assigned first, so it must list first.
+    conn.execute(
+        "INSERT INTO category_taxes (category_id, tax_rate_id, created_at) VALUES
+         ('cat-1', ?1, '2026-01-01T00:00:01Z'),
+         ('cat-1', ?2, '2026-01-01T00:00:02Z')",
+        rusqlite::params![second.id, first.id],
+    )
+    .unwrap();
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tax_rate_ids, vec![second.id, first.id]);
+}

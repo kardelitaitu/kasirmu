@@ -10,7 +10,7 @@
 //! tests call those helpers through a shared state handle the bridge never
 //! sees, and they hand over exactly the parts the moved bodies reach (`db`,
 //! `db_manager`, `topology_apply_lock`), so no lock is added, removed or
-//! reordered. The nine value adapters exist because `commands.rs` and the
+//! reordered. The value adapters exist because `commands.rs` and the
 //! mounted tests consume those results where the `From<BridgeError>` seam
 //! cannot apply - a tail expression, or a pattern match against an
 //! `AppError` variant. The `#[cfg(test)]` save/load helpers at the bottom
@@ -174,20 +174,6 @@ pub(crate) fn save_topology_json_at_key_with_revision(
         revision_ctx,
     )
     .map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::topology::persistence::validate_semantic_ownership`].
-/// Caller set collapsed when the desktop topology unit tests relocated to
-/// kasirmu-bridge: production calls the `_in` variant directly and no mounted test
-/// reaches this wrapper in either build.
-#[allow(dead_code)]
-pub(crate) fn validate_semantic_ownership(
-    conn: &Connection,
-    nodes: &[Value],
-    wires: &[Value],
-) -> Result<(), AppError> {
-    kasirmu_bridge::topology::persistence::validate_semantic_ownership(conn, nodes, wires)
-        .map_err(Into::into)
 }
 
 /// Adapter over [`kasirmu_bridge::topology::persistence::validate_warehouse_capacity`].

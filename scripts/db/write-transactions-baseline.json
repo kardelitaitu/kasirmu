@@ -31,14 +31,24 @@
       "note": "Single UPDATE sync_conflicts SET status - resolves one conflict after the merge has been applied, so the row is the record of an already-committed effect. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "UPDATE sync_conflicts SET status = 'resolved', resolution = ?3, resolv"
     },
-    "apps/cloud-server/src/webhooks.rs:1116:.execute": {
-      "fn": "fn record_event_processed",
-      "note": "single-statement autocommit, measured 2026-12-23: 2 uncovered write(s) in this fn and shape multi, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 5 call site(s) run it with no transaction open (apps/cloud-server/src/webhooks.rs:376, apps/cloud-server/src/webhooks.rs:394, apps/cloud-server/src/webhooks.rs:426, apps/cloud-server/src/webhooks.rs:613 and 1 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+    "apps/cloud-server/src/webhooks.rs:1075:.execute": {
+      "fn": "fn record_subscription_watermark",
+      "note": "Single-statement autocommit upsert of the subscription ordering watermark; PG and SQLite arms are mutually exclusive branches, each one statement in its own implicit transaction, no cross-statement atomicity to lose. Baselined 2026-12-28 when the door was found unaccounted after landing.",
       "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
     },
-    "apps/cloud-server/src/webhooks.rs:1131:.execute": {
+    "apps/cloud-server/src/webhooks.rs:1090:.execute": {
+      "fn": "fn record_subscription_watermark",
+      "note": "Single-statement autocommit upsert of the subscription ordering watermark; PG and SQLite arms are mutually exclusive branches, each one statement in its own implicit transaction, no cross-statement atomicity to lose. Baselined 2026-12-28 when the door was found unaccounted after landing.",
+      "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
+    },
+    "apps/cloud-server/src/webhooks.rs:1145:.execute": {
       "fn": "fn record_event_processed",
-      "note": "single-statement autocommit, measured 2026-12-23: 2 uncovered write(s) in this fn and shape multi, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 5 call site(s) run it with no transaction open (apps/cloud-server/src/webhooks.rs:376, apps/cloud-server/src/webhooks.rs:394, apps/cloud-server/src/webhooks.rs:426, apps/cloud-server/src/webhooks.rs:613 and 1 more), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit: PG and SQLite arms are mutually exclusive branches, each one INSERT in its own implicit transaction; the dedup row is written after side effects by design (duplicate-over-lost, register CC2), so there is no cross-statement atomicity to lose here. Re-keyed 2026-12-28 after line drift from the watermark door above it.",
+      "sql": "INSERT INTO processed_webhooks (event_id, provider, event_type) VALUES"
+    },
+    "apps/cloud-server/src/webhooks.rs:1160:.execute": {
+      "fn": "fn record_event_processed",
+      "note": "single-statement autocommit: PG and SQLite arms are mutually exclusive branches, each one INSERT in its own implicit transaction; the dedup row is written after side effects by design (duplicate-over-lost, register CC2), so there is no cross-statement atomicity to lose here. Re-keyed 2026-12-28 after line drift from the watermark door above it.",
       "sql": "INSERT OR IGNORE INTO processed_webhooks (event_id, provider, event_ty"
     },
     "crates/kasirmu-api/src/pg/exchange_rates.rs:212:.execute": {
@@ -298,7 +308,7 @@
     },
     "crates/kasirmu-core/src/db/plans.rs:73:.execute": {
       "fn": "fn set_tenant_plan",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 4 call site(s) run it with no transaction open (apps/cloud-server/src/webhooks.rs:404, apps/cloud-server/src/webhooks.rs:415, crates/kasirmu-api/src/routes/plans.rs:128, crates/kasirmu-api/src/routes/plans.rs:150), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 4 call site(s) run it with no transaction open (apps/cloud-server/src/webhooks.rs:413, apps/cloud-server/src/webhooks.rs:424, crates/kasirmu-api/src/routes/plans.rs:128, crates/kasirmu-api/src/routes/plans.rs:150), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT INTO tenant_plans (tenant_id, plan, updated_at) VALUES (?1, ?2,"
     },
     "crates/kasirmu-core/src/db/popularity.rs:661:.execute": {
@@ -453,7 +463,7 @@
     },
     "crates/kasirmu-core/src/db/stripe.rs:29:.execute": {
       "fn": "fn set_stripe_customer",
-      "note": "caller-held, measured 2026-12-14: all 1 production call site(s) of set_stripe_customer either open the transaction before the call or hold it as a parameter - apps/cloud-server/src/webhooks.rs:264 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
+      "note": "caller-held, measured 2026-12-14: all 1 production call site(s) of set_stripe_customer either open the transaction before the call or hold it as a parameter - apps/cloud-server/src/webhooks.rs:273 (own-tx). The fn writes on its own connection because the transaction belongs one frame up, so the door is the body of a helper and not an ungated path.",
       "sql": "INSERT INTO stripe_customers (stripe_customer_id, tenant_id, updated_a"
     },
     "crates/kasirmu-core/src/db/suppliers.rs:123:.execute": {

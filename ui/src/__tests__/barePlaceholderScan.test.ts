@@ -83,6 +83,18 @@ describe('findBarePlaceholders', () => {
     ].join('\n');
     expect(findBarePlaceholders(src)).toEqual([]);
   });
+
+  it('does not flag a bare placeholder mentioned in a comment line', () => {
+    // A translator comment explaining the defect (`{created}` for
+    // `{ $created }`) renders nothing, so the gate must not refuse the
+    // bundle for documenting the very shape it guards against. The real
+    // placeholder on the next line is still flagged, at its own line.
+    const src = [
+      '# Write { $created }, not { created }.',
+      'chip = { created } created',
+    ].join('\n');
+    expect(findBarePlaceholders(src)).toEqual([{ line: 2, ident: 'created' }]);
+  });
 });
 
 describe('scanLocaleFiles (repo integrity)', () => {
@@ -197,6 +209,22 @@ describe('findLocalizedSites', () => {
       '</div>',
     ].join('\n');
     expect(findLocalizedSites(src)).toEqual([{ id: 'k', varsKeys: ['count'], attrsKeys: [], line: 2 }]);
+  });
+
+  it('does not treat a longer tag name starting with Localized as a site', () => {
+    // `<LocalizedErrorBoundary>` is a different component (36 sites in the
+    // tree); an `id` prop on it is an ordinary DOM id, not a Fluent message
+    // id. Reading it as a site would charge it the message's vars/attrs and
+    // fail the gate on a component that renders no message itself. The real
+    // `<Localized>` after it is still found.
+    const src = [
+      '<LocalizedErrorBoundary id="k">',
+      '  <Localized id="k" vars={{ count: 1 }}>x</Localized>',
+      '</LocalizedErrorBoundary>',
+    ].join('\n');
+    expect(findLocalizedSites(src)).toEqual([
+      { id: 'k', varsKeys: ['count'], attrsKeys: [], line: 2 },
+    ]);
   });
 });
 

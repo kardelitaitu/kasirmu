@@ -10,12 +10,14 @@
 //! "refuse".
 //!
 //! `restore_from` is the single swap the CLI and the future in-app restore
-//! path share: validate, snapshot the live database to `<db>.pre-restore.db`,
-//! delete the `-wal`/`-shm` sidecars only once validation passed, copy the
-//! candidate to a temporary file in the live database's OWN directory, rename
-//! it over the live path (never a direct copy over a live file), and re-verify
-//! the result — rolling back from the snapshot on any failure so the original
-//! is left intact.
+//! path share: validate, copy the candidate to a temporary file in the live
+//! database's OWN directory and verify it (before the snapshot, so the
+//! candidate may itself be the pre-restore snapshot being undone to),
+//! snapshot the live database to `<db>.pre-restore.db`, delete the
+//! `-wal`/`-shm` sidecars only once validation passed, rename the staged
+//! candidate over the live path (never a direct copy over a live file), and
+//! re-verify the result — rolling back from the snapshot on any swap failure
+//! so the original is left intact.
 //!
 //! Invariant: a candidate that fails validation changes not one byte of the
 //! live database or of its sidecars.
@@ -622,7 +624,9 @@ fn snapshot_live_database(db_path: &Path, snapshot: &Path) -> Result<(), CoreErr
 /// Returns the raw SQLite error so the caller can tell "this file is not a
 /// database" (degrade to a byte copy) apart from every other failure.
 fn copy_through_wal(db_path: &Path, destination: &Path) -> Result<(), rusqlite::Error> {
-    let source = Connection::open(db_path)?;
+    // Read-only: staging a candidate (or snapshotting the live database)
+    // must not checkpoint or otherwise modify the source file.
+    let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut sink = Connection::open(destination)?;
     {
         let backup = rusqlite::backup::Backup::new(&source, &mut sink)?;
@@ -669,11 +673,26 @@ pub fn pre_restore_snapshot_path(db_path: &Path) -> PathBuf {
 /// passed it and then the restore proceeded against the live database itself.
 /// Canonicalize both sides when they exist; otherwise compare the canonical
 /// parent plus the file name, so a relative spelling of an existing file is
-/// still recognised. A path that cannot be resolved falls back to the plain
-/// textual equality the caller would have used.
+/// still recognised. A hard link is the same file under a second name whose
+/// canonical path differs, so on Unix the device+inode pair decides first:
+/// restoring a hard-linked alias of the live database staged the main file
+/// without the live `-wal` (the alias has its own sidecar names) and then
+/// deleted that WAL, silently rolling the store back to its last checkpoint.
+/// A path that cannot be resolved falls back to the plain textual equality
+/// the caller would have used.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b))
+            && ma.dev() == mb.dev()
+            && ma.ino() == mb.ino()
+        {
+            return true;
+        }
     }
     if let (Ok(ca), Ok(cb)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         return ca == cb;
@@ -738,18 +757,20 @@ fn remove_sidecars(db_path: &Path) {
 ///
 /// The order is load-bearing:
 /// 1. `validate_candidate` — nothing is touched when the candidate is refused;
-/// 2. the live database is copied through its write-ahead log to
+/// 2. the candidate is copied to a temporary file in the live database's OWN
+///    directory and verified, so a truncated copy is never promoted — staged
+///    BEFORE the snapshot, because the candidate may BE the pre-restore
+///    snapshot (the undo path) and step 3 writes to that very path;
+/// 3. the live database is copied through its write-ahead log to
 ///    `<db>.pre-restore.db` (the rollback source) — a plain file copy would
-///    capture the last checkpoint, not the last commit, and step 3 then deletes
+///    capture the last checkpoint, not the last commit, and step 4 then deletes
 ///    the sidecar holding those commits;
-/// 3. the `-wal` / `-shm` sidecars are deleted — a hot WAL would otherwise win
+/// 4. the `-wal` / `-shm` sidecars are deleted — a hot WAL would otherwise win
 ///    the next open and resurrect pre-restore data (CLI-4);
-/// 4. the candidate is copied to a temporary file in the live database's OWN
-///    directory and verified, so a truncated copy is never promoted;
 /// 5. that temporary file is renamed over the live path — same-filesystem and
 ///    atomic — and the result is re-verified.
 ///
-/// Any failure from step 4 on ATTEMPTS to restore the live path from the
+/// Any failure from step 5 on ATTEMPTS to restore the live path from the
 /// snapshot (or removes it, when there was no live database to begin with) and
 /// returns the error.
 ///
@@ -784,32 +805,15 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
         });
     }
 
-    // 2. Snapshot the live database before anything is destroyed. This goes
-    //    through the write-ahead log: a crash leaves committed frames in the
-    //    -wal sidecar, and step 3 deletes that sidecar, so a plain file copy
-    //    would capture the last CHECKPOINT instead of the last commit and the
-    //    rollback source (and the operator recovery point) would be stale.
     let had_live = db_path.exists();
     let snapshot = pre_restore_snapshot_path(db_path);
-    if had_live {
-        snapshot_live_database(db_path, &snapshot)?;
-    }
 
-    // 3. Sidecars go only now, with validation already passed.
-    for extension in ["-wal", "-shm"] {
-        let sidecar = sidecar_path(db_path, extension);
-        if !sidecar.exists() {
-            continue;
-        }
-        std::fs::remove_file(&sidecar).map_err(|e| {
-            CoreError::Internal(format!(
-                "failed to remove the sidecar '{}' before restoring: {e}",
-                sidecar.display()
-            ))
-        })?;
-    }
-
-    // 4. Write and verify the candidate beside the live database.
+    // 2. Stage and verify the candidate beside the live database BEFORE the
+    //    snapshot is taken. The candidate may be the pre-restore snapshot
+    //    itself — restoring it is the undo path — and the snapshot step
+    //    writes to that path, so staging afterwards copied the just-written
+    //    snapshot of the live database over itself: success was reported,
+    //    nothing was restored, and the undo copy was destroyed.
     let temporary = {
         let name = db_path
             .file_name()
@@ -819,11 +823,22 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
         db_path.with_file_name(format!("{name}.restore-{}", uuid::Uuid::now_v7()))
     };
     let staged = (|| -> Result<(), CoreError> {
-        std::fs::copy(candidate, &temporary).map_err(|e| {
+        // Through the WAL, like the snapshot in step 3: a candidate from a
+        // crashed terminal may hold its newest commits only in its -wal
+        // sidecar, which validation judged but a byte copy of the main file
+        // would silently drop, restoring the last checkpoint instead.
+        copy_through_wal(candidate, &temporary).map_err(|e| {
             CoreError::Internal(format!(
                 "failed to stage the candidate '{}' at '{}': {e}",
                 candidate.display(),
                 temporary.display()
+            ))
+        })?;
+        // The backup API creates the staged file with default permissions;
+        // owner-only before it can be renamed over the live database.
+        platform_core::file_hardening::harden_file(&temporary).map_err(|e| {
+            CoreError::Internal(format!(
+                "failed to harden staged candidate permissions: {e}"
             ))
         })?;
         verify_file(&temporary).map_err(|e| {
@@ -833,8 +848,46 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
             ))
         })
     })();
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&temporary);
+        remove_sidecars(&temporary);
+        return Err(e);
+    }
 
-    let swapped = staged.and_then(|()| {
+    // 3+4. Snapshot the live database, then delete its sidecars. The snapshot
+    //    goes through the write-ahead log: a crash leaves committed frames in
+    //    the -wal sidecar, and deleting that sidecar next would destroy them,
+    //    so a plain file copy would capture the last CHECKPOINT instead of
+    //    the last commit and the rollback source (and the operator recovery
+    //    point) would be stale. On failure the staged candidate is removed
+    //    and the live database is left as it was.
+    let prepared = (|| -> Result<(), CoreError> {
+        if had_live {
+            snapshot_live_database(db_path, &snapshot)?;
+        }
+        for extension in ["-wal", "-shm"] {
+            let sidecar = sidecar_path(db_path, extension);
+            if !sidecar.exists() {
+                continue;
+            }
+            std::fs::remove_file(&sidecar).map_err(|e| {
+                CoreError::Internal(format!(
+                    "failed to remove the sidecar '{}' before restoring: {e}",
+                    sidecar.display()
+                ))
+            })?;
+        }
+        Ok(())
+    })();
+    if let Err(e) = prepared {
+        let _ = std::fs::remove_file(&temporary);
+        remove_sidecars(&temporary);
+        return Err(e);
+    }
+
+    // 5. Rename the verified staged candidate over the live path and
+    //    re-verify the database now there.
+    let swapped = (|| -> Result<(), CoreError> {
         remove_sidecars(&temporary);
         std::fs::rename(&temporary, db_path).map_err(|e| {
             CoreError::Internal(format!(
@@ -842,14 +895,13 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
                 db_path.display()
             ))
         })?;
-        // 5. Re-verify the database now at the live path.
         verify_file(db_path).map_err(|e| {
             CoreError::Internal(format!(
                 "the restored database at '{}' failed re-verification: {e}",
                 db_path.display()
             ))
         })
-    });
+    })();
 
     match swapped {
         Ok(()) => Ok(report),

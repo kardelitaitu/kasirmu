@@ -432,7 +432,7 @@ async fn a_retried_charge_resolves_the_landed_transaction() {
     // tells the cashier nothing — the money may have moved — so the driver must
     // resolve the order and report its real state.
     let addr = spawn_gateway(
-        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-1","order_id":"QRIS-duplicate","transaction_status":"settlement","gross_amount":"50000.00","payment_type":"qris"}"#,
+        r#"{"status_code":"200","status_message":"Success","transaction_id":"tx-1","order_id":"QRIS-qr-retry-duplicate","transaction_status":"settlement","gross_amount":"50000.00","payment_type":"qris"}"#,
     );
     let processor =
         QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
@@ -1176,4 +1176,258 @@ async fn qris_unbuildable_client_refuses_instead_of_plain_fallback() {
         matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
         "{err:?}"
     );
+}
+
+#[tokio::test]
+async fn qris_blank_transaction_id_is_not_confirmed_cancelled_or_receipted() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Twin of the Square/Stripe blank-id fixes and of this driver's own
+    // refund cross-check (which already refuses a blank transaction id):
+    // a settled status body or a 200 cancel body naming no transaction
+    // reported Confirmed success carrying transaction_id Some("") — a
+    // paid/cancelled booking with nothing to refund, void, or reconcile.
+    // A settled body naming neither the requested order nor its own
+    // transaction id likewise confirmed a sale it does not identify.
+    for (label, id) in [("empty", ""), ("whitespace", "   ")] {
+        // capture: settled, correct order, blank transaction id.
+        let server = MockServer::start().await;
+        let body = format!(
+            r#"{{"status_code":"200","status_message":"ok","transaction_id":"{id}","order_id":"order-blank","transaction_status":"settlement","gross_amount":"50000.00","currency":"IDR"}}"#
+        );
+        Mock::given(method("GET"))
+            .and(path("/order-blank/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+        let err = processor
+            .capture("order-blank")
+            .await
+            .expect_err(&format!("{label}: blank-id settlement must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label} capture: got {err:?}"
+        );
+        // receipt: same settled body must not receipt a blank id.
+        let err = processor
+            .receipt("order-blank")
+            .await
+            .expect_err(&format!("{label}: blank-id receipt must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label} receipt: got {err:?}"
+        );
+        // void: 200 cancel naming no transaction.
+        let server = MockServer::start().await;
+        let body = format!(
+            r#"{{"transaction_id":"{id}","status_code":"200","status_message":"Success, transaction is canceled"}}"#
+        );
+        Mock::given(method("POST"))
+            .and(path("/order-blank/cancel"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+        let err = processor
+            .void("order-blank")
+            .await
+            .expect_err(&format!("{label}: blank-id cancel must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label} void: got {err:?}"
+        );
+    }
+    // capture: settled body identifying neither the requested order
+    // (blank order id) nor the requested id as its transaction id.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-blank/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-foreign","order_id":"","transaction_status":"settlement","gross_amount":"50000.00","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let err = processor
+        .capture("order-blank")
+        .await
+        .expect_err("settlement naming no requested id must refuse");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "unidentified settlement: got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_duplicate_status_naming_no_requested_id_stays_a_duplicate() {
+    // Twin of the capture linkage check: resolve_duplicate_sale let an
+    // EMPTY order_id bypass the cross-check, so a settled body naming
+    // neither the requested order nor its transaction id (foreign or
+    // blank) resolved Confirmed for this sale on amount alone — and
+    // same-amount sales are the common case, not a coincidence guard.
+    for (label, key, tx_id, state) in [
+        (
+            "foreign settled",
+            "qr-dup-unlinked-settled",
+            "tx-foreign",
+            "settlement",
+        ),
+        ("blank settled", "qr-dup-unlinked-blank", "", "settlement"),
+        (
+            "foreign pending",
+            "qr-dup-unlinked-pending",
+            "tx-foreign",
+            "pending",
+        ),
+    ] {
+        let body: &'static str = Box::leak(
+            format!(
+                r#"{{"status_code":"200","status_message":"Success","transaction_id":"{tx_id}","order_id":"","transaction_status":"{state}","gross_amount":"50000.00","payment_type":"qris"}}"#
+            )
+            .into_boxed_str(),
+        );
+        let addr = spawn_gateway(body);
+        let processor =
+            QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+        let err = processor
+            .sale(&sale_request(key))
+            .await
+            .expect_err(&format!("{label}: unlinked duplicate must not resolve"));
+        assert!(
+            matches!(err, PaymentError::Duplicate(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_charge_with_blank_transaction_id_but_echoed_order_still_issues() {
+    // Deliberate asymmetry with capture/receipt/void, whose returned
+    // handle IS the transaction id: a fresh charge returns the derived
+    // order id as its handle (capture/refund/void all address Midtrans
+    // by order id), the echoed order id + amount + pending state prove
+    // linkage, and phase is Issued, not Confirmed — no money booked.
+    // Refusing here would strand a live QR the customer may still pay,
+    // with the caller recording failure. Capture still refuses a
+    // settled body whose transaction id stays blank.
+    let addr = spawn_charge_gateway(
+        r#"{"status_code":"201","status_message":"created","transaction_id":"","order_id":"QRIS-qr-blank-tx-charge","gross_amount":"50000.00","transaction_status":"pending","qr_string":"qr-payload"}"#,
+    );
+    let processor =
+        QrisPaymentProcessor::new_with_endpoint("server-key", &format!("http://{addr}"), true);
+    let result = processor
+        .sale(&sale_request("qr-blank-tx-charge"))
+        .await
+        .expect("order-linked pending charge must issue");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Issued);
+    assert_eq!(
+        result.transaction_id.as_deref(),
+        Some("QRIS-qr-blank-tx-charge")
+    );
+}
+
+#[tokio::test]
+async fn qris_refund_empty_order_id_does_not_bypass_linkage() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Same empty-order bypass as the duplicate resolver, on both refund
+    // doors: (a) a 200 refund body with empty order_id and a foreign
+    // transaction id reported Confirmed success for a refund it does
+    // not identify; (b) an original-transaction lookup naming neither
+    // id let the ceiling/state guard run against another transaction
+    // and still submit the refund.
+    let err = qris_refund_response_case(
+        r#"{"transaction_id":"tx-foreign","order_id":"","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+    )
+    .await
+    .expect_err("unlinked refund response must refuse");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "response: got {err:?}"
+    );
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/order-refund-unlinked/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"status_code":"200","status_message":"ok","transaction_id":"tx-foreign","order_id":"","gross_amount":"50000.00","transaction_status":"settlement","currency":"IDR"}"#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/order-refund-unlinked/refund"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-refund-unlinked","order_id":"order-refund-unlinked","refund_amount":"10000.00","currency":"IDR","status_code":"200","status_message":"ok"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let amount = Money {
+        minor_units: 10_000,
+        currency: Currency(*b"IDR"),
+    };
+    let err = processor
+        .refund("order-refund-unlinked", Some(amount), None)
+        .await
+        .expect_err("unlinked original lookup must refuse before submitting");
+    assert!(
+        matches!(err, PaymentError::InvalidResponse(_)),
+        "lookup: got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn qris_void_must_name_the_requested_transaction() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // CancelResponse never parsed order_id (Midtrans cancel bodies
+    // carry it), so any non-blank transaction id in a 200 body booked
+    // a Confirmed void — including another order's cancellation,
+    // while this sale's QR stayed live and payable.
+    for (label, body) in [
+        (
+            "foreign order",
+            r#"{"transaction_id":"tx-foreign","order_id":"order-other","status_code":"200","status_message":"Success, transaction is canceled"}"#,
+        ),
+        (
+            "empty order, foreign transaction",
+            r#"{"transaction_id":"tx-foreign","order_id":"","status_code":"200","status_message":"Success, transaction is canceled"}"#,
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/order-void-x/cancel"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+        let err = processor
+            .void("order-void-x")
+            .await
+            .expect_err(&format!("{label}: unlinked cancel must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+    // The documented cancel shape echoes the requested order id with
+    // Midtrans's own transaction id: that still voids.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/order-void-x/cancel"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            r#"{"transaction_id":"tx-void-x","order_id":"order-void-x","status_code":"200","status_message":"Success, transaction is canceled"}"#,
+        ))
+        .mount(&server)
+        .await;
+    let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+    let result = processor
+        .void("order-void-x")
+        .await
+        .expect("linked cancel voids");
+    assert!(result.success);
+    assert_eq!(result.phase, PaymentPhase::Confirmed);
+    assert_eq!(result.transaction_id.as_deref(), Some("tx-void-x"));
 }

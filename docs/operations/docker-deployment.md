@@ -331,7 +331,7 @@ needed.
 |----------|---------|---------|-------------|
 | `OZ_API_PORT` | `3099` | pos-cloud-server | HTTP listen port |
 | `RUST_LOG` | `info` | pos-cloud-server | Log level (debug, info, warn, error) |
-| `OZ_DB_PATH` | `var/kasir.db` (compose sets `/data/kasir.db`) | pos-cloud-server | SQLite database path — the compiled default at `apps/cloud-server/src/config.rs:527` is relative, which is why compose pins an absolute path (`ops/docker/docker-compose.yml:72`) |
+| `OZ_DB_PATH` | `var/kasir.db` (compose sets `/data/kasir.db`) | pos-cloud-server | SQLite database path — the compiled default (`parse_db_path` in `apps/cloud-server/src/config.rs`) is relative, which is why compose pins an absolute path (`ops/docker/docker-compose.yml:72`); a blank value also opens the default file rather than a temporary database, and a padded value is trimmed |
 | `OZ_REDIS_URL` | *(unset)* | pos-cloud-server | Redis connection string, read as `OZ_REDIS_URL` (`apps/cloud-server/src/config.rs:607`); a blank or whitespace value counts as unset and a padded value is trimmed, as for `SQUARE_WEBHOOK_URL` (blank there means the Square webhook answers 500 not-configured rather than failing signatures) and consumed by `connect_redis` at `apps/cloud-server/src/main.rs:391`. **Compose exports the bare `REDIS_URL`** (`ops/docker/docker-compose.yml:86`), which nothing in Rust reads — on this stack the rate limiter falls back to in-process. Set `OZ_REDIS_URL` to use the Redis container. |
 
 > **Not a variable: `REDIS_CACHE_TTL`.** This table used to list it as a server knob.
@@ -559,6 +559,20 @@ configuration checks and exits without starting the server:
 docker compose --project-directory . -f ops/docker/docker-compose.yml exec pos-cloud-server \
   /app/kasirmu-cloud --validate-config
 ```
+
+When the schema is applied to an existing PostgreSQL database, the
+reconcile block also converges column **types** for the lossless legacy
+pairs it names (boolean/integer flags to `BIGINT`, integer/real to
+`DOUBLE PRECISION`, varchar/uuid/integer/timestamp/date to `TEXT`), so a
+database from the earlier hand-ported generation boots instead of rolling
+back on `boolean = integer`. Predicate/expression indexes blocking a type
+change are dropped with a `WARNING` and the declared indexes are recreated
+by the DDL that follows; legacy defaults are replaced by the declared ones
+(a serial `nextval` default is preserved). A type pair with no declared
+lossless conversion is left unchanged and named in a `WARNING`, never
+guessed at — a later DDL failure then names the column that caused it.
+Watch the startup log for `oz schema reconcile:` warnings after upgrading
+an older database; every convergence and index drop is logged, none silent.
 
 A one-off SQLite→PostgreSQL copy is a **separate binary**, \`migrate_sqlite_to_pg\`
 (\`apps/cloud-server/src/bin/migrate_sqlite_to_pg/\`), whose flags are

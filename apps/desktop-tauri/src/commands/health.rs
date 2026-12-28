@@ -12,7 +12,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 pub use kasirmu_bridge::diagnostics::{CrashReport, DiagnosticExportResult};
-pub use kasirmu_bridge::health::VersionInfo;
+pub use kasirmu_bridge::health::{StorageHealthResult, VersionInfo};
 
 /// Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 #[tauri::command]
@@ -78,36 +78,15 @@ pub async fn get_local_ip() -> Result<String, AppError> {
         .map_err(Into::into)
 }
 
-/// Storage health status and capacity info.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct StorageHealthResult {
-    /// Available bytes on the database volume.
-    pub available_bytes: u64,
-    /// Total bytes on the database volume.
-    pub total_bytes: u64,
-    /// Whether available space is below the 500 MB threshold.
-    pub is_low_space: bool,
-    /// Critical low storage threshold in bytes (500 MiB).
-    pub threshold_bytes: u64,
-}
-
 #[tauri::command]
 #[specta::specta]
 /// Check storage capacity and low space warning.
 pub async fn get_storage_health(
     state: State<'_, AppState>,
 ) -> Result<StorageHealthResult, AppError> {
-    let db_path = &state.db_path;
-    let space = platform_instance_guard::get_disk_space(db_path)
-        .map_err(|e| AppError::Internal(format!("failed to query storage space: {e}")))?;
-    let is_low_space = space.available_bytes < platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES;
-    Ok(StorageHealthResult {
-        available_bytes: space.available_bytes,
-        total_bytes: space.total_bytes,
-        is_low_space,
-        threshold_bytes: platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES,
-    })
+    kasirmu_bridge::health::get_storage_health(&state.db_path)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

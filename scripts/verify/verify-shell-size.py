@@ -97,6 +97,12 @@ _classifier = _load_classifier()
 count_lines = _classifier.count_lines
 is_test_file = _classifier.is_test_file
 cfg_test_only_files = _classifier.cfg_test_only_files
+# Same reuse for what counts as a recorded budget: a genuine non-bool int
+# in range, never coerced. isinstance(True, int) is True, so the old
+# isinstance check read a boolean ceiling as 1/0, and negative or absurd
+# integer ceilings were graded as written -- a 10**30 ceiling passed any
+# tree. One predicate for both ratchets, so they cannot drift apart.
+_is_line_budget = _classifier._is_line_budget
 
 
 def configure_streams() -> None:
@@ -118,8 +124,12 @@ def load_json(path: Path, label: str):
             return json.load(handle)
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise SystemExit(f"verify-shell-size: {label} is not valid UTF-8: {exc}") from exc
     except json.JSONDecodeError as exc:
         raise SystemExit(f"verify-shell-size: {label} is not valid JSON: {exc}") from exc
+    except OSError as exc:
+        raise SystemExit(f"verify-shell-size: {label} is unreadable: {exc}") from exc
 
 
 def measure_scope(root: Path, scope_dir: Path, excluded: set[Path] | None = None):
@@ -260,18 +270,36 @@ def main(argv=None, root=None) -> int:
         return 0
 
     baseline = load_json(baseline_path, "baseline")
-    if baseline is None:
+    if baseline is None and not baseline_path.exists():
         return fail(f"baseline missing at {baseline_path}; run --emit-baseline")
+    if not isinstance(baseline, dict):
+        return fail(
+            f"baseline at {_rel(baseline_path, root)} must be a JSON object "
+            f"(got {type(baseline).__name__}); refusing to grade against a "
+            "malformed baseline."
+        )
 
     rows = {}
     for name in SCOPES:
-        entry = baseline.get(name) if isinstance(baseline, dict) else None
+        entry = baseline.get(name)
+        if entry is not None and not isinstance(entry, dict):
+            return fail(
+                f"baseline entry for {name!r} must be a JSON object with a "
+                f"ceiling (got {entry!r}) at {_rel(baseline_path, root)}; "
+                "refusing to grade against a malformed baseline."
+            )
         ceiling = entry.get("ceiling") if isinstance(entry, dict) else None
-        if not isinstance(ceiling, int):
+        if ceiling is None and not (isinstance(entry, dict) and "ceiling" in entry):
             return fail(
                 f"baseline has no integer ceiling for {name!r} at "
                 f"{_rel(baseline_path, root)}; refusing to grade against a "
                 "missing ceiling (run --emit-baseline to rewrite it)."
+            )
+        if not _is_line_budget(ceiling):
+            return fail(
+                f"baseline ceiling for {name!r} must be a non-negative "
+                f"integer line budget (got {ceiling!r}) at "
+                f"{_rel(baseline_path, root)}; refusing to coerce it."
             )
         total, file_count, _per_file = measured[name]
         rows[name] = {
@@ -448,6 +476,99 @@ def self_test() -> int:
         rc, text = run(root)
         rung("missing ceiling exits 1", rc, 1)
         rung("missing ceiling is named", "mobile_commands" in text, True)
+
+        # Malformed ceilings must refuse by name, never coerce or pass.
+        # isinstance(True, int) read a boolean ceiling as 1 (passing a
+        # 1-line tree); a negative ceiling was graded as written and
+        # misreported as growth above a "-5-line ceiling"; an absurd
+        # integer ceiling passed any tree. String/float/null/list shapes
+        # already refused, but unpinned. A crash is captured as its own
+        # verdict so every case reports instead of aborting the self-test.
+        def run_malformed():
+            try:
+                return run(root)
+            except SystemExit as exc:
+                return "exit", str(exc)
+            except Exception as exc:  # a traceback is a failed refusal
+                return "crash", f"{type(exc).__name__}: {exc}"
+
+        def refused(label, write_baseline, needle="must be"):
+            write_baseline()
+            rc, text = run_malformed()
+            rung(f"{label} is refused", rc in (1, "exit"), True)
+            rung(f"{label} refusal is named, not coerced or a traceback",
+                 needle in text and "Traceback" not in text
+                 and "verify-shell-size: OK" not in text, True)
+
+        baseline_file = root / "scripts" / BASELINE_NAME
+
+        def write_doc(document):
+            return lambda: baseline_file.write_text(
+                json.dumps(document), encoding="utf-8")
+
+        def write_raw(raw):
+            return lambda: baseline_file.write_text(raw, encoding="utf-8")
+
+        def with_ceiling(name, ceiling):
+            document = {scope: {"ceiling": exact[scope]} for scope in SCOPES}
+            document[name] = {"ceiling": ceiling}
+            return document
+
+        for label, document in (
+            ("string ceiling", with_ceiling("bridge", "999999")),
+            ("float ceiling", with_ceiling("bridge", 999999.9)),
+            ("integral float ceiling", with_ceiling("bridge", 4.0)),
+            # mobile measures 1: True read as ceiling 1 passed outright.
+            ("boolean true ceiling", with_ceiling("mobile_commands", True)),
+            ("boolean false ceiling", with_ceiling("mobile_commands", False)),
+            ("negative ceiling", with_ceiling("bridge", -5)),
+            ("absurd integer ceiling", with_ceiling("bridge", 10 ** 30)),
+            ("ceiling above the budget cap",
+             with_ceiling("bridge", _classifier.MAX_BUDGET_LINES + 1)),
+            ("null ceiling", with_ceiling("bridge", None)),
+            ("list ceiling", with_ceiling("bridge", [4])),
+            ("entry not an object", {**{scope: {"ceiling": exact[scope]}
+                                         for scope in SCOPES},
+                                      "bridge": 4}),
+            ("baseline document not an object", [1]),
+        ):
+            refused(label, write_doc(document))
+        refused("NaN ceiling literal", write_raw(
+            '{"bridge": {"ceiling": NaN}, "desktop_commands": {"ceiling": 2},'
+            ' "mobile_commands": {"ceiling": 1}}'))
+        refused("Infinity ceiling literal", write_raw(
+            '{"bridge": {"ceiling": Infinity},'
+            ' "desktop_commands": {"ceiling": 2},'
+            ' "mobile_commands": {"ceiling": 1}}'))
+        refused("null baseline document", write_raw("null"))
+        refused("invalid JSON baseline", write_raw("{oops"),
+                needle="is not valid JSON")
+        refused("invalid UTF-8 baseline",
+                lambda: baseline_file.write_bytes(b"{\xff}"),
+                needle="is not valid UTF-8")
+
+        def baseline_as_directory():
+            baseline_file.unlink()
+            baseline_file.mkdir()
+
+        refused("baseline path is a directory", baseline_as_directory,
+                needle="is unreadable")
+        baseline_file.rmdir()
+
+        # 0 stays a legitimate budget: empty trees at 0 ceilings pass,
+        # so the range check refuses malformed values, not small ones.
+        build(root, {"bridge": 0, "desktop_commands": 0,
+                     "mobile_commands": 0})
+        # Empty every source build() wrote, so the measured counts are
+        # the 0 the ceilings record. Test files go too: emptying lib.rs
+        # removes its #[cfg(test)] declaration, and a cfg(test)-only file
+        # whose declaration vanished would count as production.
+        for scope_dir in SCOPES.values():
+            for source in (root / scope_dir).rglob("*.rs"):
+                source.write_text("", encoding="utf-8")
+        rc, text = run(root)
+        rung("zero ceilings over empty trees exit 0", rc, 0)
+        rung("zero ceilings report OK", "verify-shell-size: OK" in text, True)
 
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)

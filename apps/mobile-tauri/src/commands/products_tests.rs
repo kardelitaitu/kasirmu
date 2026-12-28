@@ -514,6 +514,12 @@ async fn wave5_product_read_doors_deny_session_without_products_read() {
         .await,
         Err(AppError::PermissionDenied(_))
     ));
+    // The popularity write-signal is a product door too: a session that
+    // cannot read the catalog must not be able to inflate its ranking.
+    assert!(matches!(
+        record_product_search_scoped("lite-token".into(), "LATTE".into(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
 }
 
 // ── Create/update atomicity vs bridge twin ─────────────────────────
@@ -1011,6 +1017,10 @@ async fn the_deprecated_unscoped_doors_still_answer_off_the_global_store() {
     use tauri::Manager as _;
     let conn = fresh_conn();
     conn.execute_batch(PRODUCTS_SEED).unwrap();
+    // The fallback path is the one under test: drop the per-location summary so
+    // the deprecated door has to read the legacy inventory row.
+    conn.execute("DELETE FROM stock_summary WHERE item_id = 'p-latte'", [])
+        .unwrap();
     conn.execute(
         "INSERT INTO inventory (product_id, qty) VALUES ('p-latte', 3)",
         [],

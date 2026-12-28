@@ -17,8 +17,13 @@ Fail-closed on a measurement that did not run: a diagnostics stream with no
 compiler messages and no fresh (non-cached) kasirmu-core artifact is refused,
 not read as zero findings -- an empty, truncated or cache-suppressed replay
 used to print OK against a 1904-diagnostic baseline, and --write-baseline
-overwrote the baseline with zeroes from it. A non-JSON or non-object line is
-likewise a refusal, not a line to skip, and the baseline itself is validated
+overwrote the baseline with zeroes from it. So did a single empty
+compiler-message object: it counted toward that guard while carrying no
+diagnostic at all, and a clippy diagnostic with no primary span counted as
+zero findings. A compiler-message must therefore be a well-formed diagnostic
+(level and message text, a spans list whose is_primary flags are booleans),
+and a clippy diagnostic must carry a primary span, before either counts. A
+non-JSON or non-object line is likewise a refusal, not a line to skip, and the baseline itself is validated
 (schema, package, scope, integer non-negative per-lint counts, total equal to
 their sum) so a hand-inflated ceiling cannot pass as a measurement.
 """
@@ -65,10 +70,46 @@ def _is_fresh_core_artifact(item: dict) -> bool:
     )
 
 
-def _clippy_lint_of(number: int, item: dict) -> str | None:
+def _validated_message(number: int, item: dict) -> dict:
+    """The diagnostic object, shape-checked before it may count.
+
+    Shape before counting: an empty message object used to satisfy the
+    no-measurement guard while carrying no diagnostic, so one malformed
+    line printed OK against the full baseline (and zeroed it under
+    --write-baseline). Cargo diagnostics always carry level and message
+    text, a code object or null, and a spans list whose is_primary
+    flags are booleans; anything else is not a measurement.
+    """
     message = item.get("message")
     if not isinstance(message, dict):
         raise ValueError(f"diagnostics line {number}: compiler-message has no message object")
+    if not isinstance(message.get("level"), str) or not isinstance(
+        message.get("message"), str
+    ):
+        raise ValueError(
+            f"diagnostics line {number}: compiler-message has no level/message "
+            "text; it is not a diagnostic, so it cannot prove a measurement ran"
+        )
+    code = message.get("code")
+    if code is not None and not isinstance(code, dict):
+        raise ValueError(f"diagnostics line {number}: compiler-message code is not an object")
+    lint = code.get("code") if isinstance(code, dict) else None
+    if lint is not None and not isinstance(lint, str):
+        raise ValueError(f"diagnostics line {number}: compiler-message code.code is not a string")
+    spans = message.get("spans")
+    if not isinstance(spans, list):
+        raise ValueError(f"diagnostics line {number}: compiler-message spans is not a list")
+    for span in spans:
+        if not isinstance(span, dict):
+            raise ValueError(f"diagnostics line {number}: span is not an object")
+        if not isinstance(span.get("is_primary"), bool):
+            raise ValueError(
+                f"diagnostics line {number}: span is_primary is not a boolean"
+            )
+    return message
+
+
+def _clippy_lint_of(message: dict) -> str | None:
     code = message.get("code")
     lint = code.get("code") if isinstance(code, dict) else None
     if not isinstance(lint, str) or not lint.startswith("clippy::"):
@@ -76,14 +117,15 @@ def _clippy_lint_of(number: int, item: dict) -> str | None:
     return lint
 
 
-def _primary_span_keys(number: int, item: dict, lint: str):
-    spans = item["message"].get("spans")
-    if not isinstance(spans, list):
-        raise ValueError(f"diagnostics line {number}: compiler-message spans is not a list")
+def _primary_span_keys(number: int, message: dict, lint: str):
+    spans = message["spans"]
+    if not any(span["is_primary"] for span in spans):
+        raise ValueError(
+            f"diagnostics line {number}: clippy diagnostic {lint} has no primary "
+            "span; counting it as zero findings would understate the budget"
+        )
     for span in spans:
-        if not isinstance(span, dict):
-            raise ValueError(f"diagnostics line {number}: span is not an object")
-        if not span.get("is_primary"):
+        if not span["is_primary"]:
             continue
         file_name = str(span.get("file_name") or "").replace("\\", "/")
         if SOURCE_PREFIX not in file_name:
@@ -95,9 +137,10 @@ def _primary_span_keys(number: int, item: dict, lint: str):
         if (
             isinstance(line_number, bool) or not isinstance(line_number, int)
             or isinstance(column, bool) or not isinstance(column, int)
+            or line_number < 1 or column < 1
         ):
             raise ValueError(
-                f"diagnostics line {number}: span line/column is not an integer"
+                f"diagnostics line {number}: span line/column is not a positive integer"
             )
         yield (lint, file_name, line_number, column)
 
@@ -118,11 +161,12 @@ def parse_diagnostics(lines: list[str]) -> dict:
             continue
         if item.get("reason") != "compiler-message":
             continue
+        message = _validated_message(number, item)
         compiler_messages += 1
-        lint = _clippy_lint_of(number, item)
+        lint = _clippy_lint_of(message)
         if lint is None:
             continue
-        for key in _primary_span_keys(number, item, lint):
+        for key in _primary_span_keys(number, message, lint):
             if key in seen:
                 continue
             seen.add(key)
@@ -239,6 +283,8 @@ def self_test() -> int:
         return json.dumps({
             "reason": "compiler-message",
             "message": {
+                "level": "warning",
+                "message": lint,
                 "code": {"code": lint},
                 "spans": [{
                     "file_name": file_name,
@@ -253,7 +299,22 @@ def self_test() -> int:
         message("clippy::missing_errors_doc", SOURCE_PREFIX + "example.rs", 10),
         # The lib and lib-test targets can report the same source location.
         message("clippy::missing_errors_doc", SOURCE_PREFIX + "example.rs", 10),
-        message("clippy::missing_errors_doc", SOURCE_PREFIX + "example.rs", 10, False),
+        # A secondary span in scope does not count; the primary span is the
+        # diagnostic's location (here out of scope, so nothing is counted).
+        json.dumps({
+            "reason": "compiler-message",
+            "message": {
+                "level": "warning",
+                "message": "clippy::missing_errors_doc",
+                "code": {"code": "clippy::missing_errors_doc"},
+                "spans": [
+                    {"file_name": "crates/kasirmu-crypto/src/lib.rs",
+                     "line_start": 10, "column_start": 4, "is_primary": True},
+                    {"file_name": SOURCE_PREFIX + "example.rs",
+                     "line_start": 10, "column_start": 4, "is_primary": False},
+                ],
+            },
+        }),
         message("clippy::doc_markdown", "crates/kasirmu-crypto/src/lib.rs", 10),
         json.dumps({"reason": "compiler-artifact"}),
     ]
@@ -289,10 +350,43 @@ def self_test() -> int:
     refused("truncated after a valid message", fixture + ['{"reason": "compiler-mess'])
     refused("message without spans list", [json.dumps({
         "reason": "compiler-message",
-        "message": {"code": {"code": "clippy::doc_markdown"}, "spans": {}},
+        "message": {"level": "warning", "message": "x",
+                    "code": {"code": "clippy::doc_markdown"}, "spans": {}},
     })])
     refused("span with string line", [message(
         "clippy::doc_markdown", SOURCE_PREFIX + "example.rs", "10")])
+    # The empty-message hole: one malformed compiler-message satisfied the
+    # guard and read as zero findings against the full baseline.
+    refused("empty message object", [json.dumps({
+        "reason": "compiler-message", "message": {},
+    })])
+    refused("clippy diagnostic without spans", [json.dumps({
+        "reason": "compiler-message",
+        "message": {"level": "warning", "message": "x",
+                    "code": {"code": "clippy::doc_markdown"}, "spans": []},
+    })])
+    refused("clippy diagnostic without a primary span", [message(
+        "clippy::doc_markdown", SOURCE_PREFIX + "example.rs", 10, False)])
+    refused("span with string is_primary", [json.dumps({
+        "reason": "compiler-message",
+        "message": {"level": "warning", "message": "x",
+                    "code": {"code": "clippy::doc_markdown"},
+                    "spans": [{"file_name": SOURCE_PREFIX + "example.rs",
+                               "line_start": 10, "column_start": 4,
+                               "is_primary": "false"}]},
+    })])
+    refused("span with zero line", [message(
+        "clippy::doc_markdown", SOURCE_PREFIX + "example.rs", 0)])
+
+    # The honest non-clippy control: a well-formed rustc diagnostic with a
+    # null code and no spans (the abort summary shape) is a real message and
+    # counts toward the guard, reading as zero clippy findings.
+    rustc_only = parse_diagnostics([json.dumps({
+        "reason": "compiler-message",
+        "message": {"level": "warning", "message": "aborting",
+                    "code": None, "spans": []},
+    })])
+    assert rustc_only["counts"] == {} and rustc_only["total_diagnostics"] == 0, rustc_only
 
     # The clean-crate control: no compiler messages, but a fresh core artifact
     # proves the compile really ran, so zero findings is a measurement.
@@ -342,7 +436,7 @@ def self_test() -> int:
     baseline_refused("non-object baseline", json.dumps(["counts"]))
 
     print("SELF-TEST OK (dedupe, scope, clean control, increase and new-lint cases, "
-          "8 refused measurement streams, fresh-artifact clean control, "
+          "13 refused measurement streams, fresh-artifact and rustc-only clean controls, "
           "6 refused baselines, empty-replay and write-baseline refusals)")
     return 0
 

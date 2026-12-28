@@ -733,7 +733,11 @@ impl QrisPaymentProcessor {
             Ok(tx) => tx,
             Err(_) => return Err(duplicate),
         };
-        if (!tx.order_id.is_empty() && tx.order_id != order_id)
+        // Linkage must be proven by an echoed id, as in capture: an
+        // empty order_id used to bypass this check, so a settled body
+        // naming neither the requested order nor its transaction id
+        // resolved Confirmed on amount alone.
+        if (tx.order_id != order_id && tx.transaction_id != order_id)
             || (!tx.currency.is_empty() && tx.currency != "IDR")
         {
             return Err(duplicate);
@@ -895,6 +899,22 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// order id until it settles or [`PaymentError::Expired`] arrives.
     async fn capture(&self, transaction_id: &str) -> Result<PaymentResult, PaymentError> {
         let tx = self.poll_status(transaction_id).await?;
+        // A settled body naming no transaction cannot be refunded,
+        // voided, or reconciled — the refund cross-check already
+        // refuses this shape; capture reported it as Confirmed
+        // success carrying transaction_id Some(""). Linkage is
+        // proven when either echoed id is the requested one.
+        if tx.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "status response carries no transaction id".into(),
+            ));
+        }
+        if tx.order_id != transaction_id && tx.transaction_id != transaction_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "status response is for order {:?}, not {transaction_id}",
+                tx.order_id
+            )));
+        }
 
         let amount = Money {
             minor_units: Self::parse_amount(&tx.gross_amount)?,
@@ -1004,10 +1024,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
         // Fetch the original before submitting: QRIS was the only
         // driver whose refund ceiling was purely gateway-guarded.
         let original = self.fetch_status(transaction_id).await?;
-        if !original.order_id.is_empty()
-            && original.order_id != transaction_id
-            && original.transaction_id != transaction_id
-        {
+        // Linkage by an echoed id, as in capture: an empty order_id
+        // must not let the ceiling/state guard run against a lookup
+        // body naming neither requested id.
+        if original.order_id != transaction_id && original.transaction_id != transaction_id {
             return Err(PaymentError::InvalidResponse(format!(
                 "refund lookup returned order {:?} for {transaction_id}",
                 original.order_id
@@ -1113,12 +1133,10 @@ impl PaymentProcessor for QrisPaymentProcessor {
         }
         // The caller may name the transaction by order id or by
         // Midtrans transaction id; linkage is proven when either
-        // echoed id matches. When the response names an order that
-        // is neither, it is another transaction's refund.
-        if !refund.order_id.is_empty()
-            && refund.order_id != transaction_id
-            && refund.transaction_id != transaction_id
-        {
+        // echoed id matches. An empty order_id naming neither is
+        // not linkage: it used to bypass this check and book a
+        // foreign transaction id as a Confirmed refund.
+        if refund.order_id != transaction_id && refund.transaction_id != transaction_id {
             return Err(PaymentError::InvalidResponse(format!(
                 "refund response is for order {:?}, not {transaction_id}",
                 refund.order_id
@@ -1172,6 +1190,8 @@ impl PaymentProcessor for QrisPaymentProcessor {
             #[serde(default)]
             transaction_id: String,
             #[serde(default)]
+            order_id: String,
+            #[serde(default)]
             status_code: String,
             #[serde(default)]
             status_message: String,
@@ -1181,8 +1201,32 @@ impl PaymentProcessor for QrisPaymentProcessor {
             PaymentError::InvalidResponse(format!("failed to parse cancel: {e} — body: {text}"))
         })?;
 
+        // Mirror the refund cross-check: the body's own verdict is
+        // authoritative (a non-200 verdict used to surface as a
+        // silent Ok(success: false, Confirmed)), and a cancel naming
+        // no transaction proves nothing was cancelled.
+        let code = cancel.status_code.trim();
+        if code != "200" {
+            return Err(Self::classify_midtrans_status(code, &cancel.status_message));
+        }
+        if cancel.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "cancel response carries no transaction id".into(),
+            ));
+        }
+        // Midtrans cancel bodies echo order_id; without parsing it,
+        // any non-blank transaction id booked a Confirmed void,
+        // including another order's cancellation while this QR
+        // stayed live. Linkage by either echoed id, as in capture.
+        if cancel.order_id != transaction_id && cancel.transaction_id != transaction_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "cancel response is for order {:?}, not {transaction_id}",
+                cancel.order_id
+            )));
+        }
+
         Ok(PaymentResult {
-            success: cancel.status_code == "200",
+            success: true,
             phase: PaymentPhase::Confirmed,
             transaction_id: Some(cancel.transaction_id),
             auth_code: None,
@@ -1203,6 +1247,11 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 "status response is for order {:?}, not {transaction_id}",
                 tx.order_id
             )));
+        }
+        if tx.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "status response carries no transaction id".into(),
+            ));
         }
         if !tx.currency.is_empty() && tx.currency != "IDR" {
             return Err(PaymentError::InvalidResponse(format!(

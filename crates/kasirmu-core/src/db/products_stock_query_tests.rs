@@ -739,12 +739,22 @@ fn wave2_adjust_stock_in_tx_refusals_and_first_stock_row() {
         3
     );
 
-    // Driving stock negative is refused and writes no ledger row.
+    // Driving stock negative is refused and writes no ledger row. The
+    // first adjustment created a per-location summary row, so this second
+    // one routes through the canonical writer and refuses with its typed
+    // shortfall — the same variant the sync applier surfaces — not the
+    // legacy Validation.
     let movements_before = wave2_count(&conn, "SELECT COUNT(*) FROM stock_movements");
     let tx = conn.unchecked_transaction().unwrap();
     let err = s.adjust_stock_in_tx(&tx, "SKU-1", -4).unwrap_err();
     assert!(
-        matches!(&err, CoreError::Validation { field: "delta", .. }),
+        matches!(
+            &err,
+            CoreError::InsufficientStockAtLocation {
+                available_qty: 3,
+                ..
+            }
+        ),
         "got {err:?}"
     );
     tx.rollback().unwrap();
@@ -754,16 +764,24 @@ fn wave2_adjust_stock_in_tx_refusals_and_first_stock_row() {
         movements_before
     );
 
-    // Overflow is the same field refusal, not a wrap to negative stock.
+    // Overflow is a range refusal, not a wrap to negative stock. The
+    // summary row is the authoritative qty on the canonical path, so the
+    // ceiling is set there (and on the aggregate, keeping the two in
+    // agreement as every writer leaves them).
     conn.execute(
         "UPDATE inventory SET qty = ?1 WHERE product_id = 'p1'",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE stock_summary SET qty = ?1 WHERE item_id = 'p1'",
         rusqlite::params![i64::MAX],
     )
     .unwrap();
     let tx = conn.unchecked_transaction().unwrap();
     let err = s.adjust_stock_in_tx(&tx, "SKU-1", 1).unwrap_err();
     assert!(
-        matches!(&err, CoreError::Validation { field: "delta", .. }),
+        matches!(&err, CoreError::Validation { field: "qty", .. }),
         "got {err:?}"
     );
     tx.rollback().unwrap();

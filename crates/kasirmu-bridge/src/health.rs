@@ -10,6 +10,8 @@
 //! The scoped variants keep the resolve-then-delegate shape (no permission
 //! gate on any health command).
 
+use std::path::Path;
+
 use serde::Serialize;
 
 use crate::ctx::BridgeCtx;
@@ -135,6 +137,43 @@ fn local_ip_from(socket: std::io::Result<std::net::UdpSocket>, target: &str) -> 
         return local_addr.ip().to_string();
     }
     "127.0.0.1".into()
+}
+
+/// Storage health status and capacity info.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageHealthResult {
+    /// Available bytes on the database volume.
+    pub available_bytes: u64,
+    /// Total bytes on the database volume.
+    pub total_bytes: u64,
+    /// Whether available space is below the 500 MB threshold.
+    pub is_low_space: bool,
+    /// Critical low storage threshold in bytes (500 MiB).
+    pub threshold_bytes: u64,
+}
+
+/// Check storage capacity and low-space warning for the volume holding
+/// `db_path`. Extracted from the desktop shell, which carried the only
+/// handwritten copy of this decision (the tablet shell still carries its
+/// twin); the measurement itself is `platform_instance_guard`'s.
+pub async fn get_storage_health(db_path: &Path) -> Result<StorageHealthResult, BridgeError> {
+    let space = platform_instance_guard::get_disk_space(db_path)
+        .map_err(|e| BridgeError::Internal(format!("failed to query storage space: {e}")))?;
+    Ok(storage_health_from(space))
+}
+
+/// Storage-health decision over an already-measured volume, split from
+/// the platform query so the threshold boundary is testable without
+/// filling a disk: strictly below the threshold is low, exactly at it
+/// is not.
+fn storage_health_from(space: platform_instance_guard::DiskSpace) -> StorageHealthResult {
+    StorageHealthResult {
+        available_bytes: space.available_bytes,
+        total_bytes: space.total_bytes,
+        is_low_space: space.available_bytes < platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES,
+        threshold_bytes: platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES,
+    }
 }
 
 #[cfg(test)]

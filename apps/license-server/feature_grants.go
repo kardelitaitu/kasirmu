@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 // FeatureGrantKeys is the authoritative allowlist of feature keys an admin may
@@ -93,6 +94,12 @@ func withheldFeatureGrants() map[string]bool {
 	return out
 }
 
+// featureGrantsMarshal is the fault-injection seam for the stored-
+// grants serialize arm: a JSONRaw read back from the DB cannot fail to
+// marshal, so without a seam the fail-closed withhold on unreadable
+// grants is unprovable. Production never reassigns it.
+var featureGrantsMarshal = json.Marshal
+
 func featureGrantsForTenant(app core.App, tenantID string) map[string]bool {
 	if tenantID == "" {
 		return nil
@@ -108,10 +115,14 @@ func featureGrantsForTenant(app core.App, tenantID string) map[string]bool {
 		return nil
 	}
 	raw := subs[0].Get("feature_grants")
-	if raw == nil {
+	// Unset reads back as an empty JSONRaw (SQL NULL, or no field at
+	// all on a pre-D2 volume), never a nil interface — check both so
+	// "no admin instruction" is explicit instead of falling through
+	// the marshal/unmarshal of "null".
+	if jr, ok := raw.(types.JSONRaw); raw == nil || (ok && len(jr) == 0) {
 		return nil
 	}
-	b, err := json.Marshal(raw)
+	b, err := featureGrantsMarshal(raw)
 	if err != nil {
 		log.Printf("feature grants: stored grants unreadable, withholding all grantable features: %v", err)
 		return withheldFeatureGrants()
@@ -244,6 +255,12 @@ func handleAdminSetFeatureGrants(app core.App) func(e *core.RequestEvent) error 
 	}
 }
 
+// resignSignSubscription is the fault-injection seam for the re-sign
+// arm: with a loaded RSA key signSubscription cannot fail, so without
+// a seam the handler's fail-closed 500 (grants not persisted when the
+// re-sign fails) is unprovable. Production never reassigns it.
+var resignSignSubscription = signSubscription
+
 // resignSubscriptionWithGrants rebuilds the SubscriptionPayload from a stored
 // subscription record, grafts the supplied feature grants onto it, re-signs,
 // and writes the new signed_payload + signature back onto the record. It is
@@ -267,7 +284,7 @@ func resignSubscriptionWithGrants(app core.App, sub *core.Record, grants map[str
 		// door before the signature, whatever the caller assembled.
 		Features: filterFeatureGrants(grants),
 	}
-	payloadStr, signature, err := signSubscription(payload)
+	payloadStr, signature, err := resignSignSubscription(payload)
 	if err != nil {
 		return err
 	}

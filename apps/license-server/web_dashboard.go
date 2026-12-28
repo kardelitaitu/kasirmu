@@ -25,6 +25,8 @@ package main
 // implement a feature that an ADR has since rejected.
 
 import (
+	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"time"
@@ -174,7 +176,7 @@ func handleWebDevices(app core.App) func(e *core.RequestEvent) error {
 				"id":         rec.Id,
 				"machine_id": rec.GetString("machine_id"),
 				"created":    rec.GetDateTime("created").Time().Format(time.RFC3339),
-				"revoked_at": rec.GetString("revoked_at"),
+				"revoked_at": formatDateField(rec, "revoked_at"),
 			})
 		}
 
@@ -200,19 +202,36 @@ func handleWebRevokeDevice(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "device id is required"})
 		}
 
-		// Load the machine record.
+		// Serialize load-check-save per tenant: without it two concurrent
+		// revokes both observe "not revoked", both write, and across a
+		// second boundary return different revoked_at values for one
+		// device instead of one idempotent timestamp.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
+		// Load the machine record. Only a genuine not-found is a 404: a
+		// database failure must not masquerade as a missing device.
 		machine, err := app.FindRecordById("tenant_machines", deviceID)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "device not found"})
+			if errors.Is(err, sql.ErrNoRows) {
+				return e.JSON(http.StatusNotFound, map[string]any{"error": "device not found"})
+			}
+			log.Printf("/web/devices/%s/revoke: lookup failed: %v", deviceID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "revoke failed"})
 		}
 
 		// Ownership check — only the device's tenant can revoke it.
+		// Unknown and not-yours are the same 404 on purpose: a distinct
+		// 403 would be an existence oracle for other tenants' device
+		// ids (sibling handlers answer 404 for both).
 		if machine.GetString("tenant_id") != tenant.Id {
-			return e.JSON(http.StatusForbidden, map[string]any{"error": "device does not belong to this account"})
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "device not found"})
 		}
 
-		// Idempotent: if already revoked, return the existing timestamp.
-		existing := machine.GetString("revoked_at")
+		// Idempotent: if already revoked, return the existing timestamp
+		// (formatDateField — GetString leaks PocketBase's internal form
+		// and would differ from the first revoke answer byte for byte).
+		existing := formatDateField(machine, "revoked_at")
 		if existing != "" {
 			return e.JSON(http.StatusOK, map[string]any{"status": "revoked", "revoked_at": existing})
 		}
@@ -224,7 +243,7 @@ func handleWebRevokeDevice(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "revoke failed"})
 		}
 
-		log.Printf("/web/devices/%s/revoke: device %q revoked by tenant %q", deviceID, machine.GetString("machine_id"), tenant.GetString("email"))
+		log.Printf("/web/devices/%s/revoke: device %q revoked by tenant %q", deviceID, machine.GetString("machine_id"), maskEmail(tenant.GetString("email")))
 		return e.JSON(http.StatusOK, map[string]any{"status": "revoked", "revoked_at": now})
 	}
 }

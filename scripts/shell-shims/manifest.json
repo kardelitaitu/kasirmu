@@ -311,6 +311,11 @@
         ]
       },
       "epilogue": {
+        "desktop": [
+          "#[cfg(test)]",
+          "#[path = \"loyalty_shim_tests.rs\"]",
+          "mod shim_tests;"
+        ],
         "mobile": [
           "/// Verify a loyalty permission against the global identity database.",
           "///",
@@ -337,7 +342,11 @@
           "",
           "#[cfg(test)]",
           "#[path = \"loyalty_tests.rs\"]",
-          "mod tests;"
+          "mod tests;",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"loyalty_shim_tests.rs\"]",
+          "mod shim_tests;"
         ]
       },
       "commands": [
@@ -599,10 +608,19 @@
         ]
       },
       "epilogue": {
+        "desktop": [
+          "#[cfg(test)]",
+          "#[path = \"purchasing_shim_tests.rs\"]",
+          "mod shim_tests;"
+        ],
         "mobile": [
           "#[cfg(test)]",
           "#[path = \"purchasing_tests.rs\"]",
-          "mod tests;"
+          "mod tests;",
+          "",
+          "#[cfg(test)]",
+          "#[path = \"purchasing_shim_tests.rs\"]",
+          "mod shim_tests;"
         ]
       },
       "commands": [

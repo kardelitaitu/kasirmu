@@ -14,6 +14,7 @@
 
 use kasirmu_core::{KdsLineItem, KdsOrder};
 use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled, KdsQueueTicket};
+use rusqlite::OptionalExtension as _;
 
 /// The pending ticket row for a placed event, or `None` when its lines
 /// cannot describe a real ticket: no lines at all (the count and
@@ -65,6 +66,48 @@ pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
         table_number: placed.table_number.clone(),
         priority: placed.priority,
     })
+}
+
+/// Apply one replicated `kds.order_placed` event to the local store.
+///
+/// Kept here, out of `setup_lan` (`cfg(not(test))`), so the receive arm
+/// is testable against a real store without a Tauri app. The caller
+/// holds the db lock across the arm, so the residency check and the
+/// ingest cannot be split by another LAN event.
+pub(crate) fn apply_placed(db: &rusqlite::Connection, placed: &KdsOrderPlaced) {
+    // Wire quantities are validated in `order_from_placed`: a zero,
+    // negative or overflowing line quantity refuses the whole ticket
+    // rather than landing a wrapped item_count on the kitchen queue.
+    let Some(order) = order_from_placed(placed) else {
+        tracing::warn!(
+            order = %placed.kds_order_id,
+            "refusing a replicated KDS ticket with impossible quantities or foreign lines"
+        );
+        return;
+    };
+    // The board-resident twin of the discovery gate: the event is
+    // self-consistent, but a line id it carries may already live on
+    // the board under a different ticket, and ingest upserts lines
+    // by id rewriting `kds_order_id` -- applying it would move the
+    // line off its resident ticket and strand that header. A
+    // producer mints a line under one ticket and never moves it, so
+    // the carrier is refused whole; carrying its own resident lines
+    // is the normal re-place refresh and applies.
+    if placed
+        .items
+        .iter()
+        .any(|line| line_resident_elsewhere(db, &line.id, &placed.kds_order_id))
+    {
+        tracing::warn!(
+            order = %placed.kds_order_id,
+            "refusing a replicated KDS ticket carrying a line resident on another ticket"
+        );
+        return;
+    }
+    let store = kasirmu_core::db::Store::new(db);
+    if let Err(e) = store.ingest_kds_order(&order, &placed.items, &placed.stations) {
+        tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
+    }
 }
 
 /// Apply one replicated `kds.order_recalled` event to the local store.
@@ -162,6 +205,12 @@ pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBum
 /// tickets: each is plausible alone, but ingest upserts lines by id
 /// and rewrites `kds_order_id`, so applying both would move the line
 /// onto the second ticket and strand the first header counting it.
+/// It also covers a line id already resident on the board under a
+/// different ticket, whether or not that ticket is in the batch: a
+/// producer mints a line under one ticket and never moves it, so a
+/// carrier naming another ticket is the same drift, and applying it
+/// would strand the resident header the same way. A ticket carrying
+/// its own resident lines is the normal snapshot refresh and applies.
 pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQueueTicket]) {
     let mut seen = std::collections::HashSet::with_capacity(tickets.len());
     let mut duplicated = std::collections::HashSet::new();
@@ -183,12 +232,27 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
             }
         }
     }
+    // Board residency is read before any ticket in the batch ingests,
+    // so the verdict cannot depend on batch order. A line whose
+    // stored owner is a different ticket refuses its carrier; a
+    // lookup that fails refuses too, rather than ingesting blind.
+    for ticket in tickets {
+        for line in ticket
+            .line_items
+            .iter()
+            .filter(|l| l.kds_order_id == ticket.order.id)
+        {
+            if line_resident_elsewhere(db, &line.id, &ticket.order.id) {
+                duplicated.insert(ticket.order.id.as_str());
+            }
+        }
+    }
     let store = kasirmu_core::db::Store::new(db);
     for ticket in tickets {
         if duplicated.contains(ticket.order.id.as_str()) {
             tracing::warn!(
                 order = %ticket.order.id,
-                "refusing a discovered KDS ticket duplicated in one snapshot"
+                "refusing a discovered KDS ticket duplicated in one snapshot or carrying a line resident on another ticket"
             );
             continue;
         }
@@ -209,6 +273,25 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
 #[cfg(test)]
 #[path = "kds_ticket_tests.rs"]
 mod tests;
+
+/// Whether `line_id` already lives on the board under a ticket other
+/// than `owner_id`. Fail-closed: a lookup that fails counts as
+/// resident elsewhere, rather than ingesting blind over a line that
+/// may belong to another ticket.
+fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &str) -> bool {
+    let resident_owner: Result<Option<String>, rusqlite::Error> = db
+        .query_row(
+            "SELECT kds_order_id FROM kds_line_items WHERE id = ?1",
+            rusqlite::params![line_id],
+            |row| row.get(0),
+        )
+        .optional();
+    match resident_owner {
+        Ok(Some(owner)) => owner != owner_id,
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
 
 /// Whether a discovery-snapshot ticket can describe a real ticket: a
 /// positive header count, every line naming this ticket (ingest would

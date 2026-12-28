@@ -229,12 +229,17 @@ fn tax_rate_new_allows_zero_rate() {
 fn tax_rate_with_default() {
     let rate = TaxRate::new("VAT", 2100).with_default();
     assert!(rate.is_default);
+    // Default and inclusive are independent flags: marking a rate the
+    // store default must not also switch it to tax-inclusive pricing,
+    // which would change how tax is extracted at checkout.
+    assert!(!rate.is_inclusive);
 }
 
 #[test]
 fn tax_rate_with_inclusive() {
     let rate = TaxRate::new("VAT", 2100).with_inclusive();
     assert!(rate.is_inclusive);
+    assert!(!rate.is_default);
 }
 
 #[test]
@@ -321,4 +326,40 @@ fn tax_rate_scope_columns_round_trip_through_classify() {
     }
     assert!(TaxRateScope::Global.is_global());
     assert!(!TaxRateScope::Location("loc-1".into()).is_global());
+    // An entity-scoped rate is not tenant-global either: treating it as
+    // global would apply one entity's rate to every location.
+    assert!(!TaxRateScope::LegalEntity("ent-1".into()).is_global());
+}
+
+#[test]
+fn halfup_exact_division_at_overflow_boundary() {
+    // Exact division must not trip the overflow refusal: MAX / MAX is 1
+    // even though MAX + MAX / 2 would overflow. A near-MAX tax base
+    // divided by a near-MAX divisor (inclusive extraction divides by
+    // 10000 + rate_bps) must not refuse when the quotient is exact.
+    assert_eq!(RoundingMode::HalfUp.divide(i64::MAX, i64::MAX).unwrap(), 1);
+    assert_eq!(
+        RoundingMode::HalfUp.divide(-i64::MAX, i64::MAX).unwrap(),
+        -1
+    );
+}
+
+#[test]
+fn truncate_negative_rounds_toward_zero() {
+    // Truncate is toward zero, not floor: on a negative tax base
+    // (refund reversal, credit-note netting) flooring would overstate
+    // the magnitude of the reversed tax by a minor unit.
+    assert_eq!(RoundingMode::Truncate.divide(-5, 2).unwrap(), -2);
+    assert_eq!(RoundingMode::Truncate.divide(-15, 10).unwrap(), -1);
+    assert_eq!(RoundingMode::Truncate.divide(-7, 10).unwrap(), 0);
+}
+
+#[test]
+fn display_rate_pads_single_digit_fraction() {
+    // The fractional part is hundredths of a percent: 105 bps is
+    // 1.05%, not 1.5% — an unpadded fraction misstates the rate
+    // tenfold in its fractional part on receipts and settings screens.
+    assert_eq!(TaxRate::new("Tax", 105).display_rate(), "1.05%");
+    assert_eq!(TaxRate::new("Tax", 101).display_rate(), "1.01%");
+    assert_eq!(TaxRate::new("Tax", 5).display_rate(), "0.05%");
 }

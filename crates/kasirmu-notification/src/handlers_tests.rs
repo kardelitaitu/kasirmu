@@ -395,14 +395,30 @@ async fn send_template_gives_up_after_max_retries() {
     assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn blank_phones_skip_instead_of_sending() {
     // Some("  ") is the env-var-set-but-blank shape; it used to attempt
     // a send to a blank recipient on every sale/stock event.
-    let mock = Arc::new(MockNotificationClient::new());
-    let order = order_handler(mock.clone(), Some("  "));
-    let receipt = receipt_handler(mock.clone(), "");
-    let stock = stock_handler(mock.clone(), 5, " ");
+    //
+    // The client must COUNT attempts, not record successes: the mock
+    // mirrors production phone validation, so a handler that wrongly
+    // attempted a blank send recorded zero messages and this test
+    // passed anyway (mutation-proven: removing all three blank checks
+    // survived). FlakyRateLimitClient with succeed_on_attempt=1 counts
+    // every send_template call with no validation to mask an attempt.
+    // Current-thread runtime + yields make the negative deterministic:
+    // any spawned send runs to completion before the assertion, with
+    // no fixed sleep that a loaded machine could outrun.
+    let client = Arc::new(FlakyRateLimitClient {
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        succeed_on_attempt: 1,
+        retry_after_seconds: 0,
+    });
+    let dyn_client = client.clone() as Arc<dyn NotificationClient>;
+    let order =
+        OrderConfirmationHandler::with_limiter(dyn_client.clone(), Some("  "), fresh_limiter());
+    let receipt = PaymentReceiptHandler::with_limiter(dyn_client.clone(), "", fresh_limiter());
+    let stock = StockLowAlertHandler::with_limiter(dyn_client, 5, " ", fresh_limiter());
     let sale = SaleCompleted {
         sale_id: "sale-blank".into(),
         store_id: None,
@@ -421,8 +437,14 @@ async fn blank_phones_skip_instead_of_sending() {
             reason: "sale".into(),
         })
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(mock.sent_count(), 0);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        client.attempts.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "blank phones must not attempt any send"
+    );
 }
 
 #[tokio::test]

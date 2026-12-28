@@ -109,19 +109,16 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
                 let conn = state.db.lock().await;
                 let store = kasirmu_core::db::Store::new(&conn);
-                let ent = kasirmu_core::entitlements::build_entitlements(
-                    &store,
-                    kasirmu_core::availability::UsageCounts::default(),
-                    false,
-                );
-                if !ent.loaded {
+                // `audit_retention_tier` owns the inverted
+                // fail-closed rule: no valid row, no sweep.
+                let Some(tier) = crate::audit_retention::audit_retention_tier(&store) else {
                     tracing::warn!("tablet audit sweep: no valid subscription row — skipping tick");
                     continue;
-                }
-                match store.sweep_audit_retention(&ent.tier, &now) {
+                };
+                match store.sweep_audit_retention(&tier, &now) {
                     Ok(n) if n > 0 => tracing::info!(
                         "tablet audit sweep: deleted {n} expired audit row(s) (tier: {})",
-                        ent.tier.name()
+                        tier.name()
                     ),
                     Ok(_) => {}
                     Err(e) => tracing::warn!(

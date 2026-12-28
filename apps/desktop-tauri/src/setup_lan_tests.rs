@@ -614,3 +614,28 @@ fn malformed_identity_kds_snapshot_rebuild_preserves_existing_tickets() {
         assert_eq!(guard.tickets[0].order.id, "kds-line-recall", "{poison}");
     }
 }
+
+#[test]
+fn line_resident_on_two_tickets_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Twin of the commands/kds.rs resident-elsewhere refusal, one
+    // level up: the rebuild appends tickets across every open store,
+    // so two stores can each hold a distinct ticket carrying the same
+    // line id (copied/restored store DBs, id reuse), parentage
+    // matching each carrier. The duplicate guard scoped its line set
+    // per ticket, so this published one line id on two tickets and a
+    // peer bump/recall naming that line could steal it from its real
+    // ticket. Like a duplicate-bearing rebuild, refuse it and keep
+    // the previous snapshot.
+    let cache = seeded_cache();
+    let mut other = cached_ticket();
+    other.order.id = "kds-other-store".to_string();
+    other.line_items[0].kds_order_id = "kds-other-store".to_string();
+    assert!(
+        !apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![cached_ticket()]), Ok(vec![other])],),
+        "a line id resident on two tickets must refuse the rebuild"
+    );
+    let guard = cache.read().unwrap();
+    assert_eq!(guard.generated_at, "before");
+    assert_eq!(guard.tickets.len(), 1);
+    assert_eq!(guard.tickets[0].order.id, "kds-line-recall");
+}

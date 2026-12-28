@@ -170,14 +170,63 @@ impl Store<'_> {
                 id: sku.to_owned(),
             })?;
 
-        let previous_qty = self.get_stock(&product_id)?;
+        let tx = self.conn.unchecked_transaction()?;
+
+        // Multi-location installs must not take the legacy stamp below: it
+        // writes the cross-location aggregate over the canonical-default
+        // summary row, double-counting every unit held at other locations
+        // (summary total diverges from the ledger; the phantom units are
+        // sellable). Route through the canonical per-location writer at the
+        // canonical default location instead — the same dispatch the sync
+        // stock applier already makes — and return the cross-location total
+        // this legacy contract has always returned.
+        if Self::product_has_location_rows(&tx, &product_id)? {
+            let terminal_id = source_terminal_id.map(foundation::TerminalId::from);
+            let user_id = source_user_id.map(platform_core::staff::UserId::from);
+            self.adjust_stock_at_location_with_reason(
+                &tx,
+                sku,
+                delta,
+                &crate::inventory::LocationId::from(
+                    crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+                ),
+                reason,
+                None,
+                terminal_id.as_ref(),
+                user_id.as_ref(),
+            )?;
+            let total_qty: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(qty), 0) FROM stock_summary WHERE item_id = ?1",
+                params![product_id],
+                |row| row.get(0),
+            )?;
+            tx.commit()?;
+            if let Some(cache) = &self.cache {
+                cache.invalidate_inventory(&product_id);
+                cache.publish_inventory_change(
+                    &product_id,
+                    sku,
+                    total_qty,
+                    self.terminal_id.as_deref(),
+                );
+            }
+            return Ok(total_qty);
+        }
+
+        let previous_qty: i64 = match tx.query_row(
+            "SELECT qty FROM inventory WHERE product_id = ?1",
+            params![product_id],
+            |row| row.get(0),
+        ) {
+            Ok(qty) => qty,
+            Err(rusqlite::Error::QueryReturnedNoRows) => 0,
+            Err(error) => return Err(CoreError::Db(error)),
+        };
 
         let new_qty = super::super::checked_stock_qty(previous_qty, delta)?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let movement_id = uuid::Uuid::now_v7().to_string();
-
-        let tx = self.conn.unchecked_transaction()?;
 
         // 1. Write the immutable delta row (CRDT ledger — ADR #6).
         tx.execute(

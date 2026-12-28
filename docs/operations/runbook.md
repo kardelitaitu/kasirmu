@@ -338,9 +338,10 @@ Tenant isolation ships in two halves; both must be true before multi-tenant
 data is exposed:
 
 1. **Schema side (already shipped):** the generated PG migration enables RLS
-   + a `tenant_isolation` policy on **32** tenant tables (the `RLS_TABLES` array at
-   `crates/kasirmu-core/migrations/20260813_init.pg.sql:4020-4025`; this line said 15
-   until 2026-10-11), and the sync data
+   + a `tenant_isolation` policy on **32** tenant tables (the curated
+   `ARRAY[...]` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`,
+   generated from `RLS_TABLES` in `scripts/db/generate-pg-migration.py`;
+   this line said 15 until 2026-10-11 and 29 until 2026-12-28), and the sync data
    layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
    `psql "$DATABASE_URL" -f scripts/db/rls-cutover.sql` — it creates the
@@ -502,9 +503,9 @@ longer exists — migrating that data requires a PocketBase backup → restore
 | `OZ_ALLOW_RLS_UNENFORCED` | unset | `1`/`true`/`on` waives the mandatory RLS posture (`OZ_ALLOW_INERT_RLS` is the legacy alias). Cutover window / local development only; logged at ERROR, reported on `/health` |
 | `OZ_ENFORCE_PLANS` | `1` | reject free-plan sync (403 plan_required) |
 | `OZ_CORS_ORIGINS` | optional | extra origins beyond the default allowlist |
-| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). The code default is **8** — `env_usize_via(&lookup, "OZ_DB_POOL_SIZE", 8)` at `apps/cloud-server/src/config.rs:478`. This row said `20` until 2026-10-11; 20 was documented in six places against a code default of 8. |
+| `OZ_DB_POOL_SIZE` | `8` | Postgres pool size (ignored for SQLite). Unset or blank → 8 (`parse_db_pool_size_via` in `apps/cloud-server/src/config.rs`); a set value must be a whole number 1–1024 — anything else (non-numeric, 0, >1024) refuses the boot naming the variable, never silently defaults. |
 | `DATABASE_URL` | `postgres://user:pass@host:5432/db?sslmode=require` | optional — switch from SQLite to the managed PostgreSQL addon (free on Northflank). Requires `sslmode=require` (fail-fast at boot). See `docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md` §Phase 3.5 for the full cutover. The image defaults to `/data/kasir.db` (SQLite); this variable overrides the connection string. |
-| `OZ_LOG_FORMAT` | `json` or unset | log output format (plain unless `json`) |
+| `OZ_LOG_FORMAT` | `plain` | log format: unset/blank → plain; `json` or `plain` (trimmed, case-insensitive); anything else refuses the boot naming the variable |
 | `OZ_APPLY_SCHEMA` | `0` post-cutover | default applies full DDL at startup; set `0` once the schema exists and the app runs as the restricted `oz_app` role (§6.3) |
 | `OZ_REDIRECT_ONLY` / `OZ_SYNC_REDIRECT_URL` | optional | sync-redirect mode — `OZ_REDIRECT_ONLY=true` requires `OZ_SYNC_REDIRECT_URL`; dev/testing only |
 | `PADDLE_ENABLED` | `false` (ID-only beta) | declared disabled mode: boot succeeds with no Paddle secret/tiers, webhook answers `503 paddle is disabled`, health reports `paddle.enabled=false`. Unset/blank/`true` = enabled; unparseable = fatal boot error |
@@ -539,7 +540,7 @@ longer exists — migrating that data requires a PocketBase backup → restore
 Web admin access is an email match against this variable (`admin_dashboard.go:87-91`, same test at `addon_admin.go:278-282`, `admin_tenant_lifecycle.go:31-37`, `password_rotation.go:176`); while it is unset the match target is a compiled-in inbox (`defaultAdminEmail`, `password_rotation.go:42`). It is in no compose file and no workflow, so assume unset. The repair makes the gate **refuse to match when it is unset** — ship that code first and web admin access stops working until someone sets the variable and restarts. Operator steps, in order (exact commands: `apps/license-server/DEPLOY.md` §7.7.1):
 
 1. Northflank carries `OZ_ADMIN_EMAIL`, and that email already has a `tenants` row with `status=active` — admin self-signup is refused, so the row must have been provisioned out of band.
-2. Prove the owner reads that mailbox with one `request-otp` → `verify-otp` round trip: `email_verified` is false by migration default (`main.go:467-484`) and false for webhook-created rows (`paddle_webhook.go:1278`), and admin login never reads it, so a row is not proof of an inbox.
+2. Prove the owner reads that mailbox with one `request-otp` → `verify-otp` round trip: `email_verified` is false by migration default (`ensureEmailVerifiedField` in `main.go`) and false for webhook-created rows (`paddle_webhook.go:1278`), and admin login never reads it, so a row is not proof of an inbox.
 3. Confirm `OZ_ADMIN_KEY` is present — it is break-glass for the **API only** (`admin_dashboard.go:65`, `addon_admin.go:263` authenticate by key), and `website/public/admin/login.js` is session-only, so key-only recovery does not restore the dashboard.
 4. Treat `OZ_ADMIN_EMAIL` as write-once: it must never change after first boot, because a mid-session env change silently re-scopes who is admin.
 
@@ -601,7 +602,7 @@ current, not the 2026-09-20 `predated ADR #54` reading this section used to carr
 **Two probe paths that produce 404 by design — do not read them as a stale deploy.**
 `/api/v1/desktop/link/` and `/api/v1/desktop/link/start` **do not exist in the source**; the
 registered paths are `google/start`, `google/callback`, `consume`, `email/request` and
-`email/consume` (`apps/license-server/main.go:454-459`). A 404 there is correct behaviour. On a
+`email/consume` (route registration in `apps/license-server/main.go`). A 404 there is correct behaviour. On a
 tablet the sign-in path is the emailed code and the link response is what carries the sync
 credential, so a genuine gap in *that* surface presents as "the app cannot reach auth or sync",
 and the client gets blamed — which is why the check to trust is the script's route list, not a
@@ -1542,7 +1543,7 @@ first one.
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
    `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1065`, tablet
-   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:619`). The bundle identifier is `mu.kasir.app`
+   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:640`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
@@ -1591,8 +1592,14 @@ kasir --db "$DB" restore --input "$DB.pre-migration.bak"
 `kasir` is the CLI binary name (`crates/kasirmu-cli/Cargo.toml:10-12`), `--db` is the global
 database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:39-41`, the `pub db: String` arg), and
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
-connection, then hands the swap to `restore_from` — validate, snapshot, drop the
-`-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
+connection, then hands the swap to `restore_from` — validate, stage the candidate
+beside the live database **through its own write-ahead log** and verify it (before the
+snapshot, so the candidate may itself be `<db>.pre-restore.db` — restoring it is the
+undo path — and a crashed terminal's uncheckpointed commits come with it; a candidate
+that is the live database itself, including a hard-link alias of it on Unix, is refused),
+snapshot the live database, drop the `-wal`/`-shm` sidecars, atomic rename, re-verify.
+A failure before the rename removes the staged candidate and leaves the live database
+unswapped; a rename/re-verify failure rolls back from the snapshot
 (`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:518`, with the CLI-4 rationale at `:501-509`). It prints the candidate's verdict reason
 and the pre-restore snapshot path (or that none was taken when the destination held no schema). §11 covers the boot-time request path and the rest of the
 recovery surface.
@@ -1813,9 +1820,9 @@ compose: the file §10 protects is a legal restore candidate under §11.
 
 ### 11.5 The pre-restore snapshot and the lock
 
-- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `crates/kasirmu-core/src/db/recovery.rs:48`,
-  path derived at `:241-249`. Taken **before** the swap and only when a live database existed
-  (`:294-304`), so it is the rollback source *and* the copy that survives a **successful**
+- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `crates/kasirmu-core/src/db/recovery.rs:56`,
+  path derived at `:661-667`. Taken after the candidate is staged, **before** the swap, and
+  only when a live database existed, so it is the rollback source *and* the copy that survives a **successful**
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
 - **`<db>.restore-boot.lock`** — the single-consumer claim:
@@ -1851,11 +1858,13 @@ cases, and they are not the same:
   *next* boot re-attempts the whole thing, because the request file is still there. A lock file
   left behind by a killed process holds no lock and is inert, so it does not even defer a boot.
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
-  it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
-  stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:760-908`). Those are plain filesystem operations with
-  **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:847-907`),
+  it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
+  WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:788-967`). Those are plain filesystem operations with
+  **no retry and no wait**: a failure before the rename removes the staged candidate and
+  leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
+  read-only directory, a permissions problem — rolls the swap back from
+  `<db>.pre-restore.db` and returns an error (`:906-967`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1919,11 +1928,12 @@ the swap directly, which is why the app must be closed.
 
 - `<db>.pre-restore.db` holds the database the restore replaced, on **both** outcomes. Keep it
   until the restored database has been verified in use: it is the only copy of the data the
-  restore discarded.
+  restore discarded. To undo a restore, restore `<db>.pre-restore.db` itself; the snapshot
+  then holds the database the undo replaced.
 - `<db>.restore-request.json.done` is the consumed request. Safe to delete once you have read
   it.
 - The tablet's copies sit beside its own `kasir.db` in app-private storage
-  (`apps/mobile-tauri/src/state.rs:621`, `app_data_dir()`), which is not operator-browsable. **On that shell
+  (`apps/mobile-tauri/src/state.rs:643`, `app_data_dir()`), which is not operator-browsable. **On that shell
   the in-app request path is not merely unavailable in the UI — none of the three IPC commands
   is registered at all (§11.2)**, so the CLI in §11.8 is the only route an operator has there.
   Getting the file onto a machine where the CLI can reach it is part of the procedure.

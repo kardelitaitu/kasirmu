@@ -180,3 +180,7 @@ pub async fn list_stock_adjustments_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "inventory_counts_tests.rs"]
+mod tests;

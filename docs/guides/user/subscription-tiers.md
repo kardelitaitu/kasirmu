@@ -151,7 +151,7 @@ that merely implies something about it, so the check runs **before** the inferre
    `1eb5b753` added the Go wire field and `abda8574` the Rust parse; Phase D2 (`5627867b4`)
    then added the authoring half, so the chain is complete: an admin POSTs
    `/api/v1/admin/subscriptions/{id}/feature-grants`
-   (`apps/license-server/main.go:344`), the grants persist to `subscriptions.feature_grants`
+   (route registration in `apps/license-server/main.go`, `handleAdminSetFeatureGrants`), the grants persist to `subscriptions.feature_grants`
    and the subscription is re-signed on the spot (`resignSubscriptionWithGrants`). Every
    natural re-sign grafts them back in through `featureGrantsForTenant`, which is consulted
    at all eleven build sites (`renew.go`, `resume.go`, `activate.go`, both payment webhooks,
@@ -435,7 +435,7 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 
 A **hardware-fingerprint trial lock** prevents trial reset abuse by limiting one trial per physical device:
 
-- **Implementation:** Server-side `trial_registrations` collection keyed by hardware fingerprint; claim endpoint (`POST /api/v1/license/trial`) and activation-time gate (`enforceTrialLock`).
+- **Implementation:** Server-side `trial_registrations` collection keyed by hardware fingerprint; claim endpoint (`POST /api/v1/license/trial`) and activation-time gate (`enforceTrialLock`). Claims validate up front as 400s, never save-time 500s: `platform` must be one of windows/android/linux/macos (blank = unknown), `app_version` at most 32 chars, and a supplied email must be one well-formed address.
 - **Trust boundary:** Only **trial keys** are gated; paid keys are never locked.
 - **Client:** `get_hardware_fingerprint()` computes `hw_` + SHA-256 of the same hardware anchor `machine_id` uses (Windows MachineGuid / motherboard UUID / `/etc/machine-id`).
 - **Remaining gap:** Devices with no queryable hardware anchor (minimal containers) fall back to a random UUID stable only within a process; claims are permanent by design, so an expired trial never frees the device.
@@ -548,7 +548,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 | `website/src/components/CheckoutButton.tsx` | Pricing-page checkout | Same contract as `paddle.ts`; routes id-locale to Midtrans Snap (`custom_field1`–`custom_field4`) per ADR #39 |
 | `website/src/components/AccountView.tsx` | Dashboard subscribe + bundle upgrade | Same contract; bundle upgrade card passes `bundle=restaurant_starter` via `openPaddleCheckout` |
 | `apps/license-server/pb_schema.json` | Schema select values | free, plus, pro, premium, enterprise |
-| `apps/license-server/renew.go` | Offline renewal expiry | free +100y, plus/pro/premium +1y, enterprise +3y |
+| `apps/license-server/renew.go` | Offline renewal expiry | free +100y, plus/pro/premium +1y, enterprise +3y — **paid keys only**: a trial key (`is_trial`) is refused at renewal with 403 `trial license keys cannot be used for renewal`, so a 14/30-day trial can never convert itself into a full paid term (3 years for an enterprise trial key) without a purchase |
 | `website/src/content/pricing/{en,id}.ts` | Live pricing pages | **DONE (2026-08-17)** — free/plus/pro/premium/enterprise, new USD & IDR prices, annual default + "2 months free", ⭐ Pro badge, full §3 matrix |
 | `apps/license-server` `PADDLE_ENABLED` + `PADDLE_PRICE_TIERS` (env) | Paddle switch + billing map | **DISABLED** — `PADDLE_ENABLED=false` declared disabled mode for the ID-only beta (unset = enabled); no `pri_…` ids needed until enablement. **NOT DONE** — six sandbox *products* catalogued (Plus/Pro/Premium × monthly/yearly); the `pro_…` ids are product ids, not `pri_…` price ids, and must not be pasted into this map. Copy real price ids from Catalog → Products → Prices at Paddle enablement; until then checkout fails safe |
 | `apps/license-server` `MIDTRANS_PRICE_TIERS` (env) | Midtrans billing map | Fixed IDR amounts mapped to tier + period + optional bundle; cross-checked against webhook `gross_amount` and `custom_field1`–`custom_field4` (ADR #39 Dev 2–4) |
@@ -583,7 +583,7 @@ Create dedicated landing pages per vertical — higher-converting than a generic
 
 ### Long-Term (Month 6-12)
 18. ⏳ **A/B test Pro at $7.99 vs $9.99** — NOT LIVE: no variant price exists on either provider; variant display is suppressed on the Midtrans/ID route until variant pricing is plumbed end-to-end (real Paddle price + a Midtrans variant amount path)
-19. ✅ **Enterprise self-serve trial / Premium store-limit bridge** — `POST /api/v1/license/enterprise-trial` validates approval codes from PocketBase collection, mints 30-day Enterprise trial license key; admin endpoints (`/api/v1/admin/enterprise-codes`) for code generation/listing; `/enterprise-trial` Astro page with EN/ID i18n; `enterprise_self_serve` vertical in `trialSegmentation`
+19. ✅ **Enterprise self-serve trial / Premium store-limit bridge** — `POST /api/v1/license/enterprise-trial` validates approval codes from PocketBase collection, mints 30-day Enterprise trial license key; admin endpoints (`/api/v1/admin/enterprise-codes`) for code generation/listing; `/enterprise-trial` Astro page with EN/ID i18n; `enterprise_self_serve` vertical in `trialSegmentation`; a malformed email is a 400 before the code is checked, and a suspended/revoked tenant is refused 403 **before** the one-time approval code is consumed
 20. ✅ **Launch add-on marketplace** — addon catalog (4 addons: advanced_analytics, priority_support, extra_storage, custom_hal) with Paddle price IDs; `TenantSubscription::addons()` + `has_addon()` in Rust; `AddonsMarketplace` component with card grid; admin API (`/api/v1/admin/license-addons`) for managing addon purchases on license keys; addons field wired through `SubscriptionCapabilitiesDto` to front-end — note: the faster-support packaging claim was withdrawn on 2026-12-26 until staffed; the `priority_support` identifier is retained for compatibility
 21. ✅ **Build churn prevention automation** — win-back emails (7d + 30d post-expiry), exit survey modal, usage monitoring alerts at 80% limits
 

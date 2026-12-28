@@ -17,6 +17,7 @@ next: none | perf: N/A
 use async_trait::async_trait;
 use std::fmt;
 
+use foundation::identity::trimmed_identity_ref;
 use foundation::{Currency, Money};
 use kasirmu_hal::types::DeviceInfo;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -444,6 +445,14 @@ impl SquarePaymentProcessor {
         expected_id: Option<&str>,
         expected_amount: Option<&Money>,
     ) -> Result<(), PaymentError> {
+        // A response naming no payment cannot be captured, voided, or
+        // reconciled — the refund cross-check already refuses this
+        // shape; authorize (no expected id) reported it as success.
+        if trimmed_identity_ref(Some(&payment.id)).is_none() {
+            return Err(PaymentError::InvalidResponse(
+                "payment response carries no payment id".into(),
+            ));
+        }
         if let Some(id) = expected_id
             && payment.id != id
         {

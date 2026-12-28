@@ -11,7 +11,12 @@ const ONLINE_THRESHOLD_MS = 5 * 60 * 1000;
 
 function formatLastSeen(iso: string | null, l10n: ReturnType<typeof useLocalization>['l10n']): string {
   if (!iso) return l10n.getString('terminal-status-never');
-  const diff = Date.now() - new Date(iso).getTime();
+  const seenMs = new Date(iso).getTime();
+  // An unparseable stamp is shown raw, as on the terminal management table:
+  // NaN fails every age comparison below and would fall through to the date
+  // arm, printing "Invalid Date" for a heartbeat the operator could read.
+  if (Number.isNaN(seenMs)) return iso;
+  const diff = Date.now() - seenMs;
   if (diff < 60_000) return l10n.getString('terminal-status-just-now');
   if (diff < 3_600_000) return l10n.getString('terminal-status-minutes-ago', { n: Math.floor(diff / 60_000) });
   if (diff < 86_400_000) return l10n.getString('terminal-status-hours-ago', { n: Math.floor(diff / 3_600_000) });

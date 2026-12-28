@@ -397,7 +397,7 @@
     "kasirmu-plugin": 93.5,
     "kasirmu-bridge": 97.9,
     "kasirmu-lua": 94.2,
-    "kasirmu-api": 92.4,
+    "kasirmu-api": 92.6,
     "kasirmu-security": 92.7,
     "kasirmu-export": 96.1,
     "kasirmu-cli": 93.3,
@@ -408,7 +408,7 @@
     "modules-loyalty": 93.0,
     "modules-reporting": 98.0,
     "modules-staff": 96.8,
-    "modules-terminal": 91.2,
+    "modules-terminal": 92.1,
     "modules-settings": 93.3,
     "modules-topology": 98.0,
     "kasirmu-license": 93.3,
@@ -420,8 +420,8 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 42.1,
-    "kasirmu-mobile": 50.6
+    "kasirmu-app": 50.5,
+    "kasirmu-mobile": 60.9
   },
   "_measured_bridge_2026_12_25": {
     "date": "2026-12-25",

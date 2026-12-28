@@ -211,29 +211,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 let store = kasirmu_core::db::Store::new(&db);
                                 match &kds_ev {
                                     kasirmu_lan::KdsSyncEvent::OrderPlaced(placed) => {
-                                        // Wire quantities are validated in
-                                        // `kds_ticket`: a zero, negative or
-                                        // overflowing line quantity refuses
-                                        // the whole ticket rather than
-                                        // landing a wrapped item_count on
-                                        // the kitchen queue.
-                                        match crate::kds_ticket::order_from_placed(placed) {
-                                            Some(order) => {
-                                                if let Err(e) = store.ingest_kds_order(
-                                                    &order,
-                                                    &placed.items,
-                                                    &placed.stations,
-                                                ) {
-                                                    tracing::warn!(error = %e, order = %order.id, "failed to ingest a replicated KDS ticket");
-                                                }
-                                            }
-                                            None => {
-                                                tracing::warn!(
-                                                    order = %placed.kds_order_id,
-                                                    "refusing a replicated KDS ticket with impossible quantities or foreign lines"
-                                                );
-                                            }
-                                        }
+                                        crate::kds_ticket::apply_placed(&db, placed);
                                     }
                                     kasirmu_lan::KdsSyncEvent::LineItemBumped(bump) => {
                                         crate::kds_ticket::apply_line_bumped(&db, bump);

@@ -68,6 +68,8 @@ For kitchen staff:
 - **Seat Guests** opens the reserved party's tab once. If the reservation can no longer be read, seating is refused before any tab, reservation, or table-status change is written.
 - **Mark Cleaned** returns a cleaning table to available once; repeated taps while processing do not write the status again.
 - If adding a section cannot be saved, the section is removed from the screen and the typed name remains available so the operator can retry.
+- If deleting a section cannot be saved, the section reappears in its old position so the operator can retry; once the deletion is saved, a later refresh failure does not bring it back.
+- In arrange mode, if a table shape or size change cannot be saved, the floor plan returns to the previous shape/size instead of keeping the refused edit.
 - When merging tabs, service-charge compatibility is based on the rate each tab actually charges. A stored percentage on a tab with service disabled does not by itself block the merge.
 
 ## Tablet Usage

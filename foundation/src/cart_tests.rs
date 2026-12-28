@@ -48,10 +48,14 @@ fn add_line_currency_mismatch_rejected() {
             currency: eur(),
         },
     );
+    // The refusal names both currencies (the operator-facing error
+    // is built from these fields) and leaves the cart untouched.
     assert!(matches!(
         cart.add_line(bad),
-        Err(CartError::CurrencyMismatch { .. })
+        Err(CartError::CurrencyMismatch { ref cart, ref line })
+            if cart == "USD" && line == "EUR"
     ));
+    assert_eq!(cart.line_count(), 0);
 }
 
 #[test]
@@ -379,6 +383,82 @@ fn cart_total_fails_closed_when_serde_line_has_zero_qty() {
         cart.discount_amount().is_none(),
         "corrupt line must fail closed in discount_amount too"
     );
+}
+
+#[test]
+fn cart_line_total_fails_closed_on_negative_price_from_serde() {
+    // Every door refuses a negative price (add-line, price override,
+    // tax preview) and zero is a legitimate comped line, but a
+    // persisted cart deserializes past those doors -- the same bypass
+    // `qty <= 0` already fails closed for. A negative unit price
+    // otherwise mints money: at 10% discount a -101 line totals -90
+    // and reports a -11 discount, raising the payable toward zero.
+    let json_unit = r#"{"id":"00000000-0000-0000-0000-000000000011","sku":"TEA","qty":1,"unit_price":{"minor_units":-101,"currency":"USD"},"overridden_price":null}"#;
+    let line: CartLine = serde_json::from_str(json_unit).unwrap();
+    assert!(
+        line.total().is_none(),
+        "negative unit price must fail closed"
+    );
+
+    let json_override = r#"{"id":"00000000-0000-0000-0000-000000000012","sku":"TEA","qty":1,"unit_price":{"minor_units":500,"currency":"USD"},"overridden_price":{"minor_units":-1,"currency":"USD"}}"#;
+    let line: CartLine = serde_json::from_str(json_override).unwrap();
+    assert!(
+        line.total().is_none(),
+        "negative overridden price must fail closed"
+    );
+
+    // A positive override does not launder a corrupt negative unit
+    // price: the line itself is outside the model either way.
+    let json_masked = r#"{"id":"00000000-0000-0000-0000-000000000013","sku":"TEA","qty":1,"unit_price":{"minor_units":-500,"currency":"USD"},"overridden_price":{"minor_units":100,"currency":"USD"}}"#;
+    let line: CartLine = serde_json::from_str(json_masked).unwrap();
+    assert!(
+        line.total().is_none(),
+        "negative unit price must fail closed even when overridden"
+    );
+}
+
+#[test]
+fn cart_total_and_discount_fail_closed_on_negative_price_line() {
+    let json = r#"{"id":"00000000-0000-0000-0000-000000000014","currency":"USD","lines":[{"id":"00000000-0000-0000-0000-000000000015","sku":"TEA","qty":1,"unit_price":{"minor_units":-101,"currency":"USD"},"overridden_price":null}],"discount_percent":10,"discount_label":null,"fixed_discount_minor":0}"#;
+    let cart: Cart = serde_json::from_str(json).unwrap();
+    assert!(cart.total().is_none(), "corrupt line must fail closed");
+    assert!(
+        cart.discount_amount().is_none(),
+        "discount must never report negative for a corrupt line"
+    );
+}
+
+#[test]
+fn zero_price_is_a_legitimate_comped_line() {
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(
+        Sku::new("COMP"),
+        2,
+        Money {
+            minor_units: 0,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    cart.set_discount(Percentage::new(10).unwrap(), None);
+    assert_eq!(cart.total().unwrap().minor_units, 0);
+    assert_eq!(cart.discount_amount().unwrap().minor_units, 0);
+
+    // Comping through a zero override is equally legitimate.
+    let mut line = CartLine::new(
+        Sku::new("COMP-OVERRIDE"),
+        1,
+        Money {
+            minor_units: 500,
+            currency: usd(),
+        },
+    );
+    line.set_overridden_price(Money {
+        minor_units: 0,
+        currency: usd(),
+    })
+    .unwrap();
+    assert_eq!(line.total().unwrap().minor_units, 0);
 }
 
 #[test]

@@ -15,6 +15,7 @@
 //! kasirmu-lan, so the events are published here) and keep
 //! [`AppState::kds_queue_cache`](crate::state::AppState::kds_queue_cache) fresh for reconnecting peers.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use tauri::{Emitter, State};
@@ -120,31 +121,33 @@ async fn refresh_kds_queue_cache(
     // is shared with the setup_lan rebuild, which appends tickets
     // across every open store, so the same ticket id can appear twice
     // (a plain collect would silently keep the last store's lines and
-    // routing) and a cached ticket can carry one line id twice (a
-    // peer bump/recall would name two rows). Either shape is dropped
-    // here and re-read from this store below, so the published
-    // snapshot carries exactly one ticket with the live rows.
-    let mut cached_tickets: std::collections::HashMap<_, _> = std::collections::HashMap::new();
+    // routing), a cached ticket can carry one line id twice, and a
+    // line can sit on a ticket it does not belong to (foreign
+    // kds_order_id, or the same line id resident on two tickets) --
+    // a peer bump/recall would name two rows or steal the line from
+    // its real ticket. Every such shape is dropped here (both
+    // carriers, for a resident-elsewhere line) and re-read from this
+    // store below, so the snapshot carries only live rows.
+    let mut cached_tickets: HashMap<_, _> = HashMap::new();
     if let Ok(guard) = cache.read() {
-        let mut ambiguous: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let (mut ambiguous, mut owners) = (HashSet::new(), HashMap::new());
         for ticket in &guard.tickets {
-            let order_id = ticket.order.id.as_str();
-            let mut line_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
-            let duplicate_line = ticket
-                .line_items
-                .iter()
-                .any(|item| !line_ids.insert(item.id.as_str()));
-            if ambiguous.contains(order_id)
-                || duplicate_line
-                || cached_tickets.contains_key(order_id)
-            {
-                cached_tickets.remove(order_id);
-                ambiguous.insert(order_id);
+            let oid = ticket.order.id.as_str();
+            let mut bad = ambiguous.contains(oid) || cached_tickets.contains_key(oid);
+            for item in &ticket.line_items {
+                bad |= item.kds_order_id != oid;
+                if let Some(owner) = owners.insert(item.id.as_str(), oid) {
+                    cached_tickets.remove(owner);
+                    ambiguous.insert(owner);
+                    bad = true;
+                }
+            }
+            if bad {
+                cached_tickets.remove(oid);
+                ambiguous.insert(oid);
             } else {
-                cached_tickets.insert(
-                    ticket.order.id.clone(),
-                    (ticket.line_items.clone(), ticket.stations.clone()),
-                );
+                let rows = (ticket.line_items.clone(), ticket.stations.clone());
+                cached_tickets.insert(ticket.order.id.clone(), rows);
             }
         }
     }
@@ -176,6 +179,26 @@ async fn refresh_kds_queue_cache(
             line_items,
             stations,
         });
+    }
+    // A malformed ticket/line/station identity refuses the whole
+    // refresh, as in the setup_lan rebuild: ids are producer-minted
+    // and matched verbatim downstream, so a blank or padded spelling
+    // names nothing a peer bump/recall or scoped subscription can
+    // exact-match. Publishing it would strand the ticket instead of
+    // keeping the last trustworthy snapshot.
+    if tickets.iter().any(|ticket| {
+        foundation::identity::classify_identity(&ticket.order.id).is_err()
+            || ticket
+                .line_items
+                .iter()
+                .any(|item| foundation::identity::classify_identity(&item.id).is_err())
+            || ticket
+                .stations
+                .iter()
+                .any(|station| foundation::identity::classify_identity(station).is_err())
+    }) {
+        tracing::warn!("kds-sync cache refresh: malformed identity; keeping previous snapshot");
+        return;
     }
     let snapshot = KdsQueueSnapshot {
         generated_at: chrono::Utc::now().to_rfc3339(),

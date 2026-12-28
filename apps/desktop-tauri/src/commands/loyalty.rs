@@ -169,3 +169,7 @@ pub async fn get_or_create_loyalty_account_scoped(
     .await
     .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "loyalty_shim_tests.rs"]
+mod shim_tests;

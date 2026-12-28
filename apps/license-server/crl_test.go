@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -309,5 +310,180 @@ func TestCRL_PaginatesBeyondPageCap(t *testing.T) {
 	}
 	if len(payload.RevokedDevices) < rows {
 		t.Errorf("revoked_devices = %d, want at least %d", len(payload.RevokedDevices), rows)
+	}
+}
+
+// ── Wave-3 remainder: query-failure, skip and sign/marshal arms ──────
+
+// TestCRL_BuildFailsClosedOnTenantAndMachineQueryError: the license_keys
+// arm is pinned by TestCRL_BuildFailsClosedOnQueryError; the tenants and
+// tenant_machines queries must fail closed the same way — signing a list
+// built without them would silently un-revoke every tenant/device.
+func TestCRL_BuildFailsClosedOnTenantAndMachineQueryError(t *testing.T) {
+	for _, tc := range []struct {
+		table string
+		want  string
+	}{
+		{"tenants", "crl: query tenants"},
+		{"tenant_machines", "crl: query tenant_machines"},
+	} {
+		app, _ := setupDirectApp(t)
+		if _, err := app.DB().NewQuery("DROP TABLE " + tc.table).Execute(); err != nil {
+			t.Fatalf("drop %s: %v", tc.table, err)
+		}
+		payload, err := buildCrlPayload(app)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("drop %s: err = %v, want %q", tc.table, err, tc.want)
+		}
+		if payload != nil {
+			t.Errorf("drop %s: payload must be nil on query failure, got %+v", tc.table, payload)
+		}
+		app.Cleanup()
+	}
+}
+
+// TestCRL_SkipsEmptyKeyAndMachineAndStampsMissingRevokedAt: rows that
+// carry no key/machine_id contribute nothing (an empty-string hash or
+// device would revoke by a value every client can guess), and a revoked
+// key whose revoked_at does not parse is stamped with the issue time
+// instead of emitting an empty/invalid timestamp clients would reject —
+// dropping the entry would un-revoke the key.
+func TestCRL_SkipsEmptyKeyAndMachineAndStampsMissingRevokedAt(t *testing.T) {
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+
+	stmts := []string{
+		`INSERT INTO license_keys (id, key, tier_key, status, revoked_at, created, updated)
+		 VALUES ('crl-empty-key-01', '', 'pro', 'activated',
+		         '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z')`,
+		`INSERT INTO license_keys (id, key, tier_key, status, revoked_at, created, updated)
+		 VALUES ('crl-bad-date-001', 'CRL-KEY-BAD-DATE', 'pro', 'activated',
+		         'not-a-date', '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z')`,
+		`INSERT INTO tenant_machines (id, tenant_id, machine_id, revoked_at, created, updated)
+		 VALUES ('crl-empty-mach01', '', '', '2026-01-01 00:00:00.000Z',
+		         '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z')`,
+		`INSERT INTO tenant_machines (id, tenant_id, machine_id, revoked_at, created, updated)
+		 VALUES ('crl-real-mach001', '', 'stolen-tablet-001', '2026-01-01 00:00:00.000Z',
+		         '2026-01-01 00:00:00.000Z', '2026-01-01 00:00:00.000Z')`,
+	}
+	for _, stmt := range stmts {
+		if _, err := app.DB().NewQuery(stmt).Execute(); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+
+	before := time.Now().UTC().Add(-time.Minute)
+	payload, err := buildCrlPayload(app)
+	if err != nil {
+		t.Fatalf("buildCrlPayload: %v", err)
+	}
+	if len(payload.Entries) != 1 {
+		t.Fatalf("entries = %+v, want exactly the bad-date key (empty key skipped)", payload.Entries)
+	}
+	wantHash := sha256.Sum256([]byte("CRL-KEY-BAD-DATE"))
+	if payload.Entries[0].KeyHash != hex.EncodeToString(wantHash[:]) {
+		t.Errorf("entry hash = %q, want the bad-date key's hash", payload.Entries[0].KeyHash)
+	}
+	stamped, err := time.Parse(time.RFC3339, payload.Entries[0].RevokedAt)
+	if err != nil || stamped.Before(before) || stamped.After(time.Now().UTC().Add(time.Minute)) {
+		t.Errorf("revoked_at = %q (parse err %v), want a fresh RFC3339 stamp", payload.Entries[0].RevokedAt, err)
+	}
+	if len(payload.RevokedDevices) != 1 || payload.RevokedDevices[0] != "stolen-tablet-001" {
+		t.Errorf("revoked_devices = %v, want only the named device (empty machine_id skipped)", payload.RevokedDevices)
+	}
+}
+
+var errCrlDown = errors.New("crl dependency down (simulated)")
+
+// stubCrlSeams replaces the marshal/sign seams for one test and returns
+// a restore func (also registered with t.Cleanup).
+func stubCrlSeams(t *testing.T, marshal func(any) ([]byte, error), sign func([]byte) (string, error)) func() {
+	t.Helper()
+	origMarshal, origSign := crlMarshalPayload, crlSignPayload
+	if marshal != nil {
+		crlMarshalPayload = marshal
+	}
+	if sign != nil {
+		crlSignPayload = sign
+	}
+	restore := func() { crlMarshalPayload, crlSignPayload = origMarshal, origSign }
+	t.Cleanup(restore)
+	return restore
+}
+
+// TestBuildSignedCrl_FailureArmsFailClosed: a payload that cannot be
+// built, serialized or signed must error — never return an unsigned or
+// empty list a client might trust as "nothing revoked".
+func TestBuildSignedCrl_FailureArmsFailClosed(t *testing.T) {
+	// Build arm: a bare app has no business collections.
+	bare, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("bare test app: %v", err)
+	}
+	defer bare.Cleanup()
+	if resp, err := buildSignedCrl(bare); err == nil || resp != nil ||
+		!strings.Contains(err.Error(), "crl: query license_keys") {
+		t.Errorf("build failure: resp = %+v, err = %v, want nil + query error", resp, err)
+	}
+
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+
+	restore := stubCrlSeams(t, func(any) ([]byte, error) { return nil, errCrlDown }, nil)
+	if resp, err := buildSignedCrl(app); resp != nil || !errors.Is(err, errCrlDown) ||
+		!strings.Contains(err.Error(), "crl: serialize payload") {
+		t.Errorf("marshal failure: resp = %+v, err = %v, want nil + wrapped serialize error", resp, err)
+	}
+	restore()
+
+	stubCrlSeams(t, nil, func([]byte) (string, error) { return "", errCrlDown })
+	if resp, err := buildSignedCrl(app); resp != nil || !errors.Is(err, errCrlDown) ||
+		!strings.Contains(err.Error(), "crl: sign payload") {
+		t.Errorf("sign failure: resp = %+v, err = %v, want nil + wrapped sign error", resp, err)
+	}
+}
+
+// TestCRL_Handler500OnSignFailureThenRecovers: the public endpoint
+// answers a generic 500 (no internal detail) when signing fails, the
+// failure is not cached, and the next request after recovery serves the
+// signed list with the public cache header.
+func TestCRL_Handler500OnSignFailureThenRecovers(t *testing.T) {
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	se.Router.GET("/api/v1/license/crl", handleLicenseCrl(app))
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("BuildMux: %v", err)
+	}
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/license/crl", nil))
+		return rec
+	}
+
+	restore := stubCrlSeams(t, nil, func([]byte) (string, error) { return "", errCrlDown })
+	rec := get()
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("sign failure: status = %d, want 500; body: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "failed to build revocation list") ||
+		strings.Contains(rec.Body.String(), errCrlDown.Error()) {
+		t.Errorf("500 body must be generic, got: %s", rec.Body.String())
+	}
+	restore()
+
+	rec = get()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("after recovery: status = %d, want 200 (failure must not be cached); body: %s",
+			rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "public, max-age=60" {
+		t.Errorf("Cache-Control = %q, want public, max-age=60", got)
+	}
+	// A second request inside the TTL serves the cached signed list
+	// byte-identically instead of re-signing.
+	cached := get()
+	if cached.Code != http.StatusOK || cached.Body.String() != rec.Body.String() {
+		t.Errorf("cached CRL: status = %d, body differs from first response", cached.Code)
 	}
 }

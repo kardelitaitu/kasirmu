@@ -784,15 +784,27 @@ pub async fn update_scoped(
 /// Fire-and-forget: a tracking failure is logged and never fails the
 /// command (ADR #37 D3 — a tracking failure must never fail an add-to-cart).
 ///
+/// Gated on `products:read`, like [`list_scoped`] and the lookup doors:
+/// this door writes the popularity ledger, so a session alone must not
+/// suffice to move product scores. Staff/Manager/Admin/Owner hold the
+/// key and the only caller is the retail POS after an add-to-cart, so
+/// no legitimate flow loses the signal; a refused signal is swallowed
+/// by the caller's fire-and-forget handling like any tracking failure.
+///
 /// # Errors
 ///
-/// Returns [`BridgeError::Internal`] when the store lock is poisoned;
+/// Returns [`BridgeError::InvalidSession`] for an unknown/expired token,
+/// [`BridgeError::PermissionDenied`] without `products:read`, and
+/// [`BridgeError::Internal`] when the store lock is poisoned;
 /// store-level failures are logged, not propagated.
 pub async fn record_product_search(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     sku: &str,
 ) -> Result<(), BridgeError> {
+    let session = ctx.resolve_session(session_token)?;
+    ctx.require_session_permission(&session, permissions::PRODUCTS_READ)
+        .await?;
     let conn = ctx.resolve_store(session_token)?;
     let db = conn
         .lock()

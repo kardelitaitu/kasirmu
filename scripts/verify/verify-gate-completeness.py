@@ -52,8 +52,12 @@ is that the list was enumerated rather than assumed:
                baseline, and every post-baseline
                required gate carries a budget_note .... THIS FILE
   status       one of required / advisory /
-               required-on-push / retired ............ verify-ci-docs-drift.py load_gates()
-  label        present on every gate .................. by construction; no gate lacks one
+               required-on-push / retired ............ THIS FILE (shape refusal,
+               so a typo cannot dodge the budget) and verify-ci-docs-drift.py
+  label, id    present, non-empty, ids unique ........ THIS FILE (shape refusal)
+  shape        manifest/baseline/runners/ci/self_test
+               types, non-empty check.sh ............. THIS FILE (shape refusal:
+               wrong types were coerced into claims, measured 2026-12-28)
   _runner_note read by the resolver that needs it ..... check-gate-runners.py
   _note        read by the drift checker .............. verify-ci-docs-drift.py
 
@@ -978,8 +982,185 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
+        # rungs 14+: shape refusals. A malformed manifest must be refused
+        # rc 2 BEFORE counting, never coerced into a claim: an empty
+        # check.sh read as "every step claimed" (vacuously), a runners
+        # dict read its KEYS as labels, a runners string read its
+        # CHARACTERS, a partial ci block (workflow without job) was
+        # skipped unvalidated, an empty self_test was dropped, a status
+        # typo dodged the budget, duplicate ids shared one exemption,
+        # and malformed JSON crashed with a traceback instead of the
+        # documented rc 2 refusal. Each rung overwrites one evidence
+        # file of an otherwise-green fixture.
+        def refused(root_dir, name):
+            rc, said = run(root_dir)
+            if rc != 2 or "refused" not in said:
+                print("  x %s: malformed evidence must refuse rc 2 "
+                      "(rc=%r said=%r)" % (name, rc, said[-240:]),
+                      file=sys.stderr)
+                return False
+            return True
+
+        def overwrite(root_dir, name, payload):
+            (root_dir / "scripts" / name).write_text(
+                payload if isinstance(payload, str)
+                else _json.dumps(payload, indent=1),
+                encoding="utf-8", newline="\n")
+
+        green_gate = {"id": "g1", "label": "G1", "status": "required",
+                      "runners": {"check.sh": ["alpha"]}}
+        shape_cases = [
+            ("rung 14: an empty check.sh is hollow evidence",
+             lambda r: overwrite(r, "check.sh", "")),
+            ("rung 15: runners value as a dict reads keys as labels",
+             lambda r: overwrite(r, "gates.json", {"gates": [
+                 dict(green_gate, runners={"check.sh": {"alpha": "x"}})]})),
+            ("rung 16: runners value as a string reads characters",
+             lambda r: overwrite(r, "gates.json", {"gates": [
+                 dict(green_gate, runners={"check.sh": "alpha"})]})),
+            ("rung 17: a ci block naming a workflow but no job",
+             lambda r: overwrite(r, "gates.json", {"gates": [
+                 dict(green_gate, ci={"workflow": "nope.yml"})]})),
+            ("rung 18: ci.steps as a dict reads keys as step names",
+             lambda r: overwrite(r, "gates.json", {"gates": [
+                 dict(green_gate, ci={"workflow": "ci.yml", "job": "j",
+                                      "steps": {"Real": 1}})]})),
+            ("rung 19: an empty self_test claim is dropped",
+             lambda r: overwrite(r, "gates.json", {"gates": [
+                 dict(green_gate, self_test="")]})),
+            ("rung 20: a status typo dodges the gate budget",
+             lambda r: overwrite(r, "gates.json", {"gates": [
+                 green_gate,
+                 {"id": "new", "label": "N", "status": "Required",
+                  "runners": {"check.sh": ["alpha"]}}]})),
+            ("rung 21: duplicate gate ids share one exemption",
+             lambda r: (overwrite(r, "gates.json", {"gates": [
+                            green_gate, dict(green_gate, label="G2")]}),
+                        overwrite(r, "gate-budget-baseline.json",
+                                  {"required_gate_count": 2,
+                                   "grandfathered_required_ids": ["g1"]}))),
+            ("rung 22: no gates key, steps excused by classification",
+             lambda r: (overwrite(r, "gates.json",
+                                  {"classified_check_sh_steps":
+                                   {"alpha": "excused"}}),
+                        overwrite(r, "gate-budget-baseline.json",
+                                  {"required_gate_count": 0,
+                                   "grandfathered_required_ids": []}))),
+            ("rung 23: malformed gates.json is a refusal, not a crash",
+             lambda r: overwrite(r, "gates.json", "{nope")),
+            ("rung 24: a bool required_gate_count is not an integer",
+             lambda r: overwrite(r, "gate-budget-baseline.json",
+                                  {"required_gate_count": True,
+                                   "grandfathered_required_ids": ["g1"]})),
+            ("rung 25: classified as a falsy wrong type is not absent",
+             lambda r: overwrite(r, "gates.json",
+                                 {"gates": [green_gate],
+                                  "classified_check_sh_steps": []})),
+        ]
+        for name, mutate in shape_cases:
+            root = build(tmp, steps=("alpha",), labels=("alpha",),
+                         workflows={"ci.yml": "jobs:\n  j:\n    steps:\n"
+                                              "      - name: Real\n"})
+            mutate(root)
+            if not refused(root, name):
+                return 1
+            shell += 1
+
     print("GATE-COMPLETENESS SHELL LADDER OK (%d cases through argv and root, no repository file touched)" % shell)
     return 0
+
+# The status vocabulary, frozen like GATE_FIELDS: an unrecognised status is
+# not in REQUIRED_STATUSES, so a typo ("Required") spends no budget and
+# owes no budget_note while every axis still exits 0. verify-ci-docs-drift
+# grades the same enum from the docs side; refusing here keeps the budget
+# axis from being dodged by spelling.
+GATE_STATUSES = frozenset(
+    {"required", "advisory", "required-on-push", "retired"})
+
+
+def _non_empty_str(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _shape_refusal(manifest, baseline, steps) -> str | None:
+    """Why the evidence is malformed and must be refused, or None.
+
+    Shape is validated BEFORE any counting, because the walkers coerce
+    wrong types into claims instead of rejecting them (measured
+    2026-12-28, each returning OK rc 0 on a green fixture): an empty
+    check.sh satisfies "every step is claimed" vacuously; a missing
+    gates key reads as an empty roster the classifications then excuse;
+    a runners value that is a dict contributes its KEYS as labels and a
+    string contributes its CHARACTERS; a ci block naming a workflow
+    without a job (or the reverse) is skipped unvalidated; ci.steps as
+    a dict contributes its keys; an empty or false self_test is dropped;
+    a status typo dodges the budget; duplicate gate ids share one
+    grandfathered exemption; a falsy wrong-typed classified value reads
+    as absent; and a bool required_gate_count passes isinstance(int).
+    Malformed JSON crashed with a traceback instead of the documented
+    rc 2 refusal. None of these is a finding about the roster -- the
+    evidence itself cannot be graded, so main refuses it rc 2.
+    """
+    if not steps:
+        return "check.sh declares no step lines; refusing hollow evidence"
+    if not isinstance(baseline, dict):
+        return "gate-budget-baseline.json must be a JSON object"
+    count = baseline.get("required_gate_count")
+    grandfathered = baseline.get("grandfathered_required_ids")
+    if not isinstance(count, int) or isinstance(count, bool) or count < 0 \
+            or not isinstance(grandfathered, list) \
+            or not all(_non_empty_str(g) for g in grandfathered) \
+            or len(set(grandfathered)) != len(grandfathered):
+        return ("gate-budget-baseline.json must carry a non-negative integer "
+                "required_gate_count and a grandfathered_required_ids list "
+                "of unique gate ids")
+    if not isinstance(manifest, dict):
+        return "gates.json must be a JSON object"
+    gates = manifest.get("gates")
+    if not isinstance(gates, list) or not gates:
+        return "gates.json must carry a non-empty gates list"
+    seen_ids = set()
+    for gate in gates:
+        if not isinstance(gate, dict):
+            return "every gates.json gate must be an object: %r" % (gate,)
+        gid = gate.get("id")
+        if not _non_empty_str(gid) or not _non_empty_str(gate.get("label")) \
+                or gate.get("status") not in GATE_STATUSES:
+            return ("%r: every gate needs a non-empty id and label and a "
+                    "status in %s" % (gid, sorted(GATE_STATUSES)))
+        if gid in seen_ids:
+            return "%s: duplicate gate id in gates.json" % gid
+        seen_ids.add(gid)
+        runners = gate.get("runners")
+        if runners is not None and (
+                not isinstance(runners, dict)
+                or not all(isinstance(labels, list)
+                           and all(_non_empty_str(one) for one in labels)
+                           for labels in runners.values())):
+            return ("%s: runners must map each runner to a list of step "
+                    "labels" % gid)
+        ci = gate.get("ci")
+        if ci is not None and (
+                not isinstance(ci, dict)
+                or not _non_empty_str(ci.get("workflow"))
+                or not _non_empty_str(ci.get("job"))
+                or ("step" in ci and not _non_empty_str(ci.get("step")))
+                or ("steps" in ci and not (
+                    isinstance(ci["steps"], list)
+                    and all(_non_empty_str(one) for one in ci["steps"])))):
+            return ("%s: ci must name a workflow and a job, with step a "
+                    "label and steps a list of labels" % gid)
+        if "self_test" in gate and not _non_empty_str(gate["self_test"]):
+            return "%s: self_test must be a non-empty command" % gid
+        if "hooks" in gate and not isinstance(gate["hooks"], list):
+            return "%s: hooks must be a list of hook objects" % gid
+    classified = manifest.get("classified_check_sh_steps", {})
+    if not isinstance(classified, dict) or not all(
+            _non_empty_str(k) and _non_empty_str(v)
+            for k, v in classified.items()):
+        return ("classified_check_sh_steps must map non-empty step labels "
+                "to non-empty reasons")
+    return None
 
 
 def main(argv=None, root=None) -> int:
@@ -1006,26 +1187,19 @@ def main(argv=None, root=None) -> int:
         if not path.is_file():
             print("refused: %s does not exist" % path)
             return 2
-    baseline = json.loads(budget_json.read_text(encoding="utf-8"))
-    if not isinstance(baseline.get("required_gate_count"), int) \
-            or not isinstance(baseline.get("grandfathered_required_ids"), list) \
-            or not all(isinstance(g, str) and g.strip()
-                       for g in baseline["grandfathered_required_ids"]):
-        print("refused: %s must carry an integer required_gate_count and a "
-              "grandfathered_required_ids list of gate ids" % budget_json)
+    try:
+        baseline = json.loads(budget_json.read_text(encoding="utf-8"))
+        manifest = json.loads(gates_json.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        print("refused: evidence is not readable JSON: %s" % exc)
         return 2
-
     steps = check_steps(check_sh.read_text(encoding="utf-8", errors="replace"))
-    manifest = json.loads(gates_json.read_text(encoding="utf-8"))
-    labels = declared_labels(manifest)
-    classified = manifest.get("classified_check_sh_steps") or {}
-    if not isinstance(classified, dict) or not all(
-            isinstance(k, str) and k.strip()
-            and isinstance(v, str) and v.strip()
-            for k, v in classified.items()):
-        print("refused: classified_check_sh_steps must map non-empty step labels "
-              "to non-empty reasons")
+    refusal = _shape_refusal(manifest, baseline, steps)
+    if refusal is not None:
+        print("refused: %s" % refusal)
         return 2
+    labels = declared_labels(manifest)
+    classified = manifest.get("classified_check_sh_steps", {})
     stale = stale_classifications(steps, classified)
     missing = unclaimed(steps, labels, classified)
     dupes = duplicate_steps(steps, classified)

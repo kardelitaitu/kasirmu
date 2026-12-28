@@ -754,3 +754,37 @@ async fn stripe_authorize_intent_echo_must_match_amount_and_currency() {
         );
     }
 }
+
+#[tokio::test]
+async fn stripe_authorize_blank_intent_id_is_invalid_response_not_success() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // Twin of the Square blank payment-id fix: verify_refund already
+    // refuses a blank refund id, but verify_intent had no blank check
+    // and authorize passes no expected id, so a blank/whitespace intent
+    // id with a success status reported Confirmed success carrying
+    // transaction_id Some("") — nothing to capture, void, or reconcile.
+    for (label, id, status) in [
+        ("empty", "", "requires_capture"),
+        ("whitespace", "   ", "succeeded"),
+    ] {
+        let server = MockServer::start().await;
+        let body = format!(
+            r#"{{"id":"{id}","amount":1000,"amount_received":0,"currency":"usd","status":"{status}"}}"#
+        );
+        Mock::given(method("POST"))
+            .and(path("/payment_intents"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+        let proc = StripePaymentProcessor::new_with_endpoint(&test_key(), &server.uri(), false);
+        let err = proc
+            .authorize(&stripe_request(1000))
+            .await
+            .expect_err(&format!("{label}: blank intent id must refuse"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: got {err:?}"
+        );
+    }
+}
