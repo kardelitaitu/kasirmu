@@ -243,3 +243,50 @@ fn serde_rejects_above_100() {
     let result: Result<Percentage, _> = serde_json::from_str("101");
     assert!(result.is_err());
 }
+
+#[test]
+fn apply_to_truncates_fraction_above_half() {
+    // Truncation, not rounding: 50% of 199 is 99.5 and must reduce to
+    // 99. (The older truncates_fractional case, 33% of 100, is exact
+    // and cannot distinguish truncating from rounding.)
+    let m = Money {
+        minor_units: 199,
+        currency: usd(),
+    };
+    let result = Percentage::new(50).unwrap().apply_to(m).unwrap();
+    assert_eq!(result.minor_units, 99);
+    let complement = Percentage::new(50).unwrap().complement_apply_to(m).unwrap();
+    assert_eq!(complement.minor_units, 99);
+}
+
+#[test]
+fn apply_to_negative_amount_truncates_toward_zero() {
+    // The decomposition is exact under truncating division, so a
+    // percentage of a negative amount (refund/credit-note reversal)
+    // truncates toward zero rather than flooring away from it:
+    // 10% of -155 is -15, not -16.
+    let m = Money {
+        minor_units: -155,
+        currency: usd(),
+    };
+    let result = Percentage::new(10).unwrap().apply_to(m).unwrap();
+    assert_eq!(result.minor_units, -15);
+    let m = Money {
+        minor_units: -199,
+        currency: usd(),
+    };
+    let result = Percentage::new(50).unwrap().apply_to(m).unwrap();
+    assert_eq!(result.minor_units, -99);
+}
+
+#[test]
+fn complement_apply_to_negative_amount_truncates_toward_zero() {
+    // 90% (the complement of 10%) of -155 is -139.5, truncating
+    // toward zero to -139 rather than flooring to -140.
+    let m = Money {
+        minor_units: -155,
+        currency: usd(),
+    };
+    let result = Percentage::new(10).unwrap().complement_apply_to(m).unwrap();
+    assert_eq!(result.minor_units, -139);
+}
