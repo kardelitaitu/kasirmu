@@ -16888,3 +16888,26 @@ apps/desktop-tauri/src/commands/history.rs 0/82 (0.0%) -> 75/82 (91.5%), 21/21 g
 3. The two Faktur doors stayed dark in the tablet suite for a reason (they need a stamped-sale fixture); their GATE refusal is still worth two cases because it is the leg a missing check cannot pass.
 
 Commit: test(coverage): port the history doors to the desktop shell.
+## Round 304 - the desktop local-payment doors, ported plus four gateway refusals
+
+Goal round 42. local_payment.rs was 0/89 instrumented lines in the desktop shell while the tablet suite (four tokio cases + one wire pin) sat mounted and green. Signatures agreed door for door, so the rails half was a straight copy with the tail mount; the tablet suite only drives the two RAIL doors, which is why the port alone reached just 32/89.
+
+### The adapter-free port
+
+local_payment_tests.rs copied unchanged (no import edits, no DTO drift - the rail DTO is the same bridge re-export on both shells), plus the four-line #[cfg(test)] #[path] mod tests; tail. Four tokio cases and one #[test] pin: set-then-get round trip with ConfigScope::Location, credential-shaped parameters refused as Validation, Staff refused without settings:edit, and the ADR #47 sibling-location case (covering assignment writes, the same user re-scoped to a sibling is denied and the covering rails survive).
+
+### The four gateway doors the tablet suite never drove
+
+get/list/set/delete payment-gateway wrappers were entirely dark. Two new cases close them WITHOUT a gateway fixture: a lite session (role-lite with only sales:view, user-lite) is refused by the GATE on get, list and delete, and again on set - the deny leg needs no encrypted config, which is why it is the right shape here. Allow-leg round trips remain dark because a real gateway write needs the credential encryption path; that boundary is the next slice, not a missing test.
+
+### Measured
+
+apps/desktop-tauri/src/commands/local_payment.rs 0/89 (0.0%) -> 83/89 (93.3%), 7/7 green. Report /Volumes/External/kasirmu-tmp/lp42b.json. The six remaining dark lines are per-door decorator/signature lines (59, 85, 107, 125, 138, 152), not reachable by the allow path alone.
+
+### Lessons
+
+1. A straight-copy port can compile first try when both shells re-export the SAME bridge DTOs (contrast history, which crossed two DTO generations).
+2. Porting a tablet suite measures the tablet's scope, not the desktop file's: half of this file (the gateway doors) had no tablet coverage at all, so the port alone was 36%.
+3. Gate-refusal cases are a legitimate way to cover a wrapper whose allow path needs crypto or hardware - state the boundary in the campaign doc instead of pretending the door is fully tested.
+
+Commit: test(coverage): port the local-payment doors to the desktop shell.
