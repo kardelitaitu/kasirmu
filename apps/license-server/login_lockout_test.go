@@ -211,3 +211,63 @@ func TestLoginLockout_PersistStaleSnapshotCannotWeakenLockout(t *testing.T) {
 		t.Errorf("unexpected remaining lockout after restart: %v", remaining)
 	}
 }
+
+// TestLoginLockout_EnvOverridesRefuseDisablingValues pins the env-override
+// bounds: a syntactically valid but non-positive, sub-floor, or absurdly
+// large LOGIN_LOCKOUT_MIN_GAP / LOGIN_LOCKOUT_MAX_COOLDOWN must refuse to
+// the default (with a log line naming the var), never silently disable or
+// weaken the lockout floor. Before the bound, "0s"/"-1s" were obeyed:
+// min-gap 0 removed the attempt floor and max-cooldown 0 capped every
+// escalating lockout to zero. Mirrors parseWebSessionTTL (positive +
+// absolute cap, log-and-default) in web_otp.go.
+func TestLoginLockout_EnvOverridesRefuseDisablingValues(t *testing.T) {
+	minGapCases := []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", loginMinGapDefault},         // unset → default
+		{"garbage", loginMinGapDefault},  // unparseable → default
+		{"0s", loginMinGapDefault},       // zero would remove the floor
+		{"-1s", loginMinGapDefault},      // negative would remove the floor
+		{"500ms", loginMinGapDefault},    // sub-second is no floor at all
+		{"10000h", loginMinGapDefault},   // absurd: uncapped in isLocked
+		{"1s", time.Second},              // lower bound is honoured
+		{"10s", 10 * time.Second},        // legitimate tuning honoured
+		{" 10s ", 10 * time.Second},      // surrounding space trimmed
+		{"15m", loginMaxCooldownDefault}, // upper bound is honoured
+	}
+	for _, c := range minGapCases {
+		t.Setenv("LOGIN_LOCKOUT_MIN_GAP", c.value)
+		if got := loginMinGap(); got != c.want {
+			t.Errorf("LOGIN_LOCKOUT_MIN_GAP=%q: loginMinGap() = %v, want %v", c.value, got, c.want)
+		}
+	}
+
+	maxCooldownCases := []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", loginMaxCooldownDefault}, // unset → default
+		{"garbage", loginMaxCooldownDefault},
+		{"0s", loginMaxCooldownDefault},   // zero caps every lockout to 0
+		{"-15m", loginMaxCooldownDefault}, // negative caps below zero
+		{"30s", loginMaxCooldownDefault},  // truncates escalation at birth
+		{"10000h", loginMaxCooldownDefault},
+		{"1m", time.Minute},       // lower bound is honoured
+		{"30m", 30 * time.Minute}, // legitimate tuning honoured
+		{"24h", 24 * time.Hour},   // upper bound is honoured
+	}
+	for _, c := range maxCooldownCases {
+		t.Setenv("LOGIN_LOCKOUT_MAX_COOLDOWN", c.value)
+		if got := loginMaxCooldown(); got != c.want {
+			t.Errorf("LOGIN_LOCKOUT_MAX_COOLDOWN=%q: loginMaxCooldown() = %v, want %v", c.value, got, c.want)
+		}
+	}
+
+	// End to end: disabling values on BOTH vars must not zero the formula.
+	t.Setenv("LOGIN_LOCKOUT_MIN_GAP", "0s")
+	t.Setenv("LOGIN_LOCKOUT_MAX_COOLDOWN", "0s")
+	if got := loginLockout(100); got != loginMaxCooldownDefault {
+		t.Errorf("loginLockout(100) with 0s overrides = %v, want default cap %v", got, loginMaxCooldownDefault)
+	}
+}

@@ -44,36 +44,54 @@ const (
 	loginSweepInterval = 30 * time.Minute
 )
 
-// loginMinGap returns the configured minimum gap, honoring the
-// LOGIN_LOCKOUT_MIN_GAP env var (Go duration). Falls back to 5s.
-func loginMinGap() time.Duration {
-	v := os.Getenv("LOGIN_LOCKOUT_MIN_GAP")
+const (
+	// Bounds for the env overrides below. A syntactically valid but
+	// non-positive or sub-floor value must never be honoured: min-gap 0
+	// removes the attempt floor and max-cooldown 0 caps every escalating
+	// lockout to zero, silently disabling the brute-force defence (the
+	// explicit off switch is LOGIN_LOCKOUT_DISABLED). Absurdly large
+	// values are refused for the opposite reason — the min-gap path in
+	// isLocked is not capped by the cooldown, so a huge gap locks every
+	// account out far beyond the scheme's cap. Mirrors parseWebSessionTTL
+	// (positive + absolute cap, log-and-default) in web_otp.go.
+	loginMinGapFloor        = 1 * time.Second
+	loginMinGapCeiling      = loginMaxCooldownDefault
+	loginMaxCooldownFloor   = 1 * time.Minute
+	loginMaxCooldownCeiling = 24 * time.Hour
+)
+
+// parseLoginLockoutDuration reads a bounded Go-duration env override,
+// refusing unparseable or out-of-bounds values to the default with a log
+// line naming the variable.
+func parseLoginLockoutDuration(name string, def, floor, ceiling time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(name))
 	if v == "" {
-		return loginMinGapDefault
+		return def
 	}
 	d, err := time.ParseDuration(v)
+	if err == nil && (d < floor || d > ceiling) {
+		err = fmt.Errorf("must be between %v and %v, got %v", floor, ceiling, d)
+	}
 	if err != nil {
-		log.Printf("loginLockout: invalid LOGIN_LOCKOUT_MIN_GAP=%q (using default %v): %v",
-			v, loginMinGapDefault, err)
-		return loginMinGapDefault
+		log.Printf("loginLockout: invalid %s=%q (using default %v): %v", name, v, def, err)
+		return def
 	}
 	return d
 }
 
+// loginMinGap returns the configured minimum gap, honoring the
+// LOGIN_LOCKOUT_MIN_GAP env var (Go duration, 1s-15m). Falls back to 5s.
+func loginMinGap() time.Duration {
+	return parseLoginLockoutDuration("LOGIN_LOCKOUT_MIN_GAP",
+		loginMinGapDefault, loginMinGapFloor, loginMinGapCeiling)
+}
+
 // loginMaxCooldown returns the configured lockout cap, honoring the
-// LOGIN_LOCKOUT_MAX_COOLDOWN env var. Falls back to 15 minutes.
+// LOGIN_LOCKOUT_MAX_COOLDOWN env var (Go duration, 1m-24h). Falls back
+// to 15 minutes.
 func loginMaxCooldown() time.Duration {
-	v := os.Getenv("LOGIN_LOCKOUT_MAX_COOLDOWN")
-	if v == "" {
-		return loginMaxCooldownDefault
-	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		log.Printf("loginLockout: invalid LOGIN_LOCKOUT_MAX_COOLDOWN=%q (using default %v): %v",
-			v, loginMaxCooldownDefault, err)
-		return loginMaxCooldownDefault
-	}
-	return d
+	return parseLoginLockoutDuration("LOGIN_LOCKOUT_MAX_COOLDOWN",
+		loginMaxCooldownDefault, loginMaxCooldownFloor, loginMaxCooldownCeiling)
 }
 
 // loginLockout computes the escalating cooldown for the given consecutive
