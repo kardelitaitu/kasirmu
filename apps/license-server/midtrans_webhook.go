@@ -418,12 +418,7 @@ func fetchMidtransStatusHTTP(orderID, secret string) (midtransStatusResponse, er
 	// Authorization on same-domain/subdomain redirects). The Core
 	// API is a fixed Midtrans address; a redirect surfaces below as
 	// its 3xx status error and the clawback fails closed.
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return midtransStatusResponse{}, fmt.Errorf("status API call failed: %w", err)

@@ -145,12 +145,7 @@ func exchangeOAuthCode(tokenEndpoint, clientID, clientSecret, redirectURI, code,
 	// because it arrives directly from Google over TLS): a redirected
 	// response is some other origin minting claims. The token endpoint is
 	// a fixed Google address; a redirect surfaces below as its 3xx status.
-	client := &http.Client{
-		Timeout: oauthTokenTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(oauthTokenTimeout)
 	resp, err := client.PostForm(tokenEndpoint, form)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)

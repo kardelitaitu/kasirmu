@@ -82,12 +82,7 @@ func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, erro
 	// whatever origin the Location header names. OZ_SYNC_API_URL must name
 	// the sync service's canonical address; a redirect is a
 	// misconfiguration and surfaces below as its 3xx status.
-	client := &http.Client{
-		Timeout: syncTerminalTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(syncTerminalTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("sync service unreachable: %w", err)

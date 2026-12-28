@@ -307,12 +307,7 @@ func fetchPaddleCustomerHTTP(customerID string) string {
 	// API would hold the webhook handler goroutine indefinitely. The
 	// Paddle API is a fixed address; a redirect surfaces below as its
 	// 3xx status and resolves no email.
-	client := &http.Client{
-		Timeout: paddleCustomerTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(paddleCustomerTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("paddle webhook: customer fetch failed for %q: %v", customerID, err)

@@ -214,12 +214,7 @@ func postToDiscord(webhook, name, email, message string) error {
 	// header names, and a 2xx from there would be reported as delivery
 	// Discord never received. The configured webhook is a fixed Discord
 	// address; a redirect surfaces below as its 3xx status error.
-	client := &http.Client{
-		Timeout: contactWebhookTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(contactWebhookTimeout)
 	req, err := http.NewRequest(http.MethodPost, webhook, bytes.NewReader(payload))
 	if err != nil {
 		return err

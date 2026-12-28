@@ -204,12 +204,7 @@ func createMidtransSnapHTTP(charge midtransSnapCharge) (midtransSnapResult, erro
 	// token minted there would be handed to the buyer as if Midtrans
 	// issued it. The Snap API is a fixed Midtrans address; a redirect
 	// surfaces below as its 3xx status error.
-	client := &http.Client{
-		Timeout: midtransSnapTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	client := outboundClient(midtransSnapTimeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return midtransSnapResult{}, fmt.Errorf("snap API call failed: %w", err)
