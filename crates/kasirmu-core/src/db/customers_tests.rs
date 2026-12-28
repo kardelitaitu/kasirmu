@@ -1208,3 +1208,78 @@ fn create_customer_falls_back_to_usd_when_stored_default_currency_is_garbage() {
         .unwrap();
     assert_eq!(c.currency, "USD");
 }
+
+/// The points projection must never write a balance onto an erased
+/// tombstone, even if the ledger account somehow holds points again
+/// (a raw writer, a sync replay): erasure forfeited the balance, and the
+/// projection is the read surface that would resurrect it. Both
+/// projection shapes skip the tombstone and report zero rows.
+#[test]
+fn project_loyalty_points_skips_an_erased_customer() {
+    let conn = fresh();
+    seed_customers(&conn);
+    conn.execute_batch(
+        "INSERT INTO loyalty_accounts (id, customer_id, tier_id, points, lifetime_points, created_at, updated_at)
+         VALUES ('acct-1', 'cust-1', 'tier-bronze', 42, 42, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    store(&conn).erase_customer("cust-1").unwrap();
+    // Simulate a writer outside the erasure door refilling the account.
+    conn.execute(
+        "UPDATE loyalty_accounts SET points = 42 WHERE customer_id = 'cust-1'",
+        [],
+    )
+    .unwrap();
+
+    assert_eq!(
+        Store::project_loyalty_points_in_tx(&conn, "cust-1").unwrap(),
+        0,
+        "customer-keyed projection touched the tombstone"
+    );
+    assert_eq!(
+        Store::project_loyalty_points_for_account_in_tx(&conn, "acct-1").unwrap(),
+        0,
+        "account-keyed projection touched the tombstone"
+    );
+    let points: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "tombstone projection resurrected the balance");
+}
+
+/// Lifetime spend is ledger, kept through erasure (owner ruling
+/// 2026-12-26): a sale finalized after erasure still accrues and a
+/// refund of a pre-erasure sale still reverses, so `total_spent_minor`
+/// keeps reconciling with the sales rows that reference the tombstone.
+/// Only the person and the points balance are gone.
+#[test]
+fn lifetime_spend_still_accrues_and_reverses_for_an_erased_customer() {
+    let conn = fresh();
+    seed_customers(&conn);
+    Store::accrue_lifetime_spend_in_tx(&conn, "cust-1", 1000).unwrap();
+    store(&conn).erase_customer("cust-1").unwrap();
+
+    assert_eq!(
+        Store::accrue_lifetime_spend_in_tx(&conn, "cust-1", 500).unwrap(),
+        1,
+        "late-finalized sale no longer accrues to the ledger row"
+    );
+    assert_eq!(
+        Store::reverse_lifetime_spend_in_tx(&conn, "cust-1", 300, "2025-02-01T00:00:00.000Z")
+            .unwrap(),
+        1,
+        "refund no longer reverses against the ledger row"
+    );
+    let spent: i64 = conn
+        .query_row(
+            "SELECT total_spent_minor FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(spent, 1200);
+}

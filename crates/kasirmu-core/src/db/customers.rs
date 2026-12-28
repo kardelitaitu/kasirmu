@@ -405,7 +405,7 @@ impl Store<'_> {
         let rows = tx.execute(
             "UPDATE customers SET loyalty_points = \
                 (SELECT MAX(points, 0) FROM loyalty_accounts WHERE customer_id = ?1), \
-             updated_at = ?2 WHERE id = ?1",
+             updated_at = ?2 WHERE id = ?1 AND erased_at IS NULL",
             params![customer_id, now],
         )?;
         Ok(rows)
@@ -428,7 +428,7 @@ impl Store<'_> {
         let rows = conn.execute(
             "UPDATE customers SET loyalty_points = \
                 (SELECT MAX(points, 0) FROM loyalty_accounts WHERE id = ?1), \
-             updated_at = ?2 WHERE id = (SELECT customer_id FROM loyalty_accounts WHERE id = ?1)",
+             updated_at = ?2 WHERE id = (SELECT customer_id FROM loyalty_accounts WHERE id = ?1) AND erased_at IS NULL",
             params![account_id, now],
         )?;
         Ok(rows)

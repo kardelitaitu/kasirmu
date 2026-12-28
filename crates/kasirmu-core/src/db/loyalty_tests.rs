@@ -2150,3 +2150,41 @@ fn blank_customer_id_never_creates_or_earns_into_a_loyalty_account() {
         .unwrap();
     assert_eq!(txns, 0, "blank identity earned points");
 }
+
+/// Erasure forfeits the points balance (owner ruling 2026-12-26). Earning
+/// after erasure — a sale finalized late, or the standalone earn door on a
+/// pre-erasure sale that never awarded — must not mint a fresh redeemable
+/// balance onto the tombstone: that resurrects exactly what erasure took,
+/// as stored value anyone holding the customer id could then redeem.
+#[test]
+fn earn_points_refuses_an_erased_customer() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+    let s = store(&conn);
+    s.erase_customer("cust-1").unwrap();
+
+    let err = s.earn_points("cust-1", "sale-1", 1000).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "customer_id"),
+        "earning for an erased customer is a typed refusal: {err:?}"
+    );
+    let accounts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(accounts, 0, "erased earn created a loyalty account");
+    let txns: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(txns, 0, "erased earn wrote a loyalty transaction");
+    let projected: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(projected, 0, "tombstone carries a points balance");
+}
