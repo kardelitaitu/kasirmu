@@ -16565,3 +16565,28 @@ files overlaid, because another lane had left `crates/kasirmu-lua/src/lib.rs` di
 
 Lesson: `created_by` on a gift card is a STORE-side FK — the user has to exist in the store db, not
 only the global identity db, or the issue door answers `FOREIGN KEY constraint failed`.
+
+## Round 293 — the tablet gift-card doors (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/gift_cards.rs` measured **0/118** in pair 271 — its 921-byte
+`gift_cards_tests.rs` pins a guard and a redaction helper, not a door. Round 292 had just written
+the desktop door suite, so the four cases ported over (as a SECOND module, `gift_cards_shim_tests`)
+and only the argument order changed: the tablet takes `session_token` FIRST on all eight doors,
+including `redeem(token, card, amount, currency, sale_id, state)`, where the desktop takes the
+domain arguments first.
+
+| Before | After |
+|---|---|
+| 0/118 lines (0.0%) | **110/118 (93.2%)** |
+| suite 3 cases | 7 cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- This is the sixth shell pair this campaign has ported, and the arg-order disagreement is now the
+  single most common port break (`purchasing`, `edc`, `gift_cards` differed; `staff`, `loyalty`,
+  `tax` agreed). Read every signature, not the first.
+- A regex-driven reorder is a bad tool for multi-line calls: three of them survived the first pass
+  and the redeem call came out as `(sale, card, amount, …)`, which failed with `invalidsession`
+  because the sale id was read as a token.

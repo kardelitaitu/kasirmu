@@ -182,3 +182,7 @@ pub async fn unfreeze_gift_card_scoped(
 #[cfg(test)]
 #[path = "gift_cards_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "gift_cards_shim_tests.rs"]
+mod shim_tests;
