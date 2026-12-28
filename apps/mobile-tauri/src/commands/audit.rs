@@ -60,7 +60,7 @@ pub use kasirmu_bridge::audit::{
 /// # Why the shims call this *and* the bridge still gates
 ///
 /// Tablet passes `debug_upgrade: false` to `build_entitlements`; the bridge's
-/// private copy passes `true` (`crates/kasirmu-bridge/src/audit.rs:273`), which
+/// private copy passes `true` (`crates/kasirmu-bridge/src/audit.rs:194`), which
 /// promotes an Active `Free` row to `Premium` under `cfg!(debug_assertions)`
 /// (`crates/kasirmu-core/src/entitlements.rs:96-108`, whose own doc records
 /// "Tablet never calls this"). **The bridge's `true` can only widen the gate,

@@ -2342,10 +2342,10 @@ fn legacy_apply_remote_leaves_a_refused_key_absent_from_the_database() {
 /// test rather than parked in a report:
 ///
 /// 1. **The sender is not an authority.** Nothing in transport or sync_api signs or MACs
-///    a settings item (queue.rs:10-12), and the server stores a pushed payload opaquely
+///    a settings item (platform/sync/src/queue.rs:24-26), and the server stores a pushed payload opaquely
 ///    (apps/cloud-server/src/sync_store.rs:462), so any peer inside the tenant — or the
 ///    server operator — can name the key.
-/// 2. **The reader carries a bearer secret.** crates/kasirmu-core/src/sync_auth.rs:76 sends
+/// 2. **The reader carries a bearer secret.** crates/kasirmu-core/src/sync_auth.rs:43 sends
 ///    `Authorization: Bearer <sync api key>` to whatever sync_server_url currently holds,
 ///    so planting that one name exfiltrates a credential without ever naming a credential
 ///    key. sync_enabled, pg_sync.host, pg_sync.user, pg_sync.dbname and redis.cache_ttl
@@ -2421,7 +2421,7 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 /// author thought to name. Why each is worth a line despite that:
 ///
 /// * sync_server_url - the reader carries a bearer secret
-///   (crates/kasirmu-core/src/sync_auth.rs:76 sends Authorization: Bearer <sync api key>
+///   (crates/kasirmu-core/src/sync_auth.rs:43 sends Authorization: Bearer <sync api key>
 ///   to whatever this row says), so the plant exfiltrates a credential without
 ///   ever naming a credential key.
 /// * sync_enabled - switches the transport on or off tenant-wide. The one name in
@@ -2437,11 +2437,11 @@ fn remote_settings_update_applies_a_key_the_exclusion_list_misses() {
 ///
 /// None of the six is ever a queue producer on the paths that matter, so refusing
 /// them at the ingest door drops no working traffic: sync_server_url's five writers
-/// are crates/kasirmu-bridge/src/sync.rs:198, apps/mobile-tauri/src/commands/sync.rs:106
+/// are crates/kasirmu-bridge/src/sync.rs:230, apps/mobile-tauri/src/commands/sync.rs:106
 /// (delegating to that bridge writer), apps/desktop-tauri/src/sync_bootstrap.rs:92,
-/// crates/kasirmu-core/src/sync_auth.rs:725 and platform/sync/src/daemon_tick.rs:392,
+/// crates/kasirmu-core/src/sync_auth.rs:657 and platform/sync/src/daemon_tick.rs:392,
 /// none of which calls Store::enqueue_settings_update_superseding
-/// (crates/kasirmu-core/src/db/offline/enqueue.rs:328). That is what makes this set safe to
+/// (crates/kasirmu-core/src/db/offline/enqueue.rs:326). That is what makes this set safe to
 /// refuse while the wider allow-list is not.
 #[test]
 fn remote_settings_update_refuses_the_named_hazard_set() {

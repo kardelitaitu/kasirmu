@@ -478,7 +478,7 @@ step "test shadow copies self-test" "$PYTHON scripts/verify/verify-test-shadow-c
 # — i.e. whatever TMP/TEMP say — and seeds a real SQLite store there. Under a
 # restricted sandbox the spawned test BINARY is denied writes to the system temp
 # dir even when the calling shell can write to it, and every bridge test fails
-# with `creating data dir ...: Access is denied. (os error 5)` at testing.rs:536.
+# with `creating data dir ...: Access is denied. (os error 5)` at platform/core/src/database/manager.rs:158.
 # Measured 2026-10-19: 1516/1516 bridge tests pass when TMP points inside the
 # tree, and 0/1516 when it points at %TEMP% under that confinement. So default
 # TMP into the (gitignored) build dir when it is not already set to something
@@ -487,7 +487,7 @@ step "test shadow copies self-test" "$PYTHON scripts/verify/verify-test-shadow-c
 # and under Git Bash on Windows it answers yes for TMP=/tmp -- but the spawned test
 # binary resolves /tmp to C:\\Users\\<user>\\AppData\\Local\\Temp and is then denied
 # there. Measured 2026-10-19: with TMP=/tmp this guard did NOT fire, and step 31 died
-# with 93 `Access is denied (os error 5)` failures at testing.rs:536 while the shell
+# with 93 `Access is denied (os error 5)` failures at platform/core/src/database/manager.rs:158 while the shell
 # could write the same bytes. So also treat any temp dir OUTSIDE the checkout as
 # untrusted: a path inside the tree is the only place both the shell and the child
 # are known to be able to write.
