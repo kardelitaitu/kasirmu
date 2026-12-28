@@ -16873,7 +16873,7 @@ Goal round 41. history.rs was 0/82 instrumented lines in the desktop shell while
 
 ### What the suite pins
 
-- four gate cases: list_sales and get_sale need sales:view, export_daily_summary and export_sales_by_hour need reports:export - deny leg first, refusal text checked for leaked token/pin/row values, allow leg with the identical fixture one role apart.
+- five gate cases: list_sales and get_sale need sales:view, export_daily_summary, export_sales_by_hour and export_eod_report need reports:export - deny leg first, refusal text checked for leaked token/pin/row values, allow leg with the identical fixture one role apart.
 - the EOD report never sums across currencies: the headline is one currency's slice (IDR 500 000 beats USD 5 000), and two known-hazard legs pin that daily totals count voided sales as revenue while the EOD header and payment breakdown use different day boundaries.
 - two Faktur Pajak doors added by this round (the tablet suite never drove them): stamp_faktur_pajak_scoped and create_faktur_pengganti_scoped both refuse a session with no permissions before any sale or DJP config is read.
 

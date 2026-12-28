@@ -269,7 +269,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 - **`list_categories_scoped`** [D+T] — Fetch all categories for the store resolved from a session token. ADR #7.
 - **`update_category_scoped`** [D+T] — Update a category in the store resolved from a session token (CAT-01).
 
-### `commands::currencies` (6)
+### `commands::currencies` (5)
 
 - **`currency_info`** [D+T] — Currency info.
 - **`get_default_currency`** [D+T] — Get default currency.
