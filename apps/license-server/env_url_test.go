@@ -45,6 +45,9 @@ func TestValidatedVendorBaseURL_Allowlist(t *testing.T) {
 		"https://app.midtrans.com@evil.example",
 		"https://user:pass@app.midtrans.com",
 		"https://app.midtrans.com:8443",
+		"https://app.midtrans.com:0443",
+		"https://app.midtrans.com:0",
+		"https://app.midtrans.com:65536",
 		"https://app.midtrans.com/snap",
 		"https://app.midtrans.com?x=1",
 		"https://app.midtrans.com#frag",
@@ -82,6 +85,8 @@ func TestValidatedDiscordWebhookURL(t *testing.T) {
 		"https://discord.com/api/webhooks/123",
 		"https://discord.com/api/webhooks/abc/token",
 		"https://discord.com/api/webhooks/123/token/extra",
+		"https://discord.com/api/webhooks/123/..",
+		"https://discord.com/api/webhooks/123/.",
 		"https://discord.com/channels/123/token",
 		"https://discord.com/api/webhooks/123/token?wait=true",
 		"https://discord.com:8443/api/webhooks/123/token",
@@ -124,6 +129,11 @@ func TestValidatedSyncBaseURL(t *testing.T) {
 		"https://sync.example.com#frag",
 		"ftp://sync.example.com",
 		"sync.example.com",
+		"https://sync.example.com:0443",
+		"http://127.0.0.1:03099",
+		"https://sync.example.com:99999999999999999999",
+		"https://sync.example.com/pfx/../admin",
+		"https://sync.example.com/./pfx",
 	}
 	for _, raw := range bad {
 		if got, valid := validatedSyncBaseURL(raw); valid {

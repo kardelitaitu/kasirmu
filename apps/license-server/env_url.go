@@ -66,8 +66,24 @@ func parseEnvURL(raw string) (*url.URL, bool) {
 		return nil, false
 	}
 	if port := u.Port(); port != "" {
+		// Canonical decimal only: a leading-zero port (":0443",
+		// ":03099") is refused rather than normalized, so the origin
+		// string handed to the HTTP client names exactly the port
+		// that was validated — no downstream parser gets to read it
+		// as a different number.
+		if len(port) > 1 && port[0] == '0' {
+			return nil, false
+		}
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 {
+			return nil, false
+		}
+	}
+	// Dot segments can route the request to a different path than the
+	// one the shape checks below validated ("/pfx/../admin", a Discord
+	// token of ".."); legitimate env values never need them.
+	for _, segment := range strings.Split(u.Path, "/") {
+		if segment == "." || segment == ".." {
 			return nil, false
 		}
 	}

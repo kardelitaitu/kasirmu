@@ -352,7 +352,7 @@ func TestNormalizeClientIP_HopsBeyondChainClampsToOldest(t *testing.T) {
 }
 
 func TestNormalizeClientIP_NonPositiveHopsReturnsRemoteIP(t *testing.T) {
-	// hops <= 0 stays a hard "give up" — resolveTrustedHops clamps to >= 1,
+	// hops <= 0 stays a hard "give up" — resolveTrustedHops returns 0 on invalid env,
 	// so this only fires on a direct call with a nonsensical hop count.
 	h := http.Header{}
 	h.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.2")
@@ -363,13 +363,19 @@ func TestNormalizeClientIP_NonPositiveHopsReturnsRemoteIP(t *testing.T) {
 	}
 }
 
-func TestNormalizeClientIP_UnrecognizedModeFallsBackToXFF(t *testing.T) {
-	// A typo'd mode must NOT silently disable the fix (never fall to "off").
-	t.Setenv("LICENSE_CLIENTIP_MODE", "bogus")
-	h := http.Header{}
-	h.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.2")
-	if got := normalizeClientIP(h, "127.0.0.1", 2); got != "203.0.113.7" {
-		t.Errorf("unrecognized mode must fall back to xff; got %q, want 203.0.113.7", got)
+func TestNormalizeClientIP_UnrecognizedModeRefusesForwardedHeaders(t *testing.T) {
+	// A typo'd mode ("of" for "off", "cloudflare" for "cf") must not
+	// silently select a different trust posture: forwarded headers are
+	// refused (remoteIP) until the operator fixes the value, and the
+	// boot gate (verifyClientIPConfig) refuses to start on it at all.
+	for _, mode := range []string{"bogus", "of", "cloudflare", "c f"} {
+		t.Setenv("LICENSE_CLIENTIP_MODE", mode)
+		h := http.Header{}
+		h.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.2")
+		h.Set("CF-Connecting-IP", "198.51.100.23")
+		if got := normalizeClientIP(h, "127.0.0.1", 2); got != "127.0.0.1" {
+			t.Errorf("mode %q: got %q, want remoteIP 127.0.0.1 (forwarded headers refused)", mode, got)
+		}
 	}
 }
 
@@ -407,22 +413,61 @@ func TestStripPort_BareHostUnchanged(t *testing.T) {
 	}
 }
 
-func TestResolveTrustedHops_DefaultAndClamp(t *testing.T) {
+func TestResolveTrustedHops_DefaultAndRefusal(t *testing.T) {
 	os.Unsetenv("LICENSE_TRUSTED_HOPS")
 	if got := resolveTrustedHops(); got != 2 {
 		t.Errorf("default hops = %d, want 2", got)
 	}
-	t.Setenv("LICENSE_TRUSTED_HOPS", "0")
-	if got := resolveTrustedHops(); got != 1 {
-		t.Errorf("hops=0 must clamp to 1, got %d", got)
+	for raw, want := range map[string]int{
+		"": 2, " 3 ": 3, "1": 1, "5": 5, "10": 10,
+		// Invalid values resolve to 0, which normalizeClientIP treats
+		// as "refuse forwarded headers" — never a silent default or
+		// clamp that picks a different chain entry than configured.
+		// An over-large count is the dangerous twin: the hop walk
+		// clamps to the OLDEST entry, i.e. a client-forged prepend.
+		"0": 0, "-1": 0, "+3": 0, "3.0": 0, "11": 0, "20": 0,
+		"not-a-number": 0, "99999999999999999999": 0, "3 hops": 0,
+	} {
+		t.Setenv("LICENSE_TRUSTED_HOPS", raw)
+		if got := resolveTrustedHops(); got != want {
+			t.Errorf("LICENSE_TRUSTED_HOPS=%q resolved to %d, want %d", raw, got, want)
+		}
 	}
-	t.Setenv("LICENSE_TRUSTED_HOPS", "5")
-	if got := resolveTrustedHops(); got != 5 {
-		t.Errorf("hops=5 must be 5, got %d", got)
+}
+
+// TestVerifyClientIPConfig pins the boot gate: a set-but-invalid
+// LICENSE_CLIENTIP_MODE / LICENSE_TRUSTED_HOPS fails boot instead of
+// silently defaulting the rate-limit trust posture (the padded-boolean
+// fail-open twin for this service). Padded/cased valid values pass.
+func TestVerifyClientIPConfig(t *testing.T) {
+	valid := []struct{ mode, hops string }{
+		{"", ""}, {"off", ""}, {" OFF ", "1"}, {"xff", "2"},
+		{" CF ", " 3 "}, {"xff", "10"},
 	}
-	t.Setenv("LICENSE_TRUSTED_HOPS", "not-a-number")
-	if got := resolveTrustedHops(); got != 2 {
-		t.Errorf("non-numeric hops must default to 2, got %d", got)
+	for _, tc := range valid {
+		t.Setenv("LICENSE_CLIENTIP_MODE", tc.mode)
+		t.Setenv("LICENSE_TRUSTED_HOPS", tc.hops)
+		if err := verifyClientIPConfig(); err != nil {
+			t.Errorf("mode=%q hops=%q: verifyClientIPConfig() = %v, want nil", tc.mode, tc.hops, err)
+		}
+	}
+	invalid := []struct{ mode, hops, wantVar string }{
+		{"bogus", "", "LICENSE_CLIENTIP_MODE"},
+		{"of", "", "LICENSE_CLIENTIP_MODE"},
+		{"", "0", "LICENSE_TRUSTED_HOPS"},
+		{"", "-2", "LICENSE_TRUSTED_HOPS"},
+		{"", "+3", "LICENSE_TRUSTED_HOPS"},
+		{"", "11", "LICENSE_TRUSTED_HOPS"},
+		{"", "99999999999999999999", "LICENSE_TRUSTED_HOPS"},
+		{"", "two", "LICENSE_TRUSTED_HOPS"},
+	}
+	for _, tc := range invalid {
+		t.Setenv("LICENSE_CLIENTIP_MODE", tc.mode)
+		t.Setenv("LICENSE_TRUSTED_HOPS", tc.hops)
+		err := verifyClientIPConfig()
+		if err == nil || !strings.Contains(err.Error(), tc.wantVar) {
+			t.Errorf("mode=%q hops=%q: verifyClientIPConfig() = %v, want error naming %s", tc.mode, tc.hops, err, tc.wantVar)
+		}
 	}
 }
 

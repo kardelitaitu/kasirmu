@@ -125,6 +125,9 @@ func main() {
 	if err := verifyAdminKeyConfig(); err != nil {
 		log.Fatal(err)
 	}
+	if err := verifyClientIPConfig(); err != nil {
+		log.Fatal(err)
+	}
 
 	// ── Register custom license API routes ───────────────────────
 	app.OnServe().BindFunc(func(se *core.ServeEvent) error {

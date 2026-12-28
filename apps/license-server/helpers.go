@@ -38,6 +38,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -177,51 +178,103 @@ func redactRequestBody(body []byte) string {
 //   - "cf": prefer the single-valued CF-Connecting-IP header when it parses
 //     as an IP, else fall back to the "xff" behaviour.
 //
-// Any unrecognized value falls back to "xff" so a typo can never silently
-// re-introduce the one-budget-for-all-clients failure.
+// An unrecognized value is a configuration error, not a default: it
+// resolves to clientIPModeInvalid (forwarded headers refused) and the
+// boot gate verifyClientIPConfig refuses to start on it. Silently
+// mapping a typo to "xff" would select a trust posture the operator
+// never declared — "of" meant to disable header trust entirely, and
+// "cloudflare" meant CF-Connecting-IP, not the XFF chain.
 type clientIPMode string
 
 const (
-	clientIPModeOff clientIPMode = "off"
-	clientIPModeXFF clientIPMode = "xff"
-	clientIPModeCF  clientIPMode = "cf"
+	clientIPModeInvalid clientIPMode = ""
+	clientIPModeOff     clientIPMode = "off"
+	clientIPModeXFF     clientIPMode = "xff"
+	clientIPModeCF      clientIPMode = "cf"
 )
 
-// resolveClientIPMode returns the active LICENSE_CLIENTIP_MODE, defaulting to
-// "xff" when the variable is unset or empty. Unrecognized values also map to
-// "xff" (fail-safe, never to "off") so a misconfiguration cannot collapse every
-// client onto the loopback budget.
-func resolveClientIPMode() clientIPMode {
+// maxTrustedHops caps LICENSE_TRUSTED_HOPS. Production needs 2 (3 with
+// the Worker BFF hop); the cap is generous headroom, not a tuning knob.
+// An over-large count is dangerous, not merely wrong: normalizeClientIP
+// clamps a chain shorter than hops to the OLDEST entry, so hops=20 on
+// the real 2-entry chain hands the rate-limit key to whatever a client
+// prepends to X-Forwarded-For.
+const maxTrustedHops = 10
+
+// parseClientIPMode parses LICENSE_CLIENTIP_MODE: unset/blank is the
+// declared default "xff"; a set value must name a mode exactly
+// (padding and case are forgiven, spelling is not).
+func parseClientIPMode() (clientIPMode, error) {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("LICENSE_CLIENTIP_MODE"))) {
+	case "", "xff":
+		return clientIPModeXFF, nil
 	case "off":
-		return clientIPModeOff
+		return clientIPModeOff, nil
 	case "cf":
-		return clientIPModeCF
+		return clientIPModeCF, nil
 	default:
-		// "xff" and anything unrecognized (including empty) → XFF.
-		return clientIPModeXFF
+		return clientIPModeInvalid, fmt.Errorf("LICENSE_CLIENTIP_MODE=%q is not a client-IP mode — set it to xff (default), cf, or off", os.Getenv("LICENSE_CLIENTIP_MODE"))
 	}
 }
 
-// resolveTrustedHops returns the number of X-Forwarded-For hops to walk back
-// from the right end to reach the real client. It is read from
-// LICENSE_TRUSTED_HOPS (default 2) and is clamped to >= 1 so a zero or
-// negative value — which normalizeClientIP would otherwise treat as "return
-// remoteIP" — still yields a usable hop count rather than silently disabling
-// the fix.
-func resolveTrustedHops() int {
+// resolveClientIPMode returns the active LICENSE_CLIENTIP_MODE for the
+// per-request path. An invalid value (unreachable after the boot gate,
+// unless the env changed under a running process) refuses forwarded
+// headers rather than guessing a mode.
+func resolveClientIPMode() clientIPMode {
+	mode, err := parseClientIPMode()
+	if err != nil {
+		return clientIPModeInvalid
+	}
+	return mode
+}
+
+// parseTrustedHops parses LICENSE_TRUSTED_HOPS: unset/blank is the
+// declared default 2; a set value must be a plain decimal count in
+// [1, maxTrustedHops]. Signs, decimals, overflow, and out-of-range
+// counts are errors — each previously defaulted or clamped to a
+// different chain entry than the operator configured.
+func parseTrustedHops() (int, error) {
 	raw := strings.TrimSpace(os.Getenv("LICENSE_TRUSTED_HOPS"))
 	if raw == "" {
-		return 2
+		return 2, nil
+	}
+	for _, r := range raw {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("LICENSE_TRUSTED_HOPS=%q is not a hop count — set it to a whole number between 1 and %d (2 in production, 3 with the Worker BFF hop)", os.Getenv("LICENSE_TRUSTED_HOPS"), maxTrustedHops)
+		}
 	}
 	n, err := strconv.Atoi(raw)
-	if err != nil {
-		return 2
+	if err != nil || n < 1 || n > maxTrustedHops {
+		return 0, fmt.Errorf("LICENSE_TRUSTED_HOPS=%q is out of range — set it to a whole number between 1 and %d (2 in production, 3 with the Worker BFF hop)", os.Getenv("LICENSE_TRUSTED_HOPS"), maxTrustedHops)
 	}
-	if n < 1 {
-		return 1
+	return n, nil
+}
+
+// resolveTrustedHops returns the number of X-Forwarded-For hops to walk
+// back from the right end to reach the real client. An invalid value
+// resolves to 0, which normalizeClientIP treats as "refuse forwarded
+// headers" — never a silent default or clamp (see parseTrustedHops).
+func resolveTrustedHops() int {
+	n, err := parseTrustedHops()
+	if err != nil {
+		return 0
 	}
 	return n
+}
+
+// verifyClientIPConfig is the boot-time client-IP gate (called from
+// main before serving, beside the other verify*Config gates): a
+// set-but-invalid LICENSE_CLIENTIP_MODE or LICENSE_TRUSTED_HOPS fails
+// boot instead of silently defaulting the rate-limit trust posture.
+func verifyClientIPConfig() error {
+	if _, err := parseClientIPMode(); err != nil {
+		return err
+	}
+	if _, err := parseTrustedHops(); err != nil {
+		return err
+	}
+	return nil
 }
 
 // normalizeClientIP resolves the real client IP that the rate limiter should
@@ -279,7 +332,7 @@ func resolveTrustedHops() int {
 // An unparseable or empty peer is likewise untrusted.
 func normalizeClientIP(header http.Header, remoteIP string, hops int) string {
 	mode := resolveClientIPMode()
-	if mode == clientIPModeOff || !isTrustedProxyPeer(remoteIP) {
+	if mode == clientIPModeOff || mode == clientIPModeInvalid || !isTrustedProxyPeer(remoteIP) {
 		return remoteIP
 	}
 
