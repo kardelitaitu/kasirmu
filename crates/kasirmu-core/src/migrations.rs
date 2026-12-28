@@ -611,6 +611,19 @@ pub const ALL: &[Migration] = &[
         id: "20261228_staff_products_read_grant.sql",
         sql: include_str!("../migrations/20261228_staff_products_read_grant.sql"),
     },
+    // Combined preset grant repair (2026-12-28): every grant added
+    // to a preset role after that role was introduced, appended to
+    // existing preset rows the preset table never reaches (nothing
+    // reseeds roles on startup). Exact-id predicates only; authored
+    // custom roles untouched. Data-only — no table, index or
+    // trigger, schema surface pins unchanged, PG twin regenerates
+    // from final SQLite state (the generator drops DML, correct
+    // here: a fresh PG schema seeds roles from presets). Appended
+    // at the registry tail so no earlier migration reorders.
+    Migration {
+        id: "20261228_preset_grant_repair.sql",
+        sql: include_str!("../migrations/20261228_preset_grant_repair.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

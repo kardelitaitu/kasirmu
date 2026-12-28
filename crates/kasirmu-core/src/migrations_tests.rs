@@ -4742,6 +4742,142 @@ fn staff_products_read_grant_reaches_existing_role_row_once() {
     );
 }
 
+/// Combined preset repair (2026-12-28): every grant added to a preset
+/// role after that role was introduced reaches an existing install's
+/// preset row exactly once. Preset-table changes alone never reach
+/// existing installs (nothing reseeds roles on startup), so installs
+/// seeded before each grant landed are missing it. Authored custom
+/// roles are untouched, already-present grants are not duplicated,
+/// an empty array gains grants without a leading comma, a non-array
+/// value is left alone, and replaying the file (drift path) is a
+/// no-op.
+#[test]
+fn preset_grant_repair_reaches_existing_role_rows_once() {
+    const MANAGER: &[&str] = &[
+        "loyalty:view",
+        "loyalty:earn",
+        "loyalty:redeem",
+        "loyalty:manage",
+        "inventory:locations_manage",
+        "products:crud",
+        "kds:view",
+        "kds:update",
+        "staff:read_identity",
+        "staff:read_payroll",
+        "staff:edit_notes",
+        "analytics:view",
+        "products:edit_cost",
+        "terminals:read",
+        "memo:write",
+        "receivables:view",
+        "receivables:create",
+        "receivables:collect",
+        "receivables:writeoff",
+        "giftcards:redeem",
+    ];
+    const ADMIN: &[&str] = &[
+        "staff:read_identity",
+        "staff:read_payroll",
+        "staff:edit_notes",
+        "analytics:view",
+        "products:edit_cost",
+        "terminals:read",
+        "memo:write",
+        "topology:write",
+        "memo:stop",
+        "operator:impersonate",
+        "receivables:view",
+        "receivables:create",
+        "receivables:collect",
+        "receivables:writeoff",
+        "giftcards:redeem",
+    ];
+    const STAFF: &[&str] = &[
+        "loyalty:view",
+        "loyalty:earn",
+        "loyalty:redeem",
+        "kds:view",
+        "kds:update",
+        "receivables:view",
+        "receivables:collect",
+        "giftcards:redeem",
+        "sales:override_price",
+    ];
+    const AUDITOR: &[&str] = &["payables:view", "receivables:view"];
+
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    // Pre-grant install shapes. Manager already holds one repaired
+    // grant (must not duplicate); Auditor is the empty-array case.
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-manager', 'Manager', 'Ops',
+             '[\"sales:process\",\"terminals:read\"]',
+             '2026-07-06T00:00:00.000Z', '2026-07-06T00:00:00.000Z'),
+            ('role-admin', 'Admin', 'Ops', '[\"sales:process\"]',
+             '2026-08-11T00:00:00.000Z', '2026-08-11T00:00:00.000Z'),
+            ('role-staff', 'Staff', 'Checkout', '[\"sales:process\"]',
+             '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z'),
+            ('role-auditor', 'Auditor', 'Read', '[]',
+             '2026-08-11T00:00:00.000Z', '2026-08-11T00:00:00.000Z'),
+            ('role-custom-cashier', 'Cashier', 'Authored', '[\"sales:process\"]',
+             '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    let repair = include_str!("../migrations/20261228_preset_grant_repair.sql");
+    conn.execute_batch(repair).unwrap();
+    // The drift path replays the file; guards must keep it a no-op.
+    conn.execute_batch(repair).unwrap();
+
+    let permissions_of = |conn: &rusqlite::Connection, id: &str| -> String {
+        conn.query_row("SELECT permissions FROM roles WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    for (id, grants) in [
+        ("role-manager", MANAGER),
+        ("role-admin", ADMIN),
+        ("role-staff", STAFF),
+        ("role-auditor", AUDITOR),
+    ] {
+        let permissions = permissions_of(&conn, id);
+        for grant in grants {
+            assert_eq!(
+                permissions.matches(&format!("\"{grant}\"")).count(),
+                1,
+                "{id} must gain {grant} exactly once: {permissions}"
+            );
+        }
+        assert!(
+            permissions.starts_with('[') && !permissions.starts_with("[,"),
+            "{id} permissions must stay a well-formed array: {permissions}"
+        );
+    }
+    assert!(
+        permissions_of(&conn, "role-manager").contains("\"sales:process\""),
+        "existing Manager grants must survive the appends"
+    );
+    assert_eq!(
+        permissions_of(&conn, "role-custom-cashier"),
+        "[\"sales:process\"]",
+        "authored custom roles must be byte-identical"
+    );
+
+    // A non-array permissions value is left alone, not rewritten.
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-staff', 'Staff', 'Checkout', 'not-json',
+             '2026-07-21T00:00:00.000Z', '2026-07-21T00:00:00.000Z');",
+    )
+    .unwrap();
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(permissions_of(&conn, "role-staff"), "not-json");
+}
+
 #[test]
 #[ignore = "TENANT-UNIQUE-01: un-ignore with the per-tenant unique rebuild (owner ruling 2026-12-22)"]
 fn pg_unique_indexes_follow_the_tenant_scoping_ruling() {
