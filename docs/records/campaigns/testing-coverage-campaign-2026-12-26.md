@@ -15502,7 +15502,7 @@ enforce the per-door permission and hand the bridge its context had never been e
 The only logic that is NOT mirrored in the bridge is right here: the three `pg_sync_*`
 doors and `settings_changed_sink`.
 
-New file apps/desktop-tauri/src/commands/sync_shim_tests.rs (424 lines) wired as a
+New file apps/desktop-tauri/src/commands/sync_shim_tests.rs (436 lines after rustfmt) wired as a
 second `#[cfg(test)]` module beside the existing source-text pins. Four cases, all
 against an UNCONFIGURED store, because a door that needs a server would be a
 measurement of the network rather than of the shim:
