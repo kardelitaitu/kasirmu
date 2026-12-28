@@ -71,19 +71,25 @@ async fn serial_drawer_device_info() {
 // ── Pin selection and refusal paths ───────────────────────────────
 
 #[tokio::test]
-async fn printer_kick_any_nonzero_pin_sends_the_pin5_command() {
+async fn printer_kick_invalid_pin_refuses_and_kicks_nothing() {
     // The constructor is infallible and documents 0 = pin 2, 1 = pin 5.
-    // Every other value currently falls through to pin 5; pin that
-    // contract so a future "validate the pin" change is a deliberate
-    // decision, not an accident. (Registry/bootstrap only ever build
-    // pin 2 today.)
-    for pin in [1u8, 2, 255] {
+    // Any other value must refuse: silently falling through to pin 5
+    // opens the wrong cash drawer (pin=2 is the natural physical pin
+    // number a config would supply for the pin-2 drawer). No kick
+    // bytes may reach the printer on refusal.
+    for pin in [2u8, 5, 255] {
         let printer = Arc::new(MockReceiptPrinter::new());
         let drawer = PrinterKickCashDrawer::new(printer.clone(), pin);
-        drawer.open().await.unwrap();
-        let raw = printer.printed_raw.lock().unwrap();
-        assert_eq!(raw.len(), 1, "pin={pin}");
-        assert_eq!(raw[0], escpos::KICK_DRAWER_PIN5, "pin={pin}");
+        let err = drawer.open().await.unwrap_err();
+        assert_eq!(
+            err.kind(),
+            crate::error::HalErrorKind::Unsupported,
+            "pin={pin}"
+        );
+        assert!(
+            printer.printed_raw.lock().unwrap().is_empty(),
+            "pin={pin}: refusal must send no kick command"
+        );
     }
 }
 

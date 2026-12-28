@@ -45,6 +45,7 @@ pub struct PrinterKickCashDrawer {
     printer: Arc<dyn ReceiptPrinter>,
     info: DeviceInfo,
     /// Which pin to pulse: 0 = pin 2 (default), 1 = pin 5.
+    /// Any other value is refused by `open` without kicking.
     pin: u8,
 }
 
@@ -75,10 +76,18 @@ impl PrinterKickCashDrawer {
 #[async_trait]
 impl CashDrawer for PrinterKickCashDrawer {
     async fn open(&self) -> Result<(), HalError> {
-        let cmd = if self.pin == 0 {
-            escpos::KICK_DRAWER_PIN2
-        } else {
-            escpos::KICK_DRAWER_PIN5
+        // Only 0 (pin 2) and 1 (pin 5) name a kick pin. Any other
+        // value must refuse and send nothing: falling through to
+        // pin 5 would open the wrong cash drawer (a config supplying
+        // the physical pin number 2 means the pin-2 drawer).
+        let cmd = match self.pin {
+            0 => escpos::KICK_DRAWER_PIN2,
+            1 => escpos::KICK_DRAWER_PIN5,
+            pin => {
+                return Err(HalError::Unsupported(format!(
+                    "cash drawer kick pin selector {pin}: expected 0 (pin 2) or 1 (pin 5)"
+                )));
+            }
         };
         self.printer.print_raw(cmd).await
     }
