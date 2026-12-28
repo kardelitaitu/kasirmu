@@ -46,6 +46,7 @@
 use std::sync::Arc;
 
 use foundation::contracts::{DomainEvent, EventHandler, HandlerType, ModuleResult};
+use foundation::identity::classify_identity;
 use kasirmu_core::kds::{KdsLineItem, KdsOrder};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -333,13 +334,30 @@ pub(crate) fn merge_refined_subscription(
     }
 }
 
+/// Build a subscription from wire fields, or `None` when the peer
+/// supplied no usable signal — a pure legacy discover that must keep
+/// the pre-kds-sync see-everything behaviour.
+///
+/// Both fields are producer-minted identities matched verbatim
+/// downstream (`device_id` keys the replay queue and binds uplink
+/// claims; `station_ids` match event scope exactly), so they are
+/// classified strictly via [`classify_identity`]: a blank, padded,
+/// interior-whitespace or control-carrying value can never
+/// exact-match the identity it almost names, and trimming it would
+/// bind or scope to an identity the wire did not name. Malformed
+/// values are dropped exactly like the empty `device_id` spelling
+/// always was — a dropped `device_id` binds nothing (fail closed for
+/// identity claims), malformed station entries scope nothing, and a
+/// peer left with neither is the legacy no-subscription peer.
 pub(crate) fn subscription_from_wire(
     station_ids: Vec<String>,
     device_id: Option<String>,
 ) -> Option<PeerSubscription> {
-    // An empty device_id is no identity: left as Some("") every such peer
-    // would share one replay queue and one uplink identity binding.
-    let device_id = device_id.filter(|id| !id.is_empty());
+    let device_id = device_id.filter(|id| classify_identity(id).is_ok());
+    let station_ids: Vec<String> = station_ids
+        .into_iter()
+        .filter(|id| classify_identity(id).is_ok())
+        .collect();
     if station_ids.is_empty() && device_id.is_none() {
         None
     } else {

@@ -785,6 +785,70 @@ fn an_empty_device_id_is_no_identity() {
     assert_eq!(scoped.station_ids, vec!["grill".to_string()]);
 }
 
+/// A padded or control-carrying `device_id` is no identity either:
+/// device ids are producer-minted and matched verbatim (replay key,
+/// uplink binding), so `" expo-1 "` can never exact-match the terminal
+/// it almost names — and trimming it would bind an identity the wire
+/// did not name. It is dropped exactly like the empty spelling, never
+/// repaired. Interior whitespace is refused for the same reason.
+#[test]
+fn padded_or_control_device_id_is_no_identity() {
+    for bad in [
+        " expo-1",
+        "expo-1 ",
+        "expo 1",
+        "   ",
+        "expo\u{7}1",
+        "\u{1b}expo-1",
+    ] {
+        assert!(
+            subscription_from_wire(vec![], Some(bad.into())).is_none(),
+            "device_id {bad:?} alone must bind nothing"
+        );
+        let scoped = subscription_from_wire(vec!["grill".into()], Some(bad.into()))
+            .expect("stations still scope the peer");
+        assert_eq!(scoped.device_id, None, "device_id {bad:?} must be dropped");
+        assert_eq!(scoped.station_ids, vec!["grill".to_string()]);
+    }
+}
+
+/// Station ids are producer-minted and matched verbatim against event
+/// scope, so a padded/control/blank entry can never match the station
+/// it almost names. Such entries are dropped — never trimmed into a
+/// station the wire did not name — while well-formed entries keep
+/// their order. A list of only malformed entries is no scope signal,
+/// matching how the discover wrapper already drops blank entries.
+#[test]
+fn padded_or_control_station_ids_are_dropped_not_trimmed() {
+    let sub = subscription_from_wire(
+        vec![
+            " grill".into(),
+            "fry\u{7}".into(),
+            "grill".into(),
+            String::new(),
+            "  ".into(),
+            "fry station".into(),
+            "fry".into(),
+        ],
+        None,
+    )
+    .expect("well-formed stations still scope the peer");
+    assert_eq!(
+        sub.station_ids,
+        vec!["grill".to_string(), "fry".to_string()]
+    );
+    assert!(!sub.receives_all());
+
+    // Only malformed entries and no device: no signal, like a legacy
+    // discover. With a device, the peer is Expo with that identity —
+    // the malformed scope is not trimmed into "grill".
+    assert!(subscription_from_wire(vec![" grill".into()], None).is_none());
+    let expo = subscription_from_wire(vec!["grill\u{7}".into()], Some("expo-1".into()))
+        .expect("device id still subscribes");
+    assert_eq!(expo.device_id.as_deref(), Some("expo-1"));
+    assert!(expo.station_ids.is_empty());
+}
+
 /// A refinement carrying an empty device id must not erase the identity
 /// the hello established — the empty string is an omission, not a rename
 /// to a shared `""` identity.
