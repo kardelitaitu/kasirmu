@@ -48,10 +48,14 @@ fn add_line_currency_mismatch_rejected() {
             currency: eur(),
         },
     );
+    // The refusal names both currencies (the operator-facing error
+    // is built from these fields) and leaves the cart untouched.
     assert!(matches!(
         cart.add_line(bad),
-        Err(CartError::CurrencyMismatch { .. })
+        Err(CartError::CurrencyMismatch { ref cart, ref line })
+            if cart == "USD" && line == "EUR"
     ));
+    assert_eq!(cart.line_count(), 0);
 }
 
 #[test]
