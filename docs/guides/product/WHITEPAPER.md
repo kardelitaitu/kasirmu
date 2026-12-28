@@ -130,7 +130,10 @@ These choices balance performance, reliability, and scalability across small bou
   keychain / Android Keystore (`b925cc673`); the SQLite database file
   itself is plaintext (no SQLCipher), protected by owner-only file
   permissions (`bfaa9f7f9`) rather than whole-file encryption. There
-  is no secure-enclave integration.
+  is no secure-enclave integration. Deleting a wrapped secret fails
+  loudly: if the Android at-rest store cannot commit the removal it
+  throws rather than reporting success while the blob stays readable,
+  which key-rotation retirement relies on.
 - **Extensibility:** Plug-and-play drivers and Lua scripts enable rapid feature addition.
 - **Cross-Platform Reach:** Same core binary runs on Windows, Linux, and Android tablets. iPad/iOS is **not** built today: there is no `apps/*/gen/apple/` scaffold and no live iOS workflow.
 - **Feature-Toggle Architecture:** Every feature is off by default. Merchants activate only what they need via the Setup Wizard — keeping the UI clean and the system lean.
