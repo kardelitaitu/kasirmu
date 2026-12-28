@@ -8,6 +8,7 @@ next: none | perf: N/A
 
 use crate::error::TerminalError;
 use crate::models::Terminal;
+use foundation::identity::validate_identity_exact;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
 use rusqlite::Connection;
@@ -71,7 +72,7 @@ impl<'a> TerminalRepository<'a> {
     /// Interior plain space stays allowed so a stored legacy
     /// hostname-style device id carrying one still resolves.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
-        refuse_inexact_identity("id", id)?;
+        validate_identity_exact("id", id).map_err(terminal_identity_error)?;
         let rows = self.ns.own().query(
             "SELECT id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at
              FROM terminals WHERE id = ?1",
@@ -94,26 +95,20 @@ impl<'a> TerminalRepository<'a> {
         )?;
         let terminal = rows.into_iter().next();
         if let Some(terminal) = &terminal {
-            refuse_inexact_identity("device_id", &terminal.device_id)?;
+            validate_identity_exact("device_id", &terminal.device_id)
+                .map_err(terminal_identity_error)?;
         }
         Ok(terminal)
     }
 }
 
-/// One identity value must be exact: blank, whitespace-padded, and
-/// control-bearing spellings refuse, interior plain space is part of
-/// the value and kept. Shared by the id argument and the stored
+/// Map the seam's exact-identity refusal (blank, whitespace-padded,
+/// and control-bearing spellings refuse; interior plain space is part
+/// of the value and kept) onto this module's error, keeping the
+/// field the seam named. Shared by the id argument and the stored
 /// `device_id` projection so the two doors cannot drift.
-fn refuse_inexact_identity(field: &'static str, value: &str) -> Result<(), TerminalError> {
-    if value.trim().is_empty() || value.trim() != value || value.chars().any(char::is_control) {
-        return Err(TerminalError::validation(
-            field,
-            format!(
-                "terminal {field} must not be empty, whitespace-padded, or contain control characters"
-            ),
-        ));
-    }
-    Ok(())
+fn terminal_identity_error(err: foundation::ValidationError) -> TerminalError {
+    TerminalError::validation(err.field, format!("terminal {}", err.message))
 }
 
 #[cfg(test)]
