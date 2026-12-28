@@ -92,16 +92,6 @@ async fn require_audit_tier(state: &AppState) -> Result<(), AppError> {
     }
 }
 
-/// Build an RFC-4180 CSV row from the given fields (quotes embedded quotes).
-///
-/// Thin adapter over `kasirmu_bridge::audit::csv_row`: the name, parameter list
-/// and return type are unchanged so the sibling test module keeps calling it,
-/// while the export bodies use the bridge's copy.
-#[allow(dead_code)] // retained for the sibling test module's CSV contract cases
-fn csv_row(fields: &[&str]) -> String {
-    kasirmu_bridge::audit::csv_row(fields)
-}
-
 // -- Store-scoped audit log (AUD-01/AUD-02/AUD-03) --------------------
 
 /// Fetch audit log entries scoped to the session's store (AUD-01).
