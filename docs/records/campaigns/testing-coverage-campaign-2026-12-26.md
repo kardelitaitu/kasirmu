@@ -15814,3 +15814,38 @@ The ten remaining dark lines are the ten `#[tauri::command]` attribute lines. Su
   four lines in one generated file, and `git diff --stat` is the check that says so.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 275 — the desktop twin of the EDC doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/edc.rs` measured **0/146 lines** in pair 271 — and that zero is
+instructive, because the file already had a 170-line suite. `edc_tests.rs` imports three items from
+`super` (`DEFAULT_TERMINAL_ID`, `EdcResultDto`, `EdcStatusDto`) and pins the DTO conversions and
+the five status labels; the ten shell bodies were reached by none of it. A suite can exist, run,.
+and still leave its module at zero when it only touches the types the module re-exports.
+
+The four mock-app cases ported from the tablet round (274) now drive the desktop argument order,
+which differs for three doors: `create`/`update`/`delete` take `state` **before** their payload on
+this shell and after it on the tablet. The fixture, the fail-closed shapes and the grant matrix are
+otherwise identical, and the same two normalisations hold: vendor/model lower-case on write, and
+`wired` accepts only `serial|usb`.
+
+| | Before | After |
+|---|---|---|
+| `commands/edc.rs` lines | 0/146 (0.0%) | **136/146 (93.2%)** |
+
+Suite 13/13 (4 new, inside a nested `mod shell` so the existing DTO imports are untouched); report
+`/Volumes/External/kasirmu-tmp/edc13.json`. The ten dark lines are the `#[tauri::command]`
+attributes.
+
+### Lessons
+
+- A test file that imports `{A, B, C}` from `super` covers exactly `A`, `B` and `C` — the module it
+  sits under can read 0% while CI reports the file as tested. Check line coverage per file, not the
+  existence of a `*_tests.rs`.
+- The two shells disagree on argument order for the three CRUD doors, and the generated files are the
+  authority: a port that keeps the tablet order fails to compile with errors that name the DTO rather
+  than the order.
+- A private `use` in the parent module is not re-exported by `use super::*`, so `TerminalStatus` needs
+  its own import inside a nested test module.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
