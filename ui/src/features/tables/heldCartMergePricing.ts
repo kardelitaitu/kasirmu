@@ -82,12 +82,13 @@ export function mergePriceConflict(
   const d = readHeldCartPriceSettings(dest.cartData);
   const s = readHeldCartPriceSettings(src.cartData);
   if (d.discountPercent !== s.discountPercent) return 'discount';
-  if (
-    d.serviceChargeEnabled !== s.serviceChargeEnabled
-    || d.serviceChargePercent !== s.serviceChargePercent
-  ) {
-    return 'service';
-  }
+  // Compare the rate actually CHARGED, not the stored pair: a POS-held tab
+  // stores the percent (cart default 10) even with service off, while a
+  // reservation or legacy tab stores neither key and reads as 0. Both charge
+  // nothing, so the stored difference must not refuse the merge.
+  const chargedService = (t: HeldCartPriceSettings): number =>
+    t.serviceChargeEnabled ? t.serviceChargePercent : 0;
+  if (chargedService(d) !== chargedService(s)) return 'service';
   if (d.tipPercent !== s.tipPercent) return 'tip';
   return null;
 }

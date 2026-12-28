@@ -74,6 +74,27 @@ describe('mergePriceConflict', () => {
     ).toBe('service');
   });
 
+  it('allows a merge when neither tab charges service, whatever percent is stored', () => {
+    // A POS-held tab always stores the percent alongside the flag
+    // (`usePosHeldCarts` writes serviceChargePercent whenever it is > 0, and the
+    // cart default is 10), so a tab with service OFF still carries 10. A
+    // reservation or legacy tab carries neither key and reads as 0. Neither tab
+    // charges service, so refusing here blocks a merge that changes no bill.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: false, serviceChargePercent: 10 }) },
+        { currency: 'IDR', cartData: cart() },
+      ),
+    ).toBeNull();
+    // The mirror: enabled at 0% also charges nothing.
+    expect(
+      mergePriceConflict(
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: true, serviceChargePercent: 0 }) },
+        { currency: 'IDR', cartData: cart({ serviceChargeEnabled: false, serviceChargePercent: 10 }) },
+      ),
+    ).toBeNull();
+  });
+
   it('refuses on a tip difference', () => {
     expect(
       mergePriceConflict(
