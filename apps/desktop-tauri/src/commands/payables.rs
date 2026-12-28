@@ -16,44 +16,17 @@
 //! list, attributes and `Result<_, AppError>` wire contract; it builds a
 //! `BridgeCtx` from `AppState` and delegates. The session-scoped `payables:*`
 //! gate runs inside the bridge against the global identity DB, in the same
-//! order as before. The DTOs moved with the bodies and are re-exported so
-//! `use super::*` in `payables_tests.rs` still resolves them.
-
-// Retained for the sibling test module, which reaches these through its glob
-// import of this module; the command bodies no longer name them.
-#[allow(unused_imports)]
-use chrono::Utc;
-
-#[allow(unused_imports)]
-use kasirmu_core::money::Currency;
-
-#[allow(unused_imports)]
-use kasirmu_core::payable::{NewPayable, Payable, PayableStatus};
-
-#[allow(unused_imports)]
-use kasirmu_core::{Money, Store, permissions};
-
-#[allow(unused_imports)]
-use serde::{Deserialize, Serialize};
+//! order as before. The DTOs moved with the bodies and are re-exported for the
+//! command signatures below.
 
 use tauri::State;
 
-#[allow(unused_imports)]
-use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
 use crate::state::AppState;
 
 pub use kasirmu_bridge::payables::{
     CreatePayableArgs, MoneyDto, PayableDto, RecordPayablePaymentArgs,
 };
-
-/// Parse the optional status filter for `list_payables_scoped`. Unknown
-/// values are rejected (unlike the store's lenient read-back) so a typo in a
-/// filter never silently returns the wrong slice.
-#[allow(dead_code)] // retained for payables_tests.rs, which calls it directly
-fn parse_status_filter(raw: Option<&str>) -> Result<Option<PayableStatus>, AppError> {
-    kasirmu_bridge::payables::parse_status_filter(raw).map_err(AppError::from)
-}
 
 /// List payables, newest first. `status` optionally filters to one lifecycle
 /// state. Requires `payables:view`.
