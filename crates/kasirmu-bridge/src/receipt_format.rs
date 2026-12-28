@@ -77,10 +77,10 @@ pub async fn get_receipt_format_scoped(
             )
             .optional()
             .map_err(|e| BridgeError::Internal(format!("terminal bound location: {e}")))?;
-        if let Some(Some(location_id)) = bound {
-            if !named_locations.contains(&location_id) {
-                named_locations.push(location_id);
-            }
+        if let Some(Some(location_id)) = bound
+            && !named_locations.contains(&location_id)
+        {
+            named_locations.push(location_id);
         }
     }
     for location_id in &named_locations {
