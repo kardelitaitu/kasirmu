@@ -251,7 +251,7 @@ pub fn run_get_pg_sync_settings(conn: &Connection) -> Result<PgSyncSettingsDto, 
         Settings::get_pg_sync_port(conn)?,
         Settings::get_pg_sync_dbname(conn)?,
         Settings::get_pg_sync_user(conn)?,
-        Settings::get_pg_sync_password(conn)?.is_some_and(|s| !s.is_empty()),
+        Settings::get_pg_sync_password(conn)?.is_some_and(|s| !s.trim().is_empty()),
         Settings::get_pg_sync_require_tls(conn)?,
     ))
 }

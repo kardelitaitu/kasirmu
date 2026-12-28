@@ -671,6 +671,29 @@ fn update_pg_sync_settings_data_roundtrip() {
     assert!(dto.require_tls);
 }
 
+/// Blank is unconfigured: a whitespace-only stored PG password must
+/// not report `has_password`, the same verdict `gateway_status`
+/// gives a whitespace gateway key. A padded real password counts.
+#[test]
+fn pg_sync_whitespace_password_reads_unconfigured() {
+    let conn = crate::testing::temp_conn();
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('pg_sync.password', '   ')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !run_get_pg_sync_settings(&conn).unwrap().has_password,
+        "whitespace-only password is unconfigured"
+    );
+    conn.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('pg_sync.password', ' pad ')",
+        [],
+    )
+    .unwrap();
+    assert!(run_get_pg_sync_settings(&conn).unwrap().has_password);
+}
+
 /// Enabling PG sync with no connection target used to save, and the daemon
 /// then collapsed the config to `None` (the "disabled" shape) and reported a
 /// clean idle tick — sync on, nothing ever attempted.

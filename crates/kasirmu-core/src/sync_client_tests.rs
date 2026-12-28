@@ -158,6 +158,32 @@ fn sync_config_from_settings_with_api_key() {
     assert_eq!(config.api_key, Some("sk-test-key".into()));
 }
 
+/// Blank is unconfigured at the runtime door too: a whitespace-only
+/// stored URL must not build a config the daemon/QRIS-auto then
+/// attempt against garbage, and a whitespace-only key must not ride
+/// as a bearer credential. A padded real key is preserved verbatim.
+#[test]
+fn sync_config_from_settings_whitespace_url_and_key_are_unconfigured() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    let conn = store.conn();
+    Settings::set_sync_enabled(conn, true).unwrap();
+    Settings::set_sync_server_url(conn, "   ").unwrap();
+    assert!(
+        SyncConfig::from_settings(&store).unwrap().is_none(),
+        "whitespace URL is unconfigured"
+    );
+
+    Settings::set_sync_server_url(conn, "http://sync.example.com").unwrap();
+    Settings::set_sync_api_key(conn, " \t").unwrap();
+    let config = SyncConfig::from_settings(&store).unwrap().unwrap();
+    assert_eq!(config.api_key, None, "whitespace key is unconfigured");
+
+    Settings::set_sync_api_key(conn, " sk-pad ").unwrap();
+    let config = SyncConfig::from_settings(&store).unwrap().unwrap();
+    assert_eq!(config.api_key.as_deref(), Some(" sk-pad "));
+}
+
 // ── SYNC-04: per-outcome application contract ───────────────
 //
 // `retry_offline_sync` and `sync_run` both delegate here. These tests

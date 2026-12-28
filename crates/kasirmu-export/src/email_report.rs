@@ -281,7 +281,7 @@ fn stored_password_field(raw: &str) -> Option<String> {
                 .and_then(|p| p.as_str())
                 .map(str::to_owned)
         })
-        .filter(|p| !p.is_empty())
+        .filter(|p| !p.trim().is_empty())
 }
 
 /// Save the SMTP config to the settings table.

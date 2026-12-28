@@ -1545,6 +1545,8 @@ fn smtp_password_configured_false_for_ill_typed_or_empty_stored_password() {
     for blob in [
         r#"{"password":12345}"#,
         r#"{"password":""}"#,
+        r#"{"password":"   "}"#,
+        r#"{"password":"\t\n"}"#,
         r#"{"password":null}"#,
         r#"{"host":"smtp.old.com"}"#,
         "not json",
