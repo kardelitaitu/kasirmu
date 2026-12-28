@@ -14390,3 +14390,38 @@ failure attribution.
 effect at `2085-2089`, which is guarded by `if (!leaving) return` on the same render and clears its
 timer on cleanup, so no second call can arrive with `leaving` false. A guard that mirrors the
 effect which schedules it is the same class as a button mirroring its own `disabled`.
+
+## Round 249 — the shortfall parser's four gates, and a catch that cannot run (2026-12-28)
+
+`PaymentModal.tsx`'s settle catch turns a backend rejection back into a `PartialStockResult` by
+finding the first `{` in the rejection text and parsing from there. The reason it exists is
+recorded in the file: an `instanceof Error` check silently disabled the stock-shortfall dialog on
+every real device, because the shell sends `AppError` as a plain tagged object and `String()` of
+that is `"[object Object]"`, which has no brace. Four arms, none of which had ever run, are now
+each pinned by one case in `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (describe
+'stock-shortfall parsing (round 249)'):
+
+| arm | case |
+|---|---|
+| `2126` no `{` in the message -> null | rejects with `AppError: transport closed` |
+| `2130` accepted payload -> the dialog | a real shortfall envelope -> `.shortfall-overlay` |
+| `2132` parses but is not a shortfall -> null | `{requiresResolution:false, shortfalls:[]}` |
+| `2134` malformed JSON -> the catch's null | `{\"requiresResolution\": true, \"shortfalls\": [` |
+
+Measured with a targeted v8 run: 2126 -> 1, 2130 -> 1, 2132 -> 1, 2134 -> 1. The negative cases
+also assert the generic surface the operator actually sees (`.payment-error-banner`), so a future
+regression cannot pass by simply showing nothing.
+
+### Dead on arrival: the KDS catch around the fan-out
+
+Both settle paths wrap `loadKdsOrders` / `printKitchenChits` / `publishFiredCourses` in a try/catch
+that toasts `payment-toast-kds-failed` (`1218-1222` and `2009-2013`). That catch cannot run:
+
+- `loadKdsOrders` (931-955) catches its own rejection, calls `onError`, and returns `[]` — its doc
+  comment says "this never throws";
+- `printKitchenChits` (958-...) catches per order and toasts;
+- `publishFiredCourses` (886-914) catches per course and toasts.
+
+Every failure is already reported by the callee, and nothing between them can throw (a Map set and
+an array map over plain values). So the four statements are dead, and the toast they would raise is
+already raised by each callee with the same message.

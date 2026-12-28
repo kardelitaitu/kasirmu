@@ -6053,3 +6053,86 @@ describe('PaymentModal — dismissal semantics (round 248)', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 })
+
+// ── Stock-shortfall parsing (round 249) ──────────────────────────
+//
+// The settle catch turns a backend rejection back into a PartialStockResult by
+// finding the first '{' in the rejection text and parsing from there
+// (PaymentModal.tsx tryParsePartialStockResult). Three arms had never run: the
+// accepted payload, JSON that parses but is not a shortfall, and text whose JSON
+// is malformed (the catch).
+describe('PaymentModal — stock-shortfall parsing (round 249)', () => {
+  const shortfall = {
+    requiresResolution: true,
+    shortfalls: [
+      {
+        sku: 'COFFEE',
+        productName: 'Coffee',
+        requestedQty: 2,
+        primaryQtyAvailable: 1,
+        deficit: 1,
+        primaryLocationId: 'loc-1',
+        alternatives: [],
+      },
+    ],
+  };
+
+  const rejectSettleWith = (message: string) => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'complete_sale_scoped' || cmd === 'complete_sale') {
+        return Promise.reject({ message });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+  };
+
+  const settle = async (onClose = vi.fn()) => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+  };
+
+  it('opens the shortfall dialog when the rejection carries one', async () => {
+    rejectSettleWith('AppError: ' + JSON.stringify(shortfall));
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).not.toBeNull();
+    });
+  });
+
+  it('falls back to the generic error when the JSON is not a shortfall', async () => {
+    rejectSettleWith('AppError: ' + JSON.stringify({ requiresResolution: false, shortfalls: [] }));
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).toBeNull();
+    });
+    expect(document.querySelector('.payment-error-banner')).not.toBeNull();
+  });
+
+  it('falls back to the generic error when the message carries no JSON at all', async () => {
+    rejectSettleWith('AppError: transport closed');
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).toBeNull();
+    });
+    expect(document.querySelector('.payment-error-banner')).not.toBeNull();
+  });
+
+  it('falls back to the generic error when the JSON is malformed', async () => {
+    rejectSettleWith('AppError: {"requiresResolution": true, "shortfalls": [');
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).toBeNull();
+    });
+  });
+});
