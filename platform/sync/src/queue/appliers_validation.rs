@@ -55,8 +55,11 @@ pub(super) fn refuse_empty_sale_id(sale_id: &str) -> Result<(), CoreError> {
 /// arms read the resulting zero-row probe as "absent sale / already
 /// applied" and receipt a malformed payload as applied (the refund arm
 /// even credits stock), a padded settings key writes a row no reader
-/// exact-matches, and a padded sku deducts/adjusts nothing. No producer
-/// pads an identity it minted, so padding is payload drift, exactly like
+/// exact-matches, and a padded sku deducts/adjusts nothing. A
+/// control-bearing identity is the same drift one byte deeper: it
+/// exact-matches nothing a producer minted, and an interior tab or DEL
+/// survives the trim test. No producer pads or embeds controls in an
+/// identity it minted, so both shapes are payload drift, exactly like
 /// the padded tombstone identities `product_delete_sku` and
 /// `customer_erasure_identity` already refuse. Refuse permanently,
 /// naming the field.
@@ -73,13 +76,36 @@ pub(super) fn refuse_empty_identity(field: &'static str, value: &str) -> Result<
             message: format!("{field} must not be whitespace-padded"),
         });
     }
+    if value.chars().any(char::is_control) {
+        return Err(CoreError::Validation {
+            field,
+            message: format!("{field} must not contain control characters"),
+        });
+    }
     Ok(())
 }
 
-/// Identity gate for `refund_sale`: its own id and the sale it names.
+/// Identity gate for `refund_sale`: its own id, the sale it names, the
+/// staff identity it attributes the refund to, and every line identity
+/// (line id, sale line, sku and, when present, the location the stock
+/// credit lands at). Header-only gating let a padded line sku/location
+/// credit stock no reader exact-matches and booked lines under ids
+/// nothing can join to; all lines are checked before any credit moves.
+/// An absent `location_id` stays legitimate (older senders, legacy
+/// sales — the credit lands at the canonical default).
 pub(super) fn refuse_empty_refund_identity(payload: &RefundPayload) -> Result<(), CoreError> {
     refuse_empty_identity("id", &payload.id)?;
-    refuse_empty_sale_id(&payload.sale_id)
+    refuse_empty_sale_id(&payload.sale_id)?;
+    refuse_empty_identity("processed_by", &payload.processed_by)?;
+    for line in &payload.lines {
+        refuse_empty_identity("refund_line.id", &line.id)?;
+        refuse_empty_identity("refund_line.sale_line_id", &line.sale_line_id)?;
+        refuse_empty_identity("refund_line.sku", &line.sku)?;
+        if let Some(location_id) = &line.location_id {
+            refuse_empty_identity("refund_line.location_id", location_id)?;
+        }
+    }
+    Ok(())
 }
 
 /// Identity gate for `payment.recorded`: its own id, the sale it names,

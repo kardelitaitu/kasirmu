@@ -609,6 +609,100 @@ fn padded_identity_sweep_refuses_instead_of_silent_success() {
     }
 }
 
+/// The refund identity gate covered only the header (id, sale_id): a
+/// blank/padded/control line id, sale_line_id, sku or location_id, or a
+/// blank/padded/control processed_by, still applied — crediting stock
+/// against a SKU/location no reader exact-matches and booking refund
+/// lines under identities nothing can join to. Every identity the
+/// payload carries refuses permanently, naming the field, on BOTH
+/// dispatchers, with no refund row and no receipt.
+#[test]
+fn refund_line_and_processor_identities_refuse_blank_padded_or_control() {
+    let refund = |processed_by: &str,
+                  line_id: &str,
+                  sale_line_id: &str,
+                  sku: &str,
+                  location: &str| {
+        format!(
+            r#"{{"id":"refund-1","sale_id":"sale-absent","total_minor":100,"currency":"USD","reason":"damaged","note":"","processed_by":"{processed_by}","created_at":"2026-01-02T00:00:00Z","lines":[{{"id":"{line_id}","sale_line_id":"{sale_line_id}","sku":"{sku}","qty":1,"unit_minor":100,"line_minor":100,"currency":"USD","created_at":"2026-01-02T00:00:00Z","location_id":{location}}}]}}"#
+        )
+    };
+    let ok = ("user-1", "rl-1", "sl-1", "COLA", r#""loc-1""#);
+    let cases: Vec<(String, &str)> = vec![
+        (refund("", ok.1, ok.2, ok.3, ok.4), "processed_by"),
+        (refund(" user-1 ", ok.1, ok.2, ok.3, ok.4), "processed_by"),
+        (
+            refund(r"user\u00011", ok.1, ok.2, ok.3, ok.4),
+            "processed_by",
+        ),
+        (refund(ok.0, "  ", ok.2, ok.3, ok.4), "refund_line.id"),
+        (refund(ok.0, " rl-1", ok.2, ok.3, ok.4), "refund_line.id"),
+        (
+            refund(ok.0, r"rl\u00021", ok.2, ok.3, ok.4),
+            "refund_line.id",
+        ),
+        (
+            refund(ok.0, ok.1, "", ok.3, ok.4),
+            "refund_line.sale_line_id",
+        ),
+        (
+            refund(ok.0, ok.1, "sl-1 ", ok.3, ok.4),
+            "refund_line.sale_line_id",
+        ),
+        (
+            refund(ok.0, ok.1, r"sl\t1", ok.3, ok.4),
+            "refund_line.sale_line_id",
+        ),
+        (refund(ok.0, ok.1, ok.2, " ", ok.4), "refund_line.sku"),
+        (refund(ok.0, ok.1, ok.2, " COLA ", ok.4), "refund_line.sku"),
+        (
+            refund(ok.0, ok.1, ok.2, r"CO\u007fLA", ok.4),
+            "refund_line.sku",
+        ),
+        (
+            refund(ok.0, ok.1, ok.2, ok.3, r#""""#),
+            "refund_line.location_id",
+        ),
+        (
+            refund(ok.0, ok.1, ok.2, ok.3, r#"" loc-1 ""#),
+            "refund_line.location_id",
+        ),
+        (
+            refund(ok.0, ok.1, ok.2, ok.3, r#""loc\u00031""#),
+            "refund_line.location_id",
+        ),
+    ];
+    for (i, (payload, want_field)) in cases.iter().enumerate() {
+        for legacy in [false, true] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let it = item("refund_sale", payload, &format!("rl{i}-{legacy}"));
+            let result = if legacy {
+                #[allow(deprecated)]
+                queue.apply_remote(&store, &it).map(|_| ())
+            } else {
+                queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+            };
+            match result {
+                Err(CoreError::Validation { field, .. }) => {
+                    assert_eq!(field, *want_field, "payload {payload} (legacy={legacy})")
+                }
+                other => panic!(
+                    "refund {want_field} (legacy={legacy}): expected Validation, got {other:?}"
+                ),
+            }
+            for table in ["refunds", "refund_lines", "sync_applied_items"] {
+                assert_eq!(
+                    count(&conn, table),
+                    0,
+                    "no row in {table} for a refused refund identity (legacy={legacy})"
+                );
+            }
+        }
+    }
+}
+
 /// Mistyped fields must refuse, never coerce: a string/float/bool/null where
 /// the producer sends an integer or string is payload drift. Coercing it to
 /// a plausible default (0, "Unknown", "USD") creates real rows from garbage
