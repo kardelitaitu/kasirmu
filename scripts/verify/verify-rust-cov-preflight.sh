@@ -15,6 +15,37 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
+# ── the service lanes ────────────────────────────────────────────────────────
+# A service-gated module reports zero coverage while its tests look tested: the
+# skip is at the top of each test, so review sees the file, coverage sees dark,
+# and nothing complains. Round 242 found kasirmu-cloud at 91.5% for exactly this
+# reason -- redis_backend.rs read 23/131 lines because nobody exported
+# OZ_TEST_REDIS_URL. Demand both, and prove the endpoints accept a connection.
+for v in OZ_TEST_PG_URL OZ_TEST_REDIS_URL; do
+  if [ -z "$(eval echo \"\${$v:-}\")" ]; then
+    echo "rust-cov-preflight: $v is unset -- a service-gated lane would measure as dark" >&2
+    exit 2
+  fi
+done
+
+# host:port out of a URL, TCP-connect with bash's own /dev/tcp (no redis-cli needed).
+endpoint_of() { printf '%s' "$1" | sed -E 's#^[a-z]+://([^@]*@)?([^:/]+)(:([0-9]+))?.*#\2 \4#'; }
+probe_service() {
+  name="$1"; url="$2"
+  set -- $(endpoint_of "$url")
+  host="$1"; port="${2:-}"
+  case "$url" in redis://*) [ -n "$port" ] || port=6379 ;; postgres://*) [ -n "$port" ] || port=5432 ;; esac
+  if (exec 3<>/dev/tcp/"$host"/"$port") 2>/dev/null; then
+    echo "  $name reachable at $host:$port"
+  else
+    echo "rust-cov-preflight: $name is NOT reachable at $host:$port" >&2
+    exit 2
+  fi
+}
+echo '== services =='
+probe_service postgres "$OZ_TEST_PG_URL"
+probe_service redis "$OZ_TEST_REDIS_URL"
+
 echo '== gate audit (census pins) =='
 cargo test -p kasirmu-app --test gate_audit
 

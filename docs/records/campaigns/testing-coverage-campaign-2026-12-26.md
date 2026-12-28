@@ -14182,3 +14182,20 @@ service was wired up.
 the top of each test, so the file reads as 'tested' in review and as 'dark' in coverage, and nothing
 in between ever complains. When a crate's measurement sags, check its environment variables before
 its assertions.
+
+### Round 243 — the pre-flight now refuses to measure a dark service lane
+
+The pre-flight from round 238 ran the three pin suites but said nothing about services, which is the
+hole round 242 fell through: a crate whose integration tests skip on a missing URL measures as dark
+and looks tested. It now demands both URLs and proves each endpoint accepts a connection
+(`/dev/tcp`, so no client binary is needed):
+
+```
+== services ==
+  postgres reachable at localhost:15432
+  redis reachable at 127.0.0.1:16379
+```
+
+With either variable unset it exits 2 with the reason (`OZ_TEST_REDIS_URL is unset -- a
+service-gated lane would measure as dark`) instead of quietly reporting a floor that describes half
+the suite.
