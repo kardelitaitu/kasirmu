@@ -601,7 +601,7 @@ impl Store<'_> {
             // material and round-trips verbatim.
             terminal_secret: row
                 .get::<_, Option<String>>("terminal_secret")?
-                .filter(|secret| !secret.trim().is_empty()),
+                .filter(|secret| present_terminal_secret(Some(secret)).is_some()),
             is_active: row.get::<_, i64>("is_active")? != 0,
             last_seen_at: row.get("last_seen_at")?,
             metadata: row.get("metadata")?,
@@ -616,7 +616,8 @@ impl Store<'_> {
 /// empty credential the read doors refuse to present. A padded real
 /// secret is exact material and is stored verbatim.
 fn present_terminal_secret(secret: Option<&str>) -> Option<&str> {
-    secret.filter(|secret| !secret.trim().is_empty())
+    // The seam judges blankness; the exact spelling is what is kept.
+    foundation::identity::trimmed_identity_ref(secret).and(secret)
 }
 
 /// The exact identity guard shared by the terminal create and update

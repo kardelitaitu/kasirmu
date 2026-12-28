@@ -23,6 +23,7 @@ use async_trait::async_trait;
 use std::fmt;
 use std::sync::Arc;
 
+use foundation::identity::trimmed_identity_ref;
 use foundation::{Currency, Money};
 use kasirmu_hal::types::DeviceInfo;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
@@ -394,7 +395,7 @@ impl StripePaymentProcessor {
         // A response naming no intent cannot be captured, voided, or
         // reconciled — the refund cross-check already refuses this
         // shape; authorize (no expected id) reported it as success.
-        if intent.id.trim().is_empty() {
+        if trimmed_identity_ref(Some(&intent.id)).is_none() {
             return Err(PaymentError::InvalidResponse(
                 "intent response carries no intent id".into(),
             ));

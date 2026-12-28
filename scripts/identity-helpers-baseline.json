@@ -4,21 +4,9 @@
   "entries": [
     {
       "path": "apps/cloud-server/src/config.rs",
-      "fn": "parse_credential",
-      "params": "raw",
-      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (operator credential from env)"
-    },
-    {
-      "path": "apps/cloud-server/src/config.rs",
       "fn": "parse_price_id_list",
       "params": "raw",
       "reason": "operator config list parsing (comma-split price ids), not a wire identity door"
-    },
-    {
-      "path": "apps/cloud-server/src/config.rs",
-      "fn": "parse_qris_acquirer",
-      "params": "raw",
-      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (operator acquirer name from env)"
     },
     {
       "path": "apps/desktop-tauri/src/sync_bootstrap.rs",
