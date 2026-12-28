@@ -25,6 +25,8 @@ package main
 // implement a feature that an ADR has since rejected.
 
 import (
+	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 	"time"
@@ -200,10 +202,22 @@ func handleWebRevokeDevice(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "device id is required"})
 		}
 
-		// Load the machine record.
+		// Serialize load-check-save per tenant: without it two concurrent
+		// revokes both observe "not revoked", both write, and across a
+		// second boundary return different revoked_at values for one
+		// device instead of one idempotent timestamp.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
+		// Load the machine record. Only a genuine not-found is a 404: a
+		// database failure must not masquerade as a missing device.
 		machine, err := app.FindRecordById("tenant_machines", deviceID)
 		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]any{"error": "device not found"})
+			if errors.Is(err, sql.ErrNoRows) {
+				return e.JSON(http.StatusNotFound, map[string]any{"error": "device not found"})
+			}
+			log.Printf("/web/devices/%s/revoke: lookup failed: %v", deviceID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "revoke failed"})
 		}
 
 		// Ownership check — only the device's tenant can revoke it.
