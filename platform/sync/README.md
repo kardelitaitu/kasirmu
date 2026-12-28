@@ -113,4 +113,12 @@ owed refunds-row, loyalty, spend, and audit half exactly once without
 re-crediting stock, and redelivery while the sale is still absent stays
 suppressed.
 
+A push conflict whose server item names a different tenant than the local
+item — or a malformed tenant (blank/padded/control) — is never resolved:
+the local item stays pending and the server item dead-letters on first
+failure with its payload retained, the same preserve-and-quarantine shape
+as an unknown action. The conflict resolver likewise refuses a tenant
+mismatch on its own, so no strategy can let a foreign item win or merge
+its delta into a winner stamped with the local tenant.
+
 > last audited 2026-12-28 by docs-auditor

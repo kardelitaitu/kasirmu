@@ -9,8 +9,8 @@ over TCP and carries the multi-terminal KDS state sync.
 ## Purpose
 
 Tablets and the register must see the same kitchen state without a cloud round
-trip. This crate owns the TCP listener, the per-peer offline buffers and both PSK
-transports. It has no Tauri, windowing or GUI dependency, so a headless binary
+trip. This crate owns the TCP listener, the per-peer offline buffers and the
+noise-psk-v2 transport. It has no Tauri, windowing or GUI dependency, so a headless binary
 can drive it.
 
 **Who starts it:** the desktop shell starts it on every launch
@@ -71,11 +71,22 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 - **Only noise-psk-v2 serves.** The v1 selector (`0x01`) and the legacy JSON
   hello (`{`) are refused with upgrade warnings; nothing serves them any more.
   V2 derives its key via Argon2id over the passphrase and the announced salt
-  (`PskV2Config`).
+  (`PskV2Config`). The announced salt is unauthenticated, so derivation is
+  trust-on-first-use only until a session proves possession of the derived
+  PSK (a decrypted discovery response): then the salt is pinned for the
+  life of the client process, a different announced salt is refused before
+  any Argon2id derivation, and a legitimately re-provisioned store is picked
+  up on client restart. Argon2id therefore runs once per store salt, never
+  per reconnect or per fake-server salt churn.
 - **An undecryptable first Noise frame drops the peer.** In the discovery
   phase, a first frame that fails to decrypt or is not UTF-8 ends the
   connection before any broadcast or replay streaming; a silent peer
   (timeout) and a decryptable non-discover frame still proceed to streaming.
+  A peer that did ask for discovery but whose discovery response cannot be
+  sent (encryption/framing refusal, e.g. a snapshot past the Noise frame
+  cap, or a failed/timed-out write) is likewise dropped rather than
+  streamed replay/broadcasts while it waits for an answer that will never
+  come.
 - **Replay is device-keyed and bounded.** A reconnecting tablet dials from a new
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
   one. Retention is capped twice: 1,024 events per queue and 8,192 total,

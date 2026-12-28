@@ -848,7 +848,7 @@ subsystem:
   (`passwordRotationReminderInterval`) so a standing condition does not re-notify daily.
 - `apps/license-server/trial_emails.go` supplies the **per-event idempotency log**
   (`trial_email_log`, `emailAlreadySent`, `logTrialEmailSent`) so one violation notifies once.
-- Both are registered as boot goroutines (`main.go:457,474`) — corrected 2026-09-22; `:434`/`:451` were a webhook route and an `ensure*` migration, not the boot goroutines and both **skip cleanly when
+- Both are entries in the `bootSchedulers` roster in `main.go`, launched by `startBootSchedulers` — corrected 2026-09-22 (the earlier cites were a webhook route and an `ensure*` migration, not the boot goroutines) and both **skip cleanly when
   `OZ_SMTP_HOST` is unset**, which is the fail-open direction this record requires elsewhere.
 
 **A violation alert has nothing to scan until the field exists**, so the two prerequisites are

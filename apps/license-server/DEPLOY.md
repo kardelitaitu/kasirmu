@@ -4,7 +4,7 @@
      REPAIRED — §7.1, the Restaurant Starter bundle: the monthly amount was Rp 74.000 against a pricing page that ships Rp 75.000, and the Snap charge amount comes FROM this map, so the mismatch would have charged a figure the site does not display.
      REPAIRED — §7.1, the SMTP sender default: it said `no-reply@ozpos.my.id` and that an unset `OZ_SMTP_FROM` fails fast. The default is `no-reply@kasir.mu` (`smtp_mail.go:146`), and an unset value falls back to it and is then PROBED (`verifySMTPConfig`, `smtp_mail.go:162`) — only a permanent relay rejection is fatal.
      REPAIRED — §7.2, the wrangler cite: `LICENSE_API_URL` is bound at `website/wrangler.toml:67`; :31 is inside the routes comment block.
-     VERIFIED — the boot gate itself is real: `verifySMTPConfig` is called at boot from `apps/license-server/main.go:137` and never queues a message.
+     VERIFIED — the boot gate itself is real: `verifySMTPConfig` is called at boot from `verifyBootConfig` in `apps/license-server/main.go` and never queues a message.
      VERIFIED — the CORS defaults still list both marketing names, `https://kasir.mu` and `https://ozpos.my.id` (`web_otp.go:583-584`), so the alias is deliberate and was left alone.
      VERIFIED — the healthcheck tuning names this file tells operators NOT to set are read by the shell (`max_smtp_fails="${OZ_HEALTH_SMTP_MAX_FAILS:-3}"` at `apps/unified/healthcheck.sh:62`, and the Paddle counterpart at `:100`), which is why their absence from the Go service is correct and not a gap.
      NOT RE-MEASURED — no licence-server deploy was run, so the map values are checked against the pricing content and the tier table, not against a live Midtrans charge. -->
@@ -399,7 +399,7 @@ The website is served from `https://kasir.mu` — with the account portal at `ht
 | Route | Body | Idempotency / errors |
 |---|---|---|
 | `POST /api/v1/web/subscription/pause` | `pause_months` 1–3 | 5/hr/tenant; already paused → 200 `paused:false`; none/revoked/expired/other → 409 machine codes; invalid months → 400 `invalid_pause_months`. Pause longer than the remaining period is allowed; resume credits actual elapsed pause. |
-| `POST /api/v1/web/subscription/resume` | not read | Latest subscription by `starts_at`; already active → 200 `resumed:false`; 409 `no_subscription`/`subscription_revoked`/`subscription_expired`/`subscription_not_paused`. Signed payload is deliberately not returned. |
+| `POST /api/v1/web/subscription/resume` | not read | Latest subscription by `starts_at`; already active → 200 `resumed:false`; 409 `no_subscription`/`subscription_revoked`/`subscription_expired`/`subscription_not_paused`. A suspended/revoked tenant → 403 `tenant account is suspended or revoked` (the API-key resume door refuses the same state with the generic 401 `invalid API key`); resuming never resurrects a frozen subscription. Signed payload is deliberately not returned. |
 
 - **Web OTP endpoints** enforce an **in-handler CORS allowlist** read from `OZ_WEB_ALLOWED_ORIGINS` (Step 6 above); `OZ_CORS_ORIGINS` is merged in, so one value covers the Go and Rust services. Its default already includes `kasir.mu`, `dashboard.kasir.mu`, `admin.kasir.mu` and `http://localhost:4321`, so **no configuration is needed** — just don't set the variable to an empty string, or the allowlist falls back to the default.
 - **A stale override is worse than no override.** Every origin the allowlist omits gets `403 {"error":"origin not allowed"}` on login, signup, OTP, password reset and the exchange handoff. A rebrand that leaves these vars naming the **old** domain breaks the entire web login surface while every page still renders — the outage is silent, because the pages themselves are static. Never leave a *blank* value either: on the Rust side a blank `OZ_CORS_ORIGINS` means *deny every cross-origin request* (fail closed), not "use the defaults".
@@ -454,7 +454,7 @@ Read from `apps/license-server/login_lockout.go`:
 |---|---|---|
 | `LOGIN_LOCKOUT_MIN_GAP` | `5s` | Minimum gap between login attempts for one email. Go duration string, accepted `1s`–`15m`; unset, unparseable, or out-of-range values log and fall back to `5s`. |
 | `LOGIN_LOCKOUT_MAX_COOLDOWN` | `15m` | Cap on the escalating lockout, accepted `1m`–`24h`; otherwise `15m`. |
-| `LOGIN_LOCKOUT_DISABLED` | unset (= limiter **on**) | Exact string `1` turns the limiter off entirely (`:151`). |
+| `LOGIN_LOCKOUT_DISABLED` | unset (= limiter **on**) | Exact string `1` turns the limiter off entirely (`loginLockoutDisabled` in `login_lockout.go`). |
 
 > ⚠️ **`LOGIN_LOCKOUT_DISABLED` is a production-reachable kill switch.** The function comment
 > says it exists so the window-limiter tests can run in isolation and that the production
@@ -469,16 +469,27 @@ Read from `apps/license-server/helpers.go` (client-IP resolution for per-client 
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP (`parseClientIPMode`). `off` returns `remoteIP` unchanged; `xff` takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers single-valued `CF-Connecting-IP` when it parses as an IP, else falls back to `xff`. Unset/blank → `xff` (padding/case forgiven). Any other value **fails boot** (`verifyClientIPConfig`); if the env changes under a running process, forwarded headers are refused and the peer address is the rate-limit key. A typo never silently selects a trust posture. |
+| `LICENSE_CLIENTIP_MODE` | `xff` | How `normalizeClientIP` resolves the real client IP (`parseClientIPMode`). `off` returns `remoteIP` unchanged; `xff` takes the hop-correct entry from the LAST `X-Forwarded-For` value; `cf` prefers single-valued `CF-Connecting-IP` when it parses as an IP, else falls back to `xff`. Unset/blank → `xff` (padding/case forgiven). Any other value **fails boot** (`verifyClientIPConfig`); if the env changes under a running process, forwarded headers are refused and the peer address is the rate-limit key. A typo never silently selects a trust posture. Forwarded entries are canonicalised before keying in both `xff` and `cf` modes — expanded/uppercase/bracketed IPv6, an IPv6 zone, and the IPv4-mapped form of an IPv4 client all collapse to the one bare address, so spelling rotation cannot mint fresh rate-limit buckets. |
 | `LICENSE_TRUSTED_HOPS` | `2` | How many `X-Forwarded-For` hops to walk back from the right end to reach the real client (`parseTrustedHops`). Unset/blank → `2`. A set value must be a plain decimal **1–10** (`maxTrustedHops`); signs, decimals, 0, or >10 **fail boot** — an over-large count would clamp the XFF walk to the client-forgeable oldest entry. |
 
 In every mode, forwarded headers are honoured only when the connection peer itself is loopback, private, or link-local; a request arriving directly from a public peer, shared address space `100.64.0.0/10`, or an unparseable peer keys on the peer address unchanged. The proxy must therefore reach this server from a private-range address or every client shares the proxy's bucket.
 
 Server-side calls to Midtrans, Paddle, Google, Discord, the FX endpoint, and the sync service never follow redirects and never honour `HTTP_PROXY`/`HTTPS_PROXY` from the environment; the container healthcheck probe follows the same policy. A 3xx from any of those endpoints is treated as an error from that endpoint, and an egress-proxy-only network path will not carry these calls. Invalid environment URLs fail closed by purpose: contact forwarding returns 503, Midtrans checkout 502, clawback confirmation 500 for retry, Paddle customer-email lookup is skipped (provisioning may return 500), and sync terminal issuance reports `terminal.issued:false`. Environment URLs also refuse leading-zero ports and `.`/`..` path segments, so the validated origin is the one dialled.
 
-Lockout escalation is consecutive-failure based and survives cooldown expiry and restart; only success or 1h idle (from the later of last attempt and lockout expiry) resets it. Passing the gate reserves the attempt, so the minimum gap binds parallel attempts. Desktop email-link success clears the shared lockout. The signed CRL pages all revoked keys/tenants/devices (5000 rows/page, no truncation cap) and never populates entry `reason` — internal key notes are not published.
+Lockout escalation is consecutive-failure based and survives cooldown expiry and restart; only success or 1h idle (from the later of last attempt and lockout expiry) resets it. Passing the gate reserves the attempt, so the minimum gap binds parallel attempts. Desktop email-link success clears the shared lockout. If the persistence
+DB is closed/broken, the IP limiter, login lockout, and key-failure tracker
+recover into in-memory-only mode (attach and clear alike) instead of
+panicking the boot or success path. Pending link/OAuth state is
+insert-only: a live state value is refused, never overwritten, so naming
+another device's state cannot replace its recorded tenant/verifier/redirect
+(an expired occupant is swept first). Desktop email-link consume re-checks
+account status: an account suspended inside the code TTL gets 403 `this
+account is not active` before the code is taken, so a reactivated account
+can still spend it. `/license/attest` with no signing key configured
+answers a plain 500 `could not sign` rather than panicking into router
+recovery. The signed CRL pages all revoked keys/tenants/devices (5000 rows/page, no truncation cap) and never populates entry `reason` — internal key notes are not published.
 
-Admin bounds: renew days 1–3650 and expiry at most 10 years out; grant months at most 120; reason fields at most 1024 chars; addon key at most 100 and addon_id at most 64 chars; enterprise custom codes are `[A-Z0-9-]` up to 64 chars; phone is charset-checked up to 32 chars; malformed JSON answers 400. Tenant-list and stats keys are masked, stats needs-attention is capped at 20, tier override re-signs and refreshes quota, the api-key legacy scan only touches rows with an empty lookup column, a cross-tenant identity race refuses as an identity conflict, loopback redirects refuse userinfo/query/fragment with port 1–65535, contact accepts a single JSON value with Discord markdown escaped, health reports a generic `db_error` and process-start uptime, and outbound calls default a non-positive timeout to 10s.
+Admin bounds: renew days 1–3650 and expiry at most 10 years out; grant months at most 120; reason fields at most 1024 chars; addon key at most 100 and addon_id at most 64 chars; enterprise custom codes are `[A-Z0-9-]` up to 64 chars; phone is charset-checked up to 32 chars; malformed JSON answers 400. Tenant-list and stats keys are masked, stats needs-attention is capped at 20, tier override re-signs and refreshes quota, the api-key legacy scan only touches rows with an empty lookup column, a cross-tenant identity race refuses as an identity conflict, loopback redirects refuse userinfo/query/fragment with port 1–65535, contact accepts a single JSON value with Discord markdown escaped, health reports a generic `db_error` and process-start uptime, and outbound calls default a non-positive timeout to 10s. Provider-revenue snapshots stay internally consistent on partial scan failure: if the adjustments scan fails after the gross scan succeeded, monthly buckets carry the gross lifetime totals (refund lifetimes stay zero, as that scan is the one that failed).
 
 **Worker BFF egress and rate-limit attribution (cutover gate).** When customer
 auth moves behind the Cloudflare Worker, the browser's `X-Forwarded-For` is
@@ -509,7 +520,7 @@ Read from the rate limiter and the Paddle webhook:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`ratelimit.go:354`, default `defaultKeyCooldown`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Accepted greater than zero and at most `24h`; unset, unparseable, or out-of-range → `15m`, so a typo never weakens the limit implicitly. |
+| `LICENSE_KEY_COOLDOWN` | `15m` | Cooldown applied after three failed attempts against one licence key (`defaultKeyCooldown` in `ratelimit.go`). Go duration string; meant for development so a test can use a much shorter window than the production 15m. Accepted greater than zero and at most `24h`; unset, unparseable, or out-of-range → `15m`, so a typo never weakens the limit implicitly. Padding is trimmed, so a padded override is honoured; whitespace-only counts as unset. |
 | `PADDLE_ENABLED` | enabled (unset) | `false`/`0`/`no` = declared disabled mode (ID-only beta): boot without Paddle secret/tiers, webhook `503 paddle is disabled`, health `paddle.enabled=false`. Unparseable value fails boot |
 | `PADDLE_WEBHOOK_MAX_AGE` | `5m` | Replay window for the Paddle webhook `ts` value (`paddle_webhook.go:202`). A signed event whose timestamp is older than this is rejected as a replay. Go duration string, accepted `1m`–`1h`; unset, unparseable, or out-of-range → `5m`. |
 
@@ -602,7 +613,7 @@ Steps, in order, before deploying (unchanged — this is still how you prove the
 B=https://license.kasir.mu; E='<admin-email>'   # must equal OZ_ADMIN_EMAIL in Northflank
 # 1. the secret is set AND its email has a tenants row with status=active — admin self-signup is refused, so the row must already exist (warnAdminTenantState warns on a boot that finds none):
 sqlite3 /data/pb_data/data.db "SELECT id,email,status,email_verified FROM tenants WHERE email='$E'"
-# 2. prove the owner reads that mailbox — email_verified is false by migration default (main.go:467-484) and false for webhook-created rows (paddle_webhook.go:1188), and admin login never reads it:
+# 2. prove the owner reads that mailbox — email_verified is false by migration default (`ensureEmailVerifiedField` in main.go) and false for webhook-created rows (paddle_webhook.go:1188), and admin login never reads it:
 curl -s -X POST "$B/api/v1/web/request-otp" -H 'Content-Type: application/json' -d "{\"email\":\"$E\"}"
 curl -s -X POST "$B/api/v1/web/verify-otp"  -H 'Content-Type: application/json' -d "{\"email\":\"$E\",\"code\":\"<code>\"}"
 # 3. that session must be admin (200, not 401/403) — also the proof the env value matches the row.

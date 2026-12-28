@@ -513,7 +513,7 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`get_machine_id`** [D] — Retrieves the unique hardware identifier for this installation.
 - **`get_machine_id_scoped`** [D] — Session-scoped variant of [`get_machine_id`].
 - **`pause_subscription_scoped`** [D] — Pause the current subscription for 1–3 months (session-scoped).
-- **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped). Blank tenant means unactivated and empty machine ID remains undecidable; other inexact stored identities refuse, and only an exact tenant in the renewed payload overwrites the stored tenant.
+- **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped). Blank tenant means unactivated and empty machine ID remains undecidable; other inexact stored identities refuse, and only an exact tenant in the renewed payload overwrites the stored tenant. A trial key is refused server-side (403) and never renews.
 - **`resume_subscription_scoped`** [D] — Resume a paused subscription (session-scoped).
 - **`test_auth_connection`** [D] — Ping the license server's `/api/health` endpoint to verify reachability.
 
