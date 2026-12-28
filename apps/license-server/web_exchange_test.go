@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // doJSONBrowser issues a request WITH a browser Origin header so the
@@ -222,5 +223,33 @@ func TestExchangeConsume_RefusesNonActiveTenant(t *testing.T) {
 	// Uniform with unknown/expired code: no suspension oracle.
 	if !strings.Contains(rec.Body.String(), "invalid or expired code") {
 		t.Errorf("expected uniform invalid-or-expired error, got %s", rec.Body.String())
+	}
+}
+
+func TestExchangeConsume_RefusesPastAbsoluteDeadline(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, _ := seedDashboardTenant(t, app, "exchange-absolute@test.com")
+
+	// Code minted just before the originating login's absolute deadline,
+	// consumed just after it (inside the 30s code TTL). The successor
+	// would be stillborn — expires_at already past — yet the handler
+	// would answer 200 with the tenant/license/subscription summaries.
+	// The absolute cap must refuse the exchange instead.
+	code, err := webExchangeStore.mint(tenantID,
+		time.Now().Add(-webSessionAbsoluteLifetime),
+		time.Now().Add(-time.Second))
+	if err != nil {
+		t.Fatalf("mint: %v", err)
+	}
+	rec := doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+code+`"}`)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 past absolute deadline, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "invalid or expired code") {
+		t.Errorf("expected uniform invalid-or-expired error, got %s", rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"token"`) {
+		t.Errorf("no token may be issued past the absolute deadline: %s", rec.Body.String())
 	}
 }

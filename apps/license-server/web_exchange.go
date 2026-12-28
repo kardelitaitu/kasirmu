@@ -194,7 +194,12 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "code is required"})
 		}
 		entry := webExchangeStore.consume(code)
-		if entry == nil {
+		if entry == nil || !time.Now().Before(entry.absoluteExpiresAt) {
+			// The originating login's absolute deadline may pass inside
+			// the 30s code TTL; exchanging then would issue a stillborn
+			// session (expires_at already past) and still disclose the
+			// tenant/license/subscription summaries in a 200. Refuse
+			// with the same uniform 401 as an unknown/expired code.
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
 		tenant, err := app.FindRecordById("tenants", entry.tenantID)
