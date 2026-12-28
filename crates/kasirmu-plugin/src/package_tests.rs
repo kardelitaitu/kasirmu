@@ -1287,3 +1287,124 @@ fn archive_with_ambiguous_entry_identity_is_rejected() {
         );
     }
 }
+
+#[test]
+fn archive_with_case_folded_entry_identity_is_rejected() {
+    // Entry identity in memory is byte-exact, but extraction targets
+    // case-insensitive filesystems (default APFS/NTFS): two entries
+    // whose paths differ only by case are distinct keys here yet the
+    // same file on disk, where `extract_to` iterates a HashMap — so
+    // which copy survives extraction is run-dependent while
+    // `manifest()`/`read_entry` keep answering with their own copy.
+    // A validator and an installer would read different plugins.
+    // The same applies to a manifest lookalike basename: manifest
+    // identity in this parser is basename-based (a nested
+    // `manifest.json` counts), so `sub/Manifest.json` beside the real
+    // manifest is a second manifest under case-folded identity.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+    let other = br#"{"id":"other","name":"Other","version":"9.9.9"}"#;
+
+    let cases: [(&str, Vec<u8>); 4] = [
+        (
+            "case-variant manifest beside manifest",
+            build_kasirpkg(&[("manifest.json", benign), ("Manifest.json", other)]),
+        ),
+        (
+            "case-variant script path",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/A.lua", b"-- first"),
+                ("scripts/a.lua", b"-- second"),
+            ]),
+        ),
+        (
+            "case-variant directory, same script",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("Scripts/a.lua", b"-- first"),
+                ("scripts/a.lua", b"-- second"),
+            ]),
+        ),
+        (
+            "nested manifest lookalike",
+            build_kasirpkg(&[("manifest.json", benign), ("sub/Manifest.json", other)]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "case-fold.kasirpkg")
+            .expect_err("case-folded ambiguous archive must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate") || err.contains("manifest"),
+            "{label}: refusal must name the ambiguity, got: {err}"
+        );
+    }
+
+    // Positive controls: case differences that collide nowhere stay
+    // legal — distinct files under a case-merged directory, and
+    // same-folded basenames of non-flattened files in distinct dirs.
+    let merged_dirs = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("Scripts/a.lua", b"-- a"),
+        ("scripts/b.lua", b"-- b"),
+        ("x/Config.yaml", b"one"),
+        ("y/config.yaml", b"two"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&merged_dirs, "merged.kasirpkg")
+        .expect("non-colliding case differences must stay legal");
+    assert_eq!(archive.len(), 5);
+}
+
+#[test]
+fn archive_with_case_folded_flattened_script_or_migration_is_rejected() {
+    // `extract_scripts_and_migrations` flattens to the basename.
+    // Exact duplicate basenames are the documented first-wins rule
+    // (O-M52) and extract writes the same winning bytes twice, so
+    // every door agrees. A case-variant pair (`a/Run.lua`,
+    // `b/run.lua`) is different: `read_entry` resolves each name to
+    // its own bytes, but both flatten to one file on a
+    // case-insensitive filesystem, so the second write silently
+    // overwrites the first while `scripts()` lists both.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+
+    let cases: [(&str, Vec<u8>); 2] = [
+        (
+            "case-variant flattened script",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/Run.lua", b"-- first"),
+                ("b/run.lua", b"-- second"),
+            ]),
+        ),
+        (
+            "case-variant flattened migration",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/001_Init.sql", b"CREATE TABLE a (id);"),
+                ("b/001_init.sql", b"CREATE TABLE b (id);"),
+            ]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "flatten-case.kasirpkg")
+            .expect_err("case-folded flattened archive must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate"),
+            "{label}: refusal must name the duplication, got: {err}"
+        );
+    }
+
+    // The exact-duplicate basename rule is untouched: still accepted,
+    // first entry in archive order still answers the bare name.
+    let exact_dup = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("a/run.lua", b"-- first"),
+        ("b/run.lua", b"-- second"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&exact_dup, "exact-dup.kasirpkg")
+        .expect("exact duplicate basename keeps the first-wins rule");
+    assert_eq!(archive.read_entry("run.lua"), Some(&b"-- first"[..]));
+}

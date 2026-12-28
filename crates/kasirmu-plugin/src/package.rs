@@ -23,7 +23,7 @@ next: none | perf: N/A
 //! # Ok(())
 //! # }
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -258,6 +258,12 @@ impl KasirpkArchive {
         let mut filename_index: HashMap<String, String> = HashMap::new();
         let mut manifest_found = false;
         let mut total_uncompressed: u64 = 0;
+        // Case-folded identity tracking (see the refusal below):
+        // folded full paths, plus the first exact basename seen per
+        // folded flattened script/migration basename.
+        let mut folded_paths: HashSet<String> = HashSet::new();
+        let mut flattened_scripts: HashMap<String, String> = HashMap::new();
+        let mut flattened_migrations: HashMap<String, String> = HashMap::new();
 
         for i in 0..archive.len() {
             if i >= MAX_ARCHIVE_ENTRIES {
@@ -298,6 +304,55 @@ impl KasirpkArchive {
                 return Err(PluginError::Archive(format!(
                     "duplicate manifest.json entry '{name}' — rejected"
                 )));
+            }
+
+            // Case-folded identity is refused for the same reason:
+            // in-memory identity is byte-exact, but extraction targets
+            // case-insensitive filesystems (default APFS/NTFS), where
+            // `Manifest.json` beside `manifest.json` (or
+            // `scripts/A.lua` beside `scripts/a.lua`) is one file on
+            // disk and `extract_to` iterates a HashMap, so which copy
+            // survives extraction is run-dependent while `manifest()`
+            // and `read_entry` keep answering with their own copy.
+            // Manifest identity is basename-based in this parser, so
+            // a nested lookalike basename is a second manifest under
+            // the same folding. Flattened scripts/migrations get the
+            // basename form: exact duplicate basenames keep the
+            // documented first-wins rule (every door agrees on the
+            // winner), but a case-variant pair resolves to different
+            // bytes per name yet flattens to one file on disk, the
+            // second write silently overwriting the first.
+            if !folded_paths.insert(name.to_lowercase()) {
+                return Err(PluginError::Archive(format!(
+                    "duplicate entry name '{name}' under case folding — rejected"
+                )));
+            }
+            let filename = last_component(&name);
+            if filename != "manifest.json" && filename.eq_ignore_ascii_case("manifest.json") {
+                return Err(PluginError::Archive(format!(
+                    "manifest lookalike entry '{name}' — rejected"
+                )));
+            }
+            let flattened = if filename.ends_with(".lua") {
+                Some(&mut flattened_scripts)
+            } else if filename.ends_with(".sql") {
+                Some(&mut flattened_migrations)
+            } else {
+                None
+            };
+            if let Some(seen) = flattened {
+                let folded_filename = filename.to_lowercase();
+                match seen.get(&folded_filename).cloned() {
+                    Some(first) if first != filename => {
+                        return Err(PluginError::Archive(format!(
+                            "duplicate flattened entry name '{name}' under case folding — rejected"
+                        )));
+                    }
+                    Some(_) => {}
+                    None => {
+                        seen.insert(folded_filename, filename.to_string());
+                    }
+                }
             }
 
             // Resource limits (PLG-06): compressed size, uncompressed size, and
