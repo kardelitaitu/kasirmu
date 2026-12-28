@@ -864,3 +864,124 @@ async fn wave5_offline_enqueue_ignores_caller_tenant_id() {
         "caller tenant_id must be ignored, not filed under another tenant"
     );
 }
+
+/// The tablet retry body carries its OWN plan-gate arm (the bridge twin
+/// routes through `sync_client::undelivered_batch`), and until now nothing
+/// on this shell pinned it. A free tenant is gated, not broken: the 403
+/// `plan_required` verdict must report `plan_required`, sync and fail
+/// nothing, and leave the queued sale pending with its row untouched so it
+/// syncs automatically after an upgrade. Marking it `failed` here would
+/// strand the sale terminally — nothing ever writes `status = pending`
+/// again — which is the mutation this pin exists to catch.
+#[tokio::test]
+async fn retry_offline_sync_scoped_plan_required_leaves_the_batch_pending() {
+    use crate::commands::sync::{UpdateSyncSettingsArgs, update_sync_settings_data};
+    use crate::state::AppState;
+    use kasirmu_core::Store;
+    use kasirmu_core::auth;
+    use kasirmu_core::migrations;
+    use kasirmu_core::session::SessionContext;
+    use platform_core::StoreDatabaseManager;
+    use tauri::Manager as _;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Fake push server: the cloud plan gate, not a per-item rejection.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buffer = vec![0_u8; 16 * 1024];
+        let _ = socket.read(&mut buffer).await;
+        let body = r#"{"error":"plan_required"}"#;
+        let response = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = socket.write_all(response.as_bytes()).await;
+    });
+
+    let conn = migrations::fresh_db();
+    let sync_user_id = {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        let hash = auth::hash_pin("1234").unwrap();
+        store
+            .create_user("sync-admin", &hash, "Sync Admin", "role-owner")
+            .unwrap()
+            .id
+    };
+
+    let temp_dir = tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = StoreDatabaseManager::new(temp_dir.path().to_path_buf(), migrations::ALL);
+    state.session_store.write().unwrap().insert(
+        "retry-plan-token".into(),
+        SessionContext::new(
+            sync_user_id,
+            "role-owner".into(),
+            "terminal-1".into(),
+            "store-a".into(),
+            "instance-1".into(),
+            "restaurant-pos".into(),
+            None,
+            0,
+        ),
+    );
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    {
+        let state = app.state::<AppState>();
+        let conn_arc = state.resolve_store("retry-plan-token").unwrap();
+        let db_guard = conn_arc.lock().unwrap();
+        update_sync_settings_data(
+            &db_guard,
+            &UpdateSyncSettingsArgs {
+                server_url: Some(server_url),
+                api_key: Some("test-key".into()),
+                enabled: true,
+            },
+        )
+        .unwrap();
+        Store::new(&db_guard)
+            .enqueue_offline("complete_sale", r#"{"id":"gated-sale"}"#)
+            .unwrap();
+    }
+
+    let result = retry_offline_sync_scoped("retry-plan-token".into(), app.state()).await;
+    task.await.expect("the fake server task must finish");
+
+    let result = result.expect("a plan gate is reported, not a command abort");
+    assert!(
+        result.plan_required,
+        "the 403 plan gate must surface as such"
+    );
+    assert_eq!(result.synced_count, 0, "nothing was accepted");
+    assert_eq!(
+        result.failed_count, 0,
+        "a plan gate is not a per-item rejection: counting it as terminal \
+         would strand the queued sale past the tenant's upgrade"
+    );
+    assert_eq!(result.total_count, 1);
+
+    let state = app.state::<AppState>();
+    let conn_arc = state.resolve_store("retry-plan-token").unwrap();
+    let db_guard = conn_arc.lock().unwrap();
+    let store = Store::new(&db_guard);
+    let items = store.list_all_offline().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items[0].status,
+        OfflineQueueStatus::Pending,
+        "the gated sale must stay pending so it syncs after the upgrade"
+    );
+    assert_eq!(items[0].retry_count, 0, "the gate must not mutate the row");
+    assert!(items[0].last_error.is_none());
+    assert_eq!(store.pending_offline_count().unwrap(), 1);
+}
