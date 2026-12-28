@@ -22,6 +22,7 @@ import (
 	_ "embed"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -71,66 +72,91 @@ var clientIPObs = newClientIPObserver()
 func main() {
 	app := pocketbase.New()
 
-	// ── Bootstrap: load RSA private key ──────────────────────────
-	keyPEM := os.Getenv("OZ_LICENSE_PRIVATE_KEY")
+	key, err := parseLicensePrivateKey(os.Getenv("OZ_LICENSE_PRIVATE_KEY"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	privateKey = key
+	log.Println("RSA private key loaded successfully")
+
+	if err := verifyBootConfig(); err != nil {
+		log.Fatal(err)
+	}
+
+	app.OnServe().BindFunc(licenseServeHandler(app))
+
+	if err := app.Start(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// parseLicensePrivateKey decodes the OZ_LICENSE_PRIVATE_KEY env value into
+// the RSA signing key. It is split out of main so every refusal — missing
+// env, undecodable PEM, unparseable DER, and a well-formed non-RSA key —
+// is a testable error instead of a log.Fatal only a bad deploy can reach.
+// normalizePEM repairs the usual env-var mangling (single line, literal
+// backslash-n, surrounding quotes) before decoding; both PKCS#1 and
+// PKCS#8 encodings are accepted because modern tooling emits the latter.
+func parseLicensePrivateKey(keyPEM string) (*rsa.PrivateKey, error) {
 	if keyPEM == "" {
-		log.Fatal("OZ_LICENSE_PRIVATE_KEY environment variable is required")
+		return nil, errors.New("OZ_LICENSE_PRIVATE_KEY environment variable is required")
 	}
 
 	block, _ := pem.Decode([]byte(normalizePEM(keyPEM)))
 	if block == nil {
-		log.Fatalf("failed to decode PEM block from OZ_LICENSE_PRIVATE_KEY (key length: %d bytes, starts with: %q)",
+		return nil, fmt.Errorf("failed to decode PEM block from OZ_LICENSE_PRIVATE_KEY (key length: %d bytes, starts with: %q)",
 			len(keyPEM), safePrefix(keyPEM, 40))
 	}
 
-	var err error
-	privateKey, err = x509.ParsePKCS1PrivateKey(block.Bytes)
-	if err != nil {
-		// Try PKCS8 format (more common with modern tools)
-		pkcs8Key, err2 := x509.ParsePKCS8PrivateKey(block.Bytes)
-		if err2 != nil {
-			log.Fatalf("failed to parse RSA private key (PKCS1: %v, PKCS8: %v)", err, err2)
+	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if err == nil {
+		return key, nil
+	}
+	// Try PKCS8 format (more common with modern tools)
+	pkcs8Key, err2 := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err2 != nil {
+		return nil, fmt.Errorf("failed to parse RSA private key (PKCS1: %v, PKCS8: %v)", err, err2)
+	}
+	rsaKey, ok := pkcs8Key.(*rsa.PrivateKey)
+	if !ok {
+		return nil, errors.New("key is not an RSA private key")
+	}
+	return rsaKey, nil
+}
+
+// verifyBootConfig runs every fail-fast env gate before serving, in a
+// fixed order, returning the first refusal. Each gate exists because the
+// alternative is a server that boots "healthy" while a surface silently
+// fails on every request: SMTP sender identity (signup codes/receipts),
+// Paddle and Midtrans webhook config (purchases provisioning nothing
+// while the provider retries forever), web-session TTL, admin-key
+// strength, and client-IP trust posture. Split out of main so a dropped
+// or reordered gate is a failing test, not a production surprise.
+func verifyBootConfig() error {
+	for _, verify := range []func() error{
+		verifySMTPConfig,
+		verifyPaddleConfig,
+		verifyMidtransConfig,
+		verifyWebSessionConfig,
+		verifyAdminKeyConfig,
+		verifyClientIPConfig,
+	} {
+		if err := verify(); err != nil {
+			return err
 		}
-		var ok bool
-		privateKey, ok = pkcs8Key.(*rsa.PrivateKey)
-		if !ok {
-			log.Fatal("key is not an RSA private key")
-		}
 	}
-	log.Println("RSA private key loaded successfully")
+	return nil
+}
 
-	// ── Bootstrap: SMTP sender identity ──────────────────────────
-	// Fail fast when email delivery is configured but OZ_SMTP_FROM is
-	// unset or rejected by the relay: signup codes and purchase receipts
-	// would silently fail in production (see verifySMTPConfig). Skipped
-	// when OZ_SMTP_HOST is unset — request-otp answers 503 by design then.
-	if err := verifySMTPConfig(); err != nil {
-		log.Fatal(err)
-	}
-
-	// ── Bootstrap: webhook config ────────────────────────────────
-	// Fail fast when a webhook would answer 503/500 on every event
-	// (missing secret or price→tier map): purchases would provision
-	// nothing and the provider would retry forever (see verifyPaddleConfig
-	// / verifyMidtransConfig).
-	if err := verifyPaddleConfig(); err != nil {
-		log.Fatal(err)
-	}
-	if err := verifyMidtransConfig(); err != nil {
-		log.Fatal(err)
-	}
-	if err := verifyWebSessionConfig(); err != nil {
-		log.Fatal(err)
-	}
-	if err := verifyAdminKeyConfig(); err != nil {
-		log.Fatal(err)
-	}
-	if err := verifyClientIPConfig(); err != nil {
-		log.Fatal(err)
-	}
-
-	// ── Register custom license API routes ───────────────────────
-	app.OnServe().BindFunc(func(se *core.ServeEvent) error {
+// licenseServeHandler is the OnServe hook: HTTP hardening and router
+// middleware, the idempotent boot migrations, route registration, the
+// daily schedulers, the generic-API lock sweep, and the root redirect,
+// in that order. Split out of main so a test can boot the exact handler
+// production binds — fresh-volume provisioning, route mounting, and the
+// fail-closed path when a migration refuses — instead of a hand-mirrored
+// copy of the route table that can drift from it.
+func licenseServeHandler(app core.App) func(se *core.ServeEvent) error {
+	return func(se *core.ServeEvent) error {
 		// Tighten PocketBase's file-transfer HTTP defaults (header/idle
 		// windows, header cap) for this small-JSON API; see
 		// server_hardening.go. Must run before se.Next() starts serving.
@@ -554,10 +580,6 @@ func main() {
 		})
 
 		return se.Next()
-	})
-
-	if err := app.Start(); err != nil {
-		log.Fatal(err)
 	}
 }
 

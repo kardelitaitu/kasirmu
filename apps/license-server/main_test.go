@@ -2,6 +2,8 @@ package main
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -9,11 +11,14 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
+	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
 )
@@ -1280,5 +1285,352 @@ func TestEnsureRegionField_RejectsAnUnknownRegion(t *testing.T) {
 	rec.Set("region", "eu")
 	if err := app.Save(rec); err == nil {
 		t.Fatal("expected the region select to reject a value outside the closed set")
+	}
+}
+
+// ── Tests: boot seams extracted from main ─────────────────────────
+//
+// main itself is three log.Fatal calls around parseLicensePrivateKey,
+// verifyBootConfig, and licenseServeHandler. These tests pin the seams:
+// every key refusal, every env gate wired in order, and a full fresh-
+// volume boot through the exact OnServe handler production binds.
+
+func TestParseLicensePrivateKey_Refusals(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate EC key: %v", err)
+	}
+	ecDER, err := x509.MarshalPKCS8PrivateKey(ecKey)
+	if err != nil {
+		t.Fatalf("marshal EC key: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		input   string
+		wantErr string
+	}{
+		{"missing env", "", "OZ_LICENSE_PRIVATE_KEY environment variable is required"},
+		{"undecodable pem", "-----BEGIN PRIVATE KEY-----\n!!!not-base64!!!\n-----END PRIVATE KEY-----", "failed to decode PEM block from OZ_LICENSE_PRIVATE_KEY"},
+		{"garbage der", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{1, 2, 3}})), "failed to parse RSA private key (PKCS1:"},
+		{"non-rsa pkcs8", string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: ecDER})), "key is not an RSA private key"},
+	}
+	for _, tc := range cases {
+		key, err := parseLicensePrivateKey(tc.input)
+		if err == nil {
+			t.Errorf("%s: expected refusal, got key %v", tc.name, key)
+			continue
+		}
+		if key != nil {
+			t.Errorf("%s: refused parse must not return a key", tc.name)
+		}
+		if !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: error = %q, want it to contain %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestParseLicensePrivateKey_AcceptsPKCS1PKCS8AndEnvMangling(t *testing.T) {
+	orig, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	pkcs8DER, err := x509.MarshalPKCS8PrivateKey(orig)
+	if err != nil {
+		t.Fatalf("marshal PKCS8: %v", err)
+	}
+	pkcs8PEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8DER}))
+
+	variants := map[string]string{
+		"pkcs1":          string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(orig)})),
+		"pkcs8":          pkcs8PEM,
+		"single line":    strings.ReplaceAll(pkcs8PEM, "\n", ""),
+		"literal slashn": strings.ReplaceAll(pkcs8PEM, "\n", "\\n"),
+		"quoted":         "\"" + pkcs8PEM + "\"",
+	}
+	for name, input := range variants {
+		key, err := parseLicensePrivateKey(input)
+		if err != nil {
+			t.Errorf("%s: boot key parse refused a valid key: %v", name, err)
+			continue
+		}
+		if key.N.Cmp(orig.N) != 0 || key.D.Cmp(orig.D) != 0 {
+			t.Errorf("%s: parsed key does not match the generated key", name)
+		}
+	}
+}
+
+// setBootEnv pins every env var verifyBootConfig reads to a bootable
+// baseline, then applies the case's overrides.
+func setBootEnv(t *testing.T, overrides map[string]string) {
+	t.Helper()
+	baseline := map[string]string{
+		"OZ_SMTP_HOST":          "",
+		"OZ_SMTP_PORT":          "",
+		"OZ_SMTP_USER":          "",
+		"OZ_SMTP_PASSWORD":      "",
+		"OZ_SMTP_FROM":          "",
+		"PADDLE_ENABLED":        "false",
+		"PADDLE_WEBHOOK_SECRET": "",
+		"PADDLE_PRICE_TIERS":    "",
+		"MIDTRANS_SERVER_KEY":   "",
+		"MIDTRANS_PRICE_TIERS":  "",
+		"OZ_PRODUCTION":         "",
+		"OZ_WEB_SESSION_TTL":    "",
+		"OZ_ADMIN_KEY":          "",
+		"LICENSE_CLIENTIP_MODE": "",
+		"LICENSE_TRUSTED_HOPS":  "",
+	}
+	for k, v := range baseline {
+		t.Setenv(k, v)
+	}
+	for k, v := range overrides {
+		t.Setenv(k, v)
+	}
+}
+
+func TestVerifyBootConfig_EveryGateWiredInOrder(t *testing.T) {
+	strongAdminKey := "aB3$xY9!qW7#eR5&tY2*uI8(oP4)sD6fG"
+
+	cases := []struct {
+		name      string
+		overrides map[string]string
+		wantErr   string // "" means boot may proceed
+	}{
+		{"declared-disabled baseline boots", nil, ""},
+		// Paddle refusal wins over a simultaneously-invalid client-IP
+		// config: the gate order is part of the boot contract.
+		{"paddle enabled without secret", map[string]string{
+			"PADDLE_ENABLED": "true", "LICENSE_TRUSTED_HOPS": "garbage",
+		}, "PADDLE_WEBHOOK_SECRET is required"},
+		{"paddle disabled but malformed tiers still refuse", map[string]string{
+			"PADDLE_PRICE_TIERS": "pro_123:pro:year",
+		}, "PADDLE_PRICE_TIERS"},
+		{"midtrans key without tiers", map[string]string{
+			"MIDTRANS_SERVER_KEY": "SB-Mid-server-test",
+		}, "MIDTRANS_PRICE_TIERS is required"},
+		{"production web session ttl typo", map[string]string{
+			"OZ_PRODUCTION": "1", "OZ_WEB_SESSION_TTL": "tomorrow",
+			"OZ_ADMIN_KEY": strongAdminKey,
+		}, "invalid OZ_WEB_SESSION_TTL"},
+		{"production weak admin key", map[string]string{
+			"OZ_PRODUCTION": "1", "OZ_ADMIN_KEY": "short",
+		}, "OZ_ADMIN_KEY must be at least"},
+		{"production low-variety admin key", map[string]string{
+			"OZ_PRODUCTION": "1", "OZ_ADMIN_KEY": strings.Repeat("ab", 20),
+		}, "OZ_ADMIN_KEY has too little variety"},
+		{"client-ip mode typo", map[string]string{
+			"LICENSE_CLIENTIP_MODE": "xff2",
+		}, "LICENSE_CLIENTIP_MODE"},
+		{"trusted hops garbage", map[string]string{
+			"LICENSE_TRUSTED_HOPS": "two",
+		}, "LICENSE_TRUSTED_HOPS"},
+		{"production fully configured boots", map[string]string{
+			"OZ_PRODUCTION": "1", "OZ_ADMIN_KEY": strongAdminKey,
+			"OZ_WEB_SESSION_TTL": "24h", "LICENSE_TRUSTED_HOPS": "2",
+		}, ""},
+	}
+	for _, tc := range cases {
+		setBootEnv(t, tc.overrides)
+		err := verifyBootConfig()
+		if tc.wantErr == "" {
+			if err != nil {
+				t.Errorf("%s: expected boot to proceed, got %v", tc.name, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("%s: expected boot refusal containing %q, got nil", tc.name, tc.wantErr)
+		} else if !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: error = %q, want it to contain %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestVerifyBootConfig_SMTPGateIsFirstAndRefuses(t *testing.T) {
+	// A relay that permanently rejects the sender (550 on MAIL FROM)
+	// must refuse boot through the composed gate, not just in isolation.
+	addr, _ := runSMTPServer(t, nil, true, testTLSCertPtr(t))
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatalf("split host/port: %v", err)
+	}
+	setBootEnv(t, map[string]string{
+		"OZ_SMTP_HOST": host, "OZ_SMTP_PORT": port,
+		"OZ_SMTP_FROM": "unverified@example.com",
+		// Also invalid, but later in the order: SMTP must win.
+		"PADDLE_ENABLED": "true",
+	})
+	err = verifyBootConfig()
+	if err == nil || !strings.Contains(err.Error(), "permanent rejection") {
+		t.Fatalf("expected SMTP permanent-rejection boot refusal, got %v", err)
+	}
+}
+
+// bootLicenseApp binds the production OnServe handler to a fresh test
+// app and triggers it exactly as PocketBase would at serve time.
+func bootLicenseApp(t *testing.T, app *tests.TestApp) (*core.ServeEvent, http.Handler) {
+	t.Helper()
+	router, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatalf("create router: %v", err)
+	}
+	se := &core.ServeEvent{App: app, Router: router, Server: &http.Server{}}
+	if err := app.OnServe().Trigger(se, func(e *core.ServeEvent) error { return nil }); err != nil {
+		t.Fatalf("production OnServe handler refused boot: %v", err)
+	}
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("build mux: %v", err)
+	}
+	return se, mux
+}
+
+func TestLicenseServeHandler_BootsFreshVolumeAndMountsRoutes(t *testing.T) {
+	initPrivateKey(t)
+	resetRateLimiters()
+	t.Setenv("LICENSE_CLIENTIP_MODE", "xff")
+	t.Setenv("LICENSE_TRUSTED_HOPS", "2")
+	t.Setenv("OZ_ADMIN_KEY", "boot-test-admin-key-0123456789")
+
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("create test app: %v", err)
+	}
+	t.Cleanup(func() {
+		resetRateLimiters()
+		app.Cleanup()
+	})
+	app.OnServe().BindFunc(licenseServeHandler(app))
+
+	se, mux := bootLicenseApp(t, app)
+
+	// HTTP hardening landed on the server PocketBase will serve with.
+	if se.Server.ReadHeaderTimeout != licenseReadHeaderTimeout ||
+		se.Server.IdleTimeout != licenseIdleTimeout ||
+		se.Server.MaxHeaderBytes != licenseMaxHeaderBytes {
+		t.Errorf("server not hardened: headerTimeout=%v idle=%v maxHeader=%d",
+			se.Server.ReadHeaderTimeout, se.Server.IdleTimeout, se.Server.MaxHeaderBytes)
+	}
+
+	// Fresh volume: embedded schema imported and every programmatic
+	// boot collection created by the same handler.
+	for _, name := range append(slices.Clone(requiredCollections),
+		"enterprise_approvals", "tenant_region_events", "release_channels",
+		"trial_fraud_hashes", "build_integrity_reports",
+		"build_integrity_alert_state", "midtrans_checkout_intents",
+		"tenant_identities", "identity_events", "password_rotation_state") {
+		if _, err := app.FindCollectionByNameOrId(name); err != nil {
+			t.Errorf("collection %q missing after boot: %v", name, err)
+		}
+	}
+
+	// Migration fields exist on the imported collections.
+	fieldChecks := map[string][]string{
+		"tenants":         {"api_key_lookup", "region", "email_verified", "password_hash", "password_reset_at"},
+		"license_keys":    {"is_trial", "midtrans_sub_id", "payment_provider", "bundle_id", "addons"},
+		"subscriptions":   {"midtrans_order_id", "payment_provider", "bundle_id", "paused_at", "paused_until", "feature_grants"},
+		"tenant_machines": {"hardware_fingerprint"},
+	}
+	for collName, fields := range fieldChecks {
+		coll, err := app.FindCollectionByNameOrId(collName)
+		if err != nil {
+			t.Fatalf("find %s: %v", collName, err)
+		}
+		for _, f := range fields {
+			if coll.Fields.GetByName(f) == nil {
+				t.Errorf("%s.%s missing after boot migrations", collName, f)
+			}
+		}
+	}
+
+	// Generic-API lock sweep ran last: no non-system collection is
+	// reachable through PocketBase's generic records API, and the
+	// default publicly-registerable users collection is gone.
+	colls, err := app.FindAllCollections()
+	if err != nil {
+		t.Fatalf("list collections: %v", err)
+	}
+	for _, coll := range colls {
+		if coll.System {
+			continue
+		}
+		// The default users collection is deleted when empty and
+		// locked (nil rules, checked below) when it holds records —
+		// the test app seeds demo users, so either outcome is correct
+		// here; public rules are not.
+		if coll.ListRule != nil || coll.ViewRule != nil || coll.CreateRule != nil ||
+			coll.UpdateRule != nil || coll.DeleteRule != nil {
+			t.Errorf("collection %q has non-superuser API rules after boot", coll.Name)
+		}
+	}
+
+	// Trusted-proxy seeding for the client-IP collapse middleware.
+	if got := app.Settings().TrustedProxy.Headers; len(got) != 1 || got[0] != "X-Forwarded-For" {
+		t.Errorf("TrustedProxy.Headers = %v, want [X-Forwarded-For]", got)
+	}
+
+	// Routes are mounted (not 404) and their gates answer: root
+	// redirects to the admin UI, CRL is public, status/admin refuse
+	// unauthenticated callers.
+	if rec := doJSON(mux, http.MethodGet, "/", "", ""); rec.Code != http.StatusMovedPermanently ||
+		rec.Header().Get("Location") != "/_/" {
+		t.Errorf("GET / = %d Location=%q, want 301 to /_/", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec := doJSON(mux, http.MethodGet, "/api/v1/license/crl", "", ""); rec.Code == http.StatusNotFound {
+		t.Error("GET /api/v1/license/crl not mounted")
+	}
+	if rec := doJSON(mux, http.MethodPost, "/api/v1/license/status", "", "{}"); rec.Code == http.StatusNotFound || rec.Code == http.StatusOK {
+		t.Errorf("unauthenticated POST /api/v1/license/status = %d, want a refusal", rec.Code)
+	}
+	if rec := doJSON(mux, http.MethodGet, "/api/v1/admin/health", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated GET /api/v1/admin/health = %d, want 401", rec.Code)
+	}
+	if rec := doJSON(mux, http.MethodGet, "/api/v1/admin/health", "Bearer boot-test-admin-key-0123456789", ""); rec.Code != http.StatusOK {
+		t.Errorf("admin-key GET /api/v1/admin/health = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// Restart on the same volume: the handler is idempotent — second
+	// boot neither errors nor reopens the generic API.
+	_, mux2 := bootLicenseApp(t, app)
+	if rec := doJSON(mux2, http.MethodGet, "/", "", ""); rec.Code != http.StatusMovedPermanently {
+		t.Errorf("second boot GET / = %d, want 301", rec.Code)
+	}
+}
+
+func TestLicenseServeHandler_RefusesBootOnBrokenEmbeddedSchema(t *testing.T) {
+	resetRateLimiters()
+	app, err := tests.NewTestApp()
+	if err != nil {
+		t.Fatalf("create test app: %v", err)
+	}
+	t.Cleanup(func() {
+		resetRateLimiters()
+		app.Cleanup()
+	})
+
+	orig := pbSchemaJSON
+	pbSchemaJSON = []byte("{not json")
+	t.Cleanup(func() { pbSchemaJSON = orig })
+
+	app.OnServe().BindFunc(licenseServeHandler(app))
+	router, err := apis.NewRouter(app)
+	if err != nil {
+		t.Fatalf("create router: %v", err)
+	}
+	se := &core.ServeEvent{App: app, Router: router, Server: &http.Server{}}
+	err = app.OnServe().Trigger(se, func(e *core.ServeEvent) error { return nil })
+	if err == nil || !strings.Contains(err.Error(), "failed to auto-import pb_schema.json") {
+		t.Fatalf("broken embedded schema must refuse boot, got %v", err)
+	}
+
+	// Fail closed: routes after the migration block never mounted, so
+	// the license API cannot answer against a half-provisioned volume.
+	mux, err := se.Router.BuildMux()
+	if err != nil {
+		t.Fatalf("build mux: %v", err)
+	}
+	if rec := doJSON(mux, http.MethodGet, "/api/v1/license/crl", "", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("CRL after refused boot = %d, want 404 (routes must not mount)", rec.Code)
 	}
 }
