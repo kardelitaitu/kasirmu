@@ -14,6 +14,7 @@
 
 use kasirmu_core::{KdsLineItem, KdsOrder};
 use kasirmu_lan::{KdsLineItemBumped, KdsOrderPlaced, KdsOrderRecalled, KdsQueueTicket};
+use rusqlite::OptionalExtension as _;
 
 /// The pending ticket row for a placed event, or `None` when its lines
 /// cannot describe a real ticket: no lines at all (the count and
@@ -162,6 +163,12 @@ pub(crate) fn apply_line_bumped(db: &rusqlite::Connection, bump: &KdsLineItemBum
 /// tickets: each is plausible alone, but ingest upserts lines by id
 /// and rewrites `kds_order_id`, so applying both would move the line
 /// onto the second ticket and strand the first header counting it.
+/// It also covers a line id already resident on the board under a
+/// different ticket, whether or not that ticket is in the batch: a
+/// producer mints a line under one ticket and never moves it, so a
+/// carrier naming another ticket is the same drift, and applying it
+/// would strand the resident header the same way. A ticket carrying
+/// its own resident lines is the normal snapshot refresh and applies.
 pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQueueTicket]) {
     let mut seen = std::collections::HashSet::with_capacity(tickets.len());
     let mut duplicated = std::collections::HashSet::new();
@@ -183,12 +190,38 @@ pub(crate) fn apply_discovered_queue(db: &rusqlite::Connection, tickets: &[KdsQu
             }
         }
     }
+    // Board residency is read before any ticket in the batch ingests,
+    // so the verdict cannot depend on batch order. A line whose
+    // stored owner is a different ticket refuses its carrier; a
+    // lookup that fails refuses too, rather than ingesting blind.
+    for ticket in tickets {
+        for line in ticket
+            .line_items
+            .iter()
+            .filter(|l| l.kds_order_id == ticket.order.id)
+        {
+            let resident_owner: Result<Option<String>, rusqlite::Error> = db
+                .query_row(
+                    "SELECT kds_order_id FROM kds_line_items WHERE id = ?1",
+                    rusqlite::params![line.id],
+                    |row| row.get(0),
+                )
+                .optional();
+            match resident_owner {
+                Ok(Some(owner)) if owner == ticket.order.id => {}
+                Ok(None) => {}
+                Ok(Some(_)) | Err(_) => {
+                    duplicated.insert(ticket.order.id.as_str());
+                }
+            }
+        }
+    }
     let store = kasirmu_core::db::Store::new(db);
     for ticket in tickets {
         if duplicated.contains(ticket.order.id.as_str()) {
             tracing::warn!(
                 order = %ticket.order.id,
-                "refusing a discovered KDS ticket duplicated in one snapshot"
+                "refusing a discovered KDS ticket duplicated in one snapshot or carrying a line resident on another ticket"
             );
             continue;
         }

@@ -476,3 +476,71 @@ fn duplicate_line_ids_across_tickets_in_one_discovery_batch_are_refused() {
         "an unambiguous ticket in the same batch still ingests"
     );
 }
+
+#[test]
+fn discovered_ticket_carrying_a_line_resident_on_another_ticket_is_refused() {
+    // The board-resident twin of the within-batch duplicate: the batch
+    // names the shared line once, so no within-batch check fires, but
+    // the line already lives on the board under a ticket the batch
+    // does not carry. Ingest upserts lines by id and rewrites
+    // kds_order_id, so applying the carrier would move the line off
+    // its resident ticket and strand that header counting dishes it
+    // no longer holds. The carrier is refused whole; the resident
+    // ticket and unambiguous tickets in the batch are untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    apply_discovered_queue(
+        &db,
+        &[
+            queue_ticket("kds-b", "sale-b", "3x Steak", 3, "line-a", 3, "fryer"),
+            queue_ticket("kds-ok", "sale-ok", "1x Soup", 1, "line-ok", 1, "grill"),
+        ],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    assert!(
+        store.get_kds_order("kds-b").unwrap().is_none(),
+        "the carrier of a board-resident line id is refused"
+    );
+    let kept = store
+        .get_kds_order("kds-a")
+        .unwrap()
+        .expect("the resident ticket stays");
+    assert_eq!(kept.items_summary, "Soup");
+    assert_eq!(kept.item_count, 1);
+    let kept_lines: Vec<String> = store
+        .get_kds_order_lines("kds-a")
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(kept_lines, vec!["line-a".to_string()]);
+    assert!(
+        store.get_kds_order("kds-ok").unwrap().is_some(),
+        "an unambiguous ticket in the same batch still ingests"
+    );
+}
+
+#[test]
+fn discovered_ticket_refreshing_its_own_resident_line_still_ingests() {
+    // A snapshot refresh of a ticket already on the board carries
+    // that ticket's own line ids; residency under the same ticket is
+    // the normal re-ingest, not a move, and must still apply.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-a", "line-a");
+    apply_discovered_queue(
+        &db,
+        &[queue_ticket(
+            "kds-a", "sale-a", "2x Soup", 2, "line-a", 2, "grill",
+        )],
+    );
+    let store = kasirmu_core::db::Store::new(&db);
+    let refreshed = store
+        .get_kds_order("kds-a")
+        .unwrap()
+        .expect("the refreshed ticket stays");
+    assert_eq!(refreshed.items_summary, "2x Soup");
+    assert_eq!(refreshed.item_count, 2);
+    let lines = store.get_kds_order_lines("kds-a").unwrap();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].qty, 2);
+}
