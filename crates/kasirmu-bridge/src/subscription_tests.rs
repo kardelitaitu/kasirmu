@@ -24,7 +24,7 @@ fn seed_tier(conn: &rusqlite::Connection, tier_key: &str) {
 }
 
 fn caps(conn: &rusqlite::Connection) -> SubscriptionCapabilitiesDto {
-    load_capabilities(conn).unwrap()
+    load_capabilities(conn, SubscriptionReadPolicy::DESKTOP).unwrap()
 }
 
 // -- The shared fork contract (crate::testing; RULE at testing.rs:217-221) --
@@ -582,7 +582,15 @@ fn verdict_with_owner(conn: &rusqlite::Connection, feature: &str) -> FeatureVerd
     .unwrap();
     // Session context: the seeded primary location ("default") and a
     // retail-pos workspace — the pair the session gate itself scopes on.
-    load_feature_verdict(conn, "user-owner", feature, "default", "retail-pos").unwrap()
+    load_feature_verdict(
+        conn,
+        "user-owner",
+        feature,
+        "default",
+        "retail-pos",
+        SubscriptionReadPolicy::DESKTOP,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -625,8 +633,15 @@ fn verdict_names_quota_at_the_cap_and_clears_one_below() {
 
         conn.execute("DELETE FROM locations WHERE id = 'loc-2'", [])
             .unwrap();
-        let v = load_feature_verdict(&conn, "user-owner", "locations", "default", "retail-pos")
-            .unwrap();
+        let v = load_feature_verdict(
+            &conn,
+            "user-owner",
+            "locations",
+            "default",
+            "retail-pos",
+            SubscriptionReadPolicy::DESKTOP,
+        )
+        .unwrap();
         assert!(v.available, "one below the cap must clear");
         assert_eq!(v.reason_code(), None);
     } else {
@@ -638,8 +653,15 @@ fn verdict_names_quota_at_the_cap_and_clears_one_below() {
 
         conn.execute("DELETE FROM locations WHERE id = 'loc-2'", [])
             .unwrap();
-        let v = load_feature_verdict(&conn, "user-owner", "locations", "default", "retail-pos")
-            .unwrap();
+        let v = load_feature_verdict(
+            &conn,
+            "user-owner",
+            "locations",
+            "default",
+            "retail-pos",
+            SubscriptionReadPolicy::DESKTOP,
+        )
+        .unwrap();
         assert_seeded_row(&conn, "pro");
         assert_verdict_fail_closed(&v);
     }
@@ -699,6 +721,7 @@ fn verdict_names_role_for_a_role_without_the_gate_permission() {
         "supports_analytics",
         "default",
         "retail-pos",
+        SubscriptionReadPolicy::DESKTOP,
     )
     .unwrap();
     if seeded_row_reaches_a_paid_tier() {
@@ -718,6 +741,7 @@ fn verdict_names_role_for_a_role_without_the_gate_permission() {
         "supports_loyalty",
         "default",
         "retail-pos",
+        SubscriptionReadPolicy::DESKTOP,
     )
     .unwrap();
     if seeded_row_reaches_a_paid_tier() {
@@ -898,11 +922,25 @@ fn over_quota_report_names_dimensions_and_excess_after_downgrade() {
 fn verdict_rejects_unknown_keys_fail_closed() {
     let conn = fresh_db();
     assert!(matches!(
-        load_feature_verdict(&conn, "nobody", "analytics", "default", "retail-pos"),
+        load_feature_verdict(
+            &conn,
+            "nobody",
+            "analytics",
+            "default",
+            "retail-pos",
+            SubscriptionReadPolicy::DESKTOP
+        ),
         Err(BridgeError::Invalid(_))
     ));
     assert!(matches!(
-        load_feature_verdict(&conn, "nobody", "max_stores", "default", "retail-pos"),
+        load_feature_verdict(
+            &conn,
+            "nobody",
+            "max_stores",
+            "default",
+            "retail-pos",
+            SubscriptionReadPolicy::DESKTOP
+        ),
         Err(BridgeError::Invalid(_))
     ));
 }
@@ -956,6 +994,7 @@ fn verdict_scope_denies_when_the_assignment_excludes_the_session_location() {
         "supports_loyalty",
         "default",
         "retail-pos",
+        SubscriptionReadPolicy::DESKTOP,
     )
     .unwrap();
     // The scope axis is an assignment question, not a subscription question,
@@ -985,6 +1024,7 @@ fn verdict_scope_clears_inside_the_assigned_location() {
         "supports_loyalty",
         ScopedUser::LOCATION,
         "retail-pos",
+        SubscriptionReadPolicy::DESKTOP,
     )
     .unwrap();
     // The scope axis is an assignment question, not a subscription question:
@@ -1013,6 +1053,7 @@ fn verdict_scope_denies_when_the_workspace_dimension_excludes_the_session_type()
         "supports_loyalty",
         ScopedUser::LOCATION,
         "warehouse",
+        SubscriptionReadPolicy::DESKTOP,
     )
     .unwrap();
     assert_eq!(v.detail.scope_granted, Some(false));
@@ -1595,8 +1636,15 @@ fn verdict_names_role_for_an_unknown_user_on_a_free_row() {
     // the lifecycle is active — so for a user who does not exist the
     // role axis is the one and only denial, in either profile.
     let conn = fresh_db();
-    let v =
-        load_feature_verdict(&conn, "nobody", "supports_qris", "default", "retail-pos").unwrap();
+    let v = load_feature_verdict(
+        &conn,
+        "nobody",
+        "supports_qris",
+        "default",
+        "retail-pos",
+        SubscriptionReadPolicy::DESKTOP,
+    )
+    .unwrap();
     assert!(!v.available);
     assert_eq!(v.reason_code(), Some("role"));
     assert_eq!(
@@ -1650,8 +1698,9 @@ fn verdict_gate_permission_mapping_covers_every_feature() {
 
 #[test]
 fn gather_usage_reports_max_for_a_broken_axis() {
-    // A usage read fault must fail CLOSED: the broken axis reports
-    // i64::MAX so quota gates lock, never zero consumption. Each
+    // Desktop policy: a usage read fault must fail CLOSED: the broken
+    // axis reports i64::MAX so quota gates lock, never zero
+    // consumption (the tablet policy reports zero; pinned below). Each
     // axis is broken in isolation so one fault cannot mask another.
     for (table, axis) in [
         ("locations", "locations"),
@@ -1662,7 +1711,7 @@ fn gather_usage_reports_max_for_a_broken_axis() {
         let conn = fresh_db();
         conn.execute_batch(&format!("PRAGMA foreign_keys = OFF; DROP TABLE {table}"))
             .unwrap();
-        let usage = gather_usage(&Store::new(&conn));
+        let usage = gather_usage(&Store::new(&conn), SubscriptionReadPolicy::DESKTOP);
         let broken = match axis {
             "locations" => usage.locations,
             "staff_users" => usage.staff_users,
@@ -1678,7 +1727,7 @@ fn gather_usage_reports_max_for_a_broken_axis() {
     // And the unbroken gather still reads the seeded baseline, so
     // the MAX above is the fault arm and not the normal answer.
     let conn = fresh_db();
-    let usage = gather_usage(&Store::new(&conn));
+    let usage = gather_usage(&Store::new(&conn), SubscriptionReadPolicy::DESKTOP);
     assert_eq!(usage.locations, 1);
     assert_eq!(usage.staff_users, 0);
     assert_eq!(usage.pos_instances, 0);
@@ -2077,7 +2126,8 @@ fn s29c_verdict_assignment_fault_refuses_instead_of_explaining() {
             "user-owner",
             "supports_qris",
             "default",
-            "retail-pos"
+            "retail-pos",
+            SubscriptionReadPolicy::DESKTOP,
         ),
         Err(BridgeError::Core { .. })
     ));
@@ -2102,6 +2152,92 @@ fn s29c_explicit_payload_withhold_outranks_the_analytics_addon() {
     );
     if seeded_row_reaches_a_paid_tier() {
         assert_eq!(v.reason_code(), Some("server_policy"));
+    } else {
+        assert_seeded_row(&conn, "plus");
+        assert_verdict_fail_closed(&v);
+    }
+}
+
+// ── SubscriptionReadPolicy::TABLET: the parameterised tablet divergences ──
+//
+// The tablet shell runs the same bodies under its own policy. Each test
+// below pins one divergence against the desktop answer on the same
+// fixture, so collapsing a policy field to a single value for both
+// shells fails here rather than silently changing a shell's behaviour.
+
+#[test]
+fn tablet_policy_caps_and_verdict_apply_no_debug_upgrade() {
+    let conn = fresh_db();
+    // Seeded active Free row: precisely the input the desktop debug
+    // upgrade promotes. The tablet caps payload must stay Free in
+    // every profile, and its verdict must agree with that payload.
+    let dto = load_capabilities(&conn, SubscriptionReadPolicy::TABLET).unwrap();
+    assert_eq!(dto.tier, "free", "tablet caps apply no debug upgrade");
+    assert_eq!(dto.state, "active");
+    assert_eq!(dto.max_locations, Some(1));
+
+    // Seed the owner the verdict helper uses, then ask under TABLET.
+    let _ = verdict_with_owner(&conn, "supports_qris");
+    let v = load_feature_verdict(
+        &conn,
+        "user-owner",
+        "supports_qris",
+        "default",
+        "retail-pos",
+        SubscriptionReadPolicy::TABLET,
+    )
+    .unwrap();
+    assert_eq!(
+        v.detail.tier, "free",
+        "tablet verdict must not report premium beside a free caps payload"
+    );
+}
+
+#[test]
+fn tablet_policy_usage_count_fault_reports_zero_desktop_reports_limit() {
+    let conn = fresh_db();
+    conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE locations")
+        .unwrap();
+    let tablet = load_capabilities(&conn, SubscriptionReadPolicy::TABLET).unwrap();
+    assert_eq!(
+        tablet.location_count, 0,
+        "tablet reports zero usage when the count query faults"
+    );
+    let desktop = load_capabilities(&conn, SubscriptionReadPolicy::DESKTOP).unwrap();
+    assert_eq!(
+        desktop.location_count,
+        i64::MAX,
+        "desktop reports the fail-closed limit on the same fault"
+    );
+}
+
+#[test]
+fn tablet_policy_addon_answers_after_an_explicit_withhold() {
+    // Same fixture as s29c_explicit_payload_withhold_outranks_the_
+    // analytics_addon, opposite answer: the tablet verdict has always
+    // let the add-on grant answer last.
+    let conn = fresh_db();
+    seed_tier(&conn, "plus");
+    seed_payload(
+        &conn,
+        r#"{"features":{"supports_analytics":false},"addons":["advanced_analytics"]}"#,
+    );
+    let _ = verdict_with_owner(&conn, "supports_analytics");
+    let v = load_feature_verdict(
+        &conn,
+        "user-owner",
+        "supports_analytics",
+        "default",
+        "retail-pos",
+        SubscriptionReadPolicy::TABLET,
+    )
+    .unwrap();
+    if seeded_row_reaches_a_paid_tier() {
+        assert!(
+            v.available,
+            "tablet add-on grant overrides the explicit withhold: {v:?}"
+        );
+        assert_eq!(v.reason_code(), None);
     } else {
         assert_seeded_row(&conn, "plus");
         assert_verdict_fail_closed(&v);

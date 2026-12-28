@@ -16,6 +16,14 @@
 //! lifecycle `state`; a missing/tampered/unreadable subscription yields
 //! Free entitlements + `unavailable` instead of an IPC error, because the
 //! UI's error path renders gates open.
+//!
+//! The tablet shell runs these same bodies under
+//! [`SubscriptionReadPolicy::TABLET`]: the capability projection, the
+//! verdict and their helpers exist once, here, and every per-client
+//! divergence the two shells carried as separate copies is a named
+//! policy field instead. The shells keep their own command doors —
+//! session resolution, permission gates, lock order and the over-quota
+//! shape differ there and are not this module's to collapse.
 
 use serde::Serialize;
 
@@ -36,6 +44,48 @@ use platform_core::StoreDatabaseManager;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
+
+/// The per-client divergences between the desktop and tablet
+/// subscription reads, parameterised so one shared body serves both
+/// shells without collapsing any of them. Collapsing a field to a
+/// single value for both shells is a ruling, not a refactor: each
+/// field below records behaviour one shell has always had.
+///
+/// The over-quota body is deliberately not policy-driven: it was
+/// already shared before this parameterisation, assessing both shells
+/// against the fail-closed usage count with no debug upgrade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubscriptionReadPolicy {
+    /// Dev Free→Premium promotion: desktop caps and verdict apply it,
+    /// tablet caps and verdict never have, so a tablet verdict cannot
+    /// report `premium` beside a caps payload reporting `free`.
+    pub debug_upgrade: bool,
+    /// Usage count reported when a count query fails: desktop reports
+    /// the fail-closed limit (`i64::MAX`, locking quota gates), tablet
+    /// reports `0` (its banners simply read empty).
+    pub usage_count_on_error: i64,
+    /// Whether the `advanced_analytics` add-on grant overrides an
+    /// explicit signed `features: {"supports_analytics": false}`
+    /// withhold: the tablet verdict has always let the add-on answer
+    /// last; the desktop verdict lets the explicit withhold stand.
+    pub addon_overrides_explicit_withhold: bool,
+}
+
+impl SubscriptionReadPolicy {
+    /// The desktop shell's subscription reads.
+    pub const DESKTOP: Self = Self {
+        debug_upgrade: true,
+        usage_count_on_error: i64::MAX,
+        addon_overrides_explicit_withhold: false,
+    };
+
+    /// The tablet shell's subscription reads.
+    pub const TABLET: Self = Self {
+        debug_upgrade: false,
+        usage_count_on_error: 0,
+        addon_overrides_explicit_withhold: true,
+    };
+}
 
 /// The tenant's tier capabilities + current usage (C2.2).
 #[derive(Debug, Serialize, specta::Type)]
@@ -129,27 +179,29 @@ pub struct SubscriptionCapabilitiesDto {
 /// Gather the usage counts the gates and the caps DTO share, best-effort:
 /// they drive approaching-limit banners and verdict details, and a broken
 /// global DB must still yield a definitive fail-closed payload rather
-/// than an IPC error. On a database read fault, each axis reports i64::MAX
-/// so quota gates fail closed (locking creation doors) rather than assuming
-/// zero consumption.
-fn gather_usage(store: &Store<'_>) -> UsageCounts {
+/// than an IPC error. On a database read fault, each axis reports the
+/// policy's `usage_count_on_error` — desktop's fail-closed limit locks
+/// quota gates rather than assuming zero consumption; the tablet
+/// reports zero. See [`SubscriptionReadPolicy`].
+fn gather_usage(store: &Store<'_>, policy: SubscriptionReadPolicy) -> UsageCounts {
+    // The warning wording is the policy's too: each shell's log line
+    // stays byte-identical to the copy it ran before.
+    let report = if policy.usage_count_on_error == 0 {
+        "0"
+    } else {
+        "fail-closed limit"
+    };
+    let count = |what: &str, result: Result<i64, kasirmu_core::CoreError>| {
+        result.unwrap_or_else(|e| {
+            tracing::warn!("{what} count failed — reporting {report}: {e}");
+            policy.usage_count_on_error
+        })
+    };
     UsageCounts {
-        locations: store.count_locations().unwrap_or_else(|e| {
-            tracing::warn!("location count failed — reporting fail-closed limit: {e}");
-            i64::MAX
-        }),
-        staff_users: store.count_staff_users().unwrap_or_else(|e| {
-            tracing::warn!("staff count failed — reporting fail-closed limit: {e}");
-            i64::MAX
-        }),
-        pos_instances: store.count_terminals().unwrap_or_else(|e| {
-            tracing::warn!("terminal count failed — reporting fail-closed limit: {e}");
-            i64::MAX
-        }),
-        warehouses: store.count_warehouse_locations().unwrap_or_else(|e| {
-            tracing::warn!("warehouse count failed — reporting fail-closed limit: {e}");
-            i64::MAX
-        }),
+        locations: count("location", store.count_locations()),
+        staff_users: count("staff", store.count_staff_users()),
+        pos_instances: count("terminal", store.count_terminals()),
+        warehouses: count("warehouse", store.count_warehouse_locations()),
     }
 }
 
@@ -204,19 +256,24 @@ fn project_capabilities(
     }
 }
 
-/// Load the tenant's capabilities + usage from the global identity DB.
+/// Load the tenant's capabilities + usage from the global identity DB,
+/// under the calling shell's [`SubscriptionReadPolicy`] — there is no
+/// default policy, so a shell cannot inherit the other's divergences
+/// by omission.
 ///
 /// # Errors
 ///
-/// Reads are fail-closed by design; an `Err` here is a DB fault the desktop
-/// shim surfaces as `AppError::Core`.
+/// Reads are fail-closed by design; an `Err` here is a DB fault the
+/// shell shim surfaces as its own error type.
 pub fn load_capabilities(
     db: &rusqlite::Connection,
+    policy: SubscriptionReadPolicy,
 ) -> Result<SubscriptionCapabilitiesDto, BridgeError> {
     let store = Store::new(db);
-    // `debug_upgrade: true` is the desktop side of the per-client
-    // divergence: only a genuinely active Free row is promoted in dev.
-    let ent = build_entitlements(&store, gather_usage(&store), true);
+    // The policy's `debug_upgrade` is the per-client divergence: only a
+    // genuinely active Free row is promoted in dev, and only where the
+    // shell's policy allows it.
+    let ent = build_entitlements(&store, gather_usage(&store, policy), policy.debug_upgrade);
     // The server's explicit feature-grant map is only readable from the
     // verified row itself (it is not on `Entitlements`), so it is loaded
     // here with the same fail-closed semantics the verdict path uses: a
@@ -361,6 +418,7 @@ pub fn load_feature_verdict(
     feature_key: &str,
     branch: &str,
     workspace: &str,
+    policy: SubscriptionReadPolicy,
 ) -> Result<FeatureVerdict, BridgeError> {
     // Fail closed on unknown keys: never resolve to "available".
     let feature = AvailabilityFeature::parse(feature_key).ok_or_else(|| {
@@ -378,9 +436,11 @@ pub fn load_feature_verdict(
     // active Free row is promoted (no-op in release builds).
     let mut ent = loaded
         .as_ref()
-        .map(|sub| Entitlements::from_subscription(sub, gather_usage(&store)))
+        .map(|sub| Entitlements::from_subscription(sub, gather_usage(&store, policy)))
         .unwrap_or_else(|| Entitlements::fail_closed(UsageCounts::default()));
-    ent.apply_debug_upgrade();
+    if policy.debug_upgrade {
+        ent.apply_debug_upgrade();
+    }
 
     // BR-C9: the permission this feature gates on is derived ONCE and used for
     // both the check below and the diagnosis reported beside it. It used to be
@@ -412,10 +472,12 @@ pub fn load_feature_verdict(
     // for analytics on Plus — the resolver suppresses only the tier check
     // for it, which is exactly the addon semantics.
     // An explicit signed withhold (features: supports_analytics=false)
-    // is the server speaking about this feature: the add-on answers the
-    // tier question only and must not erase that withhold.
+    // is the server speaking about this feature: under the desktop
+    // policy the add-on answers the tier question only and must not
+    // erase that withhold; the tablet policy preserves its shell's
+    // historical order, where the add-on answers last.
     let server_grant = if feature == AvailabilityFeature::Analytics
-        && server_grant != Some(false)
+        && (policy.addon_overrides_explicit_withhold || server_grant != Some(false))
         && ent.addon_grant_flows()
         && ent.addons.iter().any(|a| a == "advanced_analytics")
     {
@@ -456,7 +518,7 @@ pub async fn get_subscription_capabilities(
     ctx: &BridgeCtx<'_>,
 ) -> Result<SubscriptionCapabilitiesDto, BridgeError> {
     let db = ctx.lock_global().await;
-    let dto = load_capabilities(&db);
+    let dto = load_capabilities(&db, SubscriptionReadPolicy::DESKTOP);
     drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     dto
 }
@@ -492,6 +554,7 @@ pub async fn explain_feature_availability_scoped(
         feature,
         &session.store_id,
         &session.type_key,
+        SubscriptionReadPolicy::DESKTOP,
     )
 }
 
@@ -586,7 +649,14 @@ pub fn load_over_quota_report(
     let store = Store::new(db);
     // The effective tier is what the gates enforce — assess against it,
     // not the nominal tier, so the report matches the next rejection.
-    let ent = build_entitlements(&store, gather_usage(&store), false);
+    // Already shared by both shells before the policy existed: the
+    // fail-closed usage count and no debug upgrade, for either shell.
+    // Only the usage axis of the desktop policy is read here.
+    let ent = build_entitlements(
+        &store,
+        gather_usage(&store, SubscriptionReadPolicy::DESKTOP),
+        false,
+    );
     // Refresh (and return) the persisted over-quota markers so the report the
     // owner view renders is always in step with the live counts (Slice C §J).
     let markers = store.persist_over_quota_markers()?;
