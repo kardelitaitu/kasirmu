@@ -1583,9 +1583,6 @@ function TableStatusTag(props: TableStatusTagProps) {
   );
 }
 
-/** Floor-plan tile classes: status/shape plus bill, SLA, arrange,
- *  dragging and selected modifiers. */
-
 interface FloorTableButtonProps {
   t: Table;
   bill: HeldCartRow | undefined;
@@ -1668,6 +1665,32 @@ function FloorTableButton(props: FloorTableButtonProps) {
         : l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) })
     }
   >
+    <FloorTableButtonContent t={t} bill={bill} reservation={reservation} joinedTable={joinedTable} elapsedMinutes={elapsedMinutes} isSlaWarn={isSlaWarn} isSlaCritical={isSlaCritical} isArrangeSelected={isArrangeSelected} l10n={l10n} statusLabel={statusLabel} handlePointerDownResize={handlePointerDownResize} handlePointerMoveResize={handlePointerMoveResize} handlePointerUpResize={handlePointerUpResize} />
+  </Button>
+  </div>
+  );
+}
+
+interface FloorTableButtonContentProps {
+  t: Table;
+  bill: HeldCartRow | undefined;
+  reservation: ReservationDetails | null;
+  joinedTable: string | null;
+  elapsedMinutes: number | null;
+  isSlaWarn: boolean;
+  isSlaCritical: boolean;
+  isArrangeSelected: boolean;
+  l10n: L10n;
+  statusLabel: (status: string) => string;
+  handlePointerDownResize: (e: React.PointerEvent, t: Table) => void;
+  handlePointerMoveResize: (e: React.PointerEvent, t: Table) => void;
+  handlePointerUpResize: (e: React.PointerEvent, t: Table) => Promise<void>;
+}
+
+function FloorTableButtonContent(props: FloorTableButtonContentProps) {
+  const { t, bill, reservation, joinedTable, elapsedMinutes, isSlaWarn, isSlaCritical, isArrangeSelected, l10n, statusLabel, handlePointerDownResize, handlePointerMoveResize, handlePointerUpResize } = props;
+  return (
+    <>
     {t.capacity > 0 && (
       <span className="tables-table-capacity" aria-hidden="true">
         {t.capacity}p
@@ -1695,8 +1718,7 @@ function FloorTableButton(props: FloorTableButtonProps) {
         ↘
       </span>
     )}
-  </Button>
-  </div>
+    </>
   );
 }
 

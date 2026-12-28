@@ -603,7 +603,7 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 // signature made with the license server's private key, and
 // license_verification embeds only the public half.
 
-/// Seed the two settings lanes get_license_status reads (license.rs:862-863).
+/// Seed the two settings lanes get_license_status reads (license.rs:895-896).
 fn seed_license_settings(conn: &rusqlite::Connection, payload: &str, signature: &str) {
     Settings::set(conn, "license.payload", payload).expect("seed license.payload");
     Settings::set(conn, "license.signature", signature).expect("seed license.signature");
