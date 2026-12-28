@@ -13,7 +13,6 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::new()
         .commands(tauri_specta::collect_commands![
             commands::currencies::currency_info,
-            commands::currencies::currency_info_scoped,
             commands::currencies::list_currencies_scoped,
             commands::currencies::get_default_currency,
             commands::currencies::get_default_currency_scoped,
@@ -395,9 +394,6 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::health::version_scoped,
             commands::health::get_device_id,
             commands::health::get_local_ip,
-            commands::health::ping_scoped,
-            commands::health::get_device_id_scoped,
-            commands::health::get_local_ip_scoped,
             commands::health::get_storage_health,
             commands::health::export_diagnostics,
             commands::health::record_crash_report,
@@ -467,7 +463,6 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::license::get_hardware_fingerprint_scoped,
             commands::license::renew_license_scoped,
             commands::license::check_license_status_scoped,
-            commands::license::test_auth_connection_scoped,
             commands::license::get_license_status_scoped,
             commands::license::pause_subscription_scoped,
             commands::license::resume_subscription_scoped,
@@ -513,7 +508,6 @@ pub(crate) fn builder() -> tauri_specta::Builder<tauri::Wry> {
             commands::sync::sync_pull_scoped,
             commands::sync::list_sync_conflicts_scoped,
             commands::sync::resolve_sync_conflict_scoped,
-            commands::sync::settings_changed_sink_scoped,
         ])
         // apply_topology_diff is deliberately NOT collected: it takes
         // twelve parameters (eleven wire args + State) and specta

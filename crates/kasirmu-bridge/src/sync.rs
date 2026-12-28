@@ -787,18 +787,6 @@ pub async fn sync_pull_scoped(
     applied
 }
 
-/// Settings changed sink (scoped — no-op for session-validated callers).
-pub async fn settings_changed_sink_scoped(
-    ctx: &BridgeCtx<'_>,
-    session_token: &str,
-    _key: &str,
-    _value: Option<String>,
-) -> Result<(), BridgeError> {
-    // ungated-ok: deliberate no-op - authenticates, then takes no action
-    ctx.resolve_scope(session_token)?;
-    Ok(())
-}
-
 // ── Sync conflict review (scoped) ────────────────────────────────────────
 //
 // Thin, read-mostly client for the cloud conflict endpoints. Conflicts are

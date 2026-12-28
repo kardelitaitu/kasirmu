@@ -119,30 +119,6 @@ fn local_ip_from(socket: std::io::Result<std::net::UdpSocket>, target: &str) -> 
     "127.0.0.1".into()
 }
 
-/// Session-scoped variant of [`ping`].
-pub async fn ping_scoped(ctx: &BridgeCtx<'_>, session_token: &str) -> Result<String, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
-    ping().await
-}
-
-/// Session-scoped variant of [`get_device_id`].
-pub async fn get_device_id_scoped(
-    ctx: &BridgeCtx<'_>,
-    session_token: &str,
-) -> Result<String, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
-    get_device_id().await
-}
-
-/// Session-scoped variant of [`get_local_ip`].
-pub async fn get_local_ip_scoped(
-    ctx: &BridgeCtx<'_>,
-    session_token: &str,
-) -> Result<String, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
-    get_local_ip().await
-}
-
 #[cfg(test)]
 #[path = "health_tests.rs"]
 mod tests;

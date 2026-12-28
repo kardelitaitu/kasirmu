@@ -444,7 +444,9 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 12 -> 11 in b15cf5fd7 "refactor(sync): retire pending_sync_count_scoped,
     // the gated duplicate of the ungated count" -- the gate call retired with it.
     // 11 -> 13: two more SYNC_MANAGE gate calls.
-    ("sync", 13, &["SYNC_MANAGE"]),
+    // 13 -> 14 (2026-12-28, gate-debt slice 3): pg_sync_status_scoped
+    // gates on SYNC_MANAGE in the shell, like its start/stop pair.
+    ("sync", 14, &["SYNC_MANAGE"]),
     // Pinned at its measured shape: the sync test pins module declares the
     // gates the sync tests drive, but carries no gate CALL of its own, so the
     // census reads 0 from it. It is a row because the census walks every

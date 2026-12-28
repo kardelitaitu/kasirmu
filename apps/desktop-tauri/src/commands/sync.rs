@@ -123,13 +123,16 @@ pub async fn update_pg_sync_settings_scoped(
         .map_err(Into::into)
 }
 
-/// PG sync status (scoped).
+/// PG sync status (scoped — SYNC_MANAGE, like the start/stop pair:
+/// the status names PG infra and dead-letter counts, gate-debt slice 3).
 #[tauri::command]
 #[specta::specta]
 pub async fn pg_sync_status_scoped(
     session_token: String,
     state: State<'_, AppState>,
 ) -> Result<PgDaemonStatus, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
     state.resolve_scope(&session_token)?;
     Ok(state.pg_sync_daemon.status().await)
 }
@@ -307,21 +310,6 @@ pub async fn resolve_sync_conflict_scoped(
 ) -> Result<bool, AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::sync::resolve_sync_conflict_scoped(&ctx, &session_token, args)
-        .await
-        .map_err(Into::into)
-}
-
-/// Settings changed sink (scoped — no-op for session-validated callers).
-#[tauri::command]
-#[specta::specta]
-pub async fn settings_changed_sink_scoped(
-    _key: String,
-    _value: Option<String>,
-    session_token: String,
-    state: State<'_, AppState>,
-) -> Result<(), AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::sync::settings_changed_sink_scoped(&ctx, &session_token, &_key, _value)
         .await
         .map_err(Into::into)
 }

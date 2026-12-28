@@ -42,10 +42,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("staff::bootstrap_owner", "no_session_resolution"),
     ("currencies::currency_info", "no_session_resolution"),
     (
-        "currencies::currency_info_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "currencies::list_currencies_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -56,25 +52,13 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "resolves_session_names_no_permission",
     ),
     ("health::ping", "no_session_resolution"),
-    (
-        "health::ping_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("health::version", "no_session_resolution"),
     (
         "health::version_scoped",
         "resolves_session_names_no_permission",
     ),
     ("health::get_device_id", "no_session_resolution"),
-    (
-        "health::get_device_id_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("health::get_local_ip", "no_session_resolution"),
-    (
-        "health::get_local_ip_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("health::get_storage_health", "no_session_resolution"),
     ("health::record_crash_report", "no_session_resolution"),
     (
@@ -182,10 +166,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("license::get_license_status", "no_session_resolution"),
     ("license::test_auth_connection", "no_session_resolution"),
     (
-        "license::test_auth_connection_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "subscription::get_subscription_capabilities",
         "no_session_resolution",
     ),
@@ -258,15 +238,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
         "scale::list_scale_devices_scoped",
         "resolves_session_names_no_permission",
     ),
-    (
-        "sync::pg_sync_status_scoped",
-        "resolves_session_names_no_permission",
-    ),
     ("sync::test_sync_connection", "no_session_resolution"),
-    (
-        "sync::settings_changed_sink_scoped",
-        "resolves_session_names_no_permission",
-    ),
 ];
 
 /// Registered commands the sweep found today — measured by `run_sweep` and written here by
@@ -281,7 +253,7 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
 /// Re-read 22-09-26: regenerated to 468 with the floor's raise for the staff/role trash's
 /// five gated commands. 74 debt rows before and after, which is the measurement saying they
 /// arrived already gated.)
-pub const REGISTERED_TOTAL: usize = 503;
+pub const REGISTERED_TOTAL: usize = 497;
 
 /// Debt entries today: the ceiling the ledger may only shrink under.
 ///
@@ -352,7 +324,14 @@ pub const REGISTERED_TOTAL: usize = 503;
 /// SALES_PROCESS in `ac15712e7`; its census tail is absorbed here).
 /// Net +2 measured; no door was ungated by this pass and the ruling
 /// stands — hardware is not gated here. Partition: 39 + 49 = 88.
-pub const DEBT_CEILING: usize = 88;
+/// 88 -> 81 on 2026-12-28 (gate-debt slice 3, desktop parity): six
+/// dead scoped twins deleted with their bridge bodies (health ping/
+/// device-id/local-ip, currency_info, the no-op settings-changed
+/// sink, test_auth_connection — no production caller on either
+/// shell, tablet never registered them) and `pg_sync_status_scoped`
+/// gated on SYNC_MANAGE in the shell like its start/stop pair.
+/// Partition: 39 + 42 = 81.
+pub const DEBT_CEILING: usize = 81;
 
 /// Names that never resolve a session at all.
 /// 42: `topology::load_topology` now resolves session (moved to class 2, mirroring
@@ -426,7 +405,9 @@ pub const NO_SESSION_RESOLUTION: usize = 39;
 /// doors gated on PRODUCTS_READ in the bridge.
 /// 47 -> 49 on 2026-12-28 (gate-debt slice 1): +3 hardware doors
 /// surfaced by the registered-key literal leg, -1 cart deduction paid.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 49;
+/// 49 -> 42 on 2026-12-28 (gate-debt slice 3): six dead scoped twins
+/// deleted, pg_sync_status gated on SYNC_MANAGE. See DEBT_CEILING.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 42;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

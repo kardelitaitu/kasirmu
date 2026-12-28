@@ -40,7 +40,6 @@ pub(crate) use registry::builder;
 /// Command names dispatched through the Specta builder in this shell.
 pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "currency_info",
-    "currency_info_scoped",
     "list_currencies_scoped",
     "get_default_currency",
     "get_default_currency_scoped",
@@ -422,9 +421,6 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "version_scoped",
     "get_device_id",
     "get_local_ip",
-    "ping_scoped",
-    "get_device_id_scoped",
-    "get_local_ip_scoped",
     "get_storage_health",
     "export_diagnostics",
     "record_crash_report",
@@ -494,7 +490,6 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "get_hardware_fingerprint_scoped",
     "renew_license_scoped",
     "check_license_status_scoped",
-    "test_auth_connection_scoped",
     "get_license_status_scoped",
     "pause_subscription_scoped",
     "resume_subscription_scoped",
@@ -540,7 +535,6 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "sync_pull_scoped",
     "list_sync_conflicts_scoped",
     "resolve_sync_conflict_scoped",
-    "settings_changed_sink_scoped",
 ];
 
 /// `kds:orders-changed` — bare KDS refetch signal (payload JSON `null`).

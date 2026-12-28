@@ -268,7 +268,6 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 ### `commands::currencies` (6)
 
 - **`currency_info`** [D+T] — Currency info.
-- **`currency_info_scoped`** [D] — Session-scoped variant of [`currency_info`].
 - **`get_default_currency`** [D+T] — Get default currency.
 - **`get_default_currency_scoped`** [D+T] — Get the default currency in the store resolved from a session token. ADR #7.
 - **`list_currencies_scoped`** [D+T] — List currencies resolved from a session token. ADR #7.
@@ -373,11 +372,8 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 ### `commands::health` (13)
 
 - **`get_device_id`** [D+T] — Get the stable device identifier (hostname) for terminal binding.
-- **`get_device_id_scoped`** [D] — Session-scoped variant of [`get_device_id`].
 - **`get_local_ip`** [D+T] — Get the local IP address of the machine.
-- **`get_local_ip_scoped`** [D] — Session-scoped variant of [`get_local_ip`].
 - **`ping`** [D+T] — Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
-- **`ping_scoped`** [D] — Session-scoped variant of [`ping`].
 - **`version`** [D+T] — Version.
 - **`version_scoped`** [D+T] — Version info resolved from a session token. ADR #7.
 
@@ -516,7 +512,6 @@ A legal entity is the contracting body an organization registers; tenants hang o
 - **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped).
 - **`resume_subscription_scoped`** [D] — Resume a paused subscription (session-scoped).
 - **`test_auth_connection`** [D] — Ping the license server's `/api/health` endpoint to verify reachability.
-- **`test_auth_connection_scoped`** [D] — Session-scoped variant of [`test_auth_connection`].
 
 
 ### `commands::local_api` (6)
@@ -882,10 +877,9 @@ compiled cold-boot market profile.
 - **`get_sync_plan_scoped`** [D+T] — Get sync plan (scoped).
 - **`get_sync_settings_scoped`** [D+T] — Get sync settings resolved from a session token. ADR #7.
 - **`pg_sync_start_scoped`** [D] — PG sync start (scoped).
-- **`pg_sync_status_scoped`** [D] — PG sync status (scoped).
+- **`pg_sync_status_scoped`** [D] — PG sync status (scoped — SYNC_MANAGE, like the start/stop pair).
 - **`pg_sync_stop_scoped`** [D] — PG sync stop (scoped).
 - **`request_sync_token_scoped`** [D+T] — Request a sync token (scoped).
-- **`settings_changed_sink_scoped`** [D] — Settings changed sink (scoped — no-op for session-validated callers).
 - **`sync_pull_scoped`** [D+T] — Sync pull (scoped — 4-phase with auth refresh + backup).
 - **`sync_run_scoped`** [D+T] — Sync run (scoped — 3-phase with auth refresh).
 - **`test_sync_connection`** [D+T] — Test the cloud sync connection by pinging the configured server.
@@ -1033,7 +1027,7 @@ are real code at the wrong layer, kept because callers exist for them.
 | `get_kds_queue` | Service method in `kasirmu_core::db`; the command is `get_kds_queue_scoped` |
 | `list_kds_orders` | Service method in `kasirmu_core::db`; the command is `list_kds_orders_scoped` |
 | `update_kds_status` | Service method in `kasirmu_core::db`; the command is `update_kds_status_scoped` |
-| `settings_changed_sink` | A plain helper at `apps/desktop-tauri/src/commands/sync.rs:66`, wired at `:139`; the command is `settings_changed_sink_scoped` at `:459` |
+| `settings_changed_sink` | A plain helper at `apps/desktop-tauri/src/commands/sync.rs:69`, wired at `:152`; its no-op command twin was retired in gate-debt slice 3 |
 | `rotate_encryption_key` | Retired by `a32b13aaa` ("drop the ungated rotate_encryption_key command"); the command is `rotate_encryption_key_scoped` at `apps/desktop-tauri/src/commands/security.rs:105` |
 | `recover_pending_topology_apply_at_startup` | An internal startup routine, not a `#[command]`, and it has no `_scoped` twin either |
 

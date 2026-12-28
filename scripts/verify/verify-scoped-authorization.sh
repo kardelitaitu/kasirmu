@@ -53,17 +53,12 @@ STORE="resolve_store|resolve_scope|open_store|db_manager|ctx[.]registry"
 #   device - per-INSTALL rather than per-store; there is no store to scope it
 # Keep sorted. An entry added without a reason defeats the check.
 SELF_SCOPED="get_own_avatar_scoped
-currency_info_scoped
 list_currencies_scoped
 edc_terminal_status_scoped
 version_scoped
-ping_scoped
-get_device_id_scoped
-get_local_ip_scoped
 get_machine_id_scoped
 get_hardware_fingerprint_scoped
 check_license_status_scoped
-test_auth_connection_scoped
 get_license_status_scoped
 list_active_memos_scoped
 acknowledge_memo_scoped
@@ -214,7 +209,7 @@ self_test() {
 
   # 5. A name in SELF_SCOPED counts as explained.
   run_case "a listed name is explained" 0 \
-    'pub async fn ping_scoped() -> Result<()> {
+    'pub async fn version_scoped() -> Result<()> {
        let store = resolve_store(&ctx);
        Ok(())
      }'

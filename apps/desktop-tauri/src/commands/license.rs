@@ -178,19 +178,6 @@ pub async fn check_license_status_scoped(
         .map_err(Into::into)
 }
 
-/// Session-scoped variant of [`test_auth_connection`].
-#[tauri::command]
-#[specta::specta]
-pub async fn test_auth_connection_scoped(
-    session_token: String,
-    state: State<'_, AppState>,
-) -> Result<AuthPingResult, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::license::test_auth_connection_scoped(&ctx, &session_token)
-        .await
-        .map_err(Into::into)
-}
-
 /// Session-scoped variant of [`get_license_status`].
 #[tauri::command]
 #[specta::specta]

@@ -292,15 +292,10 @@ async fn slice9_currency_scoped_round_trip() {
     let edit = bridge.token_granting(permissions::SETTINGS_EDIT).await;
     let ctx = bridge.ctx();
 
-    assert_eq!(
-        currency_info_scoped(&ctx, &read, "usd").await.unwrap().code,
-        "USD"
-    );
-    assert!(matches!(
-        currency_info_scoped(&ctx, "bogus", "USD").await,
-        Err(BridgeError::InvalidSession)
-    ));
-    assert!(currency_info_scoped(&ctx, &read, "XX").await.is_err());
+    // currency_info_scoped retired in gate-debt slice 3 (no caller);
+    // the pure unscoped lookup is the live door.
+    assert_eq!(currency_info("usd").unwrap().code, "USD");
+    assert!(currency_info("XX").is_err());
     assert!(
         !list_currencies_scoped(&ctx, &read)
             .await

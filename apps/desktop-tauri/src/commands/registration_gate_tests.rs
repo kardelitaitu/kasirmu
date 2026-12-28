@@ -269,7 +269,19 @@ mod debt;
 /// The 504 -> 503 step, 2026-12-27 (gate-debt batch 2): unscoped
 /// `license::check_license_status` deregistered and deleted; the
 /// settings screen uses the SETTINGS_READ-gated scoped twin.
-const REGISTERED_FLOOR: usize = 503;
+/// The 503 -> 497 step, 2026-12-28 (gate-debt slice 3, desktop
+/// parity): six dead scoped twins deregistered and deleted with
+/// their bridge bodies — `health::ping_scoped`,
+/// `health::get_device_id_scoped`, `health::get_local_ip_scoped`,
+/// `currencies::currency_info_scoped`,
+/// `sync::settings_changed_sink_scoped` (a no-op) and
+/// `license::test_auth_connection_scoped`. None had a production
+/// caller in UI or Rust on either shell (the tablet never
+/// registered them; the unscoped doors are the live paths), so
+/// this is deletion, not a gate. The seventh row paid in the same
+/// slice, `sync::pg_sync_status_scoped`, stays registered and
+/// gates on SYNC_MANAGE in the shell.
+const REGISTERED_FLOOR: usize = 497;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is
@@ -1570,11 +1582,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "static currency metadata for a caller-named code",
     ),
     (
-        "currencies::currency_info_scoped",
-        "session-justified",
-        "static currency metadata, session form",
-    ),
-    (
         "currencies::list_currencies_scoped",
         "session-justified",
         "currency catalogue read for payment UI",
@@ -1600,11 +1607,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "liveness metadata",
     ),
     (
-        "health::ping_scoped",
-        "session-justified",
-        "liveness metadata, session form",
-    ),
-    (
         "health::version",
         "unauthenticated-justified",
         "build version metadata for update banner",
@@ -1620,19 +1622,9 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "device identity shown on activation/provisioning screens",
     ),
     (
-        "health::get_device_id_scoped",
-        "session-justified",
-        "device identity, session form",
-    ),
-    (
         "health::get_local_ip",
         "unauthenticated-justified",
         "LAN address for pairing/status display",
-    ),
-    (
-        "health::get_local_ip_scoped",
-        "session-justified",
-        "LAN address, session form",
     ),
     (
         "health::get_storage_health",
@@ -1820,11 +1812,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "lock-screen auth-server reachability pill; no stored key needed",
     ),
     (
-        "license::test_auth_connection_scoped",
-        "session-justified",
-        "auth-server reachability, session form",
-    ),
-    (
         "subscription::get_subscription_capabilities",
         "unauthenticated-justified",
         "app-start entitlement caps for tier gates; fail-closed Free on tamper",
@@ -1920,19 +1907,9 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "per-register scale device list",
     ),
     (
-        "sync::pg_sync_status_scoped",
-        "session-justified",
-        "daemon status read for settings/status display",
-    ),
-    (
         "sync::test_sync_connection",
         "unauthenticated-justified",
         "lock-screen sync pill; probes settings-derived URL only, caller cannot name a target",
-    ),
-    (
-        "sync::settings_changed_sink_scoped",
-        "session-justified",
-        "deliberate no-op sink; authenticates then takes no action",
     ),
 ];
 

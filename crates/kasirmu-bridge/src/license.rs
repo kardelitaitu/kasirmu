@@ -1071,7 +1071,7 @@ pub mod scoped;
 pub use scoped::{
     check_license_status_scoped, get_hardware_fingerprint_scoped, get_license_status_scoped,
     get_machine_id_scoped, pause_subscription_scoped, renew_license_scoped,
-    resume_subscription_scoped, test_auth_connection_scoped,
+    resume_subscription_scoped,
 };
 
 #[cfg(test)]

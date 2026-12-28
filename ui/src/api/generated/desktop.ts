@@ -22,8 +22,6 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Currency info. */
 	currencyInfo: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyInfo>("currency_info", { code }, options),
-	/**  Session-scoped variant of [`currency_info`]. */
-	currencyInfoScoped: (sessionToken: string, code: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyInfo>("currency_info_scoped", { sessionToken, code }, options),
 	/**  List currencies resolved from a session token. ADR #7. */
 	listCurrenciesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyDto[]>("list_currencies_scoped", { sessionToken }, options),
 	/**  Get default currency. */
@@ -1675,12 +1673,6 @@ export const commands = {
 	getDeviceId: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_device_id", undefined, options),
 	/**  Get the local IP address of the machine. */
 	getLocalIp: (options?: InvokeOptions) => __TAURI_INVOKE<string>("get_local_ip", undefined, options),
-	/**  Session-scoped variant of [`ping`]. */
-	pingScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("ping_scoped", { sessionToken }, options),
-	/**  Session-scoped variant of [`get_device_id`]. */
-	getDeviceIdScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_device_id_scoped", { sessionToken }, options),
-	/**  Session-scoped variant of [`get_local_ip`]. */
-	getLocalIpScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("get_local_ip_scoped", { sessionToken }, options),
 	/**  Check storage capacity and low space warning. */
 	getStorageHealth: (options?: InvokeOptions) => __TAURI_INVOKE<StorageHealthResult>("get_storage_health", undefined, options),
 	/**
@@ -2029,8 +2021,6 @@ export const commands = {
 	 *  reachable with no session; its only caller was the settings screen.
 	 */
 	checkLicenseStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<ServerLicenseStatusDto_Serialize>("check_license_status_scoped", { sessionToken }, options),
-	/**  Session-scoped variant of [`test_auth_connection`]. */
-	testAuthConnectionScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<AuthPingResult_Serialize>("test_auth_connection_scoped", { sessionToken }, options),
 	/**  Session-scoped variant of [`get_license_status`]. */
 	getLicenseStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LicenseStatusDto_Serialize>("get_license_status_scoped", { sessionToken }, options),
 	/**  Pause the subscription (SETTINGS_EDIT). */
@@ -2166,7 +2156,10 @@ export const commands = {
 	getPgSyncSettingsScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PgSyncSettingsDto_Serialize>("get_pg_sync_settings_scoped", { sessionToken }, options),
 	/**  Update PG sync settings (scoped). */
 	updatePgSyncSettingsScoped: (args: UpdatePgSyncSettingsArgs_Deserialize, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_pg_sync_settings_scoped", { args, sessionToken }, options),
-	/**  PG sync status (scoped). */
+	/**
+	 *  PG sync status (scoped — SYNC_MANAGE, like the start/stop pair:
+	 *  the status names PG infra and dead-letter counts, gate-debt slice 3).
+	 */
 	pgSyncStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<PgDaemonStatus_Serialize>("pg_sync_status_scoped", { sessionToken }, options),
 	/**  PG sync start (scoped). */
 	pgSyncStartScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pg_sync_start_scoped", { sessionToken }, options),
@@ -2206,8 +2199,6 @@ export const commands = {
 	 *  `false` when the row was not open; every other refusal is an `Err`.
 	 */
 	resolveSyncConflictScoped: (sessionToken: string, args: ResolveSyncConflictArgs, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("resolve_sync_conflict_scoped", { sessionToken, args }, options),
-	/**  Settings changed sink (scoped — no-op for session-validated callers). */
-	settingsChangedSinkScoped: (key: string, value: string | null, sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("settings_changed_sink_scoped", { key, value, sessionToken }, options),
 };
 
 /** Events */

@@ -4,7 +4,10 @@
 //! directly, and `CurrencyDto` now comes from [`modules_currency::commands`].
 //!
 //! What the shell registers is `currency_info`, `get_default_currency`,
-//! the session-scoped pair for each, and `currency_info_scoped`. The unscoped
+//! and the session-scoped default-currency pair. The dead session-scoped
+//! `currency_info` twin was retired in gate-debt slice 3 (no production
+//! caller on either shell; the unscoped pure lookup is the live door).
+//! The unscoped
 //! `set_default_currency` was retired on 2026-12-24
 //! (`CURRENCY-DOORS-WITHOUT-A-SESSION-01`): it took no session and checked no
 //! permission while its `_scoped` twin requires `SETTINGS_EDIT`, and nothing
@@ -105,20 +108,6 @@ pub async fn set_default_currency_scoped(
 ) -> Result<(), AppError> {
     let ctx = state.bridge_ctx();
     kasirmu_bridge::currency::set_default_currency_scoped(&ctx, &session_token, &args)
-        .await
-        .map_err(Into::into)
-}
-
-/// Session-scoped variant of [`currency_info`].
-#[tauri::command]
-#[specta::specta]
-pub async fn currency_info_scoped(
-    session_token: String,
-    code: String,
-    state: State<'_, AppState>,
-) -> Result<CurrencyInfo, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::currency::currency_info_scoped(&ctx, &session_token, &code)
         .await
         .map_err(Into::into)
 }

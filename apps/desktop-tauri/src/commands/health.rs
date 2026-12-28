@@ -78,45 +78,6 @@ pub async fn get_local_ip() -> Result<String, AppError> {
         .map_err(Into::into)
 }
 
-/// Session-scoped variant of [`ping`].
-#[tauri::command]
-#[specta::specta]
-pub async fn ping_scoped(
-    session_token: String,
-    state: State<'_, AppState>,
-) -> Result<String, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::health::ping_scoped(&ctx, &session_token)
-        .await
-        .map_err(Into::into)
-}
-
-/// Session-scoped variant of [`get_device_id`].
-#[tauri::command]
-#[specta::specta]
-pub async fn get_device_id_scoped(
-    session_token: String,
-    state: State<'_, AppState>,
-) -> Result<String, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::health::get_device_id_scoped(&ctx, &session_token)
-        .await
-        .map_err(Into::into)
-}
-
-/// Session-scoped variant of [`get_local_ip`].
-#[tauri::command]
-#[specta::specta]
-pub async fn get_local_ip_scoped(
-    session_token: String,
-    state: State<'_, AppState>,
-) -> Result<String, AppError> {
-    let ctx = state.bridge_ctx();
-    kasirmu_bridge::health::get_local_ip_scoped(&ctx, &session_token)
-        .await
-        .map_err(Into::into)
-}
-
 /// Storage health status and capacity info.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

@@ -50,17 +50,6 @@ pub fn currency_info(code: &str) -> Result<CurrencyInfo, BridgeError> {
     })
 }
 
-/// Session-scoped variant of currency_info: the session is resolved (so an
-/// unknown token still fails) but carries no further meaning, as before.
-pub async fn currency_info_scoped(
-    ctx: &BridgeCtx<'_>,
-    session_token: &str,
-    code: &str,
-) -> Result<CurrencyInfo, BridgeError> {
-    let _session = ctx.resolve_session(session_token)?;
-    currency_info(code)
-}
-
 /// List currencies from the global database.
 pub async fn list_currencies(ctx: &BridgeCtx<'_>) -> Result<Vec<CurrencyDto>, BridgeError> {
     let db = ctx.lock_global().await;
