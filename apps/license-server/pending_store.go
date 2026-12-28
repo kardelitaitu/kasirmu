@@ -85,6 +85,23 @@ func (s *pendingStore[T]) take(state string) (T, bool) {
 	return p, true
 }
 
+// peek reads a live pending flow without consuming it. A refusal that
+// must preserve the entry for a retry inside its TTL (a non-active
+// account at desktop-link consume, reactivated moments later) checks
+// through peek and only takes once it will honour the entry; the take
+// that follows is still the single-use gate, so two racing consumers
+// that both peeked cannot both spend it.
+func (s *pendingStore[T]) peek(state string) (T, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var zero T
+	p, exists := s.pending[state]
+	if !exists || time.Now().After(p.expires()) {
+		return zero, false
+	}
+	return p, true
+}
+
 // clear drops every pending flow (tests and diagnostics). Test isolation
 // needs it now that put is insert-only: a live state leaked by one test
 // would refuse the next test's start for the same state value.

@@ -9,8 +9,10 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/pocketbase/pocketbase/core"
@@ -326,5 +328,149 @@ func TestLoopbackRedirectRefusesQueryFragmentUserinfoAndBadPort(t *testing.T) {
 		if loopbackRedirect(uri) {
 			t.Errorf("loopbackRedirect(%q) = true, want false", uri)
 		}
+	}
+}
+
+// setLinkTenantStatus flips a seeded tenant's account status in place.
+func setLinkTenantStatus(t *testing.T, app *tests.TestApp, tenantID, status string) {
+	t.Helper()
+	tenant, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		t.Fatalf("load tenant: %v", err)
+	}
+	tenant.Set("status", status)
+	if err := app.Save(tenant); err != nil {
+		t.Fatalf("set tenant status %q: %v", status, err)
+	}
+}
+
+// The Google link doors issue the same sync-terminal credential as the
+// emailed-code link and pairing claim, both of which refuse a non-active
+// account with 403 "this account is not active". The start door must
+// refuse too, on both the device-authenticated and the pre-activation
+// branch that names a tenant by its api_key, leaving no pending flow.
+func TestDesktopLinkGoogleStartRefusesNonActiveTenant(t *testing.T) {
+	t.Setenv("OZ_GOOGLE_CLIENT_ID", "client-abc")
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, apiKey := seedLinkDevice(t, app)
+	setLinkTenantStatus(t, app, tenantID, "suspended")
+
+	pendingBefore := desktopLinkState.len()
+	rec := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/google/start",
+		"Bearer "+apiKey, startBody("0123456789abcdef"))
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "this account is not active") {
+		t.Fatalf("suspended start: got %d %s, want 403 this account is not active", rec.Code, rec.Body.String())
+	}
+	preActivation := `{"machine_id":"mach-1","state":"fedcba9876543210","code_verifier":"` + testVerifier +
+		`","redirect_uri":"http://127.0.0.1:49152","pre_activation":true}`
+	rec = doJSON(mux, http.MethodPost, "/api/v1/desktop/link/google/start", "Bearer "+apiKey, preActivation)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "this account is not active") {
+		t.Fatalf("suspended pre-activation start: got %d %s, want 403 this account is not active", rec.Code, rec.Body.String())
+	}
+	if n := desktopLinkState.len(); n != pendingBefore {
+		t.Errorf("refused starts changed pending links %d -> %d, want unchanged", pendingBefore, n)
+	}
+}
+
+// An account suspended inside the state TTL must not complete the link:
+// no identity row, no machine registration, no loopback code — the
+// callback hands the wizard a refusal reason instead.
+func TestDesktopLinkGoogleCallbackRefusesTenantSuspendedInsideTTL(t *testing.T) {
+	t.Setenv("OZ_GOOGLE_CLIENT_ID", "client-abc")
+	t.Setenv("OZ_GOOGLE_CLIENT_SECRET", "secret")
+	restore := fakeGoogleToken(t, validClaims("client-abc"))
+	defer restore()
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, apiKey := seedLinkDevice(t, app)
+
+	if rec := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/google/start",
+		"Bearer "+apiKey, startBody("0123456789abcdef")); rec.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
+	}
+	setLinkTenantStatus(t, app, tenantID, "suspended")
+	codesBefore := desktopLinkCodes.len()
+	rec := doJSON(mux, http.MethodGet,
+		"/api/v1/desktop/link/google/callback?state=0123456789abcdef&code=auth-code", "", "")
+	if rec.Code != http.StatusFound {
+		t.Fatalf("callback: %d %s", rec.Code, rec.Body.String())
+	}
+	if location := rec.Header().Get("Location"); location !=
+		"http://127.0.0.1:49152?link_error=account_not_active&state=0123456789abcdef" {
+		t.Fatalf("Location = %q, want the loopback listener carrying account_not_active", location)
+	}
+	if rows := identityRows(t, app, providerGoogle, "1234567890"); len(rows) != 0 {
+		t.Errorf("a suspended tenant must gain no identity link, got %d row(s)", len(rows))
+	}
+	if n := desktopLinkCodes.len(); n != codesBefore {
+		t.Errorf("refused callback changed link codes %d -> %d, want unchanged", codesBefore, n)
+	}
+	machines, err := app.FindRecordsByFilter("tenant_machines",
+		"tenant_id = {:tid}", "", 0, 0, map[string]any{"tid": tenantID})
+	if err != nil {
+		t.Fatalf("list machines: %v", err)
+	}
+	if len(machines) != 1 {
+		t.Errorf("refused callback registered machines: got %d rows, want the seeded 1", len(machines))
+	}
+}
+
+// Consume is the credential-issuing door: an account suspended inside
+// the code TTL earns no sync terminal, on either the device-authenticated
+// or the pre-activation branch, and the refusal must not burn the code —
+// a reactivated account still spends the same code inside its TTL,
+// exactly as the emailed-code consume and pairing claim preserve theirs.
+func TestDesktopLinkConsumeRefusesNonActiveTenantAndPreservesCode(t *testing.T) {
+	var mu sync.Mutex
+	registrations := 0
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		registrations++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"terminal_id":"mach-1","device_secret":"ds-link"}`))
+	}))
+	defer stub.Close()
+	t.Setenv("OZ_SYNC_API_URL", stub.URL)
+	t.Setenv("OZ_GOOGLE_CLIENT_ID", "client-abc")
+	t.Setenv("OZ_GOOGLE_CLIENT_SECRET", "secret")
+	restore := fakeGoogleToken(t, validClaims("client-abc"))
+	defer restore()
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	// After dashboardMux: setupDirectApp installs its own admin key env.
+	t.Setenv("OZ_ADMIN_KEY", "test-admin-key")
+	tenantID, apiKey := seedLinkDevice(t, app)
+
+	code := linkFlow(t, mux, apiKey, "0123456789abcdef")
+	setLinkTenantStatus(t, app, tenantID, "suspended")
+	consumeBody := `{"link_code":"` + code + `","machine_id":"mach-1"}`
+	rec := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/consume", "Bearer "+apiKey, consumeBody)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "this account is not active") {
+		t.Fatalf("suspended consume: got %d %s, want 403 this account is not active", rec.Code, rec.Body.String())
+	}
+	preActivationBody := `{"link_code":"` + code + `","machine_id":"mach-1","pre_activation":true}`
+	rec = doJSON(mux, http.MethodPost, "/api/v1/desktop/link/consume", "", preActivationBody)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "this account is not active") {
+		t.Fatalf("suspended pre-activation consume: got %d %s, want 403 this account is not active", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotRegistrations := registrations
+	mu.Unlock()
+	if gotRegistrations != 0 {
+		t.Fatalf("sync terminal registered %d times for a suspended tenant, want 0", gotRegistrations)
+	}
+
+	setLinkTenantStatus(t, app, tenantID, "active")
+	rec = doJSON(mux, http.MethodPost, "/api/v1/desktop/link/consume", "Bearer "+apiKey, consumeBody)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("consume after reactivation: got %d %s, want the preserved code to spend", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotRegistrations = registrations
+	mu.Unlock()
+	if gotRegistrations != 1 {
+		t.Errorf("sync terminal registered %d times after reactivation, want 1", gotRegistrations)
 	}
 }

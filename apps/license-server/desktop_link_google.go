@@ -190,21 +190,33 @@ func handleDesktopLinkStart(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
 		var tenantID string
+		var tenant *core.Record
 		if req.PreActivation {
 			if strings.TrimSpace(req.MachineID) == "" {
 				return e.JSON(http.StatusBadRequest, map[string]any{"error": "machine_id is required"})
 			}
 			if token, err := extractBearerToken(e); err == nil && token != "" {
 				if t, err := findTenantByAPIKey(app, token); err == nil && t != nil {
+					tenant = t
 					tenantID = t.Id
 				}
 			}
 		} else {
-			tenant, ok := authenticateDevice(app, e, req.MachineID)
+			var ok bool
+			tenant, ok = authenticateDevice(app, e, req.MachineID)
 			if !ok {
 				return nil // response already sent
 			}
 			tenantID = tenant.Id
+		}
+		// The link ends in a sync-terminal credential, so it is a
+		// credential-issuing door like the emailed-code link and
+		// pairing claim: a non-active account is refused at the start
+		// door too, before any pending flow is minted. A pre-activation
+		// caller that named no tenant is checked at the callback, once
+		// the identity names the account.
+		if tenant != nil && tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
 		}
 		if !loopbackRedirect(req.RedirectURI) {
 			return e.JSON(http.StatusBadRequest, map[string]any{
@@ -269,6 +281,18 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 			return linkErrorRedirect(e, pending.redirectURI, "invalid_token", state)
 		}
 
+		// A non-active account must not complete the link (see the start
+		// door): checked before resolveIdentity so a suspended tenant
+		// gains no identity link, machine registration, or loopback
+		// code. The state is already spent, so a reactivated account
+		// simply restarts the flow.
+		if refused, err := linkAccountNotActive(app, pending.tenantID, claims); err != nil {
+			log.Printf("/desktop/link/google/callback: status check failed: %v", err)
+			return linkErrorRedirect(e, pending.redirectURI, "server_error", state)
+		} else if refused {
+			return linkErrorRedirect(e, pending.redirectURI, "account_not_active", state)
+		}
+
 		// The device proved the tenant; the user proves the identity. resolveIdentity refuses
 		// an identity that is not this tenant's own account.
 		tenant, outcome, err := resolveIdentity(app, providerGoogle, claims.Subject,
@@ -287,6 +311,12 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 			return linkErrorRedirect(e, pending.redirectURI, "server_error", state)
 		}
 
+		// Belt to the pre-resolve check: an account suspended between
+		// that check and resolution still earns no machine or code;
+		// consume re-checks before any credential is issued.
+		if tenant.GetString("status") != "active" {
+			return linkErrorRedirect(e, pending.redirectURI, "account_not_active", state)
+		}
 		if _, err := registerMachine(app, pending.machineID, tenant.Id, false); err != nil {
 			log.Printf("/desktop/link/google: registerMachine warning for %s: %v", pending.machineID, err)
 		}
@@ -311,6 +341,37 @@ func handleDesktopLinkCallback(app core.App) func(e *core.RequestEvent) error {
 		return e.Redirect(http.StatusFound, pending.redirectURI+"?link_code="+url.QueryEscape(code)+
 			"&state="+url.QueryEscape(state))
 	}
+}
+
+// linkAccountNotActive reports whether the account this callback would
+// link is not active, mirroring the tenant resolveIdentity would land
+// on: the device-proven tenant when the flow claimed one, else the
+// tenant already bound to the Google subject, else — for a verified,
+// non-reserved address — the tenant owning that email. A flow that
+// would create a fresh account names no existing tenant and is not
+// refused here; creation mints an active tenant.
+func linkAccountNotActive(app core.App, claimedTenantID string, claims *oauthIDClaims) (bool, error) {
+	tenantID := claimedTenantID
+	if tenantID == "" {
+		if existing, err := findIdentity(app, providerGoogle, claims.Subject); err != nil {
+			return false, err
+		} else if existing != nil {
+			tenantID = existing.GetString("tenant")
+		} else if claims.EmailVerified && !reservedAdminEmails()[normalizeEmail(claims.Email)] {
+			tenant, err := app.FindFirstRecordByData("tenants", "email", normalizeEmail(claims.Email))
+			if err != nil || tenant == nil {
+				return false, nil // no account yet; resolveIdentity creates one
+			}
+			return tenant.GetString("status") != "active", nil
+		} else {
+			return false, nil // resolveIdentity refuses reserved/unverified itself
+		}
+	}
+	tenant, err := app.FindRecordById("tenants", tenantID)
+	if err != nil {
+		return false, err
+	}
+	return tenant.GetString("status") != "active", nil
 }
 
 // linkErrorRedirect sends the app back to its own listener with a reason it can show,
@@ -348,6 +409,25 @@ func handleDesktopLinkConsume(app core.App) func(e *core.RequestEvent) error {
 			}
 		} else if strings.TrimSpace(req.MachineID) == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "machine_id is required"})
+		}
+		// Consume issues the sync-terminal credential, so a non-active
+		// account is refused here even if it was suspended inside the
+		// code TTL — exactly as the emailed-code consume and pairing
+		// claim refuse. Checked before the code is taken, so a
+		// reactivated account can still spend it inside its TTL; the
+		// pre-activation branch peeks to name the code's tenant first.
+		if tenant != nil && tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
+		}
+		peeked, ok := desktopLinkCodes.peek(req.LinkCode)
+		if !ok {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid or expired link code"})
+		}
+		if tenant == nil {
+			codeTenant, err := app.FindRecordById("tenants", peeked.tenantID)
+			if err != nil || codeTenant.GetString("status") != "active" {
+				return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
+			}
 		}
 		code, ok := desktopLinkCodes.take(req.LinkCode)
 		if !ok {
