@@ -854,3 +854,33 @@ async fn scoped_terminal_writes_accept_an_owner_session() {
         Err(AppError::PermissionDenied(_))
     ));
 }
+
+#[test]
+fn run_set_device_binding_refuses_padded_identities() {
+    let conn = fresh_conn();
+    let store = Store::new(&conn);
+    let t = Terminal::new("Counter", "host-bind-padded");
+    store.create_terminal(&t).unwrap();
+    let keyring = kasirmu_security::InMemoryKeyring::new();
+    for args in [
+        SetDeviceBindingArgs {
+            terminal_id: format!(" {}", t.id),
+            bound_store_id: "store-a".into(),
+            bound_instance_id: "ws-a-1".into(),
+        },
+        SetDeviceBindingArgs {
+            terminal_id: t.id.clone(),
+            bound_store_id: "store a".into(),
+            bound_instance_id: "ws-a-1".into(),
+        },
+        SetDeviceBindingArgs {
+            terminal_id: t.id.clone(),
+            bound_store_id: "store-a".into(),
+            bound_instance_id: "ws-a-1 ".into(),
+        },
+    ] {
+        let err = run_set_device_binding(&conn, &keyring, &t, &args).unwrap_err();
+        assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    }
+    assert!(store.get_terminal_binding(&t.id).unwrap().is_none());
+}

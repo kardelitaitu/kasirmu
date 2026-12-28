@@ -2427,6 +2427,15 @@ async fn s21d_blank_first_fields_are_invalid_before_the_session_gate() {
     let ctx = tb.ctx();
     for denied in [
         set_terminal_override_scoped(&ctx, "never-issued", " ".into(), "kds".into(), true).await,
+        set_terminal_override_scoped(&ctx, "never-issued", " term-1".into(), "kds".into(), true)
+            .await,
+        delete_terminal_override_scoped(
+            &ctx,
+            "never-issued",
+            "term-1".into(),
+            "kds routing".into(),
+        )
+        .await,
         delete_terminal_override_scoped(&ctx, "never-issued", "term-1".into(), "".into()).await,
         set_terminal_profile_scoped(
             &ctx,

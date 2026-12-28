@@ -62,7 +62,7 @@ use kasirmu_core::permissions;
 use kasirmu_core::sync_client::{self, SyncAttemptResult, SyncConfig};
 use kasirmu_core::{Store, SyncPriority};
 
-use foundation::validate_not_empty;
+use foundation::{validate_identity, validate_not_empty};
 
 use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
@@ -475,7 +475,7 @@ pub async fn delete_offline_item_scoped(
     id: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    validate_not_empty("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;
@@ -510,7 +510,7 @@ pub async fn requeue_remote_failure_scoped(
     args: RequeueRemoteFailureArgs,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    validate_not_empty("itemId", &args.item_id).map_err(|e| AppError::Invalid(e.to_string()))?;
+    validate_identity("itemId", &args.item_id).map_err(|e| AppError::Invalid(e.to_string()))?;
 
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SYNC_MANAGE).await?;

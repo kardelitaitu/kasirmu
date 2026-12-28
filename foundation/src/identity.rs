@@ -34,6 +34,8 @@
 //!   carry whitespace as part of its spelling, so only blankness
 //!   and control characters fault there.
 
+use crate::ValidationError;
+
 /// Why a strict identity ([`classify_identity`]) was refused.
 ///
 /// The caller maps the fault to its own error type, keeping the
@@ -126,6 +128,42 @@ pub fn classify_identity(id: &str) -> Result<(), IdentityFault> {
         if c.is_control() {
             return Err(IdentityFault::Control);
         }
+    }
+    Ok(())
+}
+
+/// [`classify_identity`] as a field validation, for command doors
+/// whose identity argument is stored or matched verbatim.
+///
+/// This is the identity counterpart of
+/// [`crate::validation::validate_not_empty`]: that helper is for
+/// display/free-text fields, where padding is harmless, and it let a
+/// padded or garbled id through to an exact-match lookup or insert.
+/// Identity doors use this instead, so blank, padded, interior-
+/// whitespace and control spellings all refuse with the field named.
+pub fn validate_identity(field: &'static str, value: &str) -> Result<(), ValidationError> {
+    classify_identity(value).map_err(|_| ValidationError {
+        field,
+        message: format!("{field} must not be empty or contain whitespace/control characters"),
+    })
+}
+
+/// Field validation for an identity whose spelling may carry
+/// interior whitespace — a hostname-style `device_id`, a username
+/// already trimmed/lowercased by its door — but is otherwise stored
+/// or matched verbatim: blank, padded and control spellings refuse,
+/// interior whitespace is part of the spelling and is kept. This is
+/// [`classify_identity_allowing_whitespace`] plus the padding
+/// comparison its contract leaves to the caller, packaged so doors
+/// cannot forget the second half.
+pub fn validate_identity_exact(field: &'static str, value: &str) -> Result<(), ValidationError> {
+    if classify_identity_allowing_whitespace(value).is_err()
+        || trimmed_identity_ref(Some(value)) != Some(value)
+    {
+        return Err(ValidationError {
+            field,
+            message: format!("{field} must not be blank, padded, or contain control characters"),
+        });
     }
     Ok(())
 }

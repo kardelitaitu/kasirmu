@@ -311,6 +311,13 @@ async fn offline_delete_and_requeue_refuse_empty_and_unknown_ids() {
         .unwrap_err(),
         BridgeError::Invalid(_)
     ));
+    // Padded ids refuse as malformed, before any queue lookup.
+    assert!(matches!(
+        delete_offline_item_scoped(&bridge.ctx(), " item-1".into(), &token)
+            .await
+            .unwrap_err(),
+        BridgeError::Invalid(_)
+    ));
     // Unknown requeue is a core NotFound, never a silent success.
     assert!(
         requeue_remote_failure_scoped(

@@ -148,6 +148,7 @@ pub use contracts::{EventHandler, HandlerType, Module, ModuleContext, Service};
 pub use customer::Customer;
 pub use enums::{InvalidTransition, PaymentMethod, SaleStatus};
 pub use errors::{ConflictError, NotFoundError, ValidationError};
+pub use identity::{validate_identity, validate_identity_exact};
 pub use inventory::{
     CANONICAL_DEFAULT_LOCATION_UUID, Category, Inventory, InventoryLocation, InventoryShift,
     LocationId, Product, ProductType, StockThreshold, WorkspaceInventoryLocation,

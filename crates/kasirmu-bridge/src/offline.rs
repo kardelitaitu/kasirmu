@@ -20,7 +20,7 @@ use kasirmu_core::sync_client::{self, SyncConfig};
 
 use kasirmu_core::{OfflineQueueItem, RemoteSyncFailure, Store, SyncPriority};
 
-use foundation::validate_not_empty;
+use foundation::{validate_identity, validate_not_empty};
 
 use kasirmu_core::permissions;
 
@@ -413,7 +413,7 @@ pub async fn delete_offline_item_scoped(
     id: String,
     session_token: &str,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.
@@ -436,7 +436,7 @@ pub async fn requeue_remote_failure_scoped(
     args: RequeueRemoteFailureArgs,
     session_token: &str,
 ) -> Result<(), BridgeError> {
-    validate_not_empty("itemId", &args.item_id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("itemId", &args.item_id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.

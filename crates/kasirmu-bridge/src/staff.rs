@@ -43,6 +43,7 @@ use kasirmu_core::{AuditEntry, Role};
 use kasirmu_security::mask::mask_token;
 use rusqlite::{Connection, OptionalExtension};
 
+use foundation::{validate_identity, validate_identity_exact};
 use foundation::{validate_min_length, validate_not_empty};
 
 use crate::auth::record_security_event;
@@ -775,12 +776,12 @@ pub async fn create_staff_scoped(
     let username = args.username.trim().to_lowercase();
     let display_name = args.display_name.trim();
 
-    validate_not_empty("username", &username).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity_exact("username", &username)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_not_empty("display_name", display_name)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_min_length("pin", &args.pin, 4).map_err(|e| BridgeError::Invalid(e.to_string()))?;
-    validate_not_empty("role_id", &args.role_id)
-        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("role_id", &args.role_id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let pin_hash = hash_staff_pin(&args.pin)?;
 
@@ -1121,7 +1122,8 @@ pub fn run_bootstrap_owner(
     let username = args.username.trim().to_lowercase();
     let display_name = args.display_name.trim();
 
-    validate_not_empty("username", &username).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity_exact("username", &username)
+        .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_not_empty("display_name", display_name)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_min_length("pin", &args.pin, 4).map_err(|e| BridgeError::Invalid(e.to_string()))?;

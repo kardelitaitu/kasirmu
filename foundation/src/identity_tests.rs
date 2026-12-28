@@ -269,3 +269,26 @@ fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
     ));
     assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
 }
+
+#[test]
+fn validate_identity_names_the_field_and_refuses_inexact_spellings() {
+    assert!(validate_identity("terminal_id", "term-1").is_ok());
+    for bad in ["", "   ", " term-1", "term-1 ", "term 1", "term\u{1}1"] {
+        let err = validate_identity("terminal_id", bad).unwrap_err();
+        assert_eq!(err.field, "terminal_id", "{bad:?}");
+        assert!(
+            err.message.contains("whitespace/control"),
+            "{bad:?}: {}",
+            err.message
+        );
+    }
+}
+
+#[test]
+fn validate_identity_exact_keeps_interior_whitespace_but_refuses_padding() {
+    assert!(validate_identity_exact("device_id", "front register 1").is_ok());
+    for bad in ["", "   ", " dev-1", "dev-1 ", "dev\u{1}1", "dev\t1"] {
+        let err = validate_identity_exact("device_id", bad).unwrap_err();
+        assert_eq!(err.field, "device_id", "{bad:?}");
+    }
+}

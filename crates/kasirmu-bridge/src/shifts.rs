@@ -17,7 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use foundation::validate_not_empty;
+use foundation::validate_identity;
 use kasirmu_core::db::{ShiftPaymentBreakdown, ShiftReport, ShiftSalesByHour};
 use kasirmu_core::permissions;
 use kasirmu_core::{CashPayout, Shift, Store};
@@ -199,7 +199,7 @@ pub async fn close_shift_scoped(
     session_token: &str,
     args: &CloseShiftScopedArgs,
 ) -> Result<ShiftDto, BridgeError> {
-    validate_not_empty("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
     ctx.require_session_permission(&session, permissions::SHIFTS_CLOSE)
@@ -415,7 +415,7 @@ pub async fn get_shift_scoped(
     id: &str,
     session_token: &str,
 ) -> Result<Option<ShiftDto>, BridgeError> {
-    validate_not_empty("id", id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
 
@@ -446,7 +446,7 @@ pub async fn create_cash_payout_scoped(
     args: &CreateCashPayoutArgs,
     session_token: &str,
 ) -> Result<CashPayoutDto, BridgeError> {
-    validate_not_empty("shift_id", &args.shift_id)
+    validate_identity("shift_id", &args.shift_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     if args.amount_minor <= 0 {
         return Err(BridgeError::Invalid("amount_minor must be > 0".into()));
@@ -482,7 +482,7 @@ pub async fn get_shift_report_scoped(
     shift_id: &str,
     session_token: &str,
 ) -> Result<ShiftReportDto, BridgeError> {
-    validate_not_empty("shift_id", shift_id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("shift_id", shift_id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
 
@@ -561,7 +561,7 @@ pub async fn get_shift_expected_cash_scoped(
     session_token: &str,
     args: &GetShiftExpectedCashArgs,
 ) -> Result<ShiftExpectedCashDto, BridgeError> {
-    validate_not_empty("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
+    validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let (session, conn) = ctx.resolve_scope(session_token)?;
     ctx.require_session_permission(&session, permissions::SHIFTS_CLOSE)
