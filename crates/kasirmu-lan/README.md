@@ -57,11 +57,14 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   fully-read stores still clears the cache.
 - **Loopback by default.** `lan_server.bind` defaults to `127.0.0.1`.
   `0.0.0.0` is refused unless a non-empty `lan_server.psk` is also set.
-- **Two transports, selected by the first byte.** `0x01` = Noise
-  (`Noise_XXpsk3_25519_ChaChaPoly_SHA256`, PSK mixed into message 3 so it never
-  crosses the wire); `{` = legacy JSON hello. Old KDS clients keep working.
-- **The PSK compare is constant-time.** Hashing both inputs and comparing via
-  `verify_slice`.
+- **Only noise-psk-v2 serves.** The v1 selector (`0x01`) and the legacy JSON
+  hello (`{`) are refused with upgrade warnings; nothing serves them any more.
+  V2 derives its key via Argon2id over the passphrase and the announced salt
+  (`PskV2Config`).
+- **An undecryptable first Noise frame drops the peer.** In the discovery
+  phase, a first frame that fails to decrypt or is not UTF-8 ends the
+  connection before any broadcast or replay streaming; a silent peer
+  (timeout) and a decryptable non-discover frame still proceed to streaming.
 - **Replay is device-keyed and bounded.** A reconnecting tablet dials from a new
   ephemeral port, so the queue is keyed by `device_id` when the peer presents
   one. Retention is capped twice: 1,024 events per queue and 8,192 total,

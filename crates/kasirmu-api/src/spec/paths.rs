@@ -684,7 +684,7 @@ pub(super) fn build_base_paths() -> Value {
             "get": {
                 "tags": ["Topology"],
                 "summary": "Pull a topology revision by watermark",
-                "description": "Terminal-side replication pull: returns the revision a terminal should apply given the watermark it already holds. Requires the `topology:write` key, not a read key -- the topology family declares no read key.",
+                "description": "Terminal-side replication pull: returns the revision a terminal should apply given the watermark it already holds. Requires the `topology:write` key for terminal replication; `topology:read` gates the bridge read doors and does not open this pull.",
                 "operationId": "getTopologyRevisionsPull",
                 "security": [{ "bearerAuth": [] }],
                 "parameters": [
