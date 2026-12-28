@@ -624,6 +624,23 @@ pub const ALL: &[Migration] = &[
         id: "20261228_preset_grant_repair.sql",
         sql: include_str!("../migrations/20261228_preset_grant_repair.sql"),
     },
+    // Staff revocation repair (2026-12-28): 97e7abde3 removed 41
+    // grants from the Staff preset with no revocation migration, so
+    // installs seeded before 2026-08-16 still hold them on the
+    // `role-staff` row. Exact-id predicate removes only those 41
+    // keys; custom roles and other presets untouched, current
+    // grants (`products:read`, temporary `sales:override_price`)
+    // preserved. Data-only — no table, index or trigger, schema
+    // surface pins unchanged, PG twin regenerates from final SQLite
+    // state (the generator drops DML, correct here: a fresh PG
+    // schema seeds roles from presets). Appended at the registry
+    // tail, after the preset grant repair, so a drift re-apply runs
+    // appends first and revocation last; both repair files are
+    // frozen after this (see the migration header).
+    Migration {
+        id: "20261228_staff_preset_revocation_repair.sql",
+        sql: include_str!("../migrations/20261228_staff_preset_revocation_repair.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

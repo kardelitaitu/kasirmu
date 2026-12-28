@@ -4878,6 +4878,182 @@ fn preset_grant_repair_reaches_existing_role_rows_once() {
     assert_eq!(permissions_of(&conn, "role-staff"), "not-json");
 }
 
+/// Staff revocation repair (2026-12-28): commit 97e7abde3 removed 41
+/// grants from the Staff preset but shipped no revocation, so installs
+/// seeded before that change still hold them on the `role-staff` row
+/// (nothing reseeds roles on startup). The repair removes exactly
+/// those 41 keys from that row only, preserving every surviving grant
+/// in order (duplicates included) — `products:read` and the temporary
+/// `sales:override_price` bundle grant are current preset grants and
+/// must survive. Authored custom roles and other presets holding the
+/// same keys are byte-identical, an already-clean Staff row is
+/// untouched including `updated_at`, a sole stale grant repairs to
+/// `[]`, non-array / malformed / mixed-type values are left alone
+/// without error, and replaying the file (drift path) is a true
+/// no-op including `updated_at`.
+#[test]
+fn staff_preset_revocation_repair_removes_only_stale_staff_grants() {
+    const STALE: &[&str] = &[
+        "audit:export",
+        "audit:view",
+        "customers:delete",
+        "customers:edit",
+        "discounts:create",
+        "discounts:manage",
+        "inventory:adjust",
+        "inventory:count",
+        "inventory:locations_manage",
+        "inventory:transfer",
+        "inventory:view",
+        "loyalty:manage",
+        "payments:refund",
+        "products:create",
+        "products:crud",
+        "products:delete",
+        "products:export",
+        "products:import",
+        "products:update",
+        "promotions:apply",
+        "promotions:create",
+        "promotions:delete",
+        "promotions:edit",
+        "reports:export",
+        "reports:schedule",
+        "reports:view",
+        "sales:refund",
+        "sales:void",
+        "shifts:view_any",
+        "staff:create",
+        "staff:edit_notes",
+        "staff:read",
+        "staff:read_identity",
+        "staff:read_payroll",
+        "staff:update",
+        "tables:create",
+        "tables:delete",
+        "tables:edit",
+        "terminals:delete",
+        "terminals:edit",
+        "terminals:register",
+    ];
+    assert_eq!(STALE.len(), 41);
+    const SEEDED_AT: &str = "2026-08-15T00:00:00.000Z";
+
+    fn json_array(grants: &[&str]) -> String {
+        let quoted: Vec<String> = grants.iter().map(|grant| format!("\"{grant}\"")).collect();
+        format!("[{}]", quoted.join(","))
+    }
+    fn insert_role(conn: &rusqlite::Connection, id: &str, permissions: &str) {
+        conn.execute(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+             VALUES (?1, ?1, 'seeded', ?2, ?3, ?3)",
+            rusqlite::params![id, permissions, SEEDED_AT],
+        )
+        .unwrap();
+    }
+    fn row_of(conn: &rusqlite::Connection, id: &str) -> (String, String) {
+        conn.query_row(
+            "SELECT permissions, updated_at FROM roles WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    let repair = include_str!("../migrations/20261228_staff_preset_revocation_repair.sql");
+
+    // Stale Staff row: current grants interleaved around all 41 stale
+    // keys, with a duplicated survivor to pin order/duplicate keeping.
+    let mut stale_staff: Vec<&str> = vec!["sales:process", "products:read"];
+    stale_staff.extend_from_slice(STALE);
+    stale_staff.extend_from_slice(&["sales:override_price", "sales:view", "sales:process"]);
+    let stale_staff = json_array(&stale_staff);
+    let manager = json_array(&[
+        "staff:read_identity",
+        "staff:read_payroll",
+        "sales:void",
+        "products:crud",
+    ]);
+
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    insert_role(&conn, "role-staff", &stale_staff);
+    insert_role(&conn, "role-custom-cashier", &stale_staff);
+    insert_role(&conn, "role-manager", &manager);
+
+    conn.execute_batch(repair).unwrap();
+    let (staff, staff_updated_at) = row_of(&conn, "role-staff");
+    assert_eq!(
+        staff,
+        json_array(&[
+            "sales:process",
+            "products:read",
+            "sales:override_price",
+            "sales:view",
+            "sales:process",
+        ]),
+        "stale Staff grants must be revoked exactly, survivors in order"
+    );
+    assert_ne!(
+        staff_updated_at, SEEDED_AT,
+        "a repaired Staff row must be stamped"
+    );
+    assert_eq!(
+        row_of(&conn, "role-custom-cashier"),
+        (stale_staff.clone(), SEEDED_AT.to_string()),
+        "authored custom roles must be byte-identical"
+    );
+    assert_eq!(
+        row_of(&conn, "role-manager"),
+        (manager, SEEDED_AT.to_string()),
+        "other presets holding the same keys must be untouched"
+    );
+
+    // Replay twice (drift path): a true no-op, `updated_at` included.
+    conn.execute_batch(repair).unwrap();
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(row_of(&conn, "role-staff"), (staff, staff_updated_at));
+    assert_eq!(
+        row_of(&conn, "role-custom-cashier"),
+        (stale_staff, SEEDED_AT.to_string())
+    );
+
+    // Already-clean Staff row: byte-identical, `updated_at` included,
+    // even with non-canonical spacing.
+    let clean = "[ \"sales:process\" , \"products:read\" ]";
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    insert_role(&conn, "role-staff", clean);
+    conn.execute_batch(repair).unwrap();
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(
+        row_of(&conn, "role-staff"),
+        (clean.to_string(), SEEDED_AT.to_string()),
+        "an already-clean Staff row must be untouched"
+    );
+
+    // Sole stale grant repairs to the empty array.
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, ALL).unwrap();
+    insert_role(&conn, "role-staff", &json_array(&["sales:void"]));
+    conn.execute_batch(repair).unwrap();
+    assert_eq!(row_of(&conn, "role-staff").0, "[]");
+
+    // Non-array, malformed and mixed-type values are left alone
+    // byte-identically and never error.
+    for value in ["not-json", "[\"a\",]", "[\"sales:void\",42]"] {
+        let mut conn = fresh();
+        platform_core::database::run(&mut conn, ALL).unwrap();
+        insert_role(&conn, "role-staff", value);
+        conn.execute_batch(repair).unwrap();
+        assert_eq!(
+            row_of(&conn, "role-staff"),
+            (value.to_string(), SEEDED_AT.to_string()),
+            "value {value:?} must be left alone"
+        );
+    }
+}
+
 #[test]
 #[ignore = "TENANT-UNIQUE-01: un-ignore with the per-tenant unique rebuild (owner ruling 2026-12-22)"]
 fn pg_unique_indexes_follow_the_tenant_scoping_ruling() {
