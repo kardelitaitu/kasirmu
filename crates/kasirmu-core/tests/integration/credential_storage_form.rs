@@ -62,12 +62,12 @@
 //!
 //! The paragraph above used to claim `looks_like_ciphertext` was "the only
 //! shape predicate in the codebase". It never was, and by round 34 there were
-//! FOUR private copies: `crates/kasirmu-crypto/src/lib.rs:939`
-//! (`looks_like_ciphertext`), `platform/core/src/settings/typed.rs:813`
-//! (`has_ciphertext_shape`), `crates/kasirmu-cli/src/commands/credential_
-//! settings.rs:195` (`looks_like_ciphertext_shape`), and this file's own
-//! `:164` copy. All four are private to their crate, so the duplication is
-//! structural — no public discriminator exists for anyone to call.
+//! FOUR private copies: `crates/kasirmu-crypto/src/lib.rs:1628`
+//! (`looks_like_ciphertext`), `platform/core/src/settings/typed.rs:966`
+//! (`has_ciphertext_shape`), and
+//! `crates/kasirmu-cli/src/commands/credential_settings.rs:217`
+//! (`looks_like_ciphertext_shape`), plus this file's own `:158` copy — all
+//! private to their crate, so the duplication was structural.
 //!
 //! Round 34 narrowed the two LIVE copies to the one base64 dialect the
 //! encoder emits, `URL_SAFE_NO_PAD`. G5.1 then deleted the copies: the

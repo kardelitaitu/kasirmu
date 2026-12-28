@@ -531,7 +531,12 @@ function selfTest() {
 // Lowered 113 -> 111 on 2026-12-27: the check-cite-lines.py shorthand
 // examples now carry a comment-citation: allow pragma (illustrative
 // shapes, not live pins), so two rows left the unresolvable set.
-const UNRESOLVED_BASELINE = 111;
+// Lowered 111 -> 108 on 2026-12-29: both promotions test twins' vendored
+// Tauri citations and the plan-citation verifier's illustrative examples now
+// carry comment-citation: allow pragmas, and the seed demo's vendored
+// rusqlite pragma moved beside the citation it names, so the set fell from
+// 113 to 108.
+const UNRESOLVED_BASELINE = 108;
 
 /**
  * The ratchet verdict for one census. `code` is what the gate should exit with

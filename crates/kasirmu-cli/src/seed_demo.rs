@@ -539,11 +539,11 @@ fn copy_reference_data(main_db_path: &str, store_conn: &Connection) -> Result<()
         // fail. The row read below is unreachable for a different reason --
         // `rusqlite::types::Value`'s `FromSql` is infallible
         // (rusqlite-0.31.0/src/types/from_sql.rs:249-254, `Ok(value.into())`) and
-        // the index is bounded by `cols.len()`. Recorded so a later sweep does not
-        // re-open it, and so a future change that CAN fail here is noticed.
         // comment-citation: allow: names the vendored crate's source (resolved in
         // the cargo registry, not in this tree), so the citation gate cannot grade
         // it and must not count it as an unexamined gap.
+        // the index is bounded by `cols.len()`. Recorded so a later sweep does not
+        // re-open it, and so a future change that CAN fail here is noticed.
         let cols: Vec<String> = main_conn
             .prepare(&format!("PRAGMA table_info({table})"))?
             .query_map([], |row| row.get::<_, String>(1))?

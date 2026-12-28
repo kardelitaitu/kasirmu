@@ -171,8 +171,9 @@ def self_test() -> int:
              n_supp == 2 and "ui/src/old.ts" not in stale and "ui/src/new.ts" not in stale)
         case("pragma does not leak to the next row", "ui/src/gone3.ts" in stale)
 
-        # Second fixture: citation SPELLINGS and cue SCOPE. A citation carrying a line
-        # number (`file.rs:123`, `file.rs:10-20`) is the ledger's commonest receipt
+        # Second fixture: citation SPELLINGS and cue SCOPE. A citation carrying
+        # comment-citation: allow: illustrative citation shapes, not live pins
+        # a line number (`file.rs:123`, `file.rs:10-20`) is the ledger's commonest receipt
         # shape; the header says line numbers are not graded, but the PATH still is --
         # a spelling the regex cannot see is a row this gate silently never grades.
         # And a negation cue belongs to its own sentence: "deleted" in the sentence
