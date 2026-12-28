@@ -231,8 +231,12 @@ impl Settings {
 
     /// Margin from paper top edge in mm. Default `"0"`.
     pub fn get_receipt_margin_top(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_TOP)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -243,8 +247,12 @@ impl Settings {
 
     /// Margin from paper bottom edge in mm. Default `"0"`.
     pub fn get_receipt_margin_bottom(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_BOTTOM)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -255,8 +263,12 @@ impl Settings {
 
     /// Margin from paper left edge in mm. Default `"0"`.
     pub fn get_receipt_margin_left(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_LEFT)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -267,8 +279,12 @@ impl Settings {
 
     /// Margin from paper right edge in mm. Default `"0"`.
     pub fn get_receipt_margin_right(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_RIGHT)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -353,10 +369,14 @@ impl Settings {
         Self::set(conn, keys::CREDIT_ENABLED, if enabled { "1" } else { "0" })
     }
 
-    /// Get credit reminder interval in hours.
+    /// Get credit reminder interval in hours. A negative stored
+    /// value folds to the 24h default like garbage: the settings
+    /// card refuses to save a negative interval, so surfacing one
+    /// would show a value the operator cannot re-save.
     pub fn get_credit_reminder_interval(conn: &Connection) -> Result<i64, PlatformError> {
         Ok(Self::get(conn, keys::CREDIT_REMINDER_INTERVAL)?
             .and_then(|v| v.parse().ok())
+            .filter(|hours: &i64| *hours >= 0)
             .unwrap_or(24))
     }
 

@@ -36,7 +36,7 @@ fn raw(conn: &Connection, key: &str) -> Option<String> {
     Settings::get(conn, key).unwrap()
 }
 
-// ── Receipt margins: garbage silently reads as 0, negatives do not ──
+// ── Receipt margins: garbage and negatives silently read as 0 ──
 
 const MARGINS: [(&str, I64Getter, I64Setter); 4] = [
     (
@@ -98,19 +98,28 @@ fn pc2_typed_margins_parseable_values_read_back_unclamped() {
             seed(&conn, key, stored);
             assert_eq!(get(&conn).unwrap(), expected, "{key}: stored {stored:?}");
         }
-        // A negative margin is parseable, so it is NOT folded into the
-        // garbage-is-0 default: it reads back negative, unclamped, for
-        // the receipt renderer to deal with.
+        // A negative margin is parseable but meaningless: the scoped
+        // layout write path (foundation validate_layout) refuses
+        // negative margins outright, so a legacy value admitted here
+        // would surface in the effective format as a layout its own
+        // write path rejects — the settings card then cannot save
+        // until the operator guesses the fix. Fold negatives into
+        // the same 0 default as garbage.
         seed(&conn, key, "-5");
-        assert_eq!(get(&conn).unwrap(), -5, "{key}: negative margin is kept");
-        // The setter stores the plain decimal, sign included.
+        assert_eq!(get(&conn).unwrap(), 0, "{key}: negative margin reads as 0");
+        // The setter still stores the plain decimal, sign included;
+        // the reader is the gate, whichever door planted the value.
         set(&conn, -3).unwrap();
         assert_eq!(
             raw(&conn, key).as_deref(),
             Some("-3"),
             "{key}: setter encoding"
         );
-        assert_eq!(get(&conn).unwrap(), -3, "{key}: setter roundtrip");
+        assert_eq!(
+            get(&conn).unwrap(),
+            0,
+            "{key}: negative setter value reads as 0"
+        );
     }
 }
 
@@ -184,8 +193,12 @@ fn pc2_typed_credit_reminder_interval_defaults_to_24_on_garbage() {
             "stored {bad:?} must fall back to the 24h default"
         );
     }
-    // Parseable values win over the default, including 0 and negative.
-    for (stored, expected) in [("6", 6), ("0", 0), ("-2", -2)] {
+    // Parseable non-negative values win over the default, including
+    // 0. A negative interval is meaningless (the settings card
+    // refuses to save one), so a planted negative folds into the
+    // 24h default like garbage instead of surfacing as a value the
+    // operator cannot re-save.
+    for (stored, expected) in [("6", 6), ("0", 0), ("-2", 24)] {
         seed(&conn, keys::CREDIT_REMINDER_INTERVAL, stored);
         assert_eq!(
             Settings::get_credit_reminder_interval(&conn).unwrap(),
