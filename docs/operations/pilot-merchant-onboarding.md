@@ -5,7 +5,7 @@
   correction is re-verified here and kept.
   FINDING 1 — pairing code length. Step 1 said "6-digit Crockford device pairing code". The pairing
   code is 8 characters: `normalizePairingCode`
-  (`apps/license-server/pairing.go:295-296`) rejects any other length, and the alphabet is
+  (`apps/license-server/pairing.go:306-308`) rejects any other normalized length, and the alphabet is
   `crockfordAlphabet` (`apps/license-server/pairing.go:36`). The 6-digit code is a different one,
   the emailed sign-in code: `request_email_login_code`
   (`apps/desktop-tauri/src/commands/desktop_link.rs:93`).
