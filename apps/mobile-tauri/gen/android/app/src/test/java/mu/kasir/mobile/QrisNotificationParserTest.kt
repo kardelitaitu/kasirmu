@@ -648,6 +648,40 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun nbspSeparatedAbbreviationNeverTruncatesToSmallFigure() {
+        // The multiplier refusal matched only ASCII whitespace before
+        // the abbreviation, but notifications also separate figure and
+        // multiplier with a non-breaking/thin space (the same grouping
+        // spaces the space-grouped guard recognises): "Rp 50\u00A0rb"
+        // read as a 50-rupiah payment and "Rp 1\u202Fjt" as 1 rupiah.
+        // A truncated figure is a wrong amount that could
+        // auto-confirm a mismatched sale, so these refuse like the
+        // ASCII-spaced spellings.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50\u00A0rb berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2009ribu berhasil diterima",
+            "Pembayaran QRIS Rp 1\u202Fjt berhasil diterima",
+            "Pembayaran QRIS Rp50\u00A0k berhasil diterima",
+            "Pembayaran QRIS Rp 2\u00A0M berhasil diterima"
+        )) {
+            assertNull(QrisNotificationParser.extractAmount(text))
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // An abbreviated labelled balance beside a real payment stays
+        // set aside, and a non-breaking space before an ordinary word
+        // after a plain figure is not a multiplier.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1\u00A0jt. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000\u00A0dari BUDI"))
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",
