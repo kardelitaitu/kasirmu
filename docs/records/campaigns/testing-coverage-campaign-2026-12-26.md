@@ -15771,3 +15771,46 @@ written — the shell had almost no command-body tests — which is why the ratc
 pair rather than by a single instrumented run.
 
 Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.
+
+## Round 274 — the EDC shims, and a transport that only accepts its own pairing (2026-12-28, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/edc.rs` measured **0/146 lines** in pair 271. It is a generated
+shim: ten doors, every body a one-line delegation to `kasirmu_bridge::edc`. The bridge side is
+well covered; the shell half — session resolve, per-door grant, `BridgeCtx` handoff — had never
+run, and the manifest carried no test module for the tablet shell at all.
+
+`edc` is now the second domain wired through `test_modules` for the tablet (the first was
+`stock_transfers`); the generator emitted exactly the four-line `#[cfg(test)]` block, and
+`verify-shell-shims: OK` confirms the rest of the tree did not move.
+
+Four cases:
+
+| Case | What it pins |
+|---|---|
+| CRUD | create (name, transport, vendor, active) -> list 1 -> update to `wireless`/`bluetooth` and inactive -> delete -> list empty -> unknown id refused |
+| armed terminal | status `Ready`; sale succeeds with card `1111`; inquiry, refund, void, settle (`batch 000001`, 1 transaction) all answer; the mock counted exactly one sale and one settle |
+| fail closed | no terminal: status/sale/settle all `Hardware`; a bad currency and a zero amount are `Invalid` **before** resolution; an unarmed terminal refuses as `Hardware` |
+| grants | a `reports:view` viewer is `PermissionDenied` on status/list/create/sale/settle; an unknown token is `InvalidSession` |
+
+### Evidence
+
+| | Before | After |
+|---|---|---|
+| `commands/edc.rs` lines | 0/146 (0.0%) | **136/146 (93.2%)** |
+
+The ten remaining dark lines are the ten `#[tauri::command]` attribute lines. Suite 4/4; report
+`/Volumes/External/kasirmu-tmp/edc12.json`.
+
+### Lessons
+
+- `create_edc_terminal_scoped` validates the pairing, not just the values: `wired` accepts only
+  `serial|usb` and `wireless` only `bluetooth|tcp`. A `wired`/`tcp` fixture is refused with a
+  message naming the whole rule — the first run died there, before any assertion.
+- The vendor and model are normalised to lower case on the way in, so a MixedCase fixture
+  asserting its own spelling fails on the read-back.
+- `AppError::Hardware` is a **struct** variant (`{ .. }`), unlike the tuple-shaped `Invalid` and
+  `PermissionDenied`; a uniform `(..)` matcher is what catches it at compile time.
+- A manifest edit must be validated by re-running the generator: the only intended diff here was
+  four lines in one generated file, and `git diff --stat` is the check that says so.
+
+Open objectives: raise coverage on kasirmu-app, one commit per 3-4 new tests.

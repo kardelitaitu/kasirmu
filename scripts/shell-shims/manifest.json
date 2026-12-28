@@ -398,6 +398,7 @@
     },
     {
       "module": "edc",
+      "test_modules": {"mobile": "edc_shim_tests"},
       "doc": ["Edc Tauri commands.", "Bodies live in kasirmu_bridge::edc; generated shims delegate verbatim."],
       "prelude": {
         "desktop": [
