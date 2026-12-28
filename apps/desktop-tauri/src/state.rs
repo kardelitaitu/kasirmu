@@ -1256,6 +1256,34 @@ impl AppState {
     }
 }
 
+/// Decide which media cache directory `bridge_ctx` may inject.
+/// `None` means no media root: bridge product-image/avatar doors then
+/// refuse instead of reading, writing and evicting files under a
+/// directory relative to the launch CWD. Split from the `AppHandle`
+/// lookup so the refusal paths are testable without mocking Tauri;
+/// mirrors the mobile shell and `resolve_image_push_cache_dir`.
+/// A missing handle stays silent — headless/test is its normal state
+/// and `bridge_ctx` is built per command.
+pub(crate) fn resolve_media_cache_dir<E: std::fmt::Display>(
+    resolved: Option<Result<PathBuf, E>>,
+) -> Option<PathBuf> {
+    match resolved {
+        Some(Ok(dir)) if dir.is_absolute() => Some(dir),
+        Some(Ok(dir)) => {
+            tracing::warn!(
+                cache_dir = %dir.display(),
+                "app cache dir is not absolute; no media root"
+            );
+            None
+        }
+        Some(Err(e)) => {
+            tracing::warn!("resolving app cache dir: {e}");
+            None
+        }
+        None => None,
+    }
+}
+
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;

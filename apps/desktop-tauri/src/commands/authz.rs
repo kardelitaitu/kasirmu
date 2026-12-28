@@ -185,20 +185,13 @@ impl crate::state::AppState {
     #[allow(dead_code)] // consumed by Wave A command shims
     pub(crate) fn bridge_ctx(&self) -> BridgeCtx<'_> {
         // The media root is a shell concern: `AppHandle` / `Manager` never
-        // enter kasirmu-bridge, so `app_cache_dir()` is resolved here and injected
-        // as a plain PathBuf. `None` in headless/test contexts (no handle),
-        // which is also how a failed resolution degrades — the same
-        // `resolving app cache dir` text the command paths report.
-        let media_cache_dir = self
-            .app
-            .as_ref()
-            .and_then(|app| match app.path().app_cache_dir() {
-                Ok(dir) => Some(dir),
-                Err(e) => {
-                    tracing::warn!("resolving app cache dir: {e}");
-                    None
-                }
-            });
+        // enter kasirmu-bridge, so `app_cache_dir()` is resolved here and
+        // injected as a plain PathBuf. `None` when this shell holds no
+        // handle; a failed or non-absolute resolution degrades the same
+        // way (see `resolve_media_cache_dir` in state.rs).
+        let media_cache_dir = crate::state::resolve_media_cache_dir(
+            self.app.as_ref().map(|app| app.path().app_cache_dir()),
+        );
 
         BridgeCtx {
             db: &self.db,
