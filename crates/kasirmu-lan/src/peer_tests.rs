@@ -863,10 +863,14 @@ async fn peer_phase1_noise_oversized_first_frame_drops_peer() {
     });
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     let secret = PskV2Config::fresh_static_secret_hex().unwrap();
-    let (_transport, _remote, _cfg) =
-        noise_handshake_initiator_v2_passphrase(&mut client, "s3cret", &secret, None)
-            .await
-            .unwrap();
+    let (_transport, _remote) = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        "s3cret",
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap();
 
     // Header only: the capped reader refuses on length alone,
     // before any payload is buffered.
@@ -936,10 +940,14 @@ async fn peer_phase1_noise_undecryptable_first_frame_drops_peer() {
         });
         let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
         let secret = PskV2Config::fresh_static_secret_hex().unwrap();
-        let (_transport, _remote, _cfg) =
-            noise_handshake_initiator_v2_passphrase(&mut client, "s3cret", &secret, None)
-                .await
-                .unwrap();
+        let (_transport, _remote) = noise_handshake_initiator_v2_passphrase(
+            &mut client,
+            "s3cret",
+            &secret,
+            &mut crate::noise::V2InitiatorCache::default(),
+        )
+        .await
+        .unwrap();
 
         // A framed payload that is not a valid transport message
         // under this session's keys (the empty frame is the same
@@ -1013,10 +1021,14 @@ async fn peer_phase1_noise_oversized_discovery_response_drops_peer() {
     });
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     let secret = PskV2Config::fresh_static_secret_hex().unwrap();
-    let (mut transport, _remote, _cfg) =
-        noise_handshake_initiator_v2_passphrase(&mut client, "s3cret", &secret, None)
-            .await
-            .unwrap();
+    let (mut transport, _remote) = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        "s3cret",
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap();
 
     let discover = br#"{"op":"discover","device_id":"kds-oversized"}"#;
     let mut out = vec![0u8; discover.len() + 32];
@@ -1240,10 +1252,14 @@ async fn peer_phase1_silent_noise_peer_streams_after_discovery_deadline() {
     });
     let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
     let secret = PskV2Config::fresh_static_secret_hex().unwrap();
-    let (mut transport, _remote, _cfg) =
-        noise_handshake_initiator_v2_passphrase(&mut client, "s3cret", &secret, None)
-            .await
-            .unwrap();
+    let (mut transport, _remote) = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        "s3cret",
+        &secret,
+        &mut crate::noise::V2InitiatorCache::default(),
+    )
+    .await
+    .unwrap();
     let started = std::time::Instant::now();
     let _ = tx.send("{\"event\":\"noise-after-deadline\"}".into());
 

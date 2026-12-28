@@ -1292,8 +1292,13 @@ async fn v2_passphrase_initiator_refuses_malformed_salt_announcement() {
     ] {
         let (mut client, mut server) = tokio::io::duplex(8192);
         let initiator = tokio::spawn(async move {
-            noise_handshake_initiator_v2_passphrase(&mut client, V2_PASS, &fresh_secret_hex(), None)
-                .await
+            noise_handshake_initiator_v2_passphrase(
+                &mut client,
+                V2_PASS,
+                &fresh_secret_hex(),
+                &mut V2InitiatorCache::default(),
+            )
+            .await
         });
         let mut sel = [0u8; 1];
         server.read_exact(&mut sel).await.unwrap();
@@ -1316,8 +1321,13 @@ async fn v2_passphrase_initiator_refuses_malformed_salt_announcement() {
     // to derive: UnexpectedEof, so the caller can tell them apart.
     let (mut client, mut server) = tokio::io::duplex(8192);
     let initiator = tokio::spawn(async move {
-        noise_handshake_initiator_v2_passphrase(&mut client, V2_PASS, &fresh_secret_hex(), None)
-            .await
+        noise_handshake_initiator_v2_passphrase(
+            &mut client,
+            V2_PASS,
+            &fresh_secret_hex(),
+            &mut V2InitiatorCache::default(),
+        )
+        .await
     });
     let mut sel = [0u8; 1];
     server.read_exact(&mut sel).await.unwrap();
@@ -1326,10 +1336,94 @@ async fn v2_passphrase_initiator_refuses_malformed_salt_announcement() {
     // And a peer that is already gone refuses the selector write itself.
     let (mut client, server) = tokio::io::duplex(64);
     drop(server); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    let outcome =
-        noise_handshake_initiator_v2_passphrase(&mut client, V2_PASS, &fresh_secret_hex(), None)
-            .await;
+    let outcome = noise_handshake_initiator_v2_passphrase(
+        &mut client,
+        V2_PASS,
+        &fresh_secret_hex(),
+        &mut V2InitiatorCache::default(),
+    )
+    .await;
     assert_eq!(err_kind(outcome), ErrorKind::BrokenPipe);
+}
+
+#[test]
+fn v2_initiator_cache_derives_once_per_salt_until_proven_then_pins_it() {
+    // Pointer identity is the derivation counter: a cache hit returns
+    // the same allocation, a derivation builds a new one. No timing
+    // assertions.
+    let secret = fresh_secret_hex();
+    let mut cache = V2InitiatorCache::default();
+    let first = cache
+        .material_for(V2_PASS, &secret, salt_of(0x11))
+        .expect("first derivation");
+    let retry = cache
+        .material_for(V2_PASS, &secret, salt_of(0x11))
+        .expect("same-salt retry");
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &retry),
+        "same salt must reuse material even if no handshake completed"
+    );
+    // Unproven, a different announced salt is trust-on-first-use: it
+    // derives (the store may have been re-provisioned before this
+    // device ever connected) and replaces the cached material.
+    let churned = cache
+        .material_for(V2_PASS, &secret, salt_of(0x22))
+        .expect("unproven fresh salt derives");
+    assert!(!std::sync::Arc::ptr_eq(&first, &churned));
+    // Once proven, the salt is pinned: fresh salts refuse before any
+    // derivation and the proven allocation survives untouched.
+    cache.mark_proven();
+    let err = match cache.material_for(V2_PASS, &secret, salt_of(0x33)) {
+        Ok(_) => panic!("proven cache must refuse a fresh salt"),
+        Err(e) => e,
+    };
+    assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
+    let again = cache
+        .material_for(V2_PASS, &secret, salt_of(0x22))
+        .expect("proven salt still served");
+    assert!(std::sync::Arc::ptr_eq(&churned, &again));
+}
+
+#[tokio::test]
+async fn v2_passphrase_initiator_fresh_salt_after_proven_material_must_refuse() {
+    // Salt churn: once this device holds derived material for the
+    // store salt, a responder announcing a different (fresh) salt on
+    // every reconnect must not make the initiator run Argon2id again
+    // and complete on the new salt. The announced salt is public and
+    // unauthenticated at that point, so deriving from it is work an
+    // unauthenticated fake server can force at reconnect cadence.
+    let (host, _) = PskV2Config::generate(V2_PASS).expect("host");
+    let secret = fresh_secret_hex();
+    let mut cache = V2InitiatorCache::default();
+    let proven = cache
+        .material_for(V2_PASS, &secret, host.material.salt)
+        .expect("derive for the store salt");
+    cache.mark_proven();
+    let (fake, _) = PskV2Config::generate(V2_PASS).expect("fake host");
+    assert_ne!(fake.salt_hex(), host.salt_hex(), "fresh salt each time");
+    let (mut client, mut server) = tokio::io::duplex(8192);
+    let responder = tokio::spawn(async move { serve_v2(&mut server, &fake).await });
+    let outcome =
+        noise_handshake_initiator_v2_passphrase(&mut client, V2_PASS, &secret, &mut cache).await;
+    // The refusal must not have replaced (or re-derived) the proven
+    // material: the same allocation is still cached for the store salt.
+    let again = cache
+        .material_for(V2_PASS, &secret, host.material.salt)
+        .expect("proven material still cached");
+    assert!(
+        std::sync::Arc::ptr_eq(&proven, &again),
+        "fresh-salt churn must not evict or re-derive proven material"
+    );
+    let err = match outcome {
+        Ok(_) => panic!("fresh salt after cached material must refuse, not derive and complete"),
+        Err(e) => e,
+    };
+    assert_eq!(err.kind(), ErrorKind::InvalidData, "got {err}");
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    assert!(
+        responder.await.expect("join").is_err(),
+        "the fake responder must not get a session"
+    );
 }
 
 #[tokio::test]
@@ -1554,8 +1648,13 @@ async fn v2_initiator_stalled_stages_time_out_by_name() {
     let (_server, client) = tokio::io::duplex(8192);
     let mut stall = StallStream::new(client, Some(0), None);
     assert_stage_timeout(
-        noise_handshake_initiator_v2_passphrase(&mut stall, V2_PASS, &fresh_secret_hex(), None)
-            .await,
+        noise_handshake_initiator_v2_passphrase(
+            &mut stall,
+            V2_PASS,
+            &fresh_secret_hex(),
+            &mut V2InitiatorCache::default(),
+        )
+        .await,
         "v2 selector write",
     );
 
