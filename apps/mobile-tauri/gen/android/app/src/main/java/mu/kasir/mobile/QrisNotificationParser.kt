@@ -41,6 +41,17 @@ object QrisNotificationParser {
         """([0-9](?:[0-9.,]*[0-9])?)\s*(?:rp|idr)\b""",
         RegexOption.IGNORE_CASE
     )
+    // Multiplier abbreviation directly after a figure (`Rp50rb`,
+    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`): the digit capture alone is
+    // not the amount (50rb is 50.000, not 50), and the scale is
+    // ambiguous enough (`1,5jt`) that guessing a multiplier could
+    // confirm the wrong sale. Such a figure poisons the extraction
+    // in extractAmount, like a signed or fractional figure, unless
+    // it is a labelled balance/fee figure set aside there.
+    private val MULTIPLIER_SUFFIX_REGEX = Regex(
+        """^\s*(?:rb|ribu|jt|juta|miliar|k)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val SENDER_REGEX = Regex(
         """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
         RegexOption.IGNORE_CASE
@@ -208,6 +219,11 @@ object QrisNotificationParser {
             if (isNonPaymentFigure(lower, candidates, index)) continue
             if (candidate.signed) {
                 // Money leaving must never read as a payment received.
+                return null
+            }
+            val rest = text.substring(candidate.span.last + 1)
+            if (MULTIPLIER_SUFFIX_REGEX.find(rest)?.range?.first == 0) {
+                // Abbreviated figure: digits alone are not the amount.
                 return null
             }
             // A malformed/fractional payment figure poisons the extraction:
