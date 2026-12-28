@@ -149,7 +149,8 @@ pub async fn clear_avatar_scoped(
 
     Store::new(&*ctx.lock_global().await).set_user_avatar(user_id, None)?;
 
-    Ok(tracing::info!(user_id, "avatar cleared"))
+    tracing::info!(user_id, "avatar cleared");
+    Ok(())
 }
 
 // ── Command body: read own avatar ──────────────────────────────────────

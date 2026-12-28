@@ -272,10 +272,11 @@ pub trait Keyring {
         //    nothing worth archiving, and archiving it would trip the
         //    blank-setter refusal — rotation is the repair path for
         //    such an entry, so it must not refuse on it.
-        if let Some(existing) = self.get_secret(name)? {
-            if !existing.trim().is_empty() {
-                self.set_secret(&prev, &existing)?;
-            }
+        if let Some(existing) = self
+            .get_secret(name)?
+            .filter(|existing| !existing.trim().is_empty())
+        {
+            self.set_secret(&prev, &existing)?;
         }
 
         // 3. Promote staging → current. The only destructive write.

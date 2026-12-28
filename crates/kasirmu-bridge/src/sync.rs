@@ -373,7 +373,7 @@ pub async fn update_sync_settings(
     args: UpdateSyncSettingsArgs,
 ) -> Result<(), BridgeError> {
     let db = ctx.lock_global().await;
-    Ok(update_sync_settings_data(&db, &args)?)
+    update_sync_settings_data(&db, &args)
 }
 
 /// Update sync settings (scoped).
@@ -388,7 +388,7 @@ pub async fn update_sync_settings_scoped(
         .await?;
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
-    Ok(update_sync_settings_data(&db, &args)?)
+    update_sync_settings_data(&db, &args)
 }
 
 /// Get PG sync settings (scoped).
@@ -418,7 +418,7 @@ pub async fn update_pg_sync_settings_scoped(
         .await?;
     let conn = open_store_conn(ctx, &session.store_id)?;
     let db = lock_store_db(&conn)?;
-    Ok(update_pg_sync_settings_data(&db, &args)?)
+    update_pg_sync_settings_data(&db, &args)
 }
 
 /// Request a sync token (scoped).
