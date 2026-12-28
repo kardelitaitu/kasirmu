@@ -128,8 +128,12 @@ async fn stop_running(state: &AppState) -> Option<u16> {
 /// and runs ONLY if the restart fails (bind race), after which the
 /// old server is restarted on its old port — a failed change must
 /// not kill a working API or leave the persisted setting describing
-/// a dead one. No-op when stopped (the mutation simply persists for
-/// the next enable/boot).
+/// a dead one. If `restore` itself fails, the persisted mutation
+/// already stands, so the server is still restarted on the old port
+/// serving the persisted state (boot would do the same); leaving it
+/// down would preserve nothing and only kill a working API. No-op
+/// when stopped (the mutation simply persists for the next
+/// enable/boot).
 async fn restart_or_roll_back(
     state: &AppState,
     image_dir: PathBuf,
@@ -142,11 +146,11 @@ async fn restart_or_roll_back(
     let Err(err) = start_and_store(state, image_dir.clone(), port.unwrap_or(old_port)).await else {
         return Ok(());
     };
-    let restored = async {
-        restore.await?;
-        start_and_store(state, image_dir, old_port).await
-    }
-    .await;
+    // Restart even when the restore persist fails (see doc above):
+    // the restart is unconditional, only its result is combined.
+    let restore_result = restore.await;
+    let restarted = start_and_store(state, image_dir, old_port).await;
+    let restored = restore_result.and(restarted);
     Err(match restored {
         Ok(()) => err,
         Err(rb) => AppError::Internal(format!("{err}; rollback to {old_port} failed: {rb}")),
@@ -445,7 +449,9 @@ pub async fn local_api_set_store_scoped(
 /// the served store became unopenable), rotation is refused before the
 /// persisted secret or the running server is touched; if the restart
 /// itself fails (bind race), the old secret is restored and the old
-/// server restarted before the error is reported.
+/// server restarted before the error is reported. If restoring the
+/// old secret also fails, the rotated secret stands persisted and
+/// the server is restarted serving it, still reporting the failure.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_rotate_secret_scoped(

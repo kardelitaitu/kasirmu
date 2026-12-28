@@ -735,3 +735,129 @@ async fn enable_persist_failure_stops_just_started_server() {
         "persisted setting must not claim enabled"
     );
 }
+
+/// Fault injection: refuse every write of the secret setting, so the
+/// persist step of a rotation fails deterministically (disk-full
+/// shape) without touching the running server or other settings.
+async fn refuse_secret_persist(state: &AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse_secret_insert BEFORE INSERT ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END; \
+         CREATE TRIGGER refuse_secret_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        key = local_api::SETTINGS_SECRET
+    ))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rotate_secret_persist_failure_keeps_server_and_old_secret() {
+    // Persisting the new secret is the rotation's first mutation: if
+    // that write fails, the command must report Err with BOTH the
+    // persisted secret and the running server still on the old key.
+    // Anything else silently changes the credential (old tokens/admin
+    // key dead) or leaves minting and validation disagreeing about
+    // which secret is current, while the operator believes the
+    // rotation simply did not happen.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    refuse_secret_persist(&state).await;
+
+    let err = run_rotate_secret(&state, image_dir.clone()).await;
+    assert!(err.is_err(), "persist failure must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "failed rotation must not stop the server");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        local_api::load_or_create_secret(&db).unwrap(),
+        old_secret,
+        "failed rotation must not change the persisted secret"
+    );
+}
+
+/// Fault injection: allow the first secret write (the rotation itself)
+/// and refuse every later one (the rollback restore), so a restart
+/// failure can be paired with a restore failure deterministically.
+/// The secret row already exists, so each upsert fires the UPDATE
+/// trigger exactly once.
+async fn refuse_second_secret_persist(state: &AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(&format!(
+        "CREATE TABLE secret_write_count (n INTEGER NOT NULL); \
+         INSERT INTO secret_write_count VALUES (0); \
+         CREATE TRIGGER refuse_second_secret_update BEFORE UPDATE ON settings \
+         WHEN NEW.key = '{key}' \
+         BEGIN \
+           UPDATE secret_write_count SET n = n + 1; \
+           SELECT RAISE(ABORT, 'refused') \
+             WHERE (SELECT n FROM secret_write_count) >= 2; \
+         END;",
+        key = local_api::SETTINGS_SECRET
+    ))
+    .unwrap();
+}
+
+#[tokio::test]
+async fn rotate_secret_rollback_restore_failure_restarts_with_persisted_secret() {
+    // Double fault: the new secret persists, the restart bind fails,
+    // and restoring the old secret fails too. The persisted credential
+    // has already moved, so leaving the server down preserves nothing
+    // — boot auto-start would serve the new secret anyway — it only
+    // kills a working API. The rollback must still restart the server
+    // (serving the persisted secret, so persisted and running state
+    // describe each other) while reporting the failure.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    refuse_second_secret_persist(&state).await;
+    arm_fail_next_start(port);
+
+    let err = run_rotate_secret(&state, image_dir.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("rollback"),
+        "restore failure must be reported, got: {err}"
+    );
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "server must restart with the persisted secret after a failed restore"
+    );
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "restarted server must answer on its port"
+    );
+    let db = state.db.lock().await;
+    assert_ne!(
+        local_api::load_or_create_secret(&db).unwrap(),
+        old_secret,
+        "the refused restore leaves the rotated secret persisted"
+    );
+}
