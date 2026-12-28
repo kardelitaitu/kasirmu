@@ -1950,3 +1950,153 @@ fn location_family_is_known_same_entity_and_version_lww() {
     assert_eq!(resolve_conflict(&local, &unknown).winner.id, local.id);
     assert_eq!(resolve_conflict(&unknown, &local).winner.id, unknown.id);
 }
+
+// ── Mutation-hunt pins (2026-12-28): surviving mutants ─────────────
+// A manual mutation pass over this module (25 mutants: tie-breaks,
+// presence arms, status ladder, CRDT dedupe/metadata, dispatch and
+// the unknown/cross-family gates) left five survivors. Each pin
+// below kills one by asserting the behaviour the mutant changed;
+// re-applying the mutant must fail the named test.
+
+/// Survivor: merged winner `v` downgraded to the local envelope
+/// version. The merge must carry the NEWEST `v` of its inputs so a
+/// receiver that cannot speak that version still refuses the merged
+/// row instead of applying a newer envelope laundered down to this
+/// build's version (G3.1) — from either side.
+#[test]
+fn crdt_winner_carries_the_newest_envelope_version() {
+    let mut local = stock_item(r#"{"sku":"A","delta":1}"#);
+    let mut remote = stock_item(r#"{"sku":"B","delta":2}"#);
+    local.v = 2;
+    remote.v = 5;
+    assert_eq!(resolve_stock_crdt(&local, &remote).winner.v, 5);
+    assert_eq!(resolve_stock_crdt(&remote, &local).winner.v, 5);
+
+    local.v = 7;
+    remote.v = 3;
+    assert_eq!(resolve_stock_crdt(&local, &remote).winner.v, 7);
+}
+
+/// Survivor: `payment.recorded` dropped from the known-action list.
+/// It has a pull applier but no dispatch family, so it is known,
+/// forms its own entity, and resolves by created-at LWW (remote on
+/// tie) — while a payment against a sale-family item is cross-family
+/// divergence that preserves the local item, never a merge.
+#[test]
+fn payment_recorded_is_known_own_entity_and_created_at_lww() {
+    assert!(is_known_sync_action("payment.recorded"));
+    assert_eq!(conflict_entity("payment.recorded"), "payment.recorded");
+
+    let older = "2025-06-01T10:00:00.000Z";
+    let newer = "2025-06-01T12:00:00.000Z";
+    let local = item_with_payload(older, "payment.recorded", r#"{"amount_minor":100}"#);
+    let remote = item_with_payload(newer, "payment.recorded", r#"{"amount_minor":200}"#);
+    assert_eq!(resolve_conflict(&local, &remote).winner.id, remote.id);
+    assert_eq!(resolve_conflict(&remote, &local).winner.id, remote.id);
+
+    let tied_remote = item_with_payload(older, "payment.recorded", r#"{"amount_minor":300}"#);
+    assert_eq!(
+        resolve_conflict(&local, &tied_remote).winner.id,
+        tied_remote.id,
+        "created-at tie goes to the remote side"
+    );
+
+    let sale = item_with_payload(newer, "complete_sale", r#"{"status":"completed"}"#);
+    assert_eq!(resolve_conflict(&local, &sale).winner.id, local.id);
+    assert_eq!(resolve_conflict(&sale, &local).winner.id, sale.id);
+}
+
+/// Survivor: `preference.` dropped from the settings entity family.
+/// The three spellings in use (`setting.`, `settings.`,
+/// `preference.`) are ONE entity: a preference write against a
+/// setting write resolves by version LWW instead of quarantining
+/// as cross-family divergence.
+#[test]
+fn settings_family_spellings_are_one_entity() {
+    for action in ["setting.update", "settings.update", "preference.update"] {
+        assert_eq!(conflict_entity(action), "settings", "{action}");
+    }
+    let older = "2025-06-01T10:00:00.000Z";
+    let newer = "2025-06-01T12:00:00.000Z";
+    for other in ["setting.update", "settings.update"] {
+        // Higher version wins across spellings, against recency.
+        let local = make_item_with_version(older, "preference.update", 5, "");
+        let remote = make_item_with_version(newer, other, 3, "");
+        assert_eq!(
+            resolve_conflict(&local, &remote).winner.id,
+            local.id,
+            "preference.update vs {other} must resolve by version"
+        );
+        let local = make_item_with_version(newer, other, 3, "");
+        let remote = make_item_with_version(older, "preference.update", 5, "");
+        assert_eq!(
+            resolve_conflict(&local, &remote).winner.id,
+            remote.id,
+            "{other} vs preference.update must resolve by version"
+        );
+    }
+}
+
+/// Survivors: either unknown-action gate arm removed. The
+/// cross-family gate masks those mutants for most unknown actions
+/// (an unknown action is its own entity), but a BARE family name —
+/// `sale`, `stock`, `settings` — is unknown yet names the same
+/// entity as its dotted family, so only the unknown gate stops it
+/// resolving. Arranged so every specialised resolver (and the
+/// created-at fallback) would crown the bare-named side or merge
+/// it; the gate must preserve the local item in both seats.
+#[test]
+fn bare_family_name_is_unknown_and_never_resolves() {
+    let older = "2025-06-01T10:00:00.000Z";
+    let newer = "2025-06-01T12:00:00.000Z";
+    for (bare, dotted, bare_payload, dotted_payload) in [
+        (
+            "sale",
+            "sale.updated",
+            r#"{"status":"completed","version":99}"#,
+            r#"{"status":"pending","version":1}"#,
+        ),
+        (
+            "stock",
+            "stock.adjusted",
+            r#"{"sku":"A","delta":5}"#,
+            r#"{"sku":"B","delta":2}"#,
+        ),
+        (
+            "settings",
+            "settings.update",
+            r#"{"version":99}"#,
+            r#"{"version":1}"#,
+        ),
+        (
+            "product",
+            "product.updated",
+            r#"{"version":99}"#,
+            r#"{"version":1}"#,
+        ),
+    ] {
+        assert!(!is_known_sync_action(bare), "{bare} must be unknown");
+        assert_eq!(conflict_entity(bare), conflict_entity(dotted));
+
+        // Bare name remote, newer and stronger: local is preserved.
+        let local = item_with_payload(older, dotted, dotted_payload);
+        let remote = item_with_payload(newer, bare, bare_payload);
+        let resolved = resolve_conflict(&local, &remote);
+        assert_eq!(
+            resolved.winner.id, local.id,
+            "remote {bare} must never win over {dotted}"
+        );
+        assert_eq!(resolved.winner.payload, local.payload);
+
+        // Bare name local, older: still preserved, never resolved
+        // away by the dotted remote however new or strong.
+        let local = item_with_payload(older, bare, bare_payload);
+        let remote = item_with_payload(newer, dotted, dotted_payload);
+        let resolved = resolve_conflict(&local, &remote);
+        assert_eq!(
+            resolved.winner.id, local.id,
+            "local {bare} must be preserved against {dotted}"
+        );
+        assert_eq!(resolved.winner.payload, local.payload);
+    }
+}
