@@ -2797,6 +2797,106 @@ fn pattern_work_estimate_counts_only_real_quantifiers() {
     assert!(pattern_work_estimate(20, br"^.*.*.*.*.*.*.*.*x", false) > MAX_PATTERN_WORK);
 }
 
+/// Estimator pins for the set-skipping arms: a frontier pattern
+/// counts one subject factor and its set is skipped whole, a `]`
+/// right after `[` or `[^` is a literal member rather than the
+/// closer, and a `%` escape inside a set never closes it — each
+/// shape must estimate as the single anchored scan it is, not as
+/// the quantifiers its literal members resemble.
+#[test]
+fn pattern_work_estimate_skips_frontier_and_set_literals() {
+    // Frontier: one quantified item, anchored.
+    assert_eq!(pattern_work_estimate(20, br"^%f[%w]abc", false), 21 + 10);
+    // `]` as first set member, then a real quantifier after the set.
+    assert_eq!(pattern_work_estimate(20, br"^[]*]+$", false), 21 + 7);
+    // Negated set with literal `]` first and an escaped member.
+    assert_eq!(pattern_work_estimate(20, br"^[^]%]a]+$", false), 21 + 10);
+    // A set with no closing bracket estimates without panicking;
+    // the real matcher refuses it as malformed.
+    assert_eq!(pattern_work_estimate(20, br"^[abc", false), 1 + 5);
+}
+
+/// The pattern doors coerce numeric subjects and patterns exactly
+/// as the string library does: the guard must measure the coerced
+/// spelling, not refuse or misjudge the call.
+#[test]
+fn pattern_doors_coerce_numeric_subjects_and_patterns() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "assert(string.match(12345, 234) == '234') \
+         assert(string.match(12.5, '2%.5') == '2.5') \
+         local i, j = string.find(98765, 876) \
+         assert(i == 2 and j == 4) \
+         assert(string.gsub(111, 1, 'x') == 'xxx')",
+    );
+    assert!(
+        result.is_ok(),
+        "numeric pattern coercion must work: {result:?}"
+    );
+}
+
+/// Sort elements carrying metatables: a Lua `__lt` is a legitimate
+/// comparison and sorts; a metatable without `__lt` leaves the
+/// default comparison to refuse the table elements itself, which
+/// the guard must not pre-empt or mask.
+#[test]
+fn sort_guard_admits_lua_lt_and_delegates_missing_lt() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local mt = {__lt = function(a, b) return a.v < b.v end} \
+         local t = {setmetatable({v = 3}, mt), setmetatable({v = 1}, mt), \
+                    setmetatable({v = 2}, mt)} \
+         table.sort(t) \
+         assert(t[1].v == 1 and t[2].v == 2 and t[3].v == 3) \
+         local bare = {setmetatable({v = 1}, {}), setmetatable({v = 2}, {})} \
+         local ok = pcall(table.sort, bare) \
+         assert(not ok)",
+    );
+    assert!(
+        result.is_ok(),
+        "element metatable sort shapes must behave: {result:?}"
+    );
+}
+
+/// A number sort carries no string bytes, so its budget is the
+/// comparison count alone: a table doubled past the comparison
+/// ceiling by `table.move` must refuse before the C loop runs,
+/// catchably, even though every element is a plain number.
+#[test]
+fn sort_guard_refuses_number_sort_past_comparison_budget() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {1} \
+         for _ = 1, 17 do table.move(t, 1, #t, #t + 1) end \
+         local ok, err = pcall(table.sort, t) \
+         assert(not ok) \
+         assert(tostring(err):find('sorting refused', 1, true))",
+    );
+    assert!(
+        result.is_ok(),
+        "oversized number sort must refuse catchably: {result:?}"
+    );
+}
+
+/// `table.move` indices the library accepts as integers include
+/// integral floats; a fractional index delegates so the real
+/// function raises its own type error.
+#[test]
+fn move_guard_accepts_integral_float_indices() {
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {'a', 'b', 'c'} \
+         table.move(t, 1.0, 2.0, 3.0) \
+         assert(t[3] == 'a' and t[4] == 'b') \
+         local ok = pcall(table.move, t, 1.5, 2, 3) \
+         assert(not ok)",
+    );
+    assert!(
+        result.is_ok(),
+        "integral float move indices must work: {result:?}"
+    );
+}
+
 /// Twin of LUA-PATTERN-BACKTRACKING-DOS-01: `table.sort` with the
 /// default comparison is one C call executing no Lua instructions,
 /// so neither the instruction hook nor the deadline can interrupt
