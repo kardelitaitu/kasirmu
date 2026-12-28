@@ -5695,9 +5695,10 @@ describe('PaymentModal — a tender stopped by the terminal it moved to', () => 
       cmd: string,
       args?: unknown,
     ) => Promise<unknown>;
-    invokeMock.mockImplementation((cmd: string, args?: unknown) =>
-      cmd in extra ? extra[cmd](cmd, args) : original(cmd, args),
-    );
+    invokeMock.mockImplementation((cmd: string, args?: unknown) => {
+      const handler = extra[cmd];
+      return handler ? handler(cmd, args) : original(cmd, args);
+    });
     const view = await renderWithFluent(TREE(props));
     return { view, restore: () => invokeMock.mockImplementation(original) };
   };

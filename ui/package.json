@@ -17,7 +17,7 @@
     "lint:fix": "eslint . --fix",
     "lint:i18n": "bash ../scripts/dev/lint-i18n.sh",
     "dedupe:ftl": "python3 ../scripts/dev/dedupe-ftl.py",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -b",
     "bundle:check": "node ../scripts/checks/check-bundle.mjs",
     "testid:check": "node ../scripts/checks/check-testid.mjs",
     "bundle:check:mobile": "node ../scripts/checks/check-bundle.mjs --config=vite.mobile.config.ts",

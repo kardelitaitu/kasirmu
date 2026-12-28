@@ -14,14 +14,16 @@
 
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
-// NOTE ON THE IN-PLACE EMIT: `tsconfig.node.json` is composite with no outDir, so
-// `tsc -b` writes `src/build-id.node.js` + `.d.ts` NEXT TO the source (both
-// gitignored: .gitignore:237-238, next to the same pair for the vite configs). While
-// that artifact exists, a specifier of `@/build-id.node` resolves to the compiled JS
-// and this suite would exercise STALE code while the .ts sits at 0/15 coverage.
-// Measured 2026-12-27: exactly that happened. The files were absent in CI (fresh
-// checkout), present in the dev checkout after a build. If this file ever reports
-// 0% again, delete the emit before suspecting the test.
+// NOTE ON THE EMIT LOCATION: `tsconfig.node.json` is composite, and the app
+// project references it, so importing `@/build-id.node` here requires its
+// declaration output to exist (TS6305 otherwise on a fresh checkout — which is
+// why `npm run typecheck` is `tsc -b`, building the referenced project first).
+// The emit goes to `node_modules/.tmp/tsconfig-node/`, NOT next to the source:
+// with no outDir, `tsc -b` wrote `src/build-id.node.js` beside the .ts and a
+// specifier of `@/build-id.node` resolved to that compiled JS, so this suite
+// exercised STALE code while the .ts sat at 0/15 coverage (measured 2026-12-27).
+// If this file ever reports 0% again, look for a stray sibling `.js` emit from
+// an old build before suspecting the test.
 
 
 const execFileSync = vi.hoisted(() => vi.fn());
@@ -80,6 +82,6 @@ describe('build id from git', () => {
     const define = buildIdDefine();
     expect(Object.keys(define)).toEqual(['__BUILD_ID__']);
     // The payload is a JSON string literal, because vite substitutes it into source.
-    expect(JSON.parse(define.__BUILD_ID__!)).toBe('def5678');
+    expect(JSON.parse(define['__BUILD_ID__']!)).toBe('def5678');
   });
 });

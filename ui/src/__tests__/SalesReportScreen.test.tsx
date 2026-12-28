@@ -1470,7 +1470,9 @@ describe('SalesReportScreen', () => {
     // The §B gate is the screen's FIRST statement pair: with a non-active
     // subscription the report must not mount at all, so none of its queries
     // can fire against a workspace that is no longer paid for.
-    vi.mocked(useAdminGate).mockReturnValueOnce({ locked: true, state: 'past_due' });
+    // 'expired', not a raw provider status like 'past_due': the gate reports the
+    // normalized SubscriptionLifecycleState union, which has no 'past_due'.
+    vi.mocked(useAdminGate).mockReturnValueOnce({ locked: true, state: 'expired' });
     renderScreen();
 
     expect(document.querySelector('.tier-locked')).not.toBeNull();

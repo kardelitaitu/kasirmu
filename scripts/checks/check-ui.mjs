@@ -10,7 +10,7 @@
  *
  * Gates (in order; the numbering matches the section comments in main()):
  *   1.  Lint          — ESLint (jsx-a11y, react-hooks)
- *   2.  TypeScript    — tsc --noEmit (strict type checking)
+ *   2.  TypeScript    — tsc -b via npm run typecheck (strict type checking)
  *   3.  Unit tests    — vitest run. File and case counts are printed by the leg
  *       itself; the numbers previously quoted here (214 files / 3230 tests) had
  *       rotted by a factor of ~3 while nobody was looking, which is why they are
