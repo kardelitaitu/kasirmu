@@ -355,3 +355,85 @@ fn whole_ticket_recall_still_applies() {
     apply_uplink_kds_event(&db, &recalled_event(None));
     assert_eq!(ticket_status(&db), "preparing");
 }
+
+fn cached_ticket() -> crate::lan_server::KdsQueueTicket {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    collect_kds_tickets(&db).unwrap().pop().unwrap()
+}
+
+fn seeded_cache() -> std::sync::RwLock<crate::lan_server::KdsQueueSnapshot> {
+    std::sync::RwLock::new(crate::lan_server::KdsQueueSnapshot {
+        generated_at: "before".to_string(),
+        tickets: vec![cached_ticket()],
+    })
+}
+
+#[test]
+fn partial_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // One store read cleanly (and is now empty) while another failed:
+    // the rebuilt snapshot is partial, so replacing the cache would
+    // wipe the failed store's tickets for reconnecting KDS peers.
+    let cache = seeded_cache();
+    assert!(!apply_kds_snapshot_rebuild(
+        &cache,
+        vec![Ok(Vec::new()), Err("store-b unreadable".to_string())],
+    ));
+    let guard = cache.read().unwrap();
+    assert_eq!(guard.generated_at, "before");
+    assert_eq!(guard.tickets.len(), 1);
+    assert_eq!(guard.tickets[0].order.id, "kds-line-recall");
+}
+
+#[test]
+fn kds_snapshot_rebuild_with_no_store_read_preserves_existing_tickets() {
+    let cache = seeded_cache();
+    assert!(!apply_kds_snapshot_rebuild(&cache, Vec::new()));
+    assert_eq!(cache.read().unwrap().tickets.len(), 1);
+}
+
+#[test]
+fn complete_empty_kds_snapshot_rebuild_clears_existing_tickets() {
+    // A fully-read store whose queue is genuinely empty must clear:
+    // preserving here would resurrect served tickets forever.
+    let cache = seeded_cache();
+    assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(Vec::new())]));
+    assert!(cache.read().unwrap().tickets.is_empty());
+}
+
+#[test]
+fn failed_kds_line_read_refuses_the_store_snapshot() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    db.execute_batch("DROP TABLE kds_line_items").unwrap();
+    assert!(
+        collect_kds_tickets(&db).is_err(),
+        "a failed line read must not publish a ticket with no lines"
+    );
+}
+
+#[test]
+fn failed_kds_station_read_refuses_the_store_snapshot() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    db.execute_batch("DROP TABLE kds_order_targets").unwrap();
+    assert!(
+        collect_kds_tickets(&db).is_err(),
+        "a failed station read must not silently widen routing to broadcast"
+    );
+}

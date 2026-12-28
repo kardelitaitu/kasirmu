@@ -181,8 +181,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     let uplink_table_leases = app.state::<AppState>().table_lease_tracker.clone();
     let uplink_forwarder_handle = handle.clone();
 
-    let uplink_handler: crate::lan_server::UplinkHandler = std::sync::Arc::new(
-        move |raw_msg: String| {
+    let uplink_handler: crate::lan_server::UplinkHandler =
+        std::sync::Arc::new(move |raw_msg: String| {
             // Re-broadcast uplink event to all other connected peers
             uplink_forwarder_handle.broadcast(raw_msg.clone());
 
@@ -198,48 +198,28 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         }
                     }
 
-                    // Refresh KDS queue snapshot cache from open store databases
-                    let mut tickets = Vec::new();
-                    for store_id in uplink_db_manager.open_store_ids() {
-                        if let Ok(conn) = uplink_db_manager.open_store(&store_id)
-                            && let Ok(db) = conn.lock()
-                        {
-                            let store = kasirmu_core::db::Store::new(&db);
-                            if let Ok(orders) = store.get_kds_queue(None) {
-                                for order in orders {
-                                    let line_items =
-                                        store.get_kds_order_lines(&order.id).unwrap_or_default();
-                                    let stations: Vec<String> = if let Ok(mut stmt) = db
-                                                    .prepare(
-                                                        "SELECT target_instance_id FROM kds_order_targets WHERE kds_order_id = ?1",
-                                                    ) {
-                                                    stmt.query_map(
-                                                        rusqlite::params![&order.id],
-                                                        |r| r.get(0),
-                                                    )
-                                                    .ok()
-                                                    .map(|rows| {
-                                                        rows.filter_map(Result::ok).collect()
-                                                    })
-                                                    .unwrap_or_default()
-                                                } else {
-                                                    Vec::new()
-                                                };
-                                    tickets.push(crate::lan_server::KdsQueueTicket {
-                                        order,
-                                        line_items,
-                                        stations,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    if let Ok(mut guard) = uplink_kds_cache.write() {
-                        *guard = crate::lan_server::KdsQueueSnapshot {
-                            generated_at: chrono::Utc::now().to_rfc3339(),
-                            tickets,
-                        };
-                    }
+                    // Refresh the KDS queue snapshot cache from the open
+                    // store databases. A partial rebuild must never
+                    // replace the cache: one unreadable store would wipe
+                    // its tickets (or publish them line-less / broadcast-
+                    // routed) for every reconnecting KDS peer, so any
+                    // per-store failure preserves the previous snapshot,
+                    // matching commands/kds.rs. A genuinely empty queue
+                    // from fully-read stores still clears it.
+                    let per_store: Vec<_> = uplink_db_manager
+                        .open_store_ids()
+                        .into_iter()
+                        .map(|store_id| {
+                            let conn = uplink_db_manager
+                                .open_store(&store_id)
+                                .map_err(|e| format!("store {store_id}: {e:?}"))?;
+                            let db = conn
+                                .lock()
+                                .map_err(|_| format!("store {store_id}: db lock poisoned"))?;
+                            collect_kds_tickets(&db).map_err(|e| format!("store {store_id}: {e}"))
+                        })
+                        .collect();
+                    apply_kds_snapshot_rebuild(&uplink_kds_cache, per_store);
 
                     crate::ipc_specta::emit_kds_orders_changed(&uplink_app_handle);
                 }
@@ -373,8 +353,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                     let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
                 }
             }
-        },
-    );
+        });
 
     let forwarder = forwarder.with_uplink_handler(uplink_handler);
     platform_startup::spawn_daemon("LAN event forwarder", forwarder.run());
@@ -1017,6 +996,83 @@ mod tests {
                 "failure".to_string()
             )]
         );
+    }
+}
+
+/// Collect one store's active KDS tickets for the snapshot cache.
+///
+/// Every read propagates: a failed queue, line, or station read is an
+/// error for the whole store, never an empty queue, a line-less
+/// ticket, or broadcast routing (empty `stations`). The caller keeps
+/// the previous snapshot on any such failure.
+fn collect_kds_tickets(
+    db: &rusqlite::Connection,
+) -> Result<Vec<crate::lan_server::KdsQueueTicket>, String> {
+    let store = kasirmu_core::db::Store::new(db);
+    let orders = store
+        .get_kds_queue(None)
+        .map_err(|e| format!("active-queue query failed: {e}"))?;
+    let mut tickets = Vec::with_capacity(orders.len());
+    for order in orders {
+        let line_items = store
+            .get_kds_order_lines(&order.id)
+            .map_err(|e| format!("line query failed for {}: {e}", order.id))?;
+        let mut stmt = db
+            .prepare("SELECT target_instance_id FROM kds_order_targets WHERE kds_order_id = ?1")
+            .map_err(|e| format!("station query failed for {}: {e}", order.id))?;
+        let stations = stmt
+            .query_map(rusqlite::params![&order.id], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("station query failed for {}: {e}", order.id))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("station row failed for {}: {e}", order.id))?;
+        tickets.push(crate::lan_server::KdsQueueTicket {
+            order,
+            line_items,
+            stations,
+        });
+    }
+    Ok(tickets)
+}
+
+/// Replace the cached snapshot only from a complete rebuild.
+///
+/// `per_store` carries one result per open store. Any failure — or no
+/// store read at all — leaves the previous snapshot in place and
+/// returns `false`; a complete rebuild, including a genuinely empty
+/// queue, replaces it and returns `true`.
+fn apply_kds_snapshot_rebuild(
+    cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
+    per_store: Vec<Result<Vec<crate::lan_server::KdsQueueTicket>, String>>,
+) -> bool {
+    if per_store.is_empty() {
+        tracing::warn!("kds-sync cache refresh: no open store read; keeping previous snapshot");
+        return false;
+    }
+    let mut tickets = Vec::new();
+    for store_tickets in per_store {
+        match store_tickets {
+            Ok(mut store_tickets) => tickets.append(&mut store_tickets),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "kds-sync cache refresh: partial rebuild refused; keeping previous snapshot"
+                );
+                return false;
+            }
+        }
+    }
+    match cache.write() {
+        Ok(mut guard) => {
+            *guard = crate::lan_server::KdsQueueSnapshot {
+                generated_at: chrono::Utc::now().to_rfc3339(),
+                tickets,
+            };
+            true
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "kds-sync cache refresh: write lock failed");
+            false
+        }
     }
 }
 
