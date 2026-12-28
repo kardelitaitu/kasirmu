@@ -1996,3 +1996,96 @@ fn portable_package_refuses_destination_bearing_keys() {
         "destination keys do not leave in a package either"
     );
 }
+
+// ── The delta ledger two failure paths (round 255) ───────────────────────
+
+/// A ledger that refuses every insert.
+///
+/// A trigger is the structural stand-in for the UNIQUE collision the retry
+/// loop exists for: `RAISE(ABORT, ...)` surfaces as `SQLITE_CONSTRAINT_TRIGGER`,
+/// which rusqlite maps to `ErrorCode::ConstraintViolation` - exactly the class
+/// `write_delta_standalone` treats as transient and `write_delta_nested` rolls
+/// its savepoint back for.
+fn fresh_with_a_refusing_ledger() -> rusqlite::Connection {
+    let conn = fresh_with_delta();
+    conn.execute_batch(
+        "CREATE TRIGGER ledger_refuses_every_row
+             BEFORE INSERT ON setting_updated
+         BEGIN
+             SELECT RAISE(ABORT, 'ledger refused this delta');
+         END;",
+    )
+    .unwrap();
+    conn
+}
+
+fn ledger_rows(conn: &rusqlite::Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM setting_updated", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A nested caller (already inside its own transaction) gets the SAVEPOINT
+/// variant: the failed insert is rolled back to the savepoint, the error is
+/// returned, and the caller transaction keeps working - the point of the
+/// savepoint is that one refused delta does not poison the surrounding batch.
+#[test]
+fn nested_delta_write_rolls_the_savepoint_back_and_leaves_the_transaction_usable() {
+    let conn = fresh_with_a_refusing_ledger();
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = Settings::write_delta(&tx, "receipt.footer", "v1", "term-a")
+        .expect_err("a refused ledger insert must surface to the caller");
+    assert!(
+        matches!(
+            err,
+            PlatformError::Db(rusqlite::Error::SqliteFailure(ref failure, _))
+                if failure.code == rusqlite::ErrorCode::ConstraintViolation
+        ),
+        "expected a constraint-class error, got {err:?}"
+    );
+    assert_eq!(
+        ledger_rows(&tx),
+        0,
+        "ROLLBACK TO must undo the attempted insert"
+    );
+    tx.execute(
+        "INSERT INTO settings (key, value) VALUES ('probe.key', 'x')",
+        [],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        Settings::get(&conn, "probe.key").unwrap().as_deref(),
+        Some("x"),
+        "the caller transaction must still commit after a rolled-back delta"
+    );
+}
+
+/// A standalone caller walks the bounded retry: every attempt is transient
+/// (constraint class), so the loop burns all 32 tries and gives up with the
+/// same error - and each attempt's ROLLBACK must leave the connection back in
+/// autocommit, or the next settings write on this connection would fail.
+#[test]
+fn standalone_delta_write_gives_up_after_the_bounded_retries_and_leaves_no_open_transaction() {
+    let conn = fresh_with_a_refusing_ledger();
+    let err = Settings::write_delta(&conn, "receipt.footer", "v1", "term-a")
+        .expect_err("the retry budget must exhaust");
+    assert!(
+        matches!(
+            err,
+            PlatformError::Db(rusqlite::Error::SqliteFailure(ref failure, _))
+                if failure.code == rusqlite::ErrorCode::ConstraintViolation
+        ),
+        "expected the original constraint-class error, got {err:?}"
+    );
+    assert_eq!(ledger_rows(&conn), 0, "no attempt may leave a row behind");
+    assert!(
+        conn.is_autocommit(),
+        "each attempt's ROLLBACK must leave the connection outside a transaction"
+    );
+    Settings::set(&conn, "probe.key", "x").unwrap();
+    assert_eq!(
+        Settings::get(&conn, "probe.key").unwrap().as_deref(),
+        Some("x"),
+        "the connection must stay usable after the give-up"
+    );
+}

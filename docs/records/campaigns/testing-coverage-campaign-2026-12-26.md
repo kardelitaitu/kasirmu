@@ -14712,3 +14712,96 @@ helpers do not expose.
    every report forever. Seeing one in a dark-line list is a signal to look at the
    next line, not at the block.
 Open objectives: keep improving test coverage.
+
+## Round 255 — the delta ledger two failure paths, and a dark-line metric that was a third wrong (2026-12-28, backend)
+
+### The tests
+
+`platform/core/src/settings/raw.rs` had two failure paths nobody had staged:
+
+- `write_delta_nested` (`:410-431`) wraps a nested caller's attempt in a SAVEPOINT
+  and, when the insert fails, warns, `ROLLBACK TO`s the savepoint and returns the
+  error — the point being that one refused delta must not poison the batch around it.
+- `write_delta_standalone` (`:445-467`) retries a constraint/busy collision up to 32
+  times and then gives up with a `warn!`, rolling each attempt back so the
+  connection never stays inside a transaction.
+
+Both were staged with a TRIGGER rather than a race. A `BEFORE INSERT ... RAISE(ABORT)`
+on `setting_updated` surfaces as `SQLITE_CONSTRAINT_TRIGGER`, which rusqlite maps to
+`ErrorCode::ConstraintViolation` — exactly the class the retry loop calls transient.
+Two tests appended to `platform/core/src/settings/raw_tests.rs`
+(`fresh_with_a_refusing_ledger`, `ledger_rows`):
+
+1. `nested_delta_write_rolls_the_savepoint_back_and_leaves_the_transaction_usable` —
+   opens `unchecked_transaction`, calls `write_delta`, asserts the error is the
+   constraint class, asserts the ledger still holds 0 rows, then writes and COMMITS
+   inside the same transaction and reads the value back. The savepoint is rolled back
+   and the caller transaction survives.
+2. `standalone_delta_write_gives_up_after_the_bounded_retries_and_leaves_no_open_transaction` —
+   same refusing ledger on an autocommit connection: the loop burns all 32 attempts,
+   returns the original error, leaves 0 rows, `conn.is_autocommit()` is still true, and
+   a following `Settings::set` succeeds.
+
+Suite: `cargo test -p platform-core --all-features` → **587 passed, 0 failed**.
+
+### Measured delta (and the correction that made it visible)
+
+The targeted report (`cargo llvm-cov nextest -p platform-core --all-features
+-E 'test(settings::raw)'`) flips **eight truly-dark lines** in `raw.rs`:
+`:423`, `:424`, `:425`, `:427`, `:428` (the nested rollback and its failed-ROLLBACK
+arm) and `:463`, `:464`, `:467` (the retry iteration and the give-up warn).
+The transient CLASSIFICATION at `:456` and `:462` was already covered — the existing
+`delta_versions_stay_gapless_under_concurrent_connections` provokes real collisions —
+so the new tests buy the give-up and rollback halves, not the retry predicate.
+
+The reason the first diff read 9 flipped lines and `:410/:420/:445/:448` still dark is
+the second finding of the round:
+
+> **Dark-line extraction was over-counting by a third.** Counting a line as dark when
+> ANY of its llvm-cov segments has `count == 0` flags every `?` propagation region —
+> a line like `conn.execute_batch(&format!("SAVEPOINT {sp}"))?;` always carries a
+> zero-count early-return region even though the call ran. The correct rule is the
+> MAXIMUM count over a line's segments: the line is dark only when every segment on
+> it is zero. On pair `rustpair248` run B (773 files with segments) the old extractor
+> reported **19,232 dark lines**; the max-per-line rule reports **12,705**.
+> 6,527 lines — 34% — were extraction artifacts, not gaps.
+
+Example: `raw.rs:448` (the `INSERT INTO setting_updated` inside `write_delta_row`)
+has segments `17/22/36` all at count 20 and one trailing segment at 0; under the
+correct rule the line is covered, under the old rule it was "dark".
+
+### What the corrected ranking says
+
+Re-ranked by TRUE dark lines, the workspace's biggest untested surfaces are the Tauri
+shells, not the libraries:
+
+| file | true dark | old count |
+|---|---|---|
+| `apps/desktop-tauri/src/setup_lan.rs` | 276 | 282 |
+| `apps/mobile-tauri/src/commands/products.rs` | 263 | 287 |
+| `apps/mobile-tauri/src/commands/updater.rs` | 234 | 245 |
+| `apps/desktop-tauri/src/commands/reports.rs` | 234 | 234 |
+| `apps/desktop-tauri/src/commands/inventory.rs` | 205 | 205 |
+| `apps/mobile-tauri/src/commands/inventory.rs` | 205 | 205 |
+| `apps/desktop-tauri/src/setup_daemons.rs` | 196 | 197 |
+| `apps/mobile-tauri/src/setup_lan.rs` | 195 | 195 |
+| `apps/desktop-tauri/src/commands/kds.rs` | 190 | 191 |
+
+This reframes the frontier: `kasirmu-app` measures 16.9% against its 14.9 floor, and
+the reason is that the shell commands are mostly thin IPC bodies whose tests live in
+`kasirmu-bridge`. The library crates are near their plateau (every app-adjacent crate
+is above 90% and the last pair earned two raises), so the remaining coverage is in the
+shell layer — where the cost is not writing an assertion but standing up a Tauri
+command context.
+
+### Lessons
+
+1. Stage a constraint failure with a trigger, not a race: `RAISE(ABORT)` maps to
+   `ConstraintViolation`, which is exactly what both delta writers branch on, and it is
+   deterministic under nextest.
+2. Never count a line dark because one segment is zero. Use the maximum count over the
+   line's segments; `?` guarantees a zero region on every propagating line.
+3. When a candidate's diff disagrees with the source (a statement that must have run
+   reading dark), suspect the extractor before the code — this is the Rust twin of the
+   v8 attribution artifact the UI rounds kept hitting.
+Open objectives: keep improving test coverage.
