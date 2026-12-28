@@ -875,7 +875,13 @@ impl AppState {
         // binding into a type error (misreported as Internal), and a
         // blank legacy binding reached `open_store("")` as a hard
         // failure. NULL, blank, and missing row are all "no binding":
-        // the caller falls back to `session.store_id` for each.
+        // the caller falls back to `session.store_id` for each. The
+        // same holds for a corrupt binding that can never name a store
+        // database (`../evil`, separators, embedded spaces): it must
+        // degrade to the fallback here, not surface `open_store`'s
+        // safe-id refusal as a hard Internal error on every scoped
+        // command. A merely padded binding names its store with stray
+        // whitespace, so it is trimmed and routed, not refused.
         let binding: Option<Option<String>> = db
             .query_row(
                 "SELECT bound_location_id FROM terminals WHERE id = ?1",
@@ -886,7 +892,8 @@ impl AppState {
             .map_err(|e| AppError::Internal(format!("querying terminal binding: {e}")))?;
         binding
             .flatten()
-            .filter(|id| !id.trim().is_empty())
+            .map(|id| id.trim().to_string())
+            .filter(|id| StoreDatabaseManager::is_safe_store_id(id))
             .ok_or_else(|| {
                 AppError::Invalid(format!(
                     "restaurant POS '{restaurant_pos_id}' not found or has no store binding"

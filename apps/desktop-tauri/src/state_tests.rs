@@ -794,6 +794,35 @@ fn resolve_scope_falls_back_when_binding_is_empty() {
 }
 
 #[test]
+fn resolve_scope_trims_a_padded_binding_to_the_bound_store() {
+    // A legacy row whose binding carries padding names the bound store
+    // with stray whitespace, not a distinct store: routing must reach
+    // 'default', not hand the padded string to open_store, whose
+    // safe-id gate rejects it and hard-fails every scoped command.
+    let state = scoped_state(Some(Some(" default ")));
+    assert!(
+        !resolved_has_probe(&state),
+        "padded binding routes to the bound store, trimmed"
+    );
+}
+
+#[test]
+fn resolve_scope_falls_back_when_binding_is_not_a_safe_store_id() {
+    // A corrupt binding that can never name a store database (path
+    // traversal, separators, embedded spaces) is "no usable binding",
+    // exactly like NULL/blank: fall back to the session store instead
+    // of surfacing open_store's safe-id refusal as a hard Internal
+    // error on every scoped command.
+    for bound in ["../evil", "a/b", "store id", ".."] {
+        let state = scoped_state(Some(Some(bound)));
+        assert!(
+            resolved_has_probe(&state),
+            "unsafe binding {bound:?} falls back to session store"
+        );
+    }
+}
+
+#[test]
 fn resolve_scope_falls_back_when_global_db_busy() {
     let state = scoped_state(Some(Some("default")));
     let guard = state.db.blocking_lock();
