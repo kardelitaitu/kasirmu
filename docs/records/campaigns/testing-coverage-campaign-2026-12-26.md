@@ -15162,3 +15162,75 @@ module — macro attributes never count as covered, the same class counted out l
 3. Four cases covered sixteen doors because the doors are thin delegations; the value is in
    the ROUND TRIP (write then re-read), not in calling each door.
 Open objectives: keep improving test coverage.
+
+## Round 261 — the product catalog doors, and the sibling file that was never written (2026-12-28, backend)
+
+`apps/desktop-tauri/src/commands/products.rs` measured **0 / 193 lines** in the pair-256
+report — fifteen `#[tauri::command]` shims over `kasirmu_bridge::products`, all dark — and
+its own module doc named the culprit:
+
+> The DTOs moved with the bodies and are re-exported so `use super::*` in
+> `products_tests.rs` still resolves them.
+
+`products_tests.rs` **did not exist**. Three imports were still wrapped in
+`#[allow(unused_imports)]` with comments explaining that "the sibling products_tests.rs
+reaches `permissions` via `use super::*`", and two adapters carried
+`#[allow(dead_code)] // retained by the Wave-A extraction contract for sibling tests`.
+That is the round-255 class again (the reports module cited a `reports_tests.rs` that had
+been deleted), and it is the cheapest detector on the Rust side: a comment promising a
+test file is a claim, and `ls` refutes it.
+
+Unlike reports/inventory/staff, `products` is **not** a domain in
+`scripts/shell-shims/manifest.json`, so the tests module is wired by hand at the bottom of
+the file (`#[cfg(test)] #[path = "products_tests.rs"] mod tests;`) — the same shape
+`terminals.rs` uses.
+
+### The four cases
+
+| case | doors | pinned by |
+|---|---|---|
+| `catalog_reads_and_helpers_round_trip_a_created_product` | create, list, barcode lookup, SKU lookup, single + batch serial flags | the created product re-read through `list` (price, currency, `stock_qty: Some(10)`, `in_stock`), an unknown SKU reads `None`, and the four `#[allow(dead_code)]` helpers are called on the same provisioned store |
+| `update_adjust_and_warehouse_doors_write_the_store` | update, adjust stock, warehouse read | name/price/cost/brand/rack/unit re-read distinct from the create values; `adjust_stock_scoped` answers **7** (twelve minus five) and the list agrees; the warehouse read finds the product at `CANONICAL_DEFAULT_LOCATION_UUID` |
+| `recipe_doors_round_trip_a_composite` | set recipe, get recipe, delete recipe | the read returns exactly the structs the write returned (`assert_eq!(read, set)`), the delete answers one row, and the cleared recipe reads empty |
+| `delete_and_the_search_signal_survive_a_missing_product` | search signal (known + unknown), delete | ADR #37 D3: the signal answers `Ok` for a ghost SKU (the warn branch), an unknown delete REFUSES, and the deleted product leaves the catalog |
+
+### Evidence
+
+| metric | pair-256 (before) | products261 (after) |
+|---|---|---|
+| lines (max-count rule) | 0 / 113 (0.0%) | 99 / 113 (87.6%) |
+| dark lines | 113 | 14 |
+
+The fourteen remaining are exactly the fourteen `#[tauri::command]` attribute lines —
+macro attributes never count, the same accounting as rounds 255, 258, 259 and 260.
+`cargo test -p kasirmu-app --lib commands::products::tests` → 4 passed.
+
+### Traps
+
+1. `ProductDto` is **not `Clone`** (it is `Debug + Serialize + specta::Type`), so a helper
+   returning the found row must return `&ProductDto`; the first version cloned and did not
+   compile. A reference also means the caller must BIND the vector before calling `find`
+   (borrowing a temporary only lives for the statement).
+2. `.id` is a `String`: `let id = find(&listed, "SKU").id;` moves out of the shared
+   reference (E0507) — `.clone()` it.
+3. The `products` module prelude does **not** import `kasirmu_core::migrations` (settings
+   did), so the test file imports it itself alongside `super::*`.
+4. `list_warehouse_products_at_location` is gated on `inventory:adjust`, not a products
+   permission — the Owner preset is what keeps it reachable, so a narrower fixture would
+   refuse that read while every other door passed.
+5. `record_product_search_scoped` is deliberately fire-and-forget: it answers `Ok` for an
+   unknown SKU, which is the warn arm. Assert `Ok`, not a refusal — the refusal-shaped
+   assertion is what makes a fire-and-forget door look untested later.
+
+### Lessons
+
+1. A module doc that references a test file by name is a testable claim. `products.rs`
+   cited one, two imports cited it, and the file was absent — one `ls` against the
+   `#[allow(unused_imports)]` comments found the whole 193-line hole.
+2. Generated and hand-written shims fail differently: the generated tree (reports,
+   inventory, staff) is forced to answer the `test_modules` question by the manifest, while
+   a hand-written module keeps a convincing doc and no wiring. Round 261's detector belongs
+   in the pre-round screening for both.
+3. When a helper exists only for tests, CALL it in those tests — otherwise the retention
+   comment is a licence for dead code, and the file reads cleaner than it is.
+Open objectives: keep improving test coverage.
