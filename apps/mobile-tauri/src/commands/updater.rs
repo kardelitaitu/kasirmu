@@ -68,6 +68,18 @@ pub const DOWNLOAD_READ_TIMEOUT: std::time::Duration = std::time::Duration::from
 /// unreachable host can otherwise stall inside `send()`.
 pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// Largest update-manifest body accepted, in bytes (256 KiB).
+///
+/// A real latest-android.json is a few KiB -- version, release notes, one
+/// asset per ABI -- so this is generous headroom for longer notes, not a
+/// tight fit. It exists because the manifest fetch used
+/// `response.json().await`, which buffers the WHOLE body before parsing:
+/// a hostile or compromised manifest server (the loopback-HTTP dev
+/// endpoint included) could make the tablet hold an unbounded body in
+/// memory inside the 10 s fetch timeout. Past the cap the manifest is
+/// refused by name, declared length first, then while streaming.
+pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
+
 // ── Manifest and DTO types ──────────────────────────────────────────
 
 /// Platform asset metadata inside latest-android.json.
@@ -193,20 +205,11 @@ pub struct PrepareUpdateResult {
 
 /// Determine optimal ABI key matching this device architecture.
 pub fn detect_device_abi() -> &'static str {
-    #[cfg(target_arch = "aarch64")]
-    {
+    if cfg!(target_arch = "aarch64") {
         "android-arm64-v8a"
-    }
-    #[cfg(target_arch = "arm")]
-    {
+    } else if cfg!(target_arch = "arm") {
         "android-armeabi-v7a"
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        "android-universal"
-    }
-    #[cfg(not(any(target_arch = "aarch64", target_arch = "arm", target_arch = "x86_64")))]
-    {
+    } else {
         "android-universal"
     }
 }
@@ -262,13 +265,10 @@ pub fn is_version_newer(current: &str, remote: &str) -> bool {
 /// out of the update flow — the operator can still install. Returns false
 /// when the manifest states no minimum at all.
 pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
-    let Some(minimum) = minimum else {
-        return false;
-    };
-    let (Some(running), Some(floor)) = (parse_version(current), parse_version(minimum)) else {
-        return false;
-    };
-    running < floor
+    match (parse_version(current), minimum.and_then(parse_version)) {
+        (Some(running), Some(floor)) => running < floor,
+        _ => false,
+    }
 }
 
 /// Resolve updates cache directory: `$APPCACHE/updates/`.
@@ -324,13 +324,11 @@ async fn is_managed_apk_path(path: &Path, updates_dir: &Path) -> bool {
     ) else {
         return false;
     };
-    if real_path.parent() != Some(real_dir.as_path()) {
-        return false;
-    }
-    let Some(name) = real_path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk")
+    real_path.parent() == Some(real_dir.as_path())
+        && real_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with(APK_FILE_PREFIX) && name.ends_with(".apk"))
 }
 
 /// Delete every downloaded APK except the one a download is about to use.
@@ -445,6 +443,37 @@ pub fn decide_update(
 
 // ── Tauri Commands ──────────────────────────────────────────────────
 
+/// Read a manifest body under MAX_MANIFEST_BYTES and parse it.
+///
+/// The declared length is refused up front when present; a chunked body
+/// declares none, so the same bound is enforced again on every chunk
+/// before it is buffered -- the buffer can never grow past the cap.
+async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateManifest, AppError> {
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_MANIFEST_BYTES)
+    {
+        return Err(AppError::Internal(format!(
+            "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
+        )));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::Internal(format!("Failed to fetch update manifest: {e}")))?
+    {
+        if download_exceeded_expected(body.len() as u64, chunk.len() as u64, MAX_MANIFEST_BYTES) {
+            return Err(AppError::Internal(format!(
+                "Manifest exceeds {MAX_MANIFEST_BYTES} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|e| AppError::Internal(format!("Invalid update manifest JSON: {e}")))
+}
+
 /// Query release manifest and check for available Android updates.
 #[command]
 #[specta::specta]
@@ -481,10 +510,7 @@ pub async fn check_app_update(
         )));
     }
 
-    let manifest: AndroidUpdateManifest = response
-        .json()
-        .await
-        .map_err(|e| AppError::Internal(format!("Invalid update manifest JSON: {e}")))?;
+    let manifest = read_manifest(response).await?;
 
     Ok(decide_update(
         manifest,
@@ -555,13 +581,15 @@ fn range_response_plan(status: reqwest::StatusCode, attempted_offset: u64) -> Ra
 /// total after the slash is used here; a `*` total means the server does not
 /// know it, and a non-bytes unit or a malformed value is ignored rather than
 /// guessed at.
-fn parse_content_range_total(value: &str) -> Option<u64> {
+fn content_range_parts(value: &str) -> Option<(&str, &str)> {
     let (unit, rest) = value.trim().split_once(' ')?;
-    if !unit.eq_ignore_ascii_case("bytes") {
-        return None;
-    }
-    let (_, total) = rest.trim().split_once('/')?;
-    total.trim().parse::<u64>().ok()
+    unit.eq_ignore_ascii_case("bytes")
+        .then(|| rest.trim().split_once('/'))
+        .flatten()
+}
+
+fn parse_content_range_total(value: &str) -> Option<u64> {
+    content_range_parts(value)?.1.trim().parse::<u64>().ok()
 }
 
 /// Read the first byte position out of a `Content-Range` header.
@@ -571,13 +599,8 @@ fn parse_content_range_total(value: &str) -> Option<u64> {
 /// not a continuation of the partial file on disk — appending it would put the
 /// bytes at the wrong position and guarantee a checksum failure.
 fn parse_content_range_start(value: &str) -> Option<u64> {
-    let (unit, rest) = value.trim().split_once(' ')?;
-    if !unit.eq_ignore_ascii_case("bytes") {
-        return None;
-    }
-    let (range, _) = rest.trim().split_once('/')?;
-    let (start, _) = range.split_once('-')?;
-    start.trim().parse::<u64>().ok()
+    let (range, _) = content_range_parts(value)?;
+    range.split_once('-')?.0.trim().parse::<u64>().ok()
 }
 
 /// True when a resumed `206` continues from the offset already on disk.
@@ -587,10 +610,9 @@ fn parse_content_range_start(value: &str) -> Option<u64> {
 /// `206`, we asked for `Range: bytes=<offset>-`, and the checksum still verifies
 /// the finished APK. Refusing there would break servers that omit the header.
 fn resume_matches_requested_offset(content_range: Option<&str>, offset: u64) -> bool {
-    match content_range.and_then(parse_content_range_start) {
-        Some(start) => start == offset,
-        None => true,
-    }
+    content_range
+        .and_then(parse_content_range_start)
+        .is_none_or(|start| start == offset)
 }
 
 /// The full size of the APK being downloaded, for the progress payload.
@@ -609,10 +631,9 @@ fn response_total_bytes(
     content_range: Option<&str>,
 ) -> u64 {
     if is_resumed {
-        if let Some(total) = content_range.and_then(parse_content_range_total) {
-            return total;
-        }
-        initial_offset + content_length.unwrap_or(0)
+        content_range
+            .and_then(parse_content_range_total)
+            .unwrap_or(initial_offset + content_length.unwrap_or(0))
     } else {
         content_length.unwrap_or(0)
     }
@@ -652,14 +673,11 @@ const DOWNLOAD_STORAGE_HEADROOM_BYTES: u64 = 100 * 1024 * 1024;
 /// `u64::MAX` instead of wrapping to a tiny requirement that would let any
 /// download start.
 pub fn required_storage_bytes(apk_size_bytes: u64) -> Option<u64> {
-    if apk_size_bytes == 0 {
-        return None;
-    }
-    Some(
+    (apk_size_bytes > 0).then(|| {
         apk_size_bytes
             .saturating_mul(2)
-            .saturating_add(DOWNLOAD_STORAGE_HEADROOM_BYTES),
-    )
+            .saturating_add(DOWNLOAD_STORAGE_HEADROOM_BYTES)
+    })
 }
 
 /// Decide whether `available_bytes` can hold an APK download of `apk_size_bytes`.

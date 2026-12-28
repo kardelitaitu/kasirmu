@@ -2045,3 +2045,110 @@ fn update_clients_do_not_honour_env_proxy() {
         "manifest and download clients must both refuse env/system proxies"
     );
 }
+
+// ── Manifest body cap ───────────────────────────────────────────────
+//
+// check_app_update read the manifest with response.json().await: reqwest
+// buffers the WHOLE body before parsing, so nothing bounded how much a
+// hostile or compromised manifest server (or the loopback-HTTP dev
+// endpoint) could make the tablet hold in memory inside the 10 s
+// timeout. A real latest-android.json is a few KiB -- version, notes,
+// one asset per ABI -- so the body is capped well above any legitimate
+// manifest and refused past it, declared or streamed.
+
+/// Serve exactly one raw HTTP response (head + body as given), return port.
+async fn serve_raw_response(response: Vec<u8>) -> u16 {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a local listener");
+    let port = listener.local_addr().expect("local addr").port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 1024];
+        let _ = socket.read(&mut buf).await;
+        let _ = socket.write_all(&response).await;
+        let _ = socket.shutdown().await;
+    });
+    port
+}
+
+async fn fetch_manifest_from(port: u16) -> Result<AndroidUpdateManifest, AppError> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("build the client");
+    let response = client
+        .get(format!("http://127.0.0.1:{port}/latest-android.json"))
+        .send()
+        .await
+        .expect("the head arrives");
+    read_manifest(response).await
+}
+
+fn manifest_json_with_notes(notes_len: usize) -> String {
+    format!(
+        "{{\"version\":\"0.0.42\",\"notes\":\"{}\",\"platforms\":{{}}}}",
+        "x".repeat(notes_len)
+    )
+}
+
+#[tokio::test]
+async fn an_oversized_declared_manifest_is_refused_before_reading() {
+    // The server declares a body past the cap and then sends nothing: the
+    // refusal must come from the declared length alone, not from trying
+    // to buffer the body and failing some other way.
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        MAX_MANIFEST_BYTES + 1
+    );
+    let port = serve_raw_response(head.into_bytes()).await;
+    let error = fetch_manifest_from(port)
+        .await
+        .expect_err("a manifest declaring more than the cap must be refused");
+    assert!(
+        error.to_string().contains("exceeds"),
+        "the refusal must name the size cap, got: {error}"
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_streamed_manifest_is_refused_without_a_declared_length() {
+    // Chunked transfer declares no length, so only the streaming cap can
+    // stop this: one byte past the cap, delivered as a valid manifest
+    // shape, must refuse on size rather than parse (or buffer) whole.
+    let body = manifest_json_with_notes(MAX_MANIFEST_BYTES as usize);
+    assert!(body.len() as u64 > MAX_MANIFEST_BYTES);
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+    response.extend_from_slice(format!("{:x}\r\n", body.len()).as_bytes());
+    response.extend_from_slice(body.as_bytes());
+    response.extend_from_slice(b"\r\n0\r\n\r\n");
+    let port = serve_raw_response(response).await;
+    let error = fetch_manifest_from(port)
+        .await
+        .expect_err("a streamed manifest past the cap must be refused");
+    assert!(
+        error.to_string().contains("exceeds"),
+        "the refusal must name the size cap, got: {error}"
+    );
+}
+
+#[tokio::test]
+async fn a_manifest_at_the_cap_still_parses() {
+    // The cap must not refuse a legitimate manifest: a body of exactly
+    // MAX_MANIFEST_BYTES (notes padded to fill it) parses whole.
+    let overhead = manifest_json_with_notes(0).len();
+    let body = manifest_json_with_notes(MAX_MANIFEST_BYTES as usize - overhead);
+    assert_eq!(body.len() as u64, MAX_MANIFEST_BYTES);
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let port = serve_raw_response(response.into_bytes()).await;
+    let manifest = fetch_manifest_from(port)
+        .await
+        .expect("a manifest at the cap is legitimate");
+    assert_eq!(manifest.version, "0.0.42");
+}
