@@ -1541,7 +1541,7 @@ first one.
    own boot path, and the runner is the only writer you want on that file.
 2. **Confirm where the store is.** The path is `resolve_db_path(app)` = Tauri's
    `app_data_dir()` + `kasir.db` (desktop `resolve_db_path` at `apps/desktop-tauri/src/state.rs:1065`, tablet
-   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:619`). The bundle identifier is `mu.kasir.app`
+   `resolve_db_path` at `apps/mobile-tauri/src/state.rs:640`). The bundle identifier is `mu.kasir.app`
    (`apps/desktop-tauri/tauri.conf.json:5`), so on Windows the path is
    `%APPDATA%\mu.kasir.app\kasir.db` — **derived from those two verified inputs, not observed**;
    this runbook has no way to call the OS API. The same function copies a pre-rename store from
@@ -1590,8 +1590,14 @@ kasir --db "$DB" restore --input "$DB.pre-migration.bak"
 `kasir` is the CLI binary name (`crates/kasirmu-cli/Cargo.toml:10-12`), `--db` is the global
 database flag defaulting to `./var/kasir.db` (`crates/kasirmu-cli/src/cli.rs:39-41`, the `pub db: String` arg), and
 `restore --input` takes the backup path (`:68-73`). It checkpoints the WAL, closes the
-connection, then hands the swap to `restore_from` — validate, snapshot, drop the
-`-wal`/`-shm` sidecars, stage and verify, atomic rename, re-verify, roll back on failure
+connection, then hands the swap to `restore_from` — validate, stage the candidate
+beside the live database **through its own write-ahead log** and verify it (before the
+snapshot, so the candidate may itself be `<db>.pre-restore.db` — restoring it is the
+undo path — and a crashed terminal's uncheckpointed commits come with it; a candidate
+that is the live database itself, including a hard-link alias of it on Unix, is refused),
+snapshot the live database, drop the `-wal`/`-shm` sidecars, atomic rename, re-verify.
+A failure before the rename removes the staged candidate and leaves the live database
+unswapped; a rename/re-verify failure rolls back from the snapshot
 (`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:518`, with the CLI-4 rationale at `:501-509`). It prints the candidate's verdict reason
 and the pre-restore snapshot path (or that none was taken when the destination held no schema). §11 covers the boot-time request path and the rest of the
 recovery surface.
@@ -1812,9 +1818,9 @@ compose: the file §10 protects is a legal restore candidate under §11.
 
 ### 11.5 The pre-restore snapshot and the lock
 
-- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `crates/kasirmu-core/src/db/recovery.rs:48`,
-  path derived at `:241-249`. Taken **before** the swap and only when a live database existed
-  (`:294-304`), so it is the rollback source *and* the copy that survives a **successful**
+- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `crates/kasirmu-core/src/db/recovery.rs:56`,
+  path derived at `:661-667`. Taken after the candidate is staged, **before** the swap, and
+  only when a live database existed, so it is the rollback source *and* the copy that survives a **successful**
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
 - **`<db>.restore-boot.lock`** — the single-consumer claim:
@@ -1850,11 +1856,13 @@ cases, and they are not the same:
   *next* boot re-attempts the whole thing, because the request file is still there. A lock file
   left behind by a killed process holds no lock and is inert, so it does not even defer a boot.
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
-  it open, a backup tool is mid-copy). `restore_from` deletes the `-wal`/`-shm` sidecars,
-  stages a copy beside the live file and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:760-908`). Those are plain filesystem operations with
-  **no retry and no wait**: any failure — an open handle, a read-only directory, a permissions
-  problem — rolls the swap back from `<db>.pre-restore.db` and returns an error (`:847-907`),
+  it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
+  WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:788-967`). Those are plain filesystem operations with
+  **no retry and no wait**: a failure before the rename removes the staged candidate and
+  leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
+  read-only directory, a permissions problem — rolls the swap back from
+  `<db>.pre-restore.db` and returns an error (`:906-967`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.
@@ -1918,11 +1926,12 @@ the swap directly, which is why the app must be closed.
 
 - `<db>.pre-restore.db` holds the database the restore replaced, on **both** outcomes. Keep it
   until the restored database has been verified in use: it is the only copy of the data the
-  restore discarded.
+  restore discarded. To undo a restore, restore `<db>.pre-restore.db` itself; the snapshot
+  then holds the database the undo replaced.
 - `<db>.restore-request.json.done` is the consumed request. Safe to delete once you have read
   it.
 - The tablet's copies sit beside its own `kasir.db` in app-private storage
-  (`apps/mobile-tauri/src/state.rs:621`, `app_data_dir()`), which is not operator-browsable. **On that shell
+  (`apps/mobile-tauri/src/state.rs:643`, `app_data_dir()`), which is not operator-browsable. **On that shell
   the in-app request path is not merely unavailable in the UI — none of the three IPC commands
   is registered at all (§11.2)**, so the CLI in §11.8 is the only route an operator has there.
   Getting the file onto a machine where the CLI can reach it is part of the procedure.
