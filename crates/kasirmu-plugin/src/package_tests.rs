@@ -1408,3 +1408,151 @@ fn archive_with_case_folded_flattened_script_or_migration_is_rejected() {
         .expect("exact duplicate basename keeps the first-wins rule");
     assert_eq!(archive.read_entry("run.lua"), Some(&b"-- first"[..]));
 }
+
+#[test]
+fn archive_with_decomposed_entry_identity_is_rejected() {
+    // Twin of the case-folding hole, one layer down: entry identity
+    // in memory is byte-exact, but APFS lookup is normalisation-
+    // insensitive, so a precomposed (NFC) `caf\u{e9}.lua` and its
+    // decomposed (NFD) twin `cafe\u{301}.lua` are distinct keys here
+    // yet one file on disk. `extract_to` iterates a HashMap, so
+    // which copy survives extraction is run-dependent while
+    // `read_entry` answers each name with its own bytes — a
+    // validator and an installer would read different scripts. The
+    // same holds for a Hangul syllable beside its conjoining-jamo
+    // decomposition. Entry names must therefore arrive in composed
+    // form: a combining-mark (or jamo) sequence is refused outright,
+    // so no decomposed twin can exist beside a composed entry.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+
+    let cases: [(&str, Vec<u8>); 4] = [
+        (
+            "NFC script beside its NFD twin",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/caf\u{e9}.lua", b"-- composed"),
+                ("scripts/cafe\u{301}.lua", b"-- decomposed"),
+            ]),
+        ),
+        (
+            "NFD flattened script beside NFC basename",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/caf\u{e9}.lua", b"-- composed"),
+                ("b/cafe\u{301}.lua", b"-- decomposed"),
+            ]),
+        ),
+        (
+            "Hangul syllable beside jamo decomposition",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/\u{ac00}.lua", b"-- syllable"),
+                ("scripts/\u{1100}\u{1161}.lua", b"-- jamo"),
+            ]),
+        ),
+        (
+            "decomposed entry with no twin",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/cafe\u{301}.lua", b"-- decomposed"),
+            ]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "decomposed.kasirpkg")
+            .expect_err("decomposed entry identity must refuse")
+            .to_string();
+        assert!(
+            err.contains("decomposed") || err.contains("combining"),
+            "{label}: refusal must name the decomposed form, got: {err}"
+        );
+    }
+
+    // Positive controls: composed names stay legal, an accented name
+    // beside its unaccented neighbour is a distinct file on every
+    // filesystem, and a Hangul syllable name is composed form.
+    let composed = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("scripts/caf\u{e9}.lua", b"-- composed"),
+        ("scripts/cafe.lua", b"-- plain"),
+        ("scripts/\u{ac00}.lua", b"-- syllable"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&composed, "composed.kasirpkg")
+        .expect("composed entry names must stay legal");
+    assert_eq!(archive.len(), 4);
+}
+
+#[test]
+fn archive_with_file_directory_ancestor_collision_is_rejected() {
+    // An entry that is also a directory ancestor of another entry
+    // (`scripts` beside `scripts/a.lua`) cannot be extracted: one
+    // path must be a regular file and a directory at once.
+    // `extract_to` iterates a HashMap, so which write lands first —
+    // and therefore how much of the plugin is left half-extracted
+    // when the second write fails — is run-dependent, while
+    // `extract_scripts_and_migrations` (flattening) succeeds. The
+    // doors disagree, so the parser refuses the collision, under
+    // case folding too (`Scripts` beside `scripts/a.lua` is the
+    // same collision on a case-insensitive filesystem).
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+
+    let cases: [(&str, Vec<u8>); 4] = [
+        (
+            "file before its descendant",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts", b"not a directory"),
+                ("scripts/a.lua", b"-- a"),
+            ]),
+        ),
+        (
+            "descendant before its file ancestor",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/a.lua", b"-- a"),
+                ("scripts", b"not a directory"),
+            ]),
+        ),
+        (
+            "case-folded ancestor",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("Scripts", b"not a directory"),
+                ("scripts/a.lua", b"-- a"),
+            ]),
+        ),
+        (
+            "deep ancestor",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/b/c.lua", b"-- c"),
+                ("a/b", b"not a directory"),
+            ]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "ancestor.kasirpkg")
+            .expect_err("file/directory ancestor collision must refuse")
+            .to_string();
+        assert!(
+            err.contains("ancestor"),
+            "{label}: refusal must name the ancestor collision, got: {err}"
+        );
+    }
+
+    // Positive controls: siblings under one directory, and a file
+    // whose name merely shares a string prefix with a directory
+    // (`scripts.lua` is not an ancestor of `scripts/a.lua`).
+    let siblings = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("scripts.lua", b"-- top"),
+        ("scripts/a.lua", b"-- a"),
+        ("scripts/b.lua", b"-- b"),
+        ("scripts2/c.lua", b"-- c"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&siblings, "siblings.kasirpkg")
+        .expect("sibling entries must stay legal");
+    assert_eq!(archive.len(), 5);
+}
