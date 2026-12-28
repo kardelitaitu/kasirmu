@@ -428,3 +428,53 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
         Err(AppError::PermissionDenied(_))
     ));
 }
+
+#[tokio::test]
+async fn set_store_to_unopenable_store_keeps_running_server() {
+    // A registered store whose database file cannot be opened (corrupt
+    // file, wrong permissions, a directory in its place) must not kill
+    // a working server: merchant scripts keep hitting the old store,
+    // and the persisted setting must keep describing the server that
+    // is actually up — otherwise boot auto-start retries the dead
+    // store forever while the API stays down.
+    let (state, image_dir, port, _scratch) = lifecycle_state();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    }
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    assert_eq!(build_status(&state).await.unwrap().store_id, "default");
+
+    // Make store-b's database unopenable before the switch.
+    std::fs::create_dir(image_dir.parent().unwrap().join("store-store-b.sqlite")).unwrap();
+
+    let err = run_set_store(&state, image_dir.clone(), "store-b").await;
+    assert!(err.is_err(), "unopenable store must surface as Err");
+
+    let s = build_status(&state).await.unwrap();
+    assert!(
+        s.running,
+        "old server must stay up after failed store switch"
+    );
+    assert_eq!(s.store_id, "default", "persisted store must not move");
+    assert_eq!(s.base_url, Some(format!("http://127.0.0.1:{port}/api/v1")));
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "untouched server must answer on the old port"
+    );
+    let db = state.db.lock().await;
+    assert_ne!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string()),
+        "persisted setting must not point at the dead store"
+    );
+}

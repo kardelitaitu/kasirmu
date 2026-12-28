@@ -33,17 +33,30 @@ use kasirmu_core::permissions;
 /// Resolve the local image store directory (same layout as
 /// `commands::products_images`: `app_cache_dir()/images`).
 fn image_dir_for(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
-    let cache_dir = app
-        .path()
+    app.path()
         .app_cache_dir()
-        .map_err(|e| AppError::Internal(format!("resolving app cache dir: {e}")))?;
-    Ok(cache_dir.join("images"))
+        .map(|dir| dir.join("images"))
+        .map_err(|e| AppError::Internal(format!("resolving app cache dir: {e}")))
 }
 
 /// Persist a `local_api.*` setting on the global DB.
 fn persist_setting(conn: &Connection, key: &str, value: &str) -> Result<(), AppError> {
     kasirmu_core::Settings::set(conn, key, value)
         .map_err(|e| AppError::Internal(format!("persisting {key}: {e}")))
+}
+
+/// Persist a setting on the global DB (guard dropped on return, so
+/// callers may immediately re-lock via `build_status`/`start_and_store`).
+async fn persist(state: &AppState, key: &str, value: &str) -> Result<(), AppError> {
+    let db = state.db.lock().await;
+    persist_setting(&db, key, value)
+}
+
+/// Persist the enabled intent, then snapshot status.
+async fn persist_enabled(state: &AppState, enabled: bool) -> Result<LocalApiStatus, AppError> {
+    let value = if enabled { "1" } else { "0" };
+    persist(state, local_api::SETTINGS_ENABLED, value).await?;
+    build_status(state).await
 }
 
 /// Read port + secret + served-store API connection from state.
@@ -158,20 +171,14 @@ async fn run_set_enabled(
         if let Some(handle) = running {
             handle.stop_async().await;
         }
-        let db = state.db.lock().await;
-        persist_setting(&db, local_api::SETTINGS_ENABLED, "0")?;
-        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-        return build_status(state).await;
+        return persist_enabled(state, false).await;
     }
 
     // Already running? Idempotent success — but still persist the
     // enabled intent: a server started without it (boot auto-start
     // race) would otherwise report success here and stay off next boot.
     if state.local_api.lock().await.is_some() {
-        let db = state.db.lock().await;
-        persist_setting(&db, local_api::SETTINGS_ENABLED, "1")?;
-        drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-        return build_status(state).await;
+        return persist_enabled(state, true).await;
     }
 
     start_and_store(state, image_dir, 0).await?;
@@ -179,10 +186,7 @@ async fn run_set_enabled(
     // Persist the enabled intent only AFTER a successful bind, so a
     // port conflict never leaves an "enabled but not running" setting
     // to confuse the next boot.
-    let db = state.db.lock().await;
-    persist_setting(&db, local_api::SETTINGS_ENABLED, "1")?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    build_status(state).await
+    persist_enabled(state, true).await
 }
 
 /// Port change. Logic body of the scoped command; `port` is re-validated
@@ -218,9 +222,7 @@ async fn run_set_port(
         // Roll back: a taken new port must not kill a working server
         // or leave the persisted setting describing a dead one.
         let restored = async {
-            let db = state.db.lock().await;
-            persist_setting(&db, local_api::SETTINGS_PORT, &previous.to_string())?;
-            drop(db); // skipcq: RS-E1011 -- start_and_store re-locks the DB
+            persist(state, local_api::SETTINGS_PORT, &previous.to_string()).await?;
             start_and_store(state, image_dir, old_port).await
         }
         .await;
@@ -262,17 +264,23 @@ async fn run_set_store(
 ) -> Result<LocalApiStatus, AppError> {
     let _op = state.local_api_op.lock().await;
     let store_id = store_id.trim();
-    {
+    let target = {
         let db = state.db.lock().await;
         if store_id.is_empty() {
-            persist_setting(&db, local_api::SETTINGS_STORE, "")?;
+            local_api::primary_store_id(&db)
+        } else if local_api::store_exists(&db, store_id) {
+            store_id.to_string()
         } else {
-            if !local_api::store_exists(&db, store_id) {
-                return Err(AppError::Invalid(format!("unknown store: {store_id}")));
-            }
-            persist_setting(&db, local_api::SETTINGS_STORE, store_id)?;
+            return Err(AppError::Invalid(format!("unknown store: {store_id}")));
         }
-    }
+    };
+    // Validate before mutating: a registered store whose database
+    // cannot be opened must be refused here, while the working
+    // server and the persisted setting still describe each other.
+    // Persisting first and restarting into the failure would kill
+    // the API and leave boot auto-start retrying the dead store.
+    local_api::open_api_store_connection(&state.db_manager, &target).map_err(AppError::Internal)?;
+    persist(state, local_api::SETTINGS_STORE, store_id).await?;
 
     restart_running(state, image_dir).await?;
     build_status(state).await
@@ -360,7 +368,9 @@ async fn authorize_set_store_target(
 }
 
 /// Choose which store the local API serves. Empty string resets to the
-/// primary store. Running servers restart against the new target.
+/// primary store. Running servers restart against the new target; a
+/// target whose database cannot be opened is refused before the
+/// persisted setting or the running server is touched.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_set_store_scoped(
