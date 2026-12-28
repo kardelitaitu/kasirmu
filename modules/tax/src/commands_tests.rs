@@ -1274,3 +1274,125 @@ fn window_only_create_to_and_update_from_keep_the_window() {
         "the stored window agrees with the update DTO"
     );
 }
+
+/// The garbled-id refusal covers EVERY id in a batch, not only
+/// the last: a garbled first id with a valid neighbour behind it
+/// refuses the whole rounding-mode read (a padded spelling of a
+/// directive-carrying rate must not read as "preference applies")
+/// and the whole category assignment (no partial write).
+/// Mutation-proven: checking only the last id in either loop
+/// previously survived.
+#[test]
+fn garbled_first_id_refuses_the_whole_batch() {
+    let conn = temp_conn();
+    seed_rounding_rows(&conn);
+    match run_list_tax_rate_rounding_modes(&conn, &[" r-trunc", "r-half"]) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "rate_ids"),
+        other => panic!("expected Validation on rate_ids, got {other:?}"),
+    }
+
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+    run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![rate.id.clone()],
+        },
+    )
+    .unwrap();
+    match run_set_category_tax_rates(
+        &conn,
+        &SetCategoryTaxRatesArgs {
+            category_id: "cat-1".into(),
+            tax_rate_ids: vec![format!(" {} ", rate.id), rate.id.clone()],
+        },
+    ) {
+        Err(CoreError::Validation { field, .. }) => assert_eq!(field, "tax_rate_ids"),
+        other => panic!("expected Validation on tax_rate_ids, got {other:?}"),
+    }
+    assert_eq!(
+        run_list_category_tax_rates(&conn).unwrap()[0].tax_rate_ids,
+        vec![rate.id],
+        "the refused set left the existing assignment untouched"
+    );
+}
+
+/// Dependency counts project each reference kind onto its own
+/// field: with one product, two categories and no sale lines
+/// the tuple is exactly (1, 2, 0), so any pairwise field swap
+/// in the DTO projection is visible. Mutation-proven: swapping
+/// products/sale_lines previously survived on (0, 1, 0) counts.
+#[test]
+fn dependency_counts_project_each_kind_onto_its_own_field() {
+    use std::str::FromStr;
+
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+    let rate = run_create_tax_rate(&conn, &create_args("VAT", 1100)).unwrap();
+
+    store
+        .create_product(
+            "SKU-DEP",
+            "Counted Product",
+            kasirmu_core::Money {
+                minor_units: 1000,
+                currency: foundation::Currency::from_str("USD").unwrap(),
+            },
+            None,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+    store
+        .set_product_tax_rates("SKU-DEP", std::slice::from_ref(&rate.id))
+        .unwrap();
+    for cat in ["cat-a", "cat-b"] {
+        store.create_category(cat, cat, "#000000", "tag").unwrap();
+        run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: cat.into(),
+                tax_rate_ids: vec![rate.id.clone()],
+            },
+        )
+        .unwrap();
+    }
+
+    let counts = run_tax_rate_dependency_counts(&conn, &rate.id).unwrap();
+    assert_eq!(
+        (counts.products, counts.categories, counts.sale_lines),
+        (1, 2, 0)
+    );
+}
+
+/// The category row preserves the core batch order (assignment
+/// `created_at` order) instead of reversing or re-sorting it:
+/// the junction rows are seeded with distinct timestamps so the
+/// expected order is deterministic. Mutation-proven: reversing
+/// the ids in the row projection previously survived.
+#[test]
+fn category_row_preserves_assignment_order() {
+    let conn = temp_conn();
+    Store::new(&conn)
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    let first = run_create_tax_rate(&conn, &create_args("First", 500)).unwrap();
+    let second = run_create_tax_rate(&conn, &create_args("Second", 700)).unwrap();
+    // Seed in reverse creation order with explicit timestamps:
+    // `second` was assigned first, so it must list first.
+    conn.execute(
+        "INSERT INTO category_taxes (category_id, tax_rate_id, created_at) VALUES
+         ('cat-1', ?1, '2026-01-01T00:00:01Z'),
+         ('cat-1', ?2, '2026-01-01T00:00:02Z')",
+        rusqlite::params![second.id, first.id],
+    )
+    .unwrap();
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tax_rate_ids, vec![second.id, first.id]);
+}

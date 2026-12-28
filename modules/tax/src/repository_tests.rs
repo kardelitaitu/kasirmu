@@ -106,3 +106,32 @@ fn the_repository_is_scoped_to_its_own_namespace() {
         "expected Foreign on sales, got {err:?}"
     );
 }
+
+/// `get_tax_rate` returns the row the id names, not merely the
+/// first active row: with two active rates present, each id
+/// resolves to its own row and an unknown id still reads as
+/// `None`. Mutation-proven: dropping the id predicate from the
+/// query previously survived (every earlier fixture held at
+/// most one active row).
+#[test]
+fn get_tax_rate_resolves_the_named_row_among_active_rates() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-1", "Alpha", 500, false, true);
+    seed_tax_rate(&conn, "t-2", "Beta", 2100, true, true);
+    let repo = TaxRepository::new(&conn);
+
+    let beta = repo.get_tax_rate("t-2").unwrap().unwrap();
+    assert_eq!(
+        (beta.id.as_str(), beta.name.as_str(), beta.rate_bps),
+        ("t-2", "Beta", 2100)
+    );
+    let alpha = repo.get_tax_rate("t-1").unwrap().unwrap();
+    assert_eq!(
+        (alpha.id.as_str(), alpha.name.as_str(), alpha.rate_bps),
+        ("t-1", "Alpha", 500)
+    );
+    assert!(
+        repo.get_tax_rate("t-ghost").unwrap().is_none(),
+        "unknown id must not resolve to another active rate"
+    );
+}
