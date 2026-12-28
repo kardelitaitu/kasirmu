@@ -3,6 +3,12 @@ name: tdd
 description: Test-driven development workflow for kasir.mu — the 7-phase loop (Analyze → Find Weaknesses → Red/Green/Refactor → Verify → Journal → Update Docs → Commit), the fast TDD loop tooling (scripts/tests/test-tdd.sh, [profile.tdd], nextest), and per-layer testing conventions. Use when fixing a bug, adding a feature test-first, or running a TDD cycle in any kasirmu-* crate, platform/*, modules/*, app, or ui/.
 ---
 
+<!-- Amendment 2026-12-28: .githooks/pre-commit now runs 10 steps — cheap
+     drift census gates (shell/core size, identity helpers, write
+     transactions, redirect policy) were added as step 9, grading the
+     commit tree; Rust compile is now step 10. Dated notes below describe
+     the hook as it stood on their dates. -->
+
 <!-- Amendment 2026-12-14 (BK): .githooks/pre-commit now runs 9 steps — a
      `cargo check --all-targets` over the crates a commit stages was added as
      step 9 after `HEAD` sat unbuildable for 207 commits (commit 43c81ba43
