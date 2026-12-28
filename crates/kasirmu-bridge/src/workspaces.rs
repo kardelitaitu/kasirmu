@@ -283,7 +283,7 @@ async fn caller_assignment(
     Ok(Store::new(&*ctx.lock_global().await).assignment_for_user(user_id)?)
 }
 
-/// Live account-row role for a session (missing/inactive/trashed refused):
+/// Live account-row role (missing/inactive/trashed refused):
 /// listings must not key on the cached session role_id a demotion leaves
 /// stale, and `get_user` never selects `deleted_at`, so query raw.
 fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError> {
@@ -292,7 +292,7 @@ fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError>
         rusqlite::params![user_id],
         |r| r.get(0),
     ))?
-    .ok_or_else(|| BridgeError::PermissionDenied("session account is not live".into()))
+    .ok_or_else(|| BridgeError::PermissionDenied("account is not live".into()))
 }
 
 /// Load the tenant subscription: clock-rollback validated and signature
@@ -348,11 +348,7 @@ pub async fn list_workspaces(
         let user = store.get_user(&user_id)?.ok_or_else(|| {
             BridgeError::PermissionDenied("picker session user no longer exists".into())
         })?;
-        if !user.is_active {
-            return Err(BridgeError::PermissionDenied(
-                "picker session user is inactive".into(),
-            ));
-        }
+        live_role_id(&store, &user_id)?;
         let role = store
             .get_role(&user.role_id)?
             .ok_or_else(|| BridgeError::Internal(format!("role {} not found", user.role_id)))?;
@@ -459,7 +455,7 @@ pub async fn list_workspace_screens(
     // Resolve the REAL user and require live access to the named store,
     // mirroring `list_workspaces` step 2. The picker has not chosen an
     // instance yet, so the store-level question is asked directly: the account
-    // must exist and be active, and when it carries `user_location_access`
+    // must be live (not trashed/deactivated), and when it carries `user_location_access`
     // rows at all the named store must be among them — the same fail-closed
     // rule `verify_instance_access` applies to a session.
     {
@@ -468,11 +464,7 @@ pub async fn list_workspace_screens(
         let user = store.get_user(&user_id)?.ok_or_else(|| {
             BridgeError::PermissionDenied("picker session user no longer exists".into())
         })?;
-        if !user.is_active {
-            return Err(BridgeError::PermissionDenied(
-                "picker session user is inactive".into(),
-            ));
-        }
+        live_role_id(&store, &user_id)?;
         require_store_access(&db, &user.id, &store_id)?;
     }
 

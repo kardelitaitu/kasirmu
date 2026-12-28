@@ -4975,6 +4975,81 @@ async fn workspace_doors_refuse_a_trashed_but_active_account() {
 }
 
 #[tokio::test]
+async fn picker_doors_refuse_a_trashed_but_active_ticket_holder() {
+    // Pre-session analogue of the scoped-door fix above: trashing sets
+    // deleted_at and never clears is_active, and get_user does not select
+    // deleted_at, so the picker doors' is_active check alone let a ticket
+    // minted before trashing keep listing workspaces/screens -- and, on an
+    // empty store DB, trigger the repair-from-global write. The store DB
+    // is emptied and the global row seeded so that write would fire if
+    // the refusal did not precede it.
+    let tb = picker_state(|conn| {
+        conn.execute_batch(
+            "INSERT INTO locations (id, name) VALUES ('store-a', 'Store A');\
+             INSERT INTO workspace_instances (id, type_key, location_id, name, description, colour, status) \
+             VALUES ('ws-global-a', 'store-pos', 'store-a', 'POS', '', NULL, 'active');\
+             UPDATE users SET deleted_at = '2026-07-31T01:00:00.000Z' \
+             WHERE id = 'user-owner';",
+        )
+        .unwrap();
+    });
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute("DELETE FROM workspace_instances", []).unwrap();
+        db.execute("DELETE FROM locations", []).unwrap();
+    }
+    seed_screens(&tb, "store-a");
+    let ctx = tb.ctx();
+    let ticket = || s18b_ticket(&tb, "user-owner", s18b_now() + 300);
+
+    let listed = list_workspaces(&ctx, ticket(), "store-a".into()).await;
+    assert!(
+        matches!(listed, Err(BridgeError::PermissionDenied(_))),
+        "a trashed-but-active ticket holder must not list picker workspaces: {listed:?}"
+    );
+    let screens =
+        list_workspace_screens(&ctx, ticket(), "store-pos".into(), "store-a".into()).await;
+    assert!(
+        matches!(screens, Err(BridgeError::PermissionDenied(_))),
+        "a trashed-but-active ticket holder must not list picker screens: {screens:?}"
+    );
+    {
+        let conn = tb.db_manager().open_store("store-a").unwrap();
+        let db = conn.lock().unwrap();
+        let copied: i64 = db
+            .query_row("SELECT COUNT(*) FROM workspace_instances", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(copied, 0, "refusal must precede the repair write");
+    }
+
+    // Control: untrashing the same account admits both doors and the
+    // repair then copies the global row, proving the fixture was live.
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE users SET deleted_at = NULL WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+    }
+    let rows = list_workspaces(&ctx, ticket(), "store-a".into())
+        .await
+        .unwrap();
+    assert!(
+        rows.iter().any(|d| d.instance_id == "ws-global-a"),
+        "live control must list the repaired global row: {rows:?}"
+    );
+    assert!(
+        !list_workspace_screens(&ctx, ticket(), "store-pos".into(), "store-a".into())
+            .await
+            .unwrap()
+            .is_empty(),
+        "live control must list screens"
+    );
+}
+
+#[tokio::test]
 async fn workspace_instance_write_doors_refuse_rows_outside_the_assignment() {
     // Write-side analogue of the list/get scope rules: the STAFF_UPDATE
     // gate scope-checks the SESSION context (store-a / store-pos, in
