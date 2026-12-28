@@ -3991,6 +3991,57 @@ async fn impersonate_refuses_a_dead_target_and_records_nothing() {
 }
 
 #[tokio::test]
+async fn impersonate_refuses_a_dead_operator_and_records_nothing() {
+    // The mirror of the dead-target door: only the target's liveness
+    // and the session's validity were judged, while the operator's
+    // own roster row was read through get_user (no deleted_at) by
+    // the capability gate, and resolve_session's account
+    // revalidation skips the first resolve and then windows for
+    // 30s. A trashed-but-active operator holding a still-valid
+    // session could therefore impersonate a live target, writing
+    // the audit event and minting the session. A deactivated
+    // operator is already denied by the capability gate; both
+    // death shapes must refuse before the audit and the mint.
+    let app = s30a_impersonate_app().await;
+    impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+        .await
+        .expect("the live operator impersonates first (control)");
+
+    for (case, kill) in [
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = 'user-owner'",
+        ),
+        (
+            "deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = 'user-owner'",
+        ),
+    ] {
+        let app = s30a_impersonate_app().await;
+        {
+            let db = app.ctx().lock_global().await;
+            db.execute(kill, []).unwrap();
+        }
+        let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+            .await
+            .expect_err("a dead operator must not impersonate");
+        assert!(
+            matches!(err, BridgeError::PermissionDenied(_)),
+            "{case}: got {err:?}"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            1,
+            "{case}: only the operator session exists; the refusal minted nothing"
+        );
+        assert!(
+            audit_rows(&app).await.is_empty(),
+            "{case}: a refused impersonation records no impersonate.start event"
+        );
+    }
+}
+
+#[tokio::test]
 async fn s19a_switch_organization_missing_user_keeps_old_token() {
     // The assignment still covers the org but the user row vanished:
     // the switch refuses as Invalid and — critically — the old token

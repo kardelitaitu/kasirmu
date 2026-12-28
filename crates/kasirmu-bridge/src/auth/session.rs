@@ -394,11 +394,8 @@ pub(super) fn session_keepalive_with_clock(
                         .into(),
                 ));
             };
-            let expires_at = if ctx.session_ttl_seconds > 0 {
-                Some(now_ts + ctx.session_ttl_seconds)
-            } else {
-                None
-            };
+            let expires_at =
+                (ctx.session_ttl_seconds > 0).then(|| now_ts + ctx.session_ttl_seconds);
             entry.expires_at = expires_at;
             expires_at
         }
@@ -662,8 +659,9 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
 /// # Errors
 ///
 /// Returns [BridgeError::InvalidSession] for a dead operator token,
-/// [BridgeError::PermissionDenied] for a missing capability or a target
-/// outside the operator's tenant scope, [BridgeError::Invalid] for an empty,
+/// [BridgeError::PermissionDenied] for a missing capability, a non-live
+/// operator account or a target outside the operator's tenant scope,
+/// [BridgeError::Invalid] for an empty,
 /// unknown or non-live target, [BridgeError::Internal] with the shell's exact
 /// poisoned-lock text, and [BridgeError::Core] on DB errors.
 pub async fn impersonate_user_scoped(
@@ -713,11 +711,21 @@ pub(super) async fn impersonate_user_scoped_with_clock(
         // is_active only, so a trashed-but-active target would otherwise
         // mint a session resolve_session honours on first use. Refuse
         // here, before the audit event and the mint, exactly as the
-        // unknown-target arm does.
-        let target: (String, String, String) = rusqlite::OptionalExtension::optional(db.query_row(
-            "SELECT id, username, role_id FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-            rusqlite::params![target_user_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        // unknown-target arm does. The operator's own liveness rides
+        // the same query (fourth column): the capability gate reads the
+        // operator through get_user too, and resolve_session's account
+        // revalidation skips the first resolve and then windows, so a
+        // trashed-but-active operator with a still-valid session would
+        // otherwise impersonate a live target. A deactivated operator
+        // is already denied by the capability gate; this arm gives the
+        // trashed shape the same PermissionDenied, before audit/mint.
+        let target: (String, String, String, bool) = rusqlite::OptionalExtension::optional(db.query_row(
+            "SELECT id, username, role_id, EXISTS(SELECT 1 FROM users WHERE id = ?2 AND deleted_at IS NULL AND is_active = 1) FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
+            rusqlite::params![target_user_id, operator.user_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ))?.ok_or_else(|| BridgeError::Invalid(format!("no such user: {target_user_id}")))?;
+        if !target.3 {
+            return Err(BridgeError::PermissionDenied("operator not live".into()));
+        }
 
         // Tenant-isolation guard: the target must be reachable from the
         // operator's authorized store/instance. Impersonation never crosses a
@@ -740,7 +748,7 @@ pub(super) async fn impersonate_user_scoped_with_clock(
             ));
         }
 
-        target
+        (target.0, target.1, target.2)
     };
 
     // Snapshot time once for both the expiry and the creation timestamp.
