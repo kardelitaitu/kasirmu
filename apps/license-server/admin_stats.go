@@ -21,6 +21,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -65,27 +66,60 @@ var (
 
 const fxCacheTTL = 1 * time.Hour
 
+// fxRateURL is the upstream FX endpoint. A var so tests can point
+// fetchFxRateLive at an httptest server.
+var fxRateURL = "https://open.er-api.com/v6/latest/USD"
+
+// Sane USD→IDR band for a live rate: orders of magnitude either side
+// of the 16000 fallback. Outside it the response is forged, corrupt,
+// or in the wrong units, and trusting it would persist wildly wrong
+// amount_idr/amount_usd conversions into the revenue ledger.
+const (
+	fxRateMinIDR = 1000
+	fxRateMaxIDR = 100000
+)
+
 // fetchFxRateLive performs the actual upstream call (no caching).
 func fetchFxRateLive() (float64, bool) {
-	client := &http.Client{Timeout: 5 * time.Second}
-	resp, err := client.Get("https://open.er-api.com/v6/latest/USD")
+	// Never follow redirects: a redirect would let whatever origin
+	// the Location header names mint the rate persisted into revenue
+	// conversions. The FX endpoint is a fixed address; a redirect
+	// surfaces below as its 3xx status and falls back.
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get(fxRateURL)
 	if err != nil {
 		log.Printf("admin-stats: FX rate fetch failed: %v — using fallback", err)
 		return 0, false
 	}
 	defer resp.Body.Close()
-	var body struct {
-		Rates map[string]float64 `json:"rates"`
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("admin-stats: FX rate fetch answered %d — using fallback", resp.StatusCode)
+		return 0, false
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	var body struct {
+		Result   string             `json:"result"`
+		BaseCode string             `json:"base_code"`
+		Rates    map[string]float64 `json:"rates"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&body); err != nil {
 		log.Printf("admin-stats: FX rate decode failed: %v — using fallback", err)
 		return 0, false
 	}
-	if body.Rates == nil || body.Rates["IDR"] == 0 {
-		log.Printf("admin-stats: FX rate response missing IDR — using fallback")
+	if body.Result != "success" || body.BaseCode != "USD" {
+		log.Printf("admin-stats: FX rate response result=%q base=%q — using fallback", body.Result, body.BaseCode)
 		return 0, false
 	}
-	return body.Rates["IDR"], true
+	rate := body.Rates["IDR"]
+	if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < fxRateMinIDR || rate > fxRateMaxIDR {
+		log.Printf("admin-stats: FX rate %v outside sane band — using fallback", rate)
+		return 0, false
+	}
+	return rate, true
 }
 
 // getFxRate returns the USD→IDR rate. On first call or after TTL expiry it
