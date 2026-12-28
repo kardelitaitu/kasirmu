@@ -895,6 +895,22 @@ impl PaymentProcessor for QrisPaymentProcessor {
     /// order id until it settles or [`PaymentError::Expired`] arrives.
     async fn capture(&self, transaction_id: &str) -> Result<PaymentResult, PaymentError> {
         let tx = self.poll_status(transaction_id).await?;
+        // A settled body naming no transaction cannot be refunded,
+        // voided, or reconciled — the refund cross-check already
+        // refuses this shape; capture reported it as Confirmed
+        // success carrying transaction_id Some(""). Linkage is
+        // proven when either echoed id is the requested one.
+        if tx.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "status response carries no transaction id".into(),
+            ));
+        }
+        if tx.order_id != transaction_id && tx.transaction_id != transaction_id {
+            return Err(PaymentError::InvalidResponse(format!(
+                "status response is for order {:?}, not {transaction_id}",
+                tx.order_id
+            )));
+        }
 
         let amount = Money {
             minor_units: Self::parse_amount(&tx.gross_amount)?,
@@ -1181,8 +1197,22 @@ impl PaymentProcessor for QrisPaymentProcessor {
             PaymentError::InvalidResponse(format!("failed to parse cancel: {e} — body: {text}"))
         })?;
 
+        // Mirror the refund cross-check: the body's own verdict is
+        // authoritative (a non-200 verdict used to surface as a
+        // silent Ok(success: false, Confirmed)), and a cancel naming
+        // no transaction proves nothing was cancelled.
+        let code = cancel.status_code.trim();
+        if code != "200" {
+            return Err(Self::classify_midtrans_status(code, &cancel.status_message));
+        }
+        if cancel.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "cancel response carries no transaction id".into(),
+            ));
+        }
+
         Ok(PaymentResult {
-            success: cancel.status_code == "200",
+            success: true,
             phase: PaymentPhase::Confirmed,
             transaction_id: Some(cancel.transaction_id),
             auth_code: None,
@@ -1203,6 +1233,11 @@ impl PaymentProcessor for QrisPaymentProcessor {
                 "status response is for order {:?}, not {transaction_id}",
                 tx.order_id
             )));
+        }
+        if tx.transaction_id.trim().is_empty() {
+            return Err(PaymentError::InvalidResponse(
+                "status response carries no transaction id".into(),
+            ));
         }
         if !tx.currency.is_empty() && tx.currency != "IDR" {
             return Err(PaymentError::InvalidResponse(format!(
