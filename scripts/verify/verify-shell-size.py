@@ -27,9 +27,11 @@ The measure is the SAME classifier as verify-core-size.py, imported from the
 sibling file rather than duplicated, so the two ratchets can never drift
 apart on what a "line" is: non-blank lines in production .rs files, comments
 and string bodies masked, whole test files (*_tests.rs, tests.rs, anything
-under a tests/ directory) excluded, and inline #[cfg(test)] mod blocks
-stripped. A missing scope directory or a missing/invalid ceiling FAILS: a
-ratchet that silently measures zero is worse than no ratchet.
+under a tests/ directory) excluded, #[cfg(test)] module declarations and
+inline blocks stripped, and cfg(test)-only module files (testing.rs,
+sync_test_pins.rs -- reached only through a test-gated declaration) excluded
+by the same reachability rule. A missing scope directory or a missing/invalid
+ceiling FAILS: a ratchet that silently measures zero is worse than no ratchet.
 
 NOT YET WIRED: this checker is deliberately not invoked from
 scripts/gates.json or scripts/check.sh yet. Wiring it (and its --self-test)
@@ -75,7 +77,7 @@ RAISE_RULES = {
 
 
 def _load_classifier():
-    """Import count_lines/is_test_file from the sibling verify-core-size.py.
+    """Import the classifier from the sibling verify-core-size.py.
 
     The hyphenated filename is not importable by name, so load it by path.
     Resolved from THIS file's location, never from --root: a fixture root in
@@ -94,6 +96,7 @@ def _load_classifier():
 _classifier = _load_classifier()
 count_lines = _classifier.count_lines
 is_test_file = _classifier.is_test_file
+cfg_test_only_files = _classifier.cfg_test_only_files
 
 
 def configure_streams() -> None:
@@ -119,15 +122,17 @@ def load_json(path: Path, label: str):
         raise SystemExit(f"verify-shell-size: {label} is not valid JSON: {exc}") from exc
 
 
-def measure_scope(root: Path, scope_dir: Path):
+def measure_scope(root: Path, scope_dir: Path, excluded: set[Path] | None = None):
     """(total, file_count, per_file) for one tree, or None if it is missing."""
     source_dir = root / scope_dir
     if not source_dir.is_dir():
         return None
     per_file: list[tuple[str, int]] = []
     total = 0
+    if excluded is None:
+        excluded = cfg_test_only_files(root)
     for path in sorted(source_dir.rglob("*.rs")):
-        if is_test_file(path, source_dir):
+        if is_test_file(path, source_dir) or path.resolve() in excluded:
             continue
         # Generated shell shims are excluded: their source of truth is
         # scripts/shell-shims/manifest.json, counted below instead, so
@@ -152,7 +157,13 @@ def measure_scope(root: Path, scope_dir: Path):
 
 
 def measure(root: Path) -> dict:
-    return {name: measure_scope(root, scope_dir) for name, scope_dir in SCOPES.items()}
+    # One repo-wide reachability scan for all three scopes: a cfg(test)
+    # declaration naming a file inside a scope can live outside it.
+    excluded = cfg_test_only_files(root)
+    return {
+        name: measure_scope(root, scope_dir, excluded)
+        for name, scope_dir in SCOPES.items()
+    }
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -178,7 +189,8 @@ def baseline_document(measured: dict, description: str | None = None) -> dict:
         ),
         "measure": (
             "non-blank lines in production .rs files per tree, comments/strings "
-            "masked, test files and inline #[cfg(test)] mod blocks excluded "
+            "masked, test files, #[cfg(test)] module declarations/blocks, and "
+            "cfg(test)-only module files excluded "
             "(same classifier as scripts/verify/verify-core-size.py)"
         ),
     }
@@ -327,11 +339,14 @@ def self_test() -> int:
         return rc, out.getvalue() + err.getvalue()
 
     # Fixture trees. Counts by construction (non-blank, masked, test-stripped):
-    #   bridge lib.rs: 3 code lines; the comment, blank line, and the inline
-    #     #[cfg(test)] block do not count. big_tests.rs and tests/extra.rs are
-    #     whole test files and must not count at all.
-    #   desktop mod.rs: 2 code lines (a string body with braces is masked).
-    #   mobile mod.rs: 1 code line.
+    #   bridge lib.rs: 4 code lines; the comment, blank line, the inline
+    #     #[cfg(test)] block, and the #[cfg(test)] pub(crate) mod testing;
+    #     declaration do not count. big_tests.rs, tests/extra.rs, and the
+    #     cfg(test)-only testing.rs are whole test files and must not count.
+    #   desktop mod.rs: 2 code lines (a string body with braces is masked);
+    #     its cfg(test)-only test_pins.rs must not count either.
+    #   mobile mod.rs: 1 code line; the #[cfg(test)] #[path] pub(crate) mod
+    #     testing; declaration and its *_tests.rs target must not count.
     bridge_src = (
         "// a comment is not a line of code\n"
         "pub fn a() {}\n"
@@ -344,19 +359,35 @@ def self_test() -> int:
         "    #[test]\n"
         "    fn t() { assert!(true); }\n"
         "}\n"
+        "#[cfg(test)]\n"
+        "pub(crate) mod testing;\n"
     )  # 4 production lines: fn a, fn b {, a();, }
-    desktop_src = 'pub fn c() { let s = "}}}"; }\npub fn d() {}\n'  # 2 lines
-    mobile_src = "pub fn e() {}\n"  # 1 line
+    desktop_src = (
+        'pub fn c() { let s = "}}}"; }\n'
+        "pub fn d() {}\n"
+        "#[cfg(test)]\n"
+        '#[path = "test_pins.rs"]\n'
+        "mod test_pins;\n"
+    )  # 2 lines
+    mobile_src = (
+        "pub fn e() {}\n"
+        "#[cfg(test)]\n"
+        '#[path = "testing_tests.rs"]\n'
+        "pub(crate) mod testing;\n"
+    )  # 1 line
     test_src = "\n".join(f"fn helper_{i}() {{}}" for i in range(50)) + "\n"
 
     def build(root: Path, ceilings: dict | None) -> None:
         files = {
             "crates/kasirmu-bridge/src/lib.rs": bridge_src,
             "crates/kasirmu-bridge/src/big_tests.rs": test_src,
+            "crates/kasirmu-bridge/src/testing.rs": test_src,
             "crates/kasirmu-bridge/src/tests/extra.rs": test_src,
             "apps/desktop-tauri/src/commands/mod.rs": desktop_src,
+            "apps/desktop-tauri/src/commands/test_pins.rs": test_src,
             "apps/mobile-tauri/src/commands/mod.rs": mobile_src,
             "apps/mobile-tauri/src/commands/mod_tests.rs": test_src,
+            "apps/mobile-tauri/src/commands/testing_tests.rs": test_src,
         }
         for rel, text in files.items():
             path = root / rel
@@ -383,6 +414,8 @@ def self_test() -> int:
              "bridge measured 4 vs ceiling 4" in text, True)
         rung("test files excluded from mobile count",
              "mobile_commands measured 1 vs ceiling 1" in text, True)
+        rung("cfg(test)-only pins excluded from desktop count",
+             "desktop_commands measured 2 vs ceiling 2" in text, True)
 
         # One production line over in a shell: fail, naming the shell rule.
         desktop = root / "apps/desktop-tauri/src/commands/mod.rs"

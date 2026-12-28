@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "description": "Per-file production line budget (AGENTS.md \u00a76.2: production .rs files under 1,000 lines, preferably < 600). scripts/verify/verify-core-size.py fails when a production file exceeds its limit, or the limit recorded for it under 'files'. An exception must name its reason.",
-  "measure": "non-blank lines per production .rs file, masked and test-stripped (same classifier as the whole-crate ratchet)",
+  "description": "Per-file production line budget (AGENTS.md \u00a76.2: production .rs files under 1,000 lines, preferably < 600). scripts/verify/verify-core-size.py fails when a production file exceeds its limit, or the limit recorded for it under 'files'. An exception must name its reason. cfg(test)-only module files (testing.rs, test_helpers.rs, *_proptests.rs and kin, reached only through test-gated declarations) are excluded by the same reachability rule as the whole-crate ratchet (owner ruling 2026-12-28).",
+  "measure": "non-blank lines per production .rs file, masked and test-stripped, cfg(test)-only module files excluded (same classifier as the whole-crate ratchet)",
   "limit": 1000,
   "files": {}
 }
