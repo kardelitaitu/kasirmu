@@ -17569,7 +17569,7 @@
     "DESKTOP-GATE-CENSUS-PIN-DRIFT-01 - a scoped-read gate landed without its census pin, turning the shell suite red (FIXED 2026-12-27 round 115, testing lane, da2335c7d)",
     "SESSION-CLOCK-SEAM-NON-SEND-01 - the shared clock seam stopped both Tauri shells compiling under --all-features (FIXED 2026-12-27 round 156, testing lane, 3c0ab99d3)",
     "PROFILE-PHONE-15-DIGIT-TEST-STALE-01 - the E.164 ceiling moved to 15 digits and the older crate kept pinning 14 (FIXED 2026-12-27 round 156, testing lane, 807cb7213)",
-    "PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (OPEN, found round 114, testing lane)"
+    "PG-MIGRATION-CANNOT-CONVERGE-A-FLAG-TYPE-01 - an existing PostgreSQL database keeps its BOOLEAN flag and the next boot stops on a partial index (FIXED 2026-12-28, 2bfe54427; found round 114, testing lane)"
    ],
    "keywords": "amplop cabang cadangan call cancel cargo case dinamis diskon follow harga karyawan kategori kuota langganan lanjutkan license lisensi lokasi loyalitas opname outlet pajak pelanggan pembayaran pencabutan pengguna penjualan printing produk resume retur sinkronisasi src stok struk toko tsx v1 v2 v4 v7 verify why",
    "audited": "2026-09-29"
