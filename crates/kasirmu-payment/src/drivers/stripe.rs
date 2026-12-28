@@ -22,7 +22,6 @@ next: none | perf: N/A
 use async_trait::async_trait;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use foundation::{Currency, Money};
 use kasirmu_hal::types::DeviceInfo;
@@ -59,7 +58,10 @@ const STRIPE_API_BASE: &str = "https://api.stripe.com/v1";
 /// # }
 /// ```
 pub struct StripePaymentProcessor {
-    client: Arc<reqwest::Client>,
+    /// Hardened gateway client; `None` when it could not be built, in
+    /// which case calls refuse instead of falling back to a plain
+    /// proxy-honouring, redirect-following client.
+    client: Option<Arc<reqwest::Client>>,
     /// Whether to use card-present terminal API (vs card-not-present).
     card_present: bool,
     /// Base URL for the Stripe API (configurable for testing).
@@ -80,7 +82,7 @@ impl fmt::Debug for StripePaymentProcessor {
 impl Clone for StripePaymentProcessor {
     fn clone(&self) -> Self {
         Self {
-            client: Arc::clone(&self.client),
+            client: self.client.clone(),
             card_present: self.card_present,
             api_base: self.api_base.clone(),
         }
@@ -164,27 +166,15 @@ impl StripePaymentProcessor {
             HeaderValue::from_static("application/x-www-form-urlencoded"),
         );
 
-        let client = reqwest::Client::builder()
-            .default_headers(headers)
-            .no_proxy()
-            // COR-31: bound the client — 10s connect / 30s total, the same
-            // budget whatsapp.rs uses for a small JSON POST. Payments are
-            // idempotent at the API layer (charges via Idempotency-Key,
-            // refunds now via the caller-supplied key), so a timeout +
-            // retry cannot double-charge or double-refund.
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|e| {
-                tracing::error!(
-                    error = %e,
-                    "failed to build HTTP client for Stripe — using default"
-                );
-                reqwest::Client::new()
-            });
+        // COR-31 bounded (10s connect / 30s total; payments are
+        // idempotent at the API layer — charges via Idempotency-Key,
+        // refunds via the caller-supplied key — so a timeout + retry
+        // cannot double-charge or double-refund), no proxy, no
+        // redirects, fail-closed — see `super::hardened_payment_client`.
+        let client = super::hardened_payment_client(headers, "Stripe").map(Arc::new);
 
         Self {
-            client: Arc::new(client),
+            client,
             card_present,
             api_base: api_base.to_owned(),
         }
@@ -269,6 +259,13 @@ impl StripePaymentProcessor {
         }
     }
 
+    /// The hardened client, or a refusal when it could not be built.
+    fn http(&self) -> Result<&reqwest::Client, PaymentError> {
+        self.client
+            .as_deref()
+            .ok_or_else(|| PaymentError::Network("Stripe HTTP client unavailable".into()))
+    }
+
     /// Perform an HTTP POST to the Stripe API and return (status, body).
     ///
     /// `idempotency_key` is sent as the `Idempotency-Key` header when
@@ -280,7 +277,7 @@ impl StripePaymentProcessor {
         idempotency_key: Option<&str>,
     ) -> Result<(u16, String), PaymentError> {
         let url = format!("{}{}", self.api_base, path);
-        let mut request = self.client.post(&url).form(&form);
+        let mut request = self.http()?.post(&url).form(&form);
         if let Some(key) = idempotency_key {
             request = request.header("Idempotency-Key", key);
         }
@@ -301,7 +298,7 @@ impl StripePaymentProcessor {
     async fn get(&self, path: &str) -> Result<(u16, String), PaymentError> {
         let url = format!("{}{}", self.api_base, path);
         let resp = self
-            .client
+            .http()?
             .get(&url)
             .send()
             .await

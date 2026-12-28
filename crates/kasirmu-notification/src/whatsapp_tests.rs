@@ -1294,3 +1294,63 @@ fn debug_without_app_secret_and_custom_http_client() {
     let client = WhatsAppClient::new("123456", "token").with_app_secret(" padded ");
     assert_eq!(client.app_secret.as_deref(), Some(" padded "));
 }
+
+#[test]
+fn whatsapp_client_builder_is_hardened() {
+    // Behavioural proxy proof would need mutating process env, which
+    // races parallel tests; reqwest exposes neither proxy nor
+    // redirect config at runtime. Pin the builder shape on source;
+    // the redirect behaviour itself is proven live below.
+    let src = include_str!("whatsapp.rs");
+    assert!(
+        src.contains(".no_proxy()"),
+        "the WhatsApp client must not honour env/system proxies with the access token"
+    );
+    assert!(
+        src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the WhatsApp client must not follow redirects with the access token and body"
+    );
+    assert_eq!(
+        src.matches("reqwest::Client::builder()").count(),
+        1,
+        "whatsapp.rs must build clients only through the hardened http_client()"
+    );
+    assert!(
+        !src.contains("reqwest::Client::new()"),
+        "no plain Client::new() fallback may return to the WhatsApp path"
+    );
+}
+
+#[tokio::test]
+async fn whatsapp_send_does_not_follow_redirect_to_second_origin() {
+    // A 307 from the configured origin must not re-aim the send —
+    // bearer access token and message body included — at a second
+    // origin. The second stub would answer an accepted body, so a
+    // followed redirect would read as success.
+    let (second_base, mut second_rx) = stub_meta("200 OK", "", ACCEPTED_BODY).await;
+    let location = format!("location: {second_base}/123456/messages\r\n");
+    let (first_base, first_rx) = stub_meta("307 Temporary Redirect", &location, "{}").await;
+    let err = stub_client(first_base)
+        .send_text("+6281234567890", "hello-redirect-marker")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("307"),
+        "a redirect answer is an API error, not an accepted send: {err}"
+    );
+    let first = first_rx.await.unwrap().to_ascii_lowercase();
+    assert!(
+        first.contains("authorization: bearer token"),
+        "the send must carry the token to the configured origin: {first}"
+    );
+    assert!(
+        first.contains("hello-redirect-marker"),
+        "the send must carry its body to the configured origin: {first}"
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(300), &mut second_rx)
+            .await
+            .is_err(),
+        "the second origin must receive neither token nor body"
+    );
+}

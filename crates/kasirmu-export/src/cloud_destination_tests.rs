@@ -117,3 +117,30 @@ fn export_result_serialization() {
     assert!(json.contains("\"success\":true"));
     assert!(json.contains("\"rows_exported\":42"));
 }
+
+#[test]
+fn warehouse_client_builder_is_hardened() {
+    // Behavioural proxy proof would need mutating process env, which
+    // races parallel tests; reqwest exposes neither proxy nor
+    // redirect config at runtime. Pin the builder shape on source:
+    // warehouse requests carry bearer/session tokens, the Snowflake
+    // login password, exported rows and the signed GCP assertion.
+    let src = include_str!("cloud_destination.rs");
+    assert!(
+        src.contains(".no_proxy()"),
+        "the warehouse client must not honour env/system proxies with credentials"
+    );
+    assert!(
+        src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the warehouse client must not follow redirects with credentials and row bodies"
+    );
+    assert_eq!(
+        src.matches("reqwest::Client::builder()").count(),
+        1,
+        "cloud_destination.rs must build clients only through http_client()"
+    );
+    assert!(
+        !src.contains("reqwest::Client::new()"),
+        "no plain Client::new() fallback may return to the warehouse path"
+    );
+}

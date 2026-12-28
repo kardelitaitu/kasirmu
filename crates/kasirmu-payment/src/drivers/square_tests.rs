@@ -563,3 +563,25 @@ async fn square_receipt_without_created_at_still_timestamps() {
     assert!(!receipt.timestamp.is_empty());
     assert!(receipt.timestamp.contains('T'), "{}", receipt.timestamp);
 }
+
+#[tokio::test]
+async fn square_unbuildable_client_refuses_instead_of_plain_fallback() {
+    // Builder failure used to fall back to a plain client —
+    // unbounded, proxy-honouring, redirect-following, and missing
+    // the default auth header. Calls must refuse instead.
+    let mut proc = SquarePaymentProcessor::new(&test_api_key(), &test_location_id());
+    proc.client = None;
+    let err = proc
+        .post("/payments", &serde_json::json!({"amount": 1000}))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
+        "{err:?}"
+    );
+    let err = proc.get("/payments/pay_1").await.unwrap_err();
+    assert!(
+        matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
+        "{err:?}"
+    );
+}

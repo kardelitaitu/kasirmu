@@ -50,7 +50,6 @@ fixed 2026-09-14: QRIS acquirer hardcode removed from charge_qris() — the driv
 use async_trait::async_trait;
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use foundation::{Currency, Money};
 use kasirmu_hal::types::DeviceInfo;
@@ -95,7 +94,10 @@ const QRIS_EXPIRY_SECS: u64 = 300; // 5 minutes
 /// # }
 /// ```
 pub struct QrisPaymentProcessor {
-    client: Arc<reqwest::Client>,
+    /// Hardened gateway client; `None` when it could not be built, in
+    /// which case calls refuse instead of falling back to a plain
+    /// proxy-honouring, redirect-following client.
+    client: Option<Arc<reqwest::Client>>,
     /// Whether to use the sandbox endpoint.
     sandbox: bool,
     /// Base URL for the Midtrans API (configurable for testing).
@@ -124,7 +126,7 @@ impl fmt::Debug for QrisPaymentProcessor {
 impl Clone for QrisPaymentProcessor {
     fn clone(&self) -> Self {
         Self {
-            client: Arc::clone(&self.client),
+            client: self.client.clone(),
             sandbox: self.sandbox,
             api_base: self.api_base.clone(),
             acquirer: self.acquirer.clone(),
@@ -234,28 +236,17 @@ impl QrisPaymentProcessor {
         headers.insert(AUTHORIZATION, auth_value);
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
 
-        let client = reqwest::Client::builder()
-            .default_headers(headers)
-            .no_proxy()
-            // COR-31: bound the client — 10s connect / 30s total, same
-            // budget as the other payment drivers. The poll loop's own
-            // 60s budget sits above this per-request cap, so a stalled
-            // single status call now fails fast instead of hanging.
-            // Timeout is safe now that charges honor the caller key
-            // (PAY-2) and refunds accept a caller-supplied key.
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap_or_else(|e| {
-                tracing::error!(
-                    error = %e,
-                    "failed to build HTTP client for Midtrans — using default"
-                );
-                reqwest::Client::new()
-            });
+        // COR-31 bounded (10s connect / 30s total; the poll loop's
+        // own 60s budget sits above this per-request cap, so a stalled
+        // single status call fails fast instead of hanging, and
+        // timeout is safe now that charges honor the caller key,
+        // PAY-2, and refunds accept a caller-supplied key), no proxy,
+        // no redirects, fail-closed — see
+        // `super::hardened_payment_client`.
+        let client = super::hardened_payment_client(headers, "Midtrans").map(Arc::new);
 
         Self {
-            client: Arc::new(client),
+            client,
             sandbox,
             api_base: api_base.to_owned(),
             // No acquirer by default: the charge omits `qris.acquirer` so the
@@ -496,6 +487,13 @@ impl QrisPaymentProcessor {
         major_str.parse::<i64>().map_err(|_| bad())
     }
 
+    /// The hardened client, or a refusal when it could not be built.
+    fn http(&self) -> Result<&reqwest::Client, PaymentError> {
+        self.client
+            .as_deref()
+            .ok_or_else(|| PaymentError::Network("Midtrans HTTP client unavailable".into()))
+    }
+
     /// Perform a JSON POST to the Midtrans API and return (status, body).
     async fn post_json(
         &self,
@@ -504,7 +502,7 @@ impl QrisPaymentProcessor {
     ) -> Result<(u16, String), PaymentError> {
         let url = format!("{}{}", self.base_url(), path);
         let resp = self
-            .client
+            .http()?
             .post(&url)
             .json(&body)
             .send()
@@ -523,7 +521,7 @@ impl QrisPaymentProcessor {
     async fn get_json(&self, path: &str) -> Result<(u16, String), PaymentError> {
         let url = format!("{}{}", self.base_url(), path);
         let resp = self
-            .client
+            .http()?
             .get(&url)
             .send()
             .await

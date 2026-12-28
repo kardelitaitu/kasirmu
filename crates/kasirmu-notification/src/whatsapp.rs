@@ -37,7 +37,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Build the bounded HTTP client used for every Meta Graph call.
 ///
-/// COR-31: both constructors used a bare `reqwest::Client::new()`, which has
+/// COR-31: both constructors used a bare plain client, which has
 /// no timeout of any kind. A Meta endpoint that accepts the TCP connection
 /// and then never answers parks the send forever — the caller is awaiting
 /// `send()`, so the queued notification neither completes nor fails, and the
@@ -46,8 +46,18 @@ type HmacSha256 = Hmac<Sha256>;
 /// 10s connect / 30s total. This is a small JSON POST to a well-known API,
 /// not a bulk transfer, so it follows the 30s convention already used by
 /// `sync_client.rs` rather than the 120s budget the export path needs.
+///
+/// The builder also sets `no_proxy` and refuses redirects: every send
+/// carries the Meta access token as a bearer header plus the message
+/// body, and neither may be re-aimed by env/system proxy config or by
+/// a 3xx answer (reqwest follows up to 10 hops by default and strips
+/// only its known sensitive headers cross-host, so a 307 would carry
+/// the body to the redirect target). The Graph origin is fixed; a
+/// redirect answer surfaces as an API error instead.
 fn http_client() -> Option<reqwest::Client> {
     match reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(30))
         .build()
@@ -56,9 +66,10 @@ fn http_client() -> Option<reqwest::Client> {
         Err(e) => {
             // The builder only fails if the TLS backend cannot
             // initialise, which is fatal for any HTTPS use anyway.
-            // Falling back to Client::new() would quietly restore the
-            // unbounded hang COR-31 bounded (and may itself panic on
-            // the same TLS failure), so sends refuse as Config.
+            // Falling back to a plain client would quietly restore the
+            // unbounded hang COR-31 bounded, plus proxy honouring and
+            // redirect following for the access token (and may itself
+            // panic on the same TLS failure), so sends refuse as Config.
             tracing::error!(
                 error = %e,
                 "could not build bounded HTTP client for WhatsApp; sends will refuse"

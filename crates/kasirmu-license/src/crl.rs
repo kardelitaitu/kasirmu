@@ -360,7 +360,7 @@ pub async fn fetch_license_crl(base_url: Option<&str>) -> Result<CrlResponse, Li
     let default_url = license_server_url();
     let base = base_url.unwrap_or(&default_url).trim_end_matches('/');
     let url = format!("{base}/api/v1/license/crl");
-    let client = reqwest::Client::builder()
+    let client = crate::hardened_http_client_builder()
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| LicenseError::Internal(format!("failed to build HTTP client: {e}")))?;

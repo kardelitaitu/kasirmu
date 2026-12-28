@@ -1758,3 +1758,34 @@ async fn admin_api_refuses_blank_or_padded_tenant() {
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
     assert!(body["endpoints"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn webhook_client_builder_is_hardened() {
+    // The redirect behaviour is proven live above
+    // (`redirect_to_loopback_is_not_followed`); proxy honouring
+    // cannot be proven behaviourally without mutating process env,
+    // which races parallel tests, and reqwest exposes no runtime
+    // getter. Pin the builder shape on source: a proxy would
+    // resolve the webhook host outside the vetted address pin,
+    // restoring the DNS-rebind window, and would receive the signed
+    // delivery body. A builder failure already surfaces as an error
+    // (`send_pinned`), never a plain fallback.
+    let src = include_str!("outbound_webhooks.rs");
+    assert!(
+        src.contains(".no_proxy()"),
+        "the webhook client must not honour env/system proxies"
+    );
+    assert!(
+        src.contains(".redirect(reqwest::redirect::Policy::none())"),
+        "the webhook client must not follow redirects past the vetted destination"
+    );
+    assert_eq!(
+        src.matches("reqwest::Client::builder()").count(),
+        1,
+        "outbound_webhooks.rs must build clients only in send_pinned"
+    );
+    assert!(
+        !src.contains("reqwest::Client::new()"),
+        "no plain Client::new() fallback may return to webhook delivery"
+    );
+}

@@ -650,3 +650,25 @@ fn stripe_key_with_header_illegal_bytes_does_not_panic_construction() {
     );
     assert_eq!(proc.device_info().vendor, "Stripe");
 }
+
+#[tokio::test]
+async fn stripe_unbuildable_client_refuses_instead_of_plain_fallback() {
+    // Builder failure used to fall back to a plain client —
+    // unbounded, proxy-honouring, redirect-following, and missing
+    // the default auth header. Calls must refuse instead.
+    let mut proc = StripePaymentProcessor::new("sk_test_unbuildable", false);
+    proc.client = None;
+    let err = proc
+        .post("/payment_intents", vec![("amount", "1000")], None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
+        "{err:?}"
+    );
+    let err = proc.get("/payment_intents/pi_1").await.unwrap_err();
+    assert!(
+        matches!(&err, PaymentError::Network(msg) if msg.contains("unavailable")),
+        "{err:?}"
+    );
+}
