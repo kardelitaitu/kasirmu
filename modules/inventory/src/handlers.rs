@@ -233,7 +233,14 @@ impl InventoryStockHandler {
                 update_stmt.query_row(params![qty, now, &product_id], |r| r.get(0));
             match new_qty {
                 Ok(q) if q >= 0 => {
-                    tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3", params![qty, now, &product_id]).ok();
+                    // Scope to the canonical default location: the sale
+                    // event carries no location, and stock_summary is
+                    // keyed by (item_id, location_id), so an item-only
+                    // update would deduct from every location row and
+                    // break SUM(stock_summary) = inventory. This is the
+                    // same location-less rule the sync complete-sale
+                    // applier follows.
+                    tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![qty, now, &product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID]).ok();
                     info!(
                         sku,
                         qty = -qty,
@@ -306,7 +313,8 @@ impl InventoryStockHandler {
                     });
                 match new_qty {
                     Ok(q) if q >= 0 => {
-                        tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3", params![deduct_qty, now, &ingredient_product_id]).ok();
+                        // Canonical-location scoping as in the simple arm.
+                        tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![deduct_qty, now, &ingredient_product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID]).ok();
                         info!(
                             sku = ingredient_sku.as_deref().unwrap_or(""),
                             qty = -deduct_qty,

@@ -1732,3 +1732,72 @@ fn handler_deducts_a_bom_ingredient_down_to_exactly_zero() {
     assert_eq!(inventory_qty(&db, "p3"), 0);
     assert_eq!(stock_summary_qty(&db, "p3"), 0);
 }
+
+fn stock_summary_qty_at(db: &Arc<Mutex<Connection>>, item_id: &str, location_id: &str) -> i64 {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+        [item_id, location_id],
+        |x| x.get(0),
+    )
+    .unwrap()
+}
+
+/// Conservation across locations: `stock_summary` is keyed by
+/// (item_id, location_id), so a location-less sale deduction must move
+/// exactly ONE summary row — the canonical default location, the same
+/// rule the sync complete-sale applier follows for a payload with no
+/// location. An unscoped `WHERE item_id = ?` update deducts the sold
+/// quantity from EVERY location row: with 5 at the default and 45 at a
+/// second branch, a 2-unit sale left SUM(stock_summary) at 46 against
+/// `inventory` 48, silently destroying 2 units per extra location (and
+/// driving a thin location negative, as the summary has no qty CHECK).
+/// Both arms share the shape, so both are pinned here.
+#[test]
+fn handler_deducts_stock_summary_at_one_location_only() {
+    const DEFAULT_LOC: &str = "01926b3a-0000-7000-8000-000000000001";
+    const BRANCH_LOC: &str = "01926b3a-0000-7000-8000-000000000002";
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+                ('p1', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p3', 'FLOUR', 'Flour', 100, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES
+                ('p1', 50, '2025-01-01T00:00:00.000Z'),
+                ('p2', 5, '2025-01-01T00:00:00.000Z'),
+                ('p3', 50, '2025-01-01T00:00:00.000Z');
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+                ('p1', '01926b3a-0000-7000-8000-000000000001', 5, '2025-01-01T00:00:00.000Z'),
+                ('p1', '01926b3a-0000-7000-8000-000000000002', 45, '2025-01-01T00:00:00.000Z'),
+                ('p3', '01926b3a-0000-7000-8000-000000000001', 5, '2025-01-01T00:00:00.000Z'),
+                ('p3', '01926b3a-0000-7000-8000-000000000002', 45, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p3', 2);",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+
+    // Simple arm: 2 coffees off the aggregate and the default row only.
+    handler.handle(&sale_event("COFFEE", 2)).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 48);
+    assert_eq!(stock_summary_qty_at(&db, "p1", DEFAULT_LOC), 3);
+    assert_eq!(
+        stock_summary_qty_at(&db, "p1", BRANCH_LOC),
+        45,
+        "the branch row must not be deducted for a location-less sale"
+    );
+
+    // BOM arm: 2 cakes x 2 flour = 4 off the ingredient, same scoping.
+    handler.handle(&sale_event("CAKE", 2)).unwrap();
+    assert_eq!(inventory_qty(&db, "p3"), 46);
+    assert_eq!(stock_summary_qty_at(&db, "p3", DEFAULT_LOC), 1);
+    assert_eq!(
+        stock_summary_qty_at(&db, "p3", BRANCH_LOC),
+        45,
+        "the branch ingredient row must not be deducted either"
+    );
+}
