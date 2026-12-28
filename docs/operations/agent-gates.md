@@ -516,7 +516,7 @@ no measured mutation, no note explaining an absence, **and no runner**: zero hit
 `check.sh` and in every live workflow. The only path that reaches it is
 `verify-docker-all.sh:102` (STAGE 1), which `--self-test` exits before at `:83-86`. So the
 "A ✔ Persistence verified" line it prints had never been produced by CI at all — while
-`docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md:2203` <!-- dead-ref: ok: names a prose bullet in a dated record, not a symbol --> asserted it "runs the volume
+`docs/records/superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md:2203` <!-- dead-ref: ok: names a prose bullet in a dated record, not a symbol --> asserted it "runs the volume
 contract in CI".
 
 **Fixed:** a `--self-test` (7 cases, no daemon) grading the three verdicts every run

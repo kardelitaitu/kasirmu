@@ -270,10 +270,10 @@ async fn list_workspaces_for_store_scoped_uses_session_role() {
 ///    "no such table: store_profiles" and the FK then rejected the instance.
 /// The repair now resolves the names the target DB actually has.
 ///
-/// The repair lives in `list_workspaces` (the picker path, `workspaces.rs:109`); its sibling
-/// `list_workspaces_for_store_scoped` has none, so the terminal-management screen's
-/// cross-store picker still shows an empty grid. UN-IGNORE once the write both lands and is
-/// checked, and consider the sibling.
+/// The repair is `repair_store_db_from_global_rows` (`workspaces.rs:129`), called by
+/// `list_workspaces` (the picker path, `workspaces.rs:337`) and by its sibling
+/// `list_workspaces_for_store_scoped` (`workspaces.rs:994`), so the terminal-
+/// management screen's cross-store picker repairs the same way.
 #[tokio::test]
 async fn list_workspaces_repairs_from_global_when_the_store_db_is_empty() {
     // `picker_state` always seeds the store DB, so seed the GLOBAL db by hand. Raw SQL

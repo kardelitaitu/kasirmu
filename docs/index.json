@@ -6585,32 +6585,6 @@
    "audited": "2026-09-29"
   },
   {
-   "path": "docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md",
-   "class": "records",
-   "title": "Unify Auth & Sync to Northflank",
-   "lines": 1037,
-   "headings": [
-    "Unify Auth & Sync to Northflank",
-    "1. Current State (Two Servers)",
-    "2. Target State (One Deployment, Two Functions)",
-    "3. Data Layout (Two Databases)",
-    "4. Unified Auth Flow",
-    "5. Sync Protocol (Unchanged)",
-    "6. Migration Plan",
-    "7. Code Changes Required",
-    "8. Environment Variables",
-    "9. API Endpoints (One Deployment)",
-    "10. Backward Compatibility",
-    "11. Security, Reliability & Growth",
-    "11.5 Post-Implementation Review (2026-08-15)",
-    "12. Risk Mitigation",
-    "13. Timeline",
-    "14. Success Criteria"
-   ],
-   "keywords": "key postgres report row sinkronisasi sqlite tenant test v1 webhook",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/2026-08/2026-08-30-glm-5.3-tauri-app-review.md",
    "class": "records",
    "title": "GLM-5.3 Tauri App Review — Journal",
@@ -6702,15 +6676,6 @@
    "audited": "2026-09-29"
   },
   {
-   "path": "docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md",
-   "class": "records",
-   "title": "2026 08 31 glm 5.3f crates audit",
-   "lines": 67,
-   "headings": [],
-   "keywords": "campaign driver findings fully hal original part scanner",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/2026-09/2026-09-28-api-reference-audit.md",
    "class": "records",
    "title": "api-reference.md — Full Audit (anchor-by-anchor, full audit mode)",
@@ -6742,26 +6707,6 @@
     "4. Conclusion"
    ],
    "keywords": "api check footer licence license lisensi live phase reference stamp",
-   "audited": "2026-09-29"
-  },
-  {
-   "path": "docs/records/audits/2026-09/2026-09-29-desktop-launch-integrity-label.md",
-   "class": "records",
-   "title": "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
-   "lines": 207,
-   "headings": [
-    "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
-    "0. Summary",
-    "1. Symptoms",
-    "2. What was ruled out, and why the first two theories were wrong",
-    "3. Root cause — measured",
-    "4. The fix",
-    "5. What this one ACL also explains",
-    "6. Reusable diagnostics",
-    "7. Recontextualising two earlier commits",
-    "8. Open, and unrelated to this fix"
-   ],
-   "keywords": "app build cargo dev error indexmap kasirmu tauri v1",
    "audited": "2026-09-29"
   },
   {
@@ -9941,20 +9886,6 @@
    "audited": "2026-12-25"
   },
   {
-   "path": "docs/records/audits/code-quality-2026-07-20.md",
-   "class": "records",
-   "title": "Code Quality Audit — 0.0.14",
-   "lines": 51,
-   "headings": [
-    "Code Quality Audit — 0.0.14",
-    "P36-1: Dead Code",
-    "P36-2: cargo doc Coverage",
-    "P36-3: TODO/FIXME/HACK Audit"
-   ],
-   "keywords": "adr deferred display enum fields found public test",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/completeness-check-was-incomplete.md",
    "class": "records",
    "title": "The completeness check that was itself incomplete, and the kill-test that caught it (round 304)",
@@ -11181,20 +11112,6 @@
     "Maintenance Protocol"
    ],
    "keywords": "badge cashier css features licence lisensi pos rem rgba settings text token",
-   "audited": "2026-09-29"
-  },
-  {
-   "path": "docs/records/audits/dev-experience-2026-07-20.md",
-   "class": "records",
-   "title": "Developer Experience Audit — 2026-07-20",
-   "lines": 80,
-   "headings": [
-    "Developer Experience Audit — 2026-07-20",
-    "P43-1: Pre-commit Hook Hardening",
-    "P43-2: Dev Setup Scripts",
-    "P43-3: Scripts Audit"
-   ],
-   "keywords": "branding cache check coverage generate keys sinkronisasi sync test",
    "audited": "2026-09-29"
   },
   {
@@ -13163,20 +13080,6 @@
    "audited": "2026-09-29"
   },
   {
-   "path": "docs/records/audits/observability/logging-2026-07-20.md",
-   "class": "records",
-   "title": "Structured Logging & Observability — 0.0.14",
-   "lines": 78,
-   "headings": [
-    "Structured Logging & Observability — 0.0.14",
-    "P33-1: Structured Logging",
-    "P33-3: Prometheus Metrics",
-    "P33-4: Alert Thresholds"
-   ],
-   "keywords": "check counter health pull request sinkronisasi sync total tracing",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/once-queue-survives-clear.md",
    "class": "records",
    "title": "The once-queue survives clearAllMocks() (round 99)",
@@ -13453,29 +13356,6 @@
    ],
    "keywords": "branch cabang delete outlet scan section spec table tables test",
    "audited": "2026-10-15",
-   "token": "plan"
-  },
-  {
-   "path": "docs/records/audits/plan-product-images-review.md",
-   "class": "records",
-   "title": "Product Image Storage Plan - Review Summary",
-   "lines": 125,
-   "headings": [
-    "Product Image Storage Plan - Review Summary",
-    "Review Date: 2026-08-21",
-    "Executive Summary",
-    "✅ Consistency Check",
-    "✅ Technical Review",
-    "✅ Code Changes Required",
-    "✅ Risk Assessment",
-    "✅ Cost Impact",
-    "✅ Success Criteria",
-    "Reviewer Notes",
-    "Recommendation",
-    "Next Steps"
-   ],
-   "keywords": "add api core delete free produk server src tier v1",
-   "audited": "2026-09-29",
    "token": "plan"
   },
   {
@@ -19692,6 +19572,125 @@
     "SLO Targets"
    ],
    "keywords": "build cache cashier check fails min opname pos push run rust stock stok v0 v1 v2 v4",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-2026-08-15-unify-auth-and-sync.md",
+   "class": "records",
+   "title": "Unify Auth & Sync to Northflank",
+   "lines": 1037,
+   "headings": [
+    "Unify Auth & Sync to Northflank",
+    "1. Current State (Two Servers)",
+    "2. Target State (One Deployment, Two Functions)",
+    "3. Data Layout (Two Databases)",
+    "4. Unified Auth Flow",
+    "5. Sync Protocol (Unchanged)",
+    "6. Migration Plan",
+    "7. Code Changes Required",
+    "8. Environment Variables",
+    "9. API Endpoints (One Deployment)",
+    "10. Backward Compatibility",
+    "11. Security, Reliability & Growth",
+    "11.5 Post-Implementation Review (2026-08-15)",
+    "12. Risk Mitigation",
+    "13. Timeline",
+    "14. Success Criteria"
+   ],
+   "keywords": "key postgres report row sinkronisasi sqlite tenant test v1 webhook",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md",
+   "class": "records",
+   "title": "2026 09 29 2026 08 31 glm 5.3f crates audit",
+   "lines": 67,
+   "headings": [],
+   "keywords": "campaign driver findings fully hal original part scanner",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-code-quality-2026-07-20.md",
+   "class": "records",
+   "title": "Code Quality Audit — 0.0.14",
+   "lines": 51,
+   "headings": [
+    "Code Quality Audit — 0.0.14",
+    "P36-1: Dead Code",
+    "P36-2: cargo doc Coverage",
+    "P36-3: TODO/FIXME/HACK Audit"
+   ],
+   "keywords": "adr deferred display enum fields found public test",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-desktop-launch-integrity-label.md",
+   "class": "records",
+   "title": "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
+   "lines": 207,
+   "headings": [
+    "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
+    "0. Summary",
+    "1. Symptoms",
+    "2. What was ruled out, and why the first two theories were wrong",
+    "3. Root cause — measured",
+    "4. The fix",
+    "5. What this one ACL also explains",
+    "6. Reusable diagnostics",
+    "7. Recontextualising two earlier commits",
+    "8. Open, and unrelated to this fix"
+   ],
+   "keywords": "app build cargo dev error indexmap kasirmu tauri v1",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-dev-experience-2026-07-20.md",
+   "class": "records",
+   "title": "Developer Experience Audit — 2026-07-20",
+   "lines": 80,
+   "headings": [
+    "Developer Experience Audit — 2026-07-20",
+    "P43-1: Pre-commit Hook Hardening",
+    "P43-2: Dev Setup Scripts",
+    "P43-3: Scripts Audit"
+   ],
+   "keywords": "branding cache check coverage generate keys sinkronisasi sync test",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-logging-2026-07-20.md",
+   "class": "records",
+   "title": "Structured Logging & Observability — 0.0.14",
+   "lines": 78,
+   "headings": [
+    "Structured Logging & Observability — 0.0.14",
+    "P33-1: Structured Logging",
+    "P33-3: Prometheus Metrics",
+    "P33-4: Alert Thresholds"
+   ],
+   "keywords": "check counter health pull request sinkronisasi sync total tracing",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-plan-product-images-review.md",
+   "class": "records",
+   "title": "Product Image Storage Plan - Review Summary",
+   "lines": 125,
+   "headings": [
+    "Product Image Storage Plan - Review Summary",
+    "Review Date: 2026-08-21",
+    "Executive Summary",
+    "✅ Consistency Check",
+    "✅ Technical Review",
+    "✅ Code Changes Required",
+    "✅ Risk Assessment",
+    "✅ Cost Impact",
+    "✅ Success Criteria",
+    "Reviewer Notes",
+    "Recommendation",
+    "Next Steps"
+   ],
+   "keywords": "add api core delete free produk server src tier v1",
    "audited": "2026-09-29"
   },
   {

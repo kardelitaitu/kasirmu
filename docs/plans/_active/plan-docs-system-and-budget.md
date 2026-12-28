@@ -52,7 +52,7 @@ Three defects, in descending order of cost. All three regrow unless a checker wa
 | `docs/operations/agent-gates.md` | **3,550** | claim | DEFER — §6.1 (AGENTS.md cites it) |
 | `docs/records/campaigns/manager-2-journal.md` | **2,752** | record | DEFER — prior plan's deferral still stands (D2) |
 | `docs/plans/_done/done-todo-tablet-provisioned-workspaces-invisible-to-picker.md` (root) | **2,687** | in-flight | split — P1, then move in P2 |
-| `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | **split — DONE** (`e3467a06c`); the citation blocker dissolved on measurement — see §8 |
+| `docs/records/superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md` | **2,221** | record | **split — DONE** (`e3467a06c`); the citation blocker dissolved on measurement — see §8 |
 | `docs/plans/_done/done-todo-codebase-reliability.md` | **2,018** | in-flight | split — P1 |
 | `docs/records/audits/setup/setup-state-of-the-art.md` | **2,187** | record | split — P1 *(added 2026-12-07: the budget checker's first run found this row the plan's hand count missed)* |
 
