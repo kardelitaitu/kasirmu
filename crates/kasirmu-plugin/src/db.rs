@@ -691,10 +691,10 @@ fn extract_table_references(sql: &str) -> Vec<String> {
         // every upsert. A foreign-key action reads `ON UPDATE CASCADE`
         // (or SET NULL / NO ACTION / RESTRICT): the word after UPDATE is
         // the action, and capturing it false-rejects every such FK.
-        // Only the DO-/ON-prefixed forms are skipped, so a statement
-        // opening `UPDATE set SET ...` still names its table.
+        // Only the DO-/ON-prefixed forms are skipped, so `UPDATE set SET ...`
+        // still names its table; an absent whole match takes no skip.
         {
-            let before = sql[..cap.get(0).expect("whole match").start()].trim_end();
+            let before = cap.get(0).map_or("", |m| sql[..m.start()].trim_end());
             let prev_word_start = before
                 .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .map_or(0, |i| i + 1);
