@@ -57,6 +57,15 @@ fabricated or diluted a passing number, while null/list shapes died as bare
 tracebacks. Every graded number is therefore type- and range-checked, pct is
 cross-checked against covered/total (vitest truncates pct to two decimals, so
 the tolerance is 0.01), and per-file paths must be unique after normalisation.
+The one pct that cannot be cross-checked is a per-file 0/0 block: it carries
+no denominator, contributes nothing to any summed area, and the producer
+spells its pct three ways -- 100 (istanbul percent()), 0 (measured
+2026-12-29: 64 blocks across 16 files in one full vitest run, App.tsx among
+them, while 111 other 0/0 blocks in the same report carried 100), and the
+string "Unknown" (the blank-summary spelling in @vitest/istanbul-lib-coverage).
+All three are accepted for an exact 0/0 and nothing else is; an aggregate or
+area metric with a zero denominator still refuses, because that floor would
+otherwise pass unmeasured.
 
 Exit codes follow the house law: 0 = graded and every metric at or above its
 floor, 1 = a metric below its floor, 2 = an input would not open or parse (a
@@ -164,8 +173,10 @@ def _validate_metric_block(block: object, label: str,
     Counts are exact ints (type, not isinstance: bool) with
     0 <= covered <= total; pct must agree with covered/total within the
     two-decimal truncation vitest applies. A per-file 0/0 block is
-    legitimate (istanbul emits pct=100 for it); an aggregate metric with a
-    zero denominator is unmeasured, not 100%.
+    legitimate and its pct is producer spelling, not a measurement --
+    100, 0, or "Unknown" (see the module docstring for the 2026-12-29
+    measurement); any other pct on a 0/0 block still refuses. An aggregate
+    metric with a zero denominator is unmeasured under every spelling.
     """
     if not isinstance(block, dict):
         raise ValueError(f"{label} is not an object")
@@ -182,12 +193,23 @@ def _validate_metric_block(block: object, label: str,
                                or block["skipped"] < 0):
         raise ValueError(f"{label} skipped must be a non-negative integer "
                          f"(got {block['skipped']!r})")
+    if total == 0 and not require_denominator:
+        # Exact 0/0 (covered <= total above pins covered to 0): the block
+        # adds 0 to every covered/total sum, so its pct cannot fabricate
+        # or dilute a pass -- it is whichever spelling the producer used.
+        # Type-checked, not equality-checked alone: False == 0 would
+        # otherwise slip a bool through. Any other value (50, "0", null,
+        # NaN) is not a producer shape and still refuses.
+        raw_pct = block["pct"]
+        if raw_pct == "Unknown" or (type(raw_pct) in (int, float)
+                                    and raw_pct in (0, 100)):
+            return
+        raise ValueError(
+            f"{label}.pct is {raw_pct!r} for a 0/0 block "
+            f"(producers emit 0, 100 or 'Unknown')")
     pct = _pct_value(block["pct"], f"{label}.pct")
     if total == 0:
-        if require_denominator:
-            raise ValueError(f"{label} has a zero denominator; the metric is unmeasured")
-        if pct != 100.0:
-            raise ValueError(f"{label}.pct is {pct} for a 0/0 block (istanbul emits 100)")
+        raise ValueError(f"{label} has a zero denominator; the metric is unmeasured")
     elif abs(pct - covered / total * 100.0) > 0.01 + 1e-9:
         raise ValueError(
             f"{label}.pct {pct} disagrees with covered/total "
@@ -645,6 +667,21 @@ def self_test() -> int:
           lambda s: s.update({"/r/ui/src/features/demo/./a.ts": s[_area_key]}))
     _case("area pct inconsistent with counts",
           lambda s: [s[_area_key][m].update(pct=0.0) for m in METRICS])
+    # The 0/0 acceptance is exact-shape only: a pct no producer emits, a
+    # stringified number, and a bool (False == 0) all still refuse, as does
+    # "Unknown" on a block that HAS a denominator to cross-check.
+    for _label, _val in (("50", 50), ("string 0", "0"), ("bool", False),
+                         ("null", None)):
+        _case(f"area 0/0 pct {_label}",
+              lambda s, v=_val: [s[_area_key][m].update(covered=0, total=0, pct=v)
+                                 for m in METRICS])
+    _case("area pct Unknown with a denominator",
+          lambda s: [s[_area_key][m].update(pct="Unknown") for m in METRICS])
+    # The aggregate never gets the per-file 0/0 spellings: unmeasured is
+    # unmeasured at pct 0 and "Unknown" exactly as at pct 100 (above).
+    for _label, _val in (("0", 0), ("Unknown", "Unknown")):
+        _case(f"total zero denominator pct {_label}",
+              lambda s, v=_val: s["total"]["lines"].update(covered=0, total=0, pct=v))
     for _label, _bad_summary in _bad:
         try:
             grade(_bad_summary, floors, area_floors)
@@ -675,6 +712,31 @@ def self_test() -> int:
         print(f"FAIL self-test: a 0/0 file beside measured files was rejected: {findings}",
               file=sys.stderr)
         failures += 1
+    # The measured full-run shape (2026-12-29): App.tsx and 15 other files
+    # carry 0/0 at pct=0 while sibling 0/0 blocks carry pct=100. Beside
+    # measured files it must grade on the measured sums alone -- the 0/0
+    # file neither refuses the report nor moves the area number.
+    for _spelling in (0, "Unknown"):
+        _zero_pct = _valid()
+        _zero_pct["/r/ui/src/features/demo/empty.ts"] = {
+            m: {"covered": 0, "total": 0, "pct": _spelling} for m in METRICS}
+        code, findings = grade(_zero_pct, floors, area_floors)
+        if code != 0:
+            print(f"FAIL self-test: a 0/0 file at pct={_spelling!r} beside measured "
+                  f"files was rejected: {findings}", file=sys.stderr)
+            failures += 1
+    # But an area whose ONLY file is 0/0 (pct=0 spelling) has no measured
+    # denominator: accepting the spelling must not pass its floor vacuously.
+    _only_zero = _summary(above)
+    _only_zero["/r/ui/src/features/demo/empty.ts"] = {
+        m: {"covered": 0, "total": 0, "pct": 0} for m in METRICS}
+    try:
+        grade(_only_zero, floors, area_floors)
+        print("FAIL self-test: an area of only 0/0 pct=0 files graded clean",
+              file=sys.stderr)
+        failures += 1
+    except ValueError:
+        pass
     _trunc = _valid()
     _trunc["total"]["lines"] = {"covered": 196, "total": 198, "pct": 98.98}
     code, findings = grade(_trunc, floors, area_floors)
@@ -798,7 +860,7 @@ def self_test() -> int:
     if failures:
         print(f"self-test: {failures} FAILURE(S)", file=sys.stderr)
         return 1
-    print("self-test: OK (60 cases -- real measurement passes, one shortfall fires, an exact"
+    print("self-test: OK (70 cases -- real measurement passes, one shortfall fires, an exact"
           " floor passes, an absent metric refuses, a zeroed area fails while the aggregate"
           " holds, a grouped area is weighted by lines, --suggest proposes only raises (a"
           " pair at measured-2 earns nothing, a below-floor metric earns nothing), and"

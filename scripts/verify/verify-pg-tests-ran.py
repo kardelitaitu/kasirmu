@@ -193,7 +193,17 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # in a tree the census already walks (apps/cloud-server, crates/kasirmu-api),
 # so membership is unchanged -- population size, not scope -- and the
 # floor stays put.
-ARM_BASELINE = 177  # measured 2026-12-28 -- see the census history above
+# +2 measured 2026-12-29: per-file census at the 177 pin (2bfe54427) vs
+# HEAD (608c51cef) attributes the whole delta to one file --
+# crates/kasirmu-api/src/pg/sales_tests.rs 13 -> 15, the two foreign-parent
+# line cases added by 449a7fb0f (the pg_sales_line_filed_under_foreign_sale
+# and pg_sales_refund_line_filed_under_foreign_refund cases), each with the
+# loud eprintln! skip arm this census counts (return without pg-tests,
+# panic! with it). The file count holds at 33 and membership is unchanged
+# -- the arms sit in crates/kasirmu-api, a tree the census already walks --
+# so this is population size, not scope, the silent channel still measures
+# 0, and the floor stays put.
+ARM_BASELINE = 179  # measured 2026-12-29 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -531,7 +541,7 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2026-12-28 across 33 files in 3 crates).\n"
+            f"      {ARM_BASELINE} measured 2026-12-29 across 33 files in 3 crates).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"
