@@ -1203,3 +1203,39 @@ fn whitespace_only_webhook_credentials_are_absent() {
     assert_eq!(config.square_webhook_signature_key, None);
     assert_eq!(config.midtrans_server_key, None);
 }
+
+/// Blank/padded URL settings follow the credential rule above. A blank
+/// `SQUARE_WEBHOOK_URL` counted as configured, so the handler skipped
+/// its fail-closed "not configured" 500 and verified every Square
+/// signature against "" — a permanent 401 that reads as forgery, not
+/// misconfiguration, while paid sales never finalise. A padded (CRLF
+/// env file) URL fails the same signature check byte-for-byte. A
+/// whitespace `OZ_REDIS_URL` likewise counted as configured, failed to
+/// connect, and silently downgraded the shared rate limiter to the
+/// per-process fallback; a padded valid Redis URL did the same.
+#[test]
+fn blank_or_padded_url_settings_are_absent_or_trimmed() {
+    let blank = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        ("SQUARE_WEBHOOK_URL", "  \r\n"),
+        ("OZ_REDIS_URL", "   "),
+    ]))
+    .expect("blank URL settings boot as absent");
+    assert_eq!(blank.square_webhook_url, None);
+    assert_eq!(blank.redis_url, None);
+
+    let padded = CloudServerConfig::from_lookup(lookup_of(&[
+        ("OZ_ADMIN_KEY", "test-admin-key"),
+        (
+            "SQUARE_WEBHOOK_URL",
+            " https://example.com/webhooks/square\r",
+        ),
+        ("OZ_REDIS_URL", "\tredis://cache:6379\n"),
+    ]))
+    .expect("padded URL settings boot trimmed");
+    assert_eq!(
+        padded.square_webhook_url.as_deref(),
+        Some("https://example.com/webhooks/square")
+    );
+    assert_eq!(padded.redis_url.as_deref(), Some("redis://cache:6379"));
+}
