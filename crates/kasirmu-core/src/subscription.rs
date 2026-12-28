@@ -225,6 +225,25 @@ impl LicenceClaims {
     }
 }
 
+/// The one `tenant_subscription` row mapper, shared by the primary lookup
+/// and the `default`-tenant fallback in [`TenantSubscription::load_with_public_key`]
+/// so the two doors cannot drift apart on column order.
+fn subscription_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TenantSubscription> {
+    Ok(TenantSubscription {
+        tenant_id: row.get(0)?,
+        tier: SubscriptionTier::from_db(&row.get::<_, String>(1)?),
+        status: row.get(2)?,
+        expires_at: row.get(3)?,
+        max_locations: row.get(4)?,
+        max_pos_instances: row.get(5)?,
+        allowed_types_json: row.get(6)?,
+        signature: row.get(7)?,
+        signed_payload: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+        api_key: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+        updated_at: row.get(10)?,
+    })
+}
+
 impl TenantSubscription {
     /// Load the subscription for a tenant from the global database.
     ///
@@ -259,21 +278,7 @@ impl TenantSubscription {
              WHERE tenant_id = ?1",
         )?;
 
-        let result = stmt.query_row(params![tenant_id], |row| {
-            Ok(TenantSubscription {
-                tenant_id: row.get(0)?,
-                tier: SubscriptionTier::from_db(&row.get::<_, String>(1)?),
-                status: row.get(2)?,
-                expires_at: row.get(3)?,
-                max_locations: row.get(4)?,
-                max_pos_instances: row.get(5)?,
-                allowed_types_json: row.get(6)?,
-                signature: row.get(7)?,
-                signed_payload: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-                api_key: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
-                updated_at: row.get(10)?,
-            })
-        });
+        let result = stmt.query_row(params![tenant_id], subscription_from_row);
 
         match result {
             Ok(sub) => Ok(Some(sub.normalise_entitlement(public_key_pem))),
@@ -289,21 +294,7 @@ impl TenantSubscription {
                          ORDER BY (CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END), updated_at DESC
                          LIMIT 1",
                     )?;
-                    let fallback_result = fallback_stmt.query_row([], |row| {
-                        Ok(TenantSubscription {
-                            tenant_id: row.get(0)?,
-                            tier: SubscriptionTier::from_db(&row.get::<_, String>(1)?),
-                            status: row.get(2)?,
-                            expires_at: row.get(3)?,
-                            max_locations: row.get(4)?,
-                            max_pos_instances: row.get(5)?,
-                            allowed_types_json: row.get(6)?,
-                            signature: row.get(7)?,
-                            signed_payload: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-                            api_key: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
-                            updated_at: row.get(10)?,
-                        })
-                    });
+                    let fallback_result = fallback_stmt.query_row([], subscription_from_row);
                     match fallback_result {
                         Ok(sub) => Ok(Some(sub.normalise_entitlement(public_key_pem))),
                         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),

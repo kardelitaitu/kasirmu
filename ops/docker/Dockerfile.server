@@ -87,6 +87,7 @@ COPY modules/reporting/Cargo.toml modules/reporting/
 COPY modules/terminal/Cargo.toml modules/terminal/
 COPY modules/currency/Cargo.toml modules/currency/
 COPY modules/loyalty/Cargo.toml modules/loyalty/
+COPY modules/topology/Cargo.toml modules/topology/
 COPY modules/giftcards/Cargo.toml modules/giftcards/
 COPY modules/kitchen/Cargo.toml modules/kitchen/
 COPY modules/promotions/Cargo.toml modules/promotions/
@@ -129,7 +130,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
              modules/sales/src modules/inventory/src \
              modules/crm/src modules/tax/src modules/settings/src \
              modules/staff/src modules/reporting/src modules/terminal/src \
-             modules/currency/src modules/loyalty/src \
+             modules/currency/src modules/loyalty/src modules/topology/src \
              modules/giftcards/src modules/kitchen/src \
              modules/promotions/src modules/purchasing/src \
              apps/cloud-server/src apps/desktop-tauri/src apps/mobile-tauri/src \
@@ -169,6 +170,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
     && echo "// dummy" > modules/terminal/src/lib.rs \
     && echo "// dummy" > modules/currency/src/lib.rs \
     && echo "// dummy" > modules/loyalty/src/lib.rs \
+    && echo "// dummy" > modules/topology/src/lib.rs \
     && echo "// dummy" > modules/giftcards/src/lib.rs \
     && echo "// dummy" > modules/kitchen/src/lib.rs \
     && echo "// dummy" > modules/promotions/src/lib.rs \
