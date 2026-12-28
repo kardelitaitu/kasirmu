@@ -356,6 +356,75 @@ fn whole_ticket_recall_still_applies() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+fn seed_pending_line(db: &rusqlite::Connection) {
+    seed_served_ticket(db);
+    db.execute_batch(
+        "UPDATE kds_orders SET status = 'pending';
+         UPDATE kds_line_items SET item_status = 'pending';",
+    )
+    .unwrap();
+}
+
+fn bumped_event(kds_order_id: &str, line_item_id: &str) -> crate::lan_server::KdsSyncEvent {
+    crate::lan_server::KdsSyncEvent::LineItemBumped(crate::lan_server::KdsLineItemBumped {
+        kds_order_id: kds_order_id.to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        line_item_id: line_item_id.to_string(),
+        stations: Vec::new(),
+        to_status: "preparing".to_string(),
+        bumped_by: None,
+        occurred_at: "2026-12-28T10:00:00Z".to_string(),
+    })
+}
+
+fn line_status(db: &rusqlite::Connection) -> String {
+    kasirmu_core::db::Store::new(db)
+        .get_kds_order_lines("kds-line-recall")
+        .unwrap()
+        .pop()
+        .expect("seeded line")
+        .item_status
+}
+
+#[test]
+fn line_bump_naming_another_ticket_does_not_bump_this_line() {
+    // The wire contract scopes the event by (kds_order_id, line_item_id):
+    // the producer always names the line's parent ticket. The uplink arm
+    // used only line_item_id, so a bump claiming another ticket moved
+    // this ticket's line — the desktop twin of the mobile fix.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(&db, &bumped_event("kds-other", "kds-line-recall-line"));
+    assert_eq!(
+        line_status(&db),
+        "pending",
+        "a bump naming another ticket must not move this ticket's line"
+    );
+}
+
+#[test]
+fn line_bump_naming_its_own_ticket_still_applies() {
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(
+        &db,
+        &bumped_event("kds-line-recall", "kds-line-recall-line"),
+    );
+    assert_eq!(line_status(&db), "preparing");
+}
+
+#[test]
+fn line_bump_with_blank_or_unknown_scope_moves_nothing() {
+    // Blank scope names no ticket; an unknown ticket is a bump for a
+    // ticket this board never ingested. Neither may move a line.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(&db, &bumped_event("", "kds-line-recall-line"));
+    apply_uplink_kds_event(&db, &bumped_event("kds-line-recall", ""));
+    apply_uplink_kds_event(&db, &bumped_event("kds-ghost", "kds-line-recall-line"));
+    assert_eq!(line_status(&db), "pending");
+}
+
 fn cached_ticket() -> crate::lan_server::KdsQueueTicket {
     let db = kasirmu_core::migrations::fresh_db();
     seed_served_ticket(&db);

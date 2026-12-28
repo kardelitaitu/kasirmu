@@ -413,6 +413,25 @@ fn apply_uplink_kds_event(db: &rusqlite::Connection, event: &crate::lan_server::
     let store = kasirmu_core::db::Store::new(db);
     match event {
         crate::lan_server::KdsSyncEvent::LineItemBumped(bump) => {
+            // The wire contract scopes this event by (kds_order_id,
+            // line_item_id): the producer always names the line's parent
+            // ticket. This arm used only line_item_id, so a bump claiming
+            // one ticket moved a line on another — and a blank or unknown
+            // ticket scope moved it too. The caller holds the db lock
+            // across the arm, so the membership check and the write cannot
+            // be split by another LAN event.
+            let belongs = store
+                .get_kds_order_lines(&bump.kds_order_id)
+                .map(|lines| lines.iter().any(|l| l.id == bump.line_item_id))
+                .unwrap_or(false);
+            if !belongs {
+                tracing::warn!(
+                    order = %bump.kds_order_id,
+                    line = %bump.line_item_id,
+                    "refusing a KDS line bump whose line does not belong to the named ticket"
+                );
+                return;
+            }
             match store.try_apply_remote_kds_line_bump(&bump.line_item_id, &bump.to_status) {
                 // A refusal is a stale replay the state machine absorbed
                 // (`Ok(false)`); only a real failure deserves a log line.
