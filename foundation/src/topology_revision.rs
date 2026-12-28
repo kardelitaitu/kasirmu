@@ -15,8 +15,9 @@ use crate::topology_envelope::{TopologyEnvelopeError, validation};
 /// Everything a revision row records beyond the graph itself (ADR #46 §2).
 ///
 /// The workspace fields are COUNTS, not contents: Apply already has them in
-/// hand at `commands.rs:272-274`, and they let a history row explain itself
-/// ("this Apply archived 3 workspaces") without duplicating another table's
+/// hand at `crates/kasirmu-bridge/src/topology/commands.rs:905-907`, and
+/// they let a history row explain itself ("this Apply archived 3
+/// workspaces") without duplicating another table's
 /// rows or growing without bound.
 ///
 /// They are the REQUEST lengths. That is the same thing as what was applied,

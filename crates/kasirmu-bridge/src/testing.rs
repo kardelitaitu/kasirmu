@@ -120,19 +120,19 @@ pub fn temp_conn() -> Connection {
 /// # The no-seam proof — read this before "fixing" a red licence fixture
 ///
 /// **No test in this crate can mint a signature that verifies.**
-/// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:170`)
+/// `verify_license_signature` (`crates/kasirmu-license/src/crl.rs:179`)
 /// takes only `(payload, signature_base64)`: no key parameter, and it reads the
 /// key from the build-time `include_str!` of `crates/kasirmu-license/oz-license.key.pub`
-/// (`:53`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:283`) and the
-/// RSA verify at `crates/kasirmu-license/src/crl.rs:170`. That is the PUBLIC half of a keypair whose PRIVATE half is not
-/// in this checkout — `*.key` is git-ignored (`.gitignore:69`) and
+/// (`crates/kasirmu-license/src/lib.rs:61`) through `load_public_key()` (`crates/kasirmu-license/src/crl.rs:283`) and the
+/// RSA verify at `crates/kasirmu-license/src/crl.rs:179`. That is the PUBLIC half of a keypair whose PRIVATE half is not
+/// in this checkout — `*.key` is git-ignored (`.gitignore:79`) and
 /// `crates/kasirmu-core/oz-license.key` is absent from disk — so nothing a test
 /// writes can produce the RSA-2048 PKCS1v15/SHA-256 signature the embedded key
 /// accepts. Nor is there a seam to inject one: no parameter, no trait, no
 /// thread-local, no injected verifier, and all FOUR call sites reach it
-/// directly: `crates/kasirmu-core/src/subscription.rs:294` (`TenantSubscription::verify_signature`),
-/// `license.rs:810` (the stored settings pair), and
-/// `crates/kasirmu-license/src/lib.rs:485` and `:530` — the two server-response
+/// directly: `crates/kasirmu-core/src/subscription.rs:370` (`TenantSubscription::verify_signature`),
+/// `license.rs:866` (the stored settings pair), and
+/// `crates/kasirmu-license/src/lib.rs:562` and `:615` — the two server-response
 /// verifications on activate and refresh. Four, not two: a lane that greps four
 /// callers against a block that names two concludes this proof is STALE and
 /// re-opens the very seam the paragraph exists to close.
@@ -191,13 +191,13 @@ pub fn temp_conn() -> Connection {
 /// fork on them, because that command forks on its own, three ways, and not one
 /// of the three projects the fail-closed pair:
 ///
-/// - `license.rs:810-817` — a STORED pair that will not verify yields
+/// - `license.rs:810-818` — a STORED pair that will not verify yields
 ///   `InvalidSignature` with `tier: None` (and `payload: None`), in BOTH profiles;
 /// - `license.rs:929-938` — no stored pair yields `Missing` with `tier: None` in
 ///   release, while `license.rs:918-928` yields `is_active: true` / `Valid` /
 ///   `tier: Some("free")` in DEBUG — opposite projections of the same absent row,
 ///   neither of them the `Unavailable` + Free pair the consts pin;
-/// - `license.rs:873-882` — a third fork: an EXPIRED payload that verified reads
+/// - `license.rs:873-883` — a third fork: an EXPIRED payload that verified reads
 ///   `Valid` / `is_active: true` in debug and `Expired` in release.
 ///
 /// Check those ranges before reusing this answer there. Asserting `FAIL_CLOSED_TIER`
@@ -369,7 +369,7 @@ pub const FAIL_CLOSED_GATES_LOCKED: bool = false;
 /// `free`-stamped row.
 ///
 /// A command that propagates the seeded subscription row (`sub.verify_signature()?` -
-/// `staff.rs:1210`, `auth.rs:1212`, `terminals.rs:508`, `workspaces.rs:415`,
+/// `staff.rs:803`, `auth.rs:1250`, `terminals.rs:519`, `workspaces.rs:412`,
 /// `inventory` create-location and the profile-scoped location commands) returns an
 /// ERROR when the row it reads does not verify. Since 19-09-26 that is NOT the release
 /// profile: `verify_signature` honours the bootstrap sentinel whenever `tier_key()` is

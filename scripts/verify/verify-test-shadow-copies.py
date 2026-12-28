@@ -92,6 +92,85 @@ def read(path):
         return ""
 
 
+def _match_delim(text, i, opener, closer):
+    """Index of the closer balancing the opener at i, or -1 if unbalanced."""
+    depth, j = 0, i
+    while j < len(text):
+        c = text[j]
+        if c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return -1
+
+
+def _skip_space(text, i):
+    while i < len(text) and text[i] in " \t\n\r":
+        i += 1
+    return i
+
+
+def _scan_return_type(text, i):
+    """Index of the '{' ending the return-type annotation at i, or -1.
+
+    i points at the ':' after the parameter list. A generic annotation like
+    `: Array<{ a: number }>` carries braces of its own, so only a '{' at
+    angle depth zero ends it; a ';' at depth zero means a declaration with
+    no body, and running off the end is likewise no body.
+    """
+    angle = 0
+    j = i + 1
+    while j < len(text):
+        c = text[j]
+        if c == "<":
+            angle += 1
+        elif c == ">":
+            angle -= 1
+        elif c == "{" and angle == 0:
+            return j
+        elif c == ";" and angle == 0:
+            return -1
+        j += 1
+    return -1
+
+
+def _after_params(text, close):
+    """Index where the body search starts, after params and any return type.
+
+    -1 when the return-type annotation proves there is no body.
+    """
+    i = _skip_space(text, close + 1)
+    if i < len(text) and text[i] == ":":
+        return _scan_return_type(text, i)
+    return i
+
+
+def _body_block(text, i):
+    """(body_text, ok) for the first brace block at or after i.
+
+    If the next non-space character after a block is another '{', that block
+    was an object-literal return type and the body follows it. A ';' or '='
+    before any '{' means there is no body to take.
+    """
+    while i < len(text):
+        if text[i] == "{":
+            end = _match_delim(text, i, "{", "}")
+            if end < 0:
+                return "", False
+            k = _skip_space(text, end + 1)
+            if k < len(text) and text[k] == "{":
+                i = k
+                continue
+            return text[i:end + 1], True
+        elif text[i] in ";=":
+            return "", False
+        i += 1
+    return "", False
+
+
 def find_body(text, start):
     """Return (body_text, ok) for the function body whose search began at `start`.
 
@@ -102,58 +181,13 @@ def find_body(text, start):
     as a collision. So after taking a candidate brace block, if the next non-space
     character is another '{', the block was a return type and we keep looking.
     """
-    def match_delim(i, opener, closer):
-        depth, j = 0, i
-        while j < len(text):
-            c = text[j]
-            if c == opener:
-                depth += 1
-            elif c == closer:
-                depth -= 1
-                if depth == 0:
-                    return j
-            j += 1
-        return -1
-
-    close = match_delim(start, "(", ")")
+    close = _match_delim(text, start, "(", ")")
     if close < 0:
         return "", False
-    i = close + 1
-    # Skip a generic return-type annotation like `: Array<{ a: number }>`
-    while i < len(text) and text[i] in " \t\n\r":
-        i += 1
-    if i < len(text) and text[i] == ":":
-        j = i + 1
-        angle = 0
-        while j < len(text):
-            c = text[j]
-            if c == "<":
-                angle += 1
-            elif c == ">":
-                angle -= 1
-            elif c == "{" and angle == 0:
-                break
-            elif c == ";" and angle == 0:
-                return "", False
-            j += 1
-        i = j
-    while i < len(text):
-        if text[i] == "{":
-            end = match_delim(i, "{", "}")
-            if end < 0:
-                return "", False
-            k = end + 1
-            while k < len(text) and text[k] in " \t\n\r":
-                k += 1
-            if k < len(text) and text[k] == "{":
-                # This block was a return type; the body follows.
-                i = k
-                continue
-            return text[i:end + 1], True
-        elif text[i] in ";=" or i >= len(text):
-            return "", False
-        i += 1
-    return "", False
+    i = _after_params(text, close)
+    if i < 0:
+        return "", False
+    return _body_block(text, i)
 
 
 def tokens(body):
@@ -268,6 +302,14 @@ def collect_prod_consts(dirs=None):
             for fn in files:
                 if not fn.endswith((".ts", ".tsx")):
                     continue
+                # Same test-file exclusion as collect_prod: a colocated suite
+                # (features/terminals/TerminalManagementScreen.branches.test.tsx)
+                # is not production, so its generic fixture consts (bundle,
+                # l10n, BOUND/UNBOUND) must not make every sibling suite that
+                # declares the same names a shadow copy -- that read as 54
+                # findings, all test-vs-test.
+                if fn.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
+                    continue
                 path = os.path.join(root, fn)
                 for name, entries in consts_in(read(path)).items():
                     for val, kind, _ln in entries:
@@ -275,95 +317,275 @@ def collect_prod_consts(dirs=None):
     return prod
 
 
-def scan(threshold=THRESHOLD, root=None):
-    # r219: root is the r166 contract seam. When given, EVERY evidence source
-    # hangs under it -- the production walk, the __tests__ walk, and the paths
-    # printed in findings -- so a fixture's verdict names fixture files. When
-    # None, the module globals stand, which is what the self-test patches.
-    base = REPO if root is None else os.path.abspath(root)
-    prod_dirs = (PROD_DIRS if root is None
-                 else [os.path.join(base, "ui", "src", d) for d in
-                       ("features", "hooks", "utils", "api", "contexts",
-                        "platform", "components")])
-    test_dir = TEST_DIR if root is None else os.path.join(base, "ui", "src", "__tests__")
-    prod = collect_prod(prod_dirs)
+def _scan_dirs(root):
+    """(base, prod_dirs, test_dir) for a scan.
+
+    r219: root is the r166 contract seam. When given, EVERY evidence source
+    hangs under it -- the production walk, the __tests__ walk, and the paths
+    printed in findings -- so a fixture's verdict names fixture files. When
+    None, the module globals stand, which is what the self-test patches.
+    """
+    if root is None:
+        return REPO, PROD_DIRS, TEST_DIR
+    base = os.path.abspath(root)
+    prod_dirs = [os.path.join(base, "ui", "src", d)
+                 for d in ("features", "hooks", "utils", "api", "contexts",
+                           "platform", "components")]
+    return base, prod_dirs, os.path.join(base, "ui", "src", "__tests__")
+
+
+def _test_files(test_dir):
+    """(path, text, imported_names) for every suite directly in test_dir, sorted.
+
+    Both passes consume this one list, so both move with the root or neither
+    does: the const pass once iterated the TEST_DIR global while the function
+    pass used the seam, and rung 4 of the shell ladder caught the fixture's
+    const copy reading clean while the real checkout's tests were silently
+    the ones being scanned.
+    """
+    files = []
+    for fn in sorted(os.listdir(test_dir)):
+        if not fn.endswith((".ts", ".tsx")):
+            continue
+        path = os.path.join(test_dir, fn)
+        text = read(path)
+        files.append((path, text, imported_names(text)))
+    return files
+
+
+def _finding_row(base, path, line, name, similarity, prod_path):
+    return {
+        "test": os.path.relpath(path, base).replace("\\", "/"),
+        "line": line,
+        "function": name,
+        "similarity": similarity,
+        "production": os.path.relpath(prod_path, base).replace("\\", "/"),
+    }
+
+
+def _best_match(mine, prod_entries):
+    """(best similarity, its production path) over every same-named body.
+
+    Seeded from the first production match rather than from 0.0: a genuine
+    zero-similarity collision left best_path as "" and crashed the relpath.
+    The self-test's collision case is what surfaced it.
+    """
+    best = -1.0
+    best_path = prod_entries[0][0]
+    for ppath, ptoks in prod_entries:
+        s = jaccard(mine, ptoks)
+        if s > best:
+            best, best_path = s, ppath
+    return best, best_path
+
+
+def _function_candidates(path, text, imported, prod, base):
+    """(scored, examined, candidates) for one test file.
+
+    scored holds (best similarity, finding row) per candidate. examined
+    counts every top-level test function; candidates counts those whose name
+    exists in production and is not imported, including ones whose body then
+    fails to extract.
+    """
+    scored = []
+    examined = 0
+    candidates = 0
+    for m in FN_DEF.finditer(text):
+        examined += 1
+        name = m.group(1)
+        if name not in prod or name in imported:
+            continue
+        candidates += 1
+        body, ok = find_body(text, m.end() - 1)
+        if not ok:
+            continue
+        best, best_path = _best_match(tokens(body), prod[name])
+        row = _finding_row(base, path, text[:m.start()].count("\n") + 1,
+                           name, round(best, 3), best_path)
+        scored.append((best, row))
+    return scored, examined, candidates
+
+
+def _function_pass(files, prod, base, threshold):
+    """(findings, all_candidates, examined, candidates) for the function pass."""
     findings = []
     all_candidates = []
     examined = 0
     candidates = 0
-    if not os.path.isdir(test_dir):
-        return None
-    for fn in sorted(os.listdir(test_dir)):
-        if not fn.endswith((".ts", ".tsx")):
-            continue
-        path = os.path.join(test_dir, fn)
-        text = read(path)
-        imported = imported_names(text)
-        for m in FN_DEF.finditer(text):
-            name = m.group(1)
-            examined += 1
-            if name not in prod or name in imported:
-                continue
-            candidates += 1
-            body, ok = find_body(text, m.end() - 1)
-            if not ok:
-                continue
-            mine = tokens(body)
-            # Seed from the first production match rather than from 0.0: a genuine
-            # zero-similarity collision left best_path as "" and crashed the relpath
-            # below. The self-test's collision case is what surfaced it.
-            best = -1.0
-            best_path = prod[name][0][0]
-            for ppath, ptoks in prod[name]:
-                s = jaccard(mine, ptoks)
-                if s > best:
-                    best, best_path = s, ppath
-            row = {
-                "test": os.path.relpath(path, base).replace("\\", "/"),
-                "line": text[:m.start()].count("\n") + 1,
-                "function": name,
-                "similarity": round(best, 3),
-                "production": os.path.relpath(best_path, base).replace("\\", "/"),
-            }
+    for path, text, imported in files:
+        scored, ex, cand = _function_candidates(path, text, imported, prod, base)
+        examined += ex
+        candidates += cand
+        for best, row in scored:
             all_candidates.append(row)
             if best >= threshold:
                 findings.append(row)
+    return findings, all_candidates, examined, candidates
 
-    # ── const pass ───────────────────────────────────────────────────
-    # No threshold here on purpose. A copied constant is either the same value or it is a
-    # different thing that happens to share a name, and value equality decides that exactly.
-    # The function pass needs similarity because bodies vary; `STORAGE_KEY_PREFIX` does not.
-    prod_consts = collect_prod_consts(prod_dirs)
-    # r219: the const pass iterates test_dir too -- the first draft left this
-    # loop on the TEST_DIR global, and rung 4 caught it live: the fixture's
-    # const copy read 0 shadows while the REAL checkout's tests were silently
-    # the ones being scanned. Both passes move with the root or neither does.
-    for fn in sorted(os.listdir(test_dir)):
-        if not fn.endswith((".ts", ".tsx")):
+
+def _const_match(val, prod_entries):
+    """First production path whose const value equals val, else None."""
+    norm = re.sub(r"\s+", "", val)
+    for ppath, pval in prod_entries:
+        if pval == norm:
+            return ppath
+    return None
+
+
+def _const_findings(path, text, imported, prod_consts, base):
+    """(finding rows, examined) for the const pass over one test file."""
+    rows = []
+    examined = 0
+    for name, entries in consts_in(text).items():
+        if name not in prod_consts or name in imported:
             continue
-        path = os.path.join(test_dir, fn)
-        text = read(path)
-        imported = imported_names(text)
-        for name, entries in consts_in(text).items():
-            if name not in prod_consts or name in imported:
+        examined += 1
+        for val, kind, ln in entries:
+            ppath = _const_match(val, prod_consts[name])
+            if ppath is None:
                 continue
-            examined += 1
-            for val, kind, ln in entries:
-                norm = re.sub(r"\s+", "", val)
-                for ppath, pval in prod_consts[name]:
-                    if pval != norm:
-                        continue
-                    row = {
-                        "test": os.path.relpath(path, base).replace("\\", "/"),
-                        "line": ln,
-                        "function": f"{name} ({kind} const)",
-                        "similarity": 1.0,
-                        "production": os.path.relpath(ppath, base).replace("\\", "/"),
-                    }
-                    findings.append(row)
-                    break
+            rows.append(_finding_row(base, path, ln,
+                                     f"{name} ({kind} const)", 1.0, ppath))
+    return rows, examined
 
+
+def _const_pass(files, prod_consts, base):
+    """(findings, examined) for the const pass.
+
+    No threshold here on purpose. A copied constant is either the same value
+    or it is a different thing that happens to share a name, and value
+    equality decides that exactly. The function pass needs similarity
+    because bodies vary; `STORAGE_KEY_PREFIX` does not.
+    """
+    findings = []
+    examined = 0
+    for path, text, imported in files:
+        rows, ex = _const_findings(path, text, imported, prod_consts, base)
+        findings.extend(rows)
+        examined += ex
+    return findings, examined
+
+
+def scan(threshold=THRESHOLD, root=None):
+    base, prod_dirs, test_dir = _scan_dirs(root)
+    prod = collect_prod(prod_dirs)
+    if not os.path.isdir(test_dir):
+        return None
+    files = _test_files(test_dir)
+    findings, all_candidates, examined, candidates = _function_pass(
+        files, prod, base, threshold)
+    const_findings, const_examined = _const_pass(
+        files, collect_prod_consts(prod_dirs), base)
+    findings.extend(const_findings)
+    examined += const_examined
     return findings, examined, candidates, len(prod), all_candidates
+
+
+def _check(condition, ok_msg, fail_msg):
+    print(f"  ok    {ok_msg}" if condition else f"  FAIL  {fail_msg}")
+    return bool(condition)
+
+
+def _write_fixture(path, content, mode="w"):
+    with open(path, mode, encoding="utf-8") as f:
+        f.write(content)
+
+
+def _self_test_run(tmp):
+    """scan() against a fixture tree, through the module globals it patches."""
+    global TEST_DIR, PROD_DIRS
+    old_t, old_p = TEST_DIR, PROD_DIRS
+    TEST_DIR = os.path.join(tmp, "__tests__")
+    PROD_DIRS = [os.path.join(tmp, "prod")]
+    try:
+        return scan()
+    finally:
+        TEST_DIR, PROD_DIRS = old_t, old_p
+
+
+def _shadow_findings(tmp, shadow_path, content):
+    """Write one Shadow.test.ts variant and return the findings it produces."""
+    _write_fixture(shadow_path, content)
+    return _self_test_run(tmp)[0]
+
+
+def _function_shadow_checks(tmp, shadow_path):
+    # 1. A faithful shadow must be reported.
+    found = _shadow_findings(tmp, shadow_path, (
+        "import { describe, it, expect } from 'vitest';\n"
+        "function computeTax(amount: number, rate: number): number {\n"
+        "  const net = amount / (1 + rate);\n"
+        "  return Math.round((amount - net) * 100) / 100;\n}\n"
+        "describe('x', () => { it('y', () => { expect(computeTax(1, 2)).toBe(3); }); });\n"
+    ))
+    results = [_check(len(found) == 1 and found[0]["function"] == "computeTax",
+                      "faithful shadow is reported",
+                      f"faithful shadow not reported: {found}")]
+    # 2. Importing the real function must clear it.
+    found = _shadow_findings(tmp, shadow_path, (
+        "import { describe, it, expect } from 'vitest';\n"
+        "import { computeTax } from '../prod/tax';\n"
+        "describe('x', () => { it('y', () => { expect(computeTax(1, 2)).toBe(3); }); });\n"
+    ))
+    results.append(_check(found == [],
+                          "importing the real function clears the finding",
+                          f"still reported after import: {found}"))
+    # 3. A same-named function with a different body must NOT be reported.
+    found = _shadow_findings(tmp, shadow_path, (
+        "import { describe, it, expect } from 'vitest';\n"
+        "function computeTax(input: string): string {\n"
+        "  return input.trim().toLowerCase().replace(/\\s+/g, '-');\n}\n"
+        "describe('x', () => { it('y', () => { expect(computeTax('A')).toBe('a'); }); });\n"
+    ))
+    results.append(_check(found == [],
+                          "name collision with a different body is not reported",
+                          f"collision reported: {found}"))
+    return results
+
+
+def _const_shadow_checks(tmp, shadow_path, prod_path):
+    # 4. A copied const must be reported, and importing it must clear it. Value
+    #    equality is the whole test here, so both directions need proving.
+    _write_fixture(prod_path, "\nexport const TAX_KEY = 'tax-v1-';\n", mode="a")
+    found = _shadow_findings(tmp, shadow_path, (
+        "import { describe, it, expect } from 'vitest';\n"
+        "const TAX_KEY = 'tax-v1-';\n"
+        "describe('x', () => { it('y', () => { expect(TAX_KEY).toBe('tax-v1-'); }); });\n"
+    ))
+    results = [_check(any("TAX_KEY" in r["function"] for r in found),
+                      "value-identical const copy is reported",
+                      f"const copy not reported: {found}")]
+    found = _shadow_findings(tmp, shadow_path, (
+        "import { describe, it, expect } from 'vitest';\n"
+        "import { TAX_KEY } from '../prod/tax';\n"
+        "describe('x', () => { it('y', () => { expect(TAX_KEY).toBe('tax-v1-'); }); });\n"
+    ))
+    results.append(_check(not any("TAX_KEY" in r["function"] for r in found),
+                          "importing the real const clears it",
+                          f"const still reported after import: {found}"))
+    # 5. Same name, different value: a collision, not a copy. This is the case that
+    #    makes value equality the right rule -- STORAGE_KEY alone appears in four
+    #    production modules with four different values.
+    found = _shadow_findings(tmp, shadow_path, (
+        "import { describe, it, expect } from 'vitest';\n"
+        "const TAX_KEY = 'something-else-';\n"
+        "describe('x', () => { it('y', () => { expect(TAX_KEY).toBeTruthy(); }); });\n"
+    ))
+    results.append(_check(not any("TAX_KEY" in r["function"] for r in found),
+                          "same-named const with a different value is not reported",
+                          f"differing const reported: {found}"))
+    return results
+
+
+def _empty_corpus_check(tmp):
+    # 6. Liveness of the population itself: an empty production tree must be loud.
+    empty = os.path.join(tmp, "empty")
+    os.makedirs(os.path.join(empty, "__tests__"), exist_ok=True)
+    os.makedirs(os.path.join(empty, "prod"), exist_ok=True)
+    res = _self_test_run(empty)
+    return _check(res[1] == 0,
+                  "empty corpus reports examined=0 (visible, not silently clean)",
+                  f"empty corpus reported examined={res[1]}")
 
 
 def self_test():
@@ -371,136 +593,24 @@ def self_test():
     from a gate that passes, and this session has been bitten by that often enough that the
     check ships with its own proof."""
     import tempfile
-    ok = True
-
-    def run(tmp):
-        global TEST_DIR, PROD_DIRS
-        old_t, old_p = TEST_DIR, PROD_DIRS
-        TEST_DIR = os.path.join(tmp, "__tests__")
-        PROD_DIRS = [os.path.join(tmp, "prod")]
-        try:
-            return scan()
-        finally:
-            TEST_DIR, PROD_DIRS = old_t, old_p
-
     with tempfile.TemporaryDirectory() as tmp:
         os.makedirs(os.path.join(tmp, "__tests__"))
         os.makedirs(os.path.join(tmp, "prod"))
-        prod_src = (
+        prod_path = os.path.join(tmp, "prod", "tax.ts")
+        shadow_path = os.path.join(tmp, "__tests__", "Shadow.test.ts")
+        _write_fixture(prod_path, (
             "export function computeTax(amount: number, rate: number): number {\n"
             "  const net = amount / (1 + rate);\n"
             "  return Math.round((amount - net) * 100) / 100;\n}\n"
-        )
-        with open(os.path.join(tmp, "prod", "tax.ts"), "w", encoding="utf-8") as f:
-            f.write(prod_src)
-
-        # 1. A faithful shadow must be reported.
-        with open(os.path.join(tmp, "__tests__", "Shadow.test.ts"), "w", encoding="utf-8") as f:
-            f.write(
-                "import { describe, it, expect } from 'vitest';\n"
-                "function computeTax(amount: number, rate: number): number {\n"
-                "  const net = amount / (1 + rate);\n"
-                "  return Math.round((amount - net) * 100) / 100;\n}\n"
-                "describe('x', () => { it('y', () => { expect(computeTax(1, 2)).toBe(3); }); });\n"
-            )
-        res = run(tmp)
-        found = res[0]
-        if len(found) == 1 and found[0]["function"] == "computeTax":
-            print("  ok    faithful shadow is reported")
-        else:
-            print(f"  FAIL  faithful shadow not reported: {found}")
-            ok = False
-
-        # 2. Importing the real function must clear it.
-        with open(os.path.join(tmp, "__tests__", "Shadow.test.ts"), "w", encoding="utf-8") as f:
-            f.write(
-                "import { describe, it, expect } from 'vitest';\n"
-                "import { computeTax } from '../prod/tax';\n"
-                "describe('x', () => { it('y', () => { expect(computeTax(1, 2)).toBe(3); }); });\n"
-            )
-        res = run(tmp)
-        if res[0] == []:
-            print("  ok    importing the real function clears the finding")
-        else:
-            print(f"  FAIL  still reported after import: {res[0]}")
-            ok = False
-
-        # 3. A same-named function with a different body must NOT be reported.
-        with open(os.path.join(tmp, "__tests__", "Shadow.test.ts"), "w", encoding="utf-8") as f:
-            f.write(
-                "import { describe, it, expect } from 'vitest';\n"
-                "function computeTax(input: string): string {\n"
-                "  return input.trim().toLowerCase().replace(/\\s+/g, '-');\n}\n"
-                "describe('x', () => { it('y', () => { expect(computeTax('A')).toBe('a'); }); });\n"
-            )
-        res = run(tmp)
-        if res[0] == []:
-            print("  ok    name collision with a different body is not reported")
-        else:
-            print(f"  FAIL  collision reported: {res[0]}")
-            ok = False
-
-        # 4. A copied const must be reported, and importing it must clear it. Value
-        #    equality is the whole test here, so both directions need proving.
-        with open(os.path.join(tmp, "prod", "tax.ts"), "a", encoding="utf-8") as f:
-            f.write("\nexport const TAX_KEY = 'tax-v1-';\n")
-        with open(os.path.join(tmp, "__tests__", "Shadow.test.ts"), "w", encoding="utf-8") as f:
-            f.write(
-                "import { describe, it, expect } from 'vitest';\n"
-                "const TAX_KEY = 'tax-v1-';\n"
-                "describe('x', () => { it('y', () => { expect(TAX_KEY).toBe('tax-v1-'); }); });\n"
-            )
-        res = run(tmp)
-        if any("TAX_KEY" in r["function"] for r in res[0]):
-            print("  ok    value-identical const copy is reported")
-        else:
-            print(f"  FAIL  const copy not reported: {res[0]}")
-            ok = False
-        with open(os.path.join(tmp, "__tests__", "Shadow.test.ts"), "w", encoding="utf-8") as f:
-            f.write(
-                "import { describe, it, expect } from 'vitest';\n"
-                "import { TAX_KEY } from '../prod/tax';\n"
-                "describe('x', () => { it('y', () => { expect(TAX_KEY).toBe('tax-v1-'); }); });\n"
-            )
-        res = run(tmp)
-        if not any("TAX_KEY" in r["function"] for r in res[0]):
-            print("  ok    importing the real const clears it")
-        else:
-            print(f"  FAIL  const still reported after import: {res[0]}")
-            ok = False
-
-        # 5. Same name, different value: a collision, not a copy. This is the case that
-        #    makes value equality the right rule -- STORAGE_KEY alone appears in four
-        #    production modules with four different values.
-        with open(os.path.join(tmp, "__tests__", "Shadow.test.ts"), "w", encoding="utf-8") as f:
-            f.write(
-                "import { describe, it, expect } from 'vitest';\n"
-                "const TAX_KEY = 'something-else-';\n"
-                "describe('x', () => { it('y', () => { expect(TAX_KEY).toBeTruthy(); }); });\n"
-            )
-        res = run(tmp)
-        if not any("TAX_KEY" in r["function"] for r in res[0]):
-            print("  ok    same-named const with a different value is not reported")
-        else:
-            print(f"  FAIL  differing const reported: {res[0]}")
-            ok = False
-
-        # 6. Liveness of the population itself: an empty production tree must be loud.
-        empty = os.path.join(tmp, "empty")
-        os.makedirs(os.path.join(empty, "__tests__"), exist_ok=True)
-        os.makedirs(os.path.join(empty, "prod"), exist_ok=True)
-        res = run(empty)
-        if res[1] == 0:
-            print("  ok    empty corpus reports examined=0 (visible, not silently clean)")
-        else:
-            print(f"  FAIL  empty corpus reported examined={res[1]}")
-            ok = False
-
+        ))
+        results = _function_shadow_checks(tmp, shadow_path)
+        results += _const_shadow_checks(tmp, shadow_path, prod_path)
+        results.append(_empty_corpus_check(tmp))
+    ok = all(results)
     print("  SELF-TEST:", "PASS" if ok else "FAIL")
     if not ok:
         return 1
     return shell_ladder()
-
 
 
 def shell_ladder() -> int:
@@ -624,6 +734,26 @@ def shell_ladder() -> int:
         if rc != 2 or "no test directory found" not in said:
             print("  x rung 5: a missing fixture __tests__ dir must refuse rc 2 "
                   "(rc=%r said=%r)" % (rc, said[-200:]), file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 6: a colocated suite beside its subject is not production for
+        # the CONST pass either -- its generic fixture consts must not make a
+        # sibling suite declaring the same name/value a shadow copy (the
+        # branches.test.tsx bundle/l10n false-positive class, 54 findings).
+        root = build(tmp,
+                     test_body=("const bundle = makeBundle();\n"
+                                "function helperThing(x: number): number {"
+                                " return x + 1; }\n"))
+        colocated = os.path.join(root, "ui", "src", "features", "terminals")
+        os.makedirs(colocated, exist_ok=True)
+        with open(os.path.join(colocated, "Widget.branches.test.tsx"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            f.write("const bundle = makeBundle();\n")
+        rc, said = run(root)
+        if rc != 0 or "verify-test-shadow-copies: OK" not in said:
+            print("  x rung 6: a colocated test file's consts are not "
+                  "production, rc 0 (rc=%r said=%r)" % (rc, said[-200:]),
+                  file=sys.stderr)
             return 1
         shell += 1
 

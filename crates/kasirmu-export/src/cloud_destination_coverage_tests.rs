@@ -770,7 +770,7 @@ fn base64_decode_round_trip_and_refusal() {
 fn block_on<F: std::future::Future>(future: F) -> F::Output {
     use std::task::{Context, Poll, Waker};
     let mut cx = Context::from_waker(Waker::noop());
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     for _ in 0..1000 {
         if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
             return out;
@@ -1270,12 +1270,15 @@ fn bigquery_insert_sends_bearer_and_classifies_the_response() {
 
 // ── GCP token exchange over a scripted transport ─────────────────────────
 
+/// Recorded form POSTs: `(url, fields)` pairs in call order.
+type RecordedFormPosts = Vec<(String, Vec<(String, String)>)>;
+
 /// Scripted [`GcpTokenHttp`]: replays queued bodies and records every
 /// form POST, so the exchange is pinned without Google or a runtime.
 struct ScriptedTokenHttp {
     responses:
         std::sync::Mutex<std::collections::VecDeque<Result<(u16, serde_json::Value), String>>>,
-    requests: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>,
+    requests: std::sync::Mutex<RecordedFormPosts>,
 }
 
 impl ScriptedTokenHttp {
@@ -1286,7 +1289,7 @@ impl ScriptedTokenHttp {
         }
     }
 
-    fn requests(&self) -> Vec<(String, Vec<(String, String)>)> {
+    fn requests(&self) -> RecordedFormPosts {
         self.requests.lock().unwrap().clone()
     }
 }

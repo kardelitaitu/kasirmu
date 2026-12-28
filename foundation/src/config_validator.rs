@@ -1,21 +1,22 @@
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-core slice A)
-crate: foundation | status: SAFE | lint: CLEAN
+crate: foundation (moved from kasirmu-core 2026-12-27) | status: SAFE | lint: CLEAN
 findings: collect-all-failures design, testable inner function. COR-3 FIXED
 2026-10-04: both URL-embedding messages now redact userinfo before the
-string is built - redact_url(db_url) at :124 (DATABASE_URL scheme mismatch)
-and redact_url(redis_url) at :213 (REDIS_URL), so a user:password@ in
+string is built - redact_url(db_url) at :148 (DATABASE_URL scheme mismatch)
+and redact_url(redis_url) at :237 (REDIS_URL), so a user:password@ in
 either URL can no longer reach the retained log. redact_url collapses the
 userinfo section to [redacted] and truncates an unrecognised scheme to 80
 chars; pinned by redact_url_removes_userinfo / redact_url_no_userinfo_passthrough
 in config_validator_tests.rs.
 next: none | perf: N/A
 */
-//! Startup configuration validator — pure logic, moved from `kasirmu-core`
-//! (core-ceiling extraction, 2026-12-28). The live-environment entry point
-//! `validate_config()` stays in `kasirmu_core::config_validator` as a thin
-//! shim over [`validate_config_with`], so this tier reads no process state;
-//! core re-exports this module's types so existing call sites are unchanged.
+//! Startup configuration validator — moved from `kasirmu-core`
+//! (both branches extracted it to this tier: 2026-12-27 / 2026-12-28).
+//! [`validate_config_with`] is the pure, collect-all-failures check over a
+//! caller-supplied map; [`validate_config`] is the live-environment entry
+//! point over it. `kasirmu-core` re-exports this module, so
+//! `kasirmu_core::config_validator::…` call sites are unchanged.
 //!
 //! Validates environment variables and configuration at application startup
 //! with structured, operator-friendly error messages. Catches misconfigurations
@@ -24,12 +25,9 @@ next: none | perf: N/A
 //! # Usage
 //!
 //! ```no_run
-//! use std::collections::HashMap;
+//! use foundation::config_validator::{validate_config, ConfigValidationError};
 //!
-//! use foundation::config_validator::validate_config_with;
-//!
-//! let vars: HashMap<String, String> = std::env::vars().collect();
-//! match validate_config_with(&vars) {
+//! match validate_config() {
 //!     Ok(()) => tracing::info!("configuration validated"),
 //!     Err(errors) => {
 //!         for err in &errors {
@@ -64,8 +62,26 @@ impl fmt::Display for ConfigValidationError {
     }
 }
 
+/// Validate all known configuration variables from the live environment.
+/// Returns a list of errors (empty list means all checks passed).
+///
+/// This function is designed to be called at startup — it collects *all*
+/// failures rather than short-circuiting on the first one, so the operator
+/// can fix everything in one pass.
+///
+/// # Errors
+///
+/// Returns every [`ConfigValidationError`] found, in check order.
+pub fn validate_config() -> Result<(), Vec<ConfigValidationError>> {
+    let vars: HashMap<String, String> = std::env::vars().collect();
+    validate_config_inner(&vars)
+}
+
 /// Validate configuration from a caller-supplied map of key-value pairs.
 /// Useful for testing without touching the real environment.
+// The map is the process environment shape (`std::env::vars().collect()`);
+// generalising the hasher would widen the public API for no caller.
+#[allow(clippy::implicit_hasher)]
 pub fn validate_config_with(
     vars: &HashMap<String, String>,
 ) -> Result<(), Vec<ConfigValidationError>> {
@@ -75,6 +91,14 @@ pub fn validate_config_with(
 /// Core validation logic — reads values from the given map instead of
 /// the process environment. This keeps the logic testable without `unsafe`
 /// env-var manipulation.
+// Long but linear: one independent check per config key, collect-all-failures
+// by design; splitting it would scatter the key list. The `get` helper sits
+// beside its first use. Both allows were crate-level in kasirmu-core.
+#[allow(
+    clippy::implicit_hasher,
+    clippy::too_many_lines,
+    clippy::items_after_statements
+)]
 fn validate_config_inner(vars: &HashMap<String, String>) -> Result<(), Vec<ConfigValidationError>> {
     let mut errors = Vec::new();
 

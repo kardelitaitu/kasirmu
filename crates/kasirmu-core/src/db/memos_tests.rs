@@ -572,11 +572,11 @@ fn list_is_terminal_scoped() {
         1
     );
     // An unknown terminal sees nothing.
-    assert!(
+    assert_eq!(
         store
             .list_active_for_terminal("default", "t-unknown", &now())
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 }
 
@@ -611,11 +611,11 @@ fn list_is_tenant_scoped() {
     // produce a recipient tagged with a different tenant than its memo, so
     // pinning it would need a directly-inserted inconsistent row. Left as
     // deliberate defense-in-depth rather than loosened.
-    assert!(
+    assert_eq!(
         store
             .list_active_for_terminal("other-tenant", "t1", &now())
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 }
 
@@ -1271,11 +1271,11 @@ fn list_authored_is_tenant_scoped() {
     store.create_memo_draft(&memo_by("alice")).unwrap();
     // Same author id, different tenant: the memo belongs to 'default', so a
     // query under another tenant returns nothing.
-    assert!(
+    assert_eq!(
         store
             .list_memos_authored_by("other-tenant", "alice")
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 }
 

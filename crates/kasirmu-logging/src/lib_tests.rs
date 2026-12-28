@@ -183,7 +183,7 @@ fn logging_error_log_dir_unusable_display() {
 #[test]
 fn logging_error_is_debug() {
     let err = LoggingError::InvalidRetentionDays(9_999);
-    assert!(!format!("{err:?}").is_empty());
+    assert_ne!(format!("{err:?}"), "");
 }
 
 /// A test layer that captures the last event's fields via MessageVisitor.

@@ -72,14 +72,11 @@ impl Store<'_> {
             // Phase 1 must answer allow-negative exactly as Phase 2's
             // canonical adjust does, including the terminal-less
             // location opt-in (STOCK-ALLOW-NEGATIVE-IGNORED-01).
-            let mut allow_negative = if terminal_id.is_none() {
-                crate::db::inventory_seam::location_opted_into_negative_in_tx(
+            let mut allow_negative = terminal_id.is_none()
+                && crate::db::inventory_seam::location_opted_into_negative_in_tx(
                     tx,
                     d.location_id.as_str(),
-                )?
-            } else {
-                false
-            };
+                )?;
             if let Some(t_id) = terminal_id
                 && let Ok(ws_id) = tx.query_row(
                     "SELECT workspace_instance_id FROM terminals WHERE id = ?1",

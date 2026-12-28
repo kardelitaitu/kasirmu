@@ -172,7 +172,9 @@ describe('a switched-off credit rail withdraws the credit tender', () => {
     // The qris radio disappears with the rail AND the method must not stay on it: a
     // hidden tender would leave the settle button pointing at a rail that is gone.
     await waitFor(() => expect(screen.queryByRole('radio', { name: /qris/i })).toBeNull());
-    expect((screen.getByRole('radio', { name: /cash/i }) as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => expect(
+      (screen.getByRole('radio', { name: /cash/i }) as HTMLInputElement).checked,
+    ).toBe(true));
   });
 
   it('moves cash to card when the cash rail closes, then back to cash when card closes', async () => {

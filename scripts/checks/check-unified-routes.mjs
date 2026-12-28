@@ -16,7 +16,7 @@
  * literal-only scan silently missed the whole Midtrans namespace. Nothing here reads caddy
  * semantics beyond that; first-match-wins ordering is not verified, only coverage.
  */
-
+// skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -18,7 +18,7 @@ fn schedule_config_defaults() {
     assert!(!cfg.enabled);
     assert_eq!(cfg.cadence, "daily");
     assert_eq!(cfg.report_types.len(), 2);
-    assert!(cfg.recipients.is_empty());
+    assert_eq!(cfg.recipients, [] as [std::string::String; 0]);
     assert_eq!(cfg.send_at_time, "08:00");
     assert_eq!(cfg.timezone, "UTC");
     assert_eq!(cfg.lookback_days, 1);
@@ -906,7 +906,7 @@ fn custom_report_non_date_dataset_ignores_date_bounds() {
     assert!(store.date_checks.borrow().is_empty());
     let queries = store.queries.borrow();
     assert!(!queries[0].0.contains("WHERE"), "{}", queries[0].0);
-    assert!(queries[0].1.is_empty());
+    assert_eq!(queries[0].1, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -953,7 +953,7 @@ fn custom_report_limit_clamp_offset_and_truncation() {
     let mut req = report_req("inventory", &["sku"]);
     req.limit = Some(0);
     let resp = build_custom_report(&store, req).unwrap();
-    assert!(resp.rows.is_empty());
+    assert_eq!(resp.rows, [] as [std::vec::Vec<std::string::String>; 0]);
     assert!(resp.truncated);
     assert!(store.queries.borrow()[0].0.ends_with("LIMIT 1 OFFSET 0"));
 }

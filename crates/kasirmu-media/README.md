@@ -3,7 +3,7 @@
 Image processing for product photos, category icons and store logos.
 
 - **Package:** `kasirmu-media` · **Tier:** `crates/` · **Source of truth:** `src/lib.rs` module doc
-- **Wiring status: implemented, and reached by nothing.** No crate in the workspace depends on this one.
+- **Wiring status: wired.** `kasirmu-bridge` depends on this crate for the `webp` ingest pipeline behind its product-image and avatar doors (extracted 2026-12-27). The thumbnail/compress/crop transforms and storage remain unwired.
 
 ## Purpose
 
@@ -11,15 +11,16 @@ Turn an uploaded image into the sizes and formats the POS needs: thumbnails,
 compressed copies, auto-cropped squares. The transforms are implemented and
 audited. Storage and persistence are not.
 
-This is the only image pipeline in the tree. It is kept under decision D13's
-rule — *redundant-and-inert is deleted; unwired-but-implemented is kept and
-labelled honestly.* Product photos are a real product need, so the capability is
-kept rather than deleted.
+This is the only image pipeline in the tree. It was kept unwired under
+decision D13's rule — *redundant-and-inert is deleted; unwired-but-implemented
+is kept and labelled honestly* — until the bridge size ceiling made the
+extraction of the pure WebP pipeline the honest move.
 
 ## Public surface
 
 | Item | Status |
 |---|---|
+| `webp` | Implemented and wired. Sniff, 512 px resize, adaptive-quality lossy WebP, 16-hex content hash (spec 0046b). |
 | `thumbnail` | Implemented. Aspect-ratio preserving, preset sizes. |
 | `compress` | Implemented. JPEG quality, WebP pass-through, PNG. |
 | `crop` | Implemented. Border trim, centre crop, smart bias. |
@@ -49,5 +50,5 @@ that half has to be built first.
 
 ## Related
 
-- [`crates/kasirmu-bridge/README.md`](../kasirmu-bridge/README.md) — `products_images` ingests photos today, without this crate.
-- [`docs/architecture/codebase-map.md`](../../docs/architecture/codebase-map.md) — where an unwired crate sits in the tier list.
+- [`crates/kasirmu-bridge/README.md`](../kasirmu-bridge/README.md) — `products_images` ingests photos through this crate's `webp` pipeline.
+- [`docs/architecture/codebase-map.md`](../../docs/architecture/codebase-map.md) — where this crate sits in the tier list.

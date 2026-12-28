@@ -23,13 +23,13 @@
  *   8.  Perf smoke    — Playwright runtime budgets, desktop + tablet (SKIPPED if
  *       browsers are not installed)
  */
-
+// skipcq: JS-0833 -- .mjs is an ES module by extension; the JavaScript analyzer parses it as a script despite module_system = "es-modules" (see .deepsource.toml)
 import { execSync } from 'child_process';
 import { mkdirSync, readFileSync } from 'fs';
 import { fileURLToPath } from 'url';
 import { dirname, resolve } from 'path';
 
-// ── Windows environment hardening (AGENTS.md §5, agent-gates.md:567) ──
+// ── Windows environment hardening (AGENTS.md §5, docs/operations/agent-gates.md:569) ──
 const __dirname = dirname(fileURLToPath(import.meta.url));
 if (process.platform === 'win32') {
   // Prepend Git\bin to ensure Git Bash takes precedence over System32 WSL bash (AGENTS §5)

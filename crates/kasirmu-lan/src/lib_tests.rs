@@ -699,7 +699,7 @@ async fn unknown_transport_selector_byte_is_dropped() {
     tokio::io::AsyncReadExt::read_to_end(&mut client, &mut buf)
         .await
         .unwrap();
-    assert!(buf.is_empty());
+    assert_eq!(buf, [] as [u8; 0]);
     server_handle.await.unwrap();
 }
 
