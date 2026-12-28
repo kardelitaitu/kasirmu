@@ -57,12 +57,6 @@
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode is a scanned code, trimmed to absent when blank)"
     },
     {
-      "path": "crates/kasirmu-core/src/purchase_order.rs",
-      "fn": "new",
-      "params": "po_number,supplier_id",
-      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (po_number)"
-    },
-    {
       "path": "crates/kasirmu-core/src/sync_auth.rs",
       "fn": "minted_credential_is_usable",
       "params": "key",

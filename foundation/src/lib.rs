@@ -61,12 +61,13 @@ live work.
 //!
 //! # Contents
 //!
+//! - [`assignments`] — role-assignment scope types and fail-closed grant rules
 //! - [`audit_dto`] — audit wire DTOs/args, cursor/review/date rules, CSV rows
 //! - [`memo`] — memo lifecycle/delivery state machines and duration rules
 //! - [`money`] — [`Money`] and [`Currency`] primitives
 //! - [`sku`] — [`Sku`] and [`LineId`] identifiers
 //! - [`cart`] — [`Cart`], [`CartLine`], [`CartId`], [`CartError`]
-//! - [`config_validator`] — startup configuration validation over a supplied map
+//! - [`config_validator`] — startup configuration validation (live environment and supplied-map forms)
 //! - [`enums`] — shared enums ([`SaleStatus`], [`PaymentMethod`])
 //! - [`contracts`] — [`Module`], [`Service`], [`EventHandler`] traits
 //! - [`errors`] — shared error types
@@ -80,12 +81,16 @@ live work.
 //! - [`topology_revision`] — topology revision shapes and normalisation rules
 //! - [`sync_dto`] — cloud-sync wire types, settings validation and write plans
 //! - [`sync_wire`] — offline-queue and sync push/pull/auth/memo wire vocabulary (ADR-80)
+//! - [`offline`] — compatibility re-export of the `sync_wire` queue vocabulary, plus `RemoteSyncFailure`
 //! - [`workspace_type`] — workspace vertical keys
 //! - [`regional`] — regional scope chain, market presets and axis validation
 //! - [`popularity`] — product popularity scoring/forecast formula (ADR #37)
+//! - [`updater`] — Android update manifest contract and pure update decision
 
 #![deny(unsafe_code)]
 
+pub mod analytics;
+pub mod assignments;
 pub mod audit;
 pub mod audit_dto;
 pub mod audit_security;
@@ -108,21 +113,27 @@ pub mod events;
 pub mod gift_card;
 pub mod identity;
 pub mod inventory;
+pub mod kds;
 pub mod lan_passphrase;
 pub mod ledger_stamp;
 pub mod loyalty;
 pub mod memo;
+pub mod memo_dto;
 pub mod money;
+pub mod offline;
+pub mod offline_dto;
 pub mod percentage;
 pub mod popularity;
 pub mod pre_pull_backup;
 pub mod products_dto;
 pub mod profile;
+pub mod purchase_order;
 pub mod rate_limiter;
 pub mod receipt_code;
 pub mod receipt_format;
 pub mod regional;
 pub mod sales;
+pub mod shift_report;
 pub mod sku;
 pub mod staff_dto;
 pub mod sync_dto;
@@ -134,8 +145,10 @@ pub mod topology;
 pub mod topology_envelope;
 pub mod topology_model;
 pub mod topology_revision;
+pub mod updater;
 pub mod validation;
 pub mod webp;
+pub mod workspace_dto;
 pub mod workspace_type;
 
 pub use barcode::Barcode;
@@ -161,7 +174,7 @@ pub use lan_passphrase::{
 pub use loyalty::{
     GiftCard, GiftCardFilter, GiftCardTransaction, GiftCardWithTransactions, IssueGiftCardInput,
     LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction,
-    RedeemGiftCardResult, lifetime_spend_reversal_delta, loyalty_reversal_delta,
+    RedeemGiftCardResult, compute_points, lifetime_spend_reversal_delta, loyalty_reversal_delta,
 };
 pub use money::{Currency, InvalidCurrencyCode, Money, format_minor};
 pub use percentage::Percentage;
@@ -172,8 +185,9 @@ pub use tax::{RoundingMode, TaxRate, TaxRateScope};
 pub use terminal::{Terminal, TerminalId};
 pub use topology::TopologyValidationError;
 pub use validation::{
-    validate_alphanumeric, validate_ascii_alphanumeric, validate_email, validate_max_length,
-    validate_min_length, validate_money_range, validate_non_empty_bounded, validate_not_empty,
-    validate_phone, validate_range, validate_regex, validate_sku, validate_string_length,
+    validate_alphanumeric, validate_ascii_alphanumeric, validate_date_bound, validate_email,
+    validate_max_length, validate_min_length, validate_money_range, validate_non_empty_bounded,
+    validate_not_empty, validate_phone, validate_range, validate_regex, validate_sku,
+    validate_string_length,
 };
 pub use webp::{MAX_IMAGE_DIMENSION, is_bounded_webp, is_webp_magic};

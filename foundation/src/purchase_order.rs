@@ -19,7 +19,7 @@ pub struct PurchaseOrder {
     pub id: String,
     /// Human-readable purchase order number (unique).
     pub po_number: String,
-    /// Foreign key to [`crate::Supplier`].
+    /// Foreign key to the supplier row.
     pub supplier_id: String,
     /// Order status: draft, pending, approved, received, cancelled.
     pub status: String,
@@ -34,8 +34,8 @@ pub struct PurchaseOrder {
     /// `None` means the canonical default location (ADR-18 / ADR-19); a receiving
     /// store that is not the default must name its location here, or the stock
     /// arrives at the main store instead. Written through
-    /// [`Store::set_purchase_order_location`](crate::db::Store::set_purchase_order_location);
-    /// read by both receive paths in `db/purchase_orders.rs`.
+    /// the core store setter; read by both receive paths in core
+    /// `db/purchase_orders.rs`.
     pub location_id: Option<String>,
     /// Subtotal in minor units (sum of line totals).
     pub subtotal_minor: i64,
@@ -45,7 +45,7 @@ pub struct PurchaseOrder {
     pub total_minor: i64,
     /// Free-form notes.
     pub notes: String,
-    /// Optional foreign key to [`crate::User`] who created the order.
+    /// Optional foreign key to the user who created the order.
     pub created_by: Option<String>,
     /// ISO-8601 creation timestamp.
     pub created_at: String,
@@ -121,8 +121,8 @@ impl PurchaseOrder {
     ///
     /// Panics if `po_number` is empty after trimming.
     pub fn new(po_number: impl Into<String>, supplier_id: impl Into<String>) -> Self {
-        let po_number = po_number.into().trim().to_owned();
-        assert!(!po_number.is_empty(), "PO number must not be empty");
+        let po_number = crate::identity::trimmed_identity(Some(po_number.into()))
+            .expect("PO number must not be empty");
 
         Self {
             id: uuid::Uuid::now_v7().to_string(),

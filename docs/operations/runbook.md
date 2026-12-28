@@ -42,8 +42,8 @@ succeeds, `"degraded"` otherwise:
 polling `/health` (see §5). The field that tells you which backend the server is on
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
-field is `db` (`apps/cloud-server/src/main.rs:676`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:835`), and the
+field is `db` (`apps/cloud-server/src/main.rs:699`, the `uptime_seconds` sibling); the two are easy to conflate
+because the *local variable* that feeds it is called `db_kind` (`:858`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
@@ -802,9 +802,11 @@ guard that keeps this table honest.
 > >     mismatch should not hold a production deploy hostage.
 > >
 > > **So the two jobs' absence from `needs` is settled, and the residual risk is named
-> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 21 required
+> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 20 required
 > > contexts include both `CI Docs Drift` and `Release Readiness` (verified
-> > 2026-12-25), so a red either blocks merge. Neither fails the deploy path.
+> > 2026-12-25; count 21 → 20 by owner ruling on 2026-12-28, which removed
+> > the `CLI Build` aggregator after repeated macOS runner-queue
+> > abandonments — it runs advisory now), so a red either blocks merge. Neither fails the deploy path.
 > > That is a protection question, not a missing edge — and the push path is already
 > > armed (`:6-7`), so this paragraph describes a live state, not a hypothetical.
 > >

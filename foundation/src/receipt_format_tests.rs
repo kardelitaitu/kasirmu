@@ -1,5 +1,9 @@
 use super::*;
 
+/// One negative-margin case: the field name `validate_layout` must
+/// report, paired with the setter that makes that margin negative.
+type NegativeMarginCase = (&'static str, fn(&mut ReceiptLayout));
+
 fn content() -> ReceiptContent {
     ReceiptContent {
         required_fields: vec!["store_name".into(), "total".into()],
@@ -124,8 +128,7 @@ fn validate_layout_paper_width_bounds_are_inclusive() {
 
 #[test]
 fn validate_layout_refuses_each_negative_margin_by_name() {
-    type MarginSetter = (&'static str, fn(&mut ReceiptLayout));
-    let setters: [MarginSetter; 4] = [
+    let setters: [NegativeMarginCase; 4] = [
         ("margin_top_mm", |l| l.margin_top_mm = Some(-1)),
         ("margin_bottom_mm", |l| l.margin_bottom_mm = Some(-1)),
         ("margin_left_mm", |l| l.margin_left_mm = Some(-1)),

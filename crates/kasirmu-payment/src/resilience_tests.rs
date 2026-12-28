@@ -810,7 +810,7 @@ fn a_derived_gateway_key_is_retryable_and_a_blank_one_is_not() {
         "whitespace is absent: the driver sanitises it to an empty order_id"
     );
     // The derived shape is never blank, which is the property the pair relies on.
-    assert!(!derived.trim().is_empty());
+    assert_ne!(derived.trim(), "");
 }
 
 // ── O-M45: full jitter + a clamped retry budget ───────────────────────

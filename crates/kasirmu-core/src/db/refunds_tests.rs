@@ -172,7 +172,7 @@ fn list_refunds_empty_for_sale() {
     seed_completed_sale(&conn);
     let s = store(&conn);
     let refunds = s.list_refunds_for_sale("ref-sale-1").unwrap();
-    assert!(refunds.is_empty());
+    assert_eq!(refunds, []);
 }
 
 #[test]
@@ -860,7 +860,7 @@ fn list_refunds_nonexistent_sale_returns_empty() {
     let conn = fresh();
     let s = store(&conn);
     let refunds = s.list_refunds_for_sale("no-such-sale").unwrap();
-    assert!(refunds.is_empty());
+    assert_eq!(refunds, []);
 }
 
 #[test]
@@ -1020,7 +1020,7 @@ fn list_refunds_multiple_sales_isolation() {
 
     // Sale-2 should have zero refunds
     let refunds2 = s.list_refunds_for_sale("ref-sale-2").unwrap();
-    assert!(refunds2.is_empty());
+    assert_eq!(refunds2, []);
 }
 
 #[test]
@@ -1372,7 +1372,8 @@ fn create_refund_spend_reversal_floors_at_zero() {
 //      before it can be refunded.
 //   2. The sync path refuses it too, for a different reason. When a refund
 //      arrives for a sale this terminal does not have, the applier takes
-//      `credit_refund_effect_without_sale` (queue.rs:1082), which credits STOCK
+//      `credit_refund_effect_without_sale`
+//      (`platform/sync/src/queue/appliers_refund.rs:655`), which credits STOCK
 //      only — its own doc comment says loyalty and customer spend "have nothing
 //      to attach to, and this arm never fabricates a sale row".
 //

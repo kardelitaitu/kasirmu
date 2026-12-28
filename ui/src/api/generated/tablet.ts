@@ -1371,7 +1371,7 @@ export const commands = {
 	 *  is satisfied already and by a later design than the ruling assumed: ADR #56
 	 *  §2.2/§2.3 retired `complete_setup`/`write_setup` outright, and the replacement
 	 *  `provision_device` seeds inside its own transaction
-	 *  (`kasirmu-core/src/db/provisioning.rs:473`, step 2, before the owner that
+	 *  (`kasirmu-core/src/db/provisioning.rs:503-506`, step 2, before the owner that
 	 *  references them). So the fresh-install hole R3 measured is closed.
 	 * 
 	 *  What remained is R3's own reachability gap: the desktop registered this command
@@ -1521,9 +1521,9 @@ export const commands = {
 	 *  Delete (archive) a tax rate in the store resolved from a session token.
 	 *  ADR #7.
 	 * 
-	 *  TAX-01: resolves the store from the session and enforces
-	 *  `SETTINGS_EDIT` on the backend.
-	 * 
+	 *  TAX-01: resolves the store from the session, enforces
+	 *  `SETTINGS_EDIT`, and resource-gates the stored scope arm (as
+	 *  update does): a scoped editor cannot archive another arm's rate.
 	 *  A3 coverage guard: the core refuses with a typed `Validation` error
 	 *  naming the location/entity when this delete would strip that tier's
 	 *  LAST covering rate (the tenant-global tier is deliberately unguarded —
@@ -1984,7 +1984,7 @@ export const commands = {
 	 *  (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
 	 *  shell logs `"offline queue item deleted"` (line 491 here) where the bridge logs
 	 *  `"offline queue item deleted (scoped)"`
-	 *  (`crates/kasirmu-bridge/src/offline.rs:429`). §4 pins log text byte-identical, and
+	 *  (`crates/kasirmu-bridge/src/offline.rs:287`). §4 pins log text byte-identical, and
 	 *  the `resolve_boot_store` refusal set that precedent.
 	 * 
 	 *  This is a **decision rather than work**: reconcile the `(scoped)` suffix on
@@ -2001,7 +2001,7 @@ export const commands = {
 	 *  bridge's own helper — and the gate matches, so nothing but the log text
 	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 	 *  against `"dead-lettered remote item requeued (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
+	 *  (`crates/kasirmu-bridge/src/offline.rs:309`). §4 pins log text byte-identical.
 	 */
 	requeueRemoteFailureScoped: (sessionToken: string, args: RequeueRemoteFailureArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { sessionToken, args }, options),
 	/**
@@ -2220,8 +2220,11 @@ export const commands = {
 	/**
 	 *  Dispatched when Android OS reports memory pressure (onTrimMemory / onLowMemory).
 	 * 
-	 *  Levels >= 10 (`TRIM_MEMORY_RUNNING_LOW` or higher) cause background sync
-	 *  to back off, conserving process memory and thread pool resources for cashier checkout.
+	 *  Levels >= 40 (`TRIM_MEMORY_BACKGROUND` or higher) cause background
+	 *  sync to skip ticks, conserving process memory for cashier checkout;
+	 *  the reported level halves every 60s with no fresher report, so a
+	 *  stale trim event cannot wedge sync. Below 40 the cashier is active
+	 *  and the queue keeps draining.
 	 */
 	notifyMemoryPressure: (level: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("notify_memory_pressure", { level }, options),
 	/**
@@ -2276,7 +2279,19 @@ export const commands = {
 	 *  which error a caller with both a bad id and no permission sees.
 	 */
 	getTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<TerminalDto_Serialize | null>("get_terminal_scoped", { sessionToken, id }, options),
-	/**  Register a new terminal resolved from a session token. ADR #7. */
+	/**
+	 *  Register a new terminal resolved from a session token. ADR #7.
+	 * 
+	 *  BRIDGE-7 slice C parity with
+	 *  `kasirmu_bridge::terminals::register_terminal_scoped`: strict identity
+	 *  for `name` and `device_id` (blank/padded/control refuses), then the
+	 *  session, then `terminals:register`, and only then the tenant
+	 *  subscription load/verify. This copy used to check the name with
+	 *  `validate_not_empty` alone — a padded or control-bearing name
+	 *  registered on a tablet and refused on desktop — and loaded the
+	 *  subscription before the gate, so an unauthenticated caller could
+	 *  trigger and distinguish subscription errors.
+	 */
 	registerTerminalScoped: (sessionToken: string, args: RegisterTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RegisterTerminalResult>("register_terminal_scoped", { sessionToken, args }, options),
 	/**  Update an existing terminal resolved from a session token. ADR #7. */
 	updateTerminalScoped: (sessionToken: string, args: UpdateTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateTerminalResult>("update_terminal_scoped", { sessionToken, args }, options),
@@ -8200,7 +8215,7 @@ export type MarkAuditReviewedArgs = {
  *  Display cadence served with the memo list. The backend is the single
  *  source of truth for the notification intervals — the UI schedules its polls
  *  from these values and never duplicates the literals (the spec's "coded as
- *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ *  2× the shared base interval" lives in `crate::memo`, not in TypeScript).
  */
 export type MemoCadenceDto = {
 	/**  Base notification interval in seconds (all non-KDS surfaces). */
@@ -13585,7 +13600,8 @@ export type SubscriptionCapabilitiesDto_Deserialize = {
 	maxWarehouses?: number | null,
 	/**
 	 *  Per-location KDS screen cap (`None` = unlimited). Not a tenant-global
-	 *  quota — it governs each location separately (parity with desktop, §J B3).
+	 *  quota — it governs each location separately, which is why the over-quota
+	 *  report surfaces it as per-location rows rather than a usage row (§J B3).
 	 */
 	maxKdsScreens?: number | null,
 	/**  Maximum staff users (`None` = unlimited). */
@@ -13686,7 +13702,8 @@ export type SubscriptionCapabilitiesDto_Serialize = {
 	maxWarehouses: number | null,
 	/**
 	 *  Per-location KDS screen cap (`None` = unlimited). Not a tenant-global
-	 *  quota — it governs each location separately (parity with desktop, §J B3).
+	 *  quota — it governs each location separately, which is why the over-quota
+	 *  report surfaces it as per-location rows rather than a usage row (§J B3).
 	 */
 	maxKdsScreens: number | null,
 	/**  Maximum staff users (`None` = unlimited). */

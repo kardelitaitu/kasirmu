@@ -153,8 +153,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 2026-09-29: the multi-terminal CRUD commands landed in
     // crates/kasirmu-bridge/src/edc.rs (8d3222d37) and the e-faktur stamping
     // pair in history (7e2ddcbe5); neither commit moved these pins. Re-measured
-    // from source, not from the red message: 8 gate calls at edc.rs:336,:359,
-    // :380,:401,:405,:432,:476,:520, carrying the 5 keys below. The three
+    // from source, not from the red message: the gate calls in
+    // crates/kasirmu-bridge/src/edc.rs carry the 5 keys below. The three
     // SALES_* keys are the pre-existing tender path; SETTINGS_READ/SETTINGS_EDIT
     // are the terminal CRUD, which is why the read/write pair appears together.
     (
@@ -252,11 +252,16 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("legal_entities", 4, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // LAN peer pin enrolment doors gate on settings:edit in the bridge.
     ("lan_peers", 3, &["SETTINGS_EDIT"]),
-    // 3 -> 7: gate-debt batch 2 gated the four license reads
-    // (machine id, fingerprint, server status, license status in
-    // bridge license/scoped.rs) on SETTINGS_READ; the three
-    // credential/subscription mutations stay SETTINGS_EDIT. Key set
-    // widens deliberately: reads were session-only, now permissioned.
+    // 3 -> 7 and keys gain SETTINGS_READ in 43fd2dfb5 "fix(gates): gate
+    // sync-settings and license scoped reads in bridge" (gate-debt batch 2):
+    // the four scoped license reads in
+    // crates/kasirmu-bridge/src/license/scoped.rs (get_machine_id_scoped,
+    // get_hardware_fingerprint_scoped, check_license_status_scoped,
+    // get_license_status_scoped) gained SETTINGS_READ gates beside the
+    // three pre-existing SETTINGS_EDIT mutation gates (renew/pause/resume).
+    // Key set widens deliberately: reads were session-only, now
+    // permissioned. test_auth_connection_scoped stays session-only, so 7
+    // is the whole module; the desktop shell shim gates nothing.
     ("license", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
@@ -696,11 +701,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("products_images", 0, &[]),
     ("promotions", 0, &[]),
     ("purchasing", 0, &[]),
-    // a604cfc09/8181f9e9c delegated tablet QRIS bodies to the bridge;
-    // SALES_PROCESS gates still run there and are pinned under the
-    // desktop rows (qris_auto 1, qris_listener 3). Tablet census sees
-    // only the shell root: auto gates 0 locally, listener keeps the
-    // open-settings gate (1, same key).
+    // a604cfc09/8181f9e9c delegated the tablet QRIS bodies to the bridge
+    // (crates/kasirmu-bridge/src/qris_auto.rs and qris_listener.rs), which
+    // carry the SALES_PROCESS gates, pinned under the desktop rows
+    // (qris_auto 1, qris_listener 3). The tablet census sees only the
+    // shell root: auto gates 0 locally, and the listener keeps the
+    // open-settings gate (1, same key). Pin reviewed at the PR #167
+    // census repair -- the gate moved, it did not disappear.
     ("qris_auto", 0, &[]),
     ("qris_listener", 1, &["SALES_PROCESS"]),
     ("receipt_format", 2, &["SETTINGS_EDIT"]),
@@ -1480,7 +1487,7 @@ fn raw_permission_literals_reports_a_string_literal_argument() {
 /// walker's real behaviour on the shape it was written for, and the next one
 /// pins the shape the tree actually uses. Neither is a claim that the brace
 /// branch is LOAD-BEARING: test bodies are also excluded by FILENAME, since
-/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:780)
+/// `census_dir` skips any file whose stem ends in `_tests` (gate_audit.rs:1045)
 /// before this function is ever called. Recording the redundancy so nobody
 /// "removes the dead branch" without knowing what else depends on it.
 #[test]

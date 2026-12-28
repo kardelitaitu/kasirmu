@@ -597,16 +597,14 @@ fn wire_order_preserved_through_db() {
         .unwrap()
         .unwrap();
     let loaded: TopologyData = serde_json::from_str(&loaded_raw).unwrap();
-    for i in 0..100 {
+    assert_eq!(loaded.wires.len(), 100);
+    for (i, wire) in loaded.wires.iter().enumerate() {
         assert_eq!(
-            loaded.wires[i].id,
+            wire.id,
             format!("ordered-wire-{i:03}"),
             "wire order broken at index {i}"
         );
-        assert_eq!(
-            loaded.wires[i].label.as_deref(),
-            Some(format!("label-{i}").as_str()),
-        );
+        assert_eq!(wire.label.as_deref(), Some(format!("label-{i}").as_str()),);
     }
 }
 
@@ -637,13 +635,14 @@ fn node_order_preserved_through_db() {
         .unwrap()
         .unwrap();
     let loaded: TopologyData = serde_json::from_str(&loaded_raw).unwrap();
-    for i in 0..100 {
+    assert_eq!(loaded.nodes.len(), 100);
+    for (i, node) in loaded.nodes.iter().enumerate() {
         assert_eq!(
-            loaded.nodes[i].id,
+            node.id,
             format!("ordered-node-{i:03}"),
             "node order broken at index {i}"
         );
-        assert_eq!(loaded.nodes[i].name, format!("Node {i}"),);
+        assert_eq!(node.name, format!("Node {i}"),);
     }
 }
 
@@ -1369,7 +1368,10 @@ fn all_metadata_value_types_roundtrip() {
     assert_eq!(meta["array_val"][0].as_i64(), Some(1));
     assert_eq!(meta["array_val"][1].as_str(), Some("two"));
     assert_eq!(meta["object_val"]["nested"]["a"].as_i64(), Some(1));
-    assert!(meta["empty_array"].as_array().unwrap().is_empty());
+    assert_eq!(
+        meta["empty_array"].as_array().unwrap().as_slice(),
+        [] as [std::string::String; 0]
+    );
     assert!(meta["empty_object"].as_object().unwrap().is_empty());
     assert_eq!(meta["negative"].as_i64(), Some(-273));
     assert_eq!(meta["large"].as_i64(), Some(9_007_199_254_740_991));
@@ -1784,8 +1786,8 @@ fn five_thousand_nodes_with_five_thousand_wires_combined_db() {
     // asserting less than the name promises.
     use std::fmt::Write as _;
     let mut expected = String::with_capacity(16);
-    for i in 0..5_000 {
-        let w = &loaded.wires[i];
+    assert_eq!(loaded.wires.len(), 5_000);
+    for (i, w) in loaded.wires.iter().enumerate() {
         expected.clear();
         write!(expected, "combo-n-{i:04}").unwrap();
         assert_eq!(w.from_node_id, expected, "ring out-edge broken at wire {i}");
