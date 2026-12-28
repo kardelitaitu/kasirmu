@@ -305,3 +305,97 @@ async fn a_branch_manager_may_not_write_an_avatar_outside_their_staff_reach() {
         "the outsider avatar must survive both refused writes"
     );
 }
+
+#[tokio::test]
+async fn a_trashed_users_avatar_cannot_be_written_or_cleared() {
+    // A trashed account is off the live roster: `update_staff_scoped`
+    // answers NotFound for it (its write carries `deleted_at IS NULL`), so
+    // the avatar door must not keep writing the tombstoned identity row —
+    // a photo set while trashed would surface if the account is restored,
+    // and a clear would destroy the stored hash the restore should keep.
+    // Both arms: another user with `staff:update` reach, and the trashed
+    // user themself through a session minted before the trash.
+    let bridge = avatar_state("owner-token", "user-owner", "role-owner");
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE users SET avatar = '0123456789abcdef', \
+             deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = 'user-cashier'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let cleared = clear_avatar_scoped(&ctx, "owner-token", "user-cashier").await;
+    assert!(
+        matches!(
+            cleared,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                ..
+            })
+        ),
+        "clearing a trashed user's avatar must answer NotFound; got {cleared:?}"
+    );
+    // The refusal must also run before the ingest, like the permission
+    // gate: a nonexistent source path must not turn it into an ingest error.
+    let set = set_avatar_scoped(
+        &ctx,
+        "owner-token",
+        "user-cashier",
+        "/nonexistent/face.png",
+        std::path::Path::new("/nonexistent"),
+    )
+    .await;
+    assert!(
+        matches!(
+            set,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                ..
+            })
+        ),
+        "setting a trashed user's avatar must answer NotFound before the ingest; got {set:?}"
+    );
+
+    let db = ctx.lock_global().await;
+    let avatar: Option<String> = db
+        .query_row(
+            "SELECT avatar FROM users WHERE id = 'user-cashier'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        avatar.as_deref(),
+        Some("0123456789abcdef"),
+        "the trashed user's avatar must survive both refused writes"
+    );
+    drop(db);
+
+    // Self arm: the session predates the trash, so the self-write shortcut
+    // must not bypass the live-roster check.
+    let bridge = avatar_state("cashier-token", "user-cashier", "role-lite");
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' \
+             WHERE id = 'user-cashier'",
+            [],
+        )
+        .unwrap();
+    }
+    let cleared = clear_avatar_scoped(&ctx, "cashier-token", "user-cashier").await;
+    assert!(
+        matches!(
+            cleared,
+            Err(BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                ..
+            })
+        ),
+        "a trashed user must not clear their own avatar; got {cleared:?}"
+    );
+}
