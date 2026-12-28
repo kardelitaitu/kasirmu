@@ -826,6 +826,24 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
     // every row, so an arm carrying more distinct admitted keys than
     // the table may hold is skipped AGGREGATED (one refusal, no
     // per-row work) rather than turning quadratic.
+    //
+    // CLI-IMPORT-TYPED-SETTINGS-01: `set_with_policy` checks the KEY
+    // (policy, bounds, capacity) but never the typed VALUE, so this
+    // door admitted values the local tracked funnel and the sync
+    // receiving door both refuse through `Settings::validated_value`:
+    // a negative `credit.max_limit` parses in the getter and checkout
+    // only enforces a ceiling above zero, so it read as NO ceiling; a
+    // non-numeric one errored the getter and blocked credit sales; a
+    // garbage `currency.default` re-denominated the store. An admitted
+    // row therefore asks the SAME typed-value gate first and stores
+    // its canonical value; a refusal is skipped with a warn naming
+    // the key (never the value), exactly like a policy refusal, so
+    // one bad row cannot abort the restore or be counted as written.
+    // Hazard keys are not asked: the policy refusal in
+    // `set_with_policy` keeps its established semantics and ordering,
+    // mirroring the sync receiving door. The terminal id is only the
+    // gate's non-empty identity check -- a package carries no origin
+    // terminal and nothing here stamps one.
     let mut settings_skipped = 0usize;
     let mut settings_failed = 0usize;
     let mut settings_over_cap = false;
@@ -843,13 +861,31 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
             for val in settings {
                 match settings_row(val) {
                     Some((key, value)) => {
+                        let value = if is_portable_settings_key(key) {
+                            match Settings::validated_value(key, value, "kasirpkg-import") {
+                                Ok(canonical) => canonical,
+                                Err(_e) => {
+                                    // The gate error embeds the value;
+                                    // the warn names the key only, like
+                                    // every other settings refusal.
+                                    settings_skipped += 1;
+                                    tracing::warn!(
+                                        key = %key,
+                                        "settings row refused by the typed-value gate (skipped, batch continues)"
+                                    );
+                                    continue;
+                                }
+                            }
+                        } else {
+                            value.to_string()
+                        };
                         // CLI-A: a FAILED write must not be counted as
                         // imported, and a REFUSED row is not a failure
                         // either — the three outcomes stay distinct.
                         match Settings::set_with_policy(
                             &tx,
                             key,
-                            value,
+                            &value,
                             IngestPolicy::PortablePackage,
                         ) {
                             Ok(true) => total.set(total.get() + 1),
@@ -928,7 +964,7 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
         );
     } else if settings_skipped > 0 {
         eprintln!(
-            "  {settings_skipped} settings row(s) skipped: secrets, device-bound ids \n             (machine_id, sync_terminal_id, local_api.secret, license.*, \n             gateway keys) and lifecycle-manager keys (local_api.*, lan_server.*) \n             never travel in a portable package (MED-2 / ingest policy)."
+            "  {settings_skipped} settings row(s) skipped: secrets, device-bound ids \n             (machine_id, sync_terminal_id, local_api.secret, license.*, \n             gateway keys) and lifecycle-manager keys (local_api.*, lan_server.*) \n             never travel in a portable package (MED-2 / ingest policy), and \n             typed values the readers cannot use (e.g. a negative \n             credit.max_limit) are refused rather than stored verbatim."
         );
     }
     if sales_skipped_total > 0 {

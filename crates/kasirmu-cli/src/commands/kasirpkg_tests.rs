@@ -2892,6 +2892,76 @@ fn kasirpkg_import_settings_go_through_the_policy_bounds() {
 }
 
 #[test]
+fn kasirpkg_import_refuses_typed_settings_values_the_readers_cannot_use() {
+    // CLI-IMPORT-TYPED-SETTINGS-01: the settings arm wrote through
+    // `set_with_policy(PortablePackage)`, which checks the KEY (policy,
+    // bounds, capacity) but never the typed VALUE. The local tracked
+    // funnel and the sync receiving door both ask
+    // `Settings::validated_value`; this door did not, so a hand-edited
+    // package planted values every other door refuses:
+    //   * `credit.max_limit = "-1"` parses in the getter, and checkout
+    //     only enforces a ceiling when the limit is `> 0` -- a negative
+    //     limit therefore reads as NO ceiling, extending unsecured
+    //     credit past the cap the operator set;
+    //   * a non-numeric `credit.max_limit` makes the getter error and
+    //     blocks every credit sale;
+    //   * a garbage `currency.default` re-denominates the store into a
+    //     code no reader round-trips, and an unknown
+    //     `tax.rounding_mode` silently falls back at read time.
+    // Refused rows are skipped (the arm's warn-and-continue semantics),
+    // the install's existing values survive, and the ordinary row in
+    // the same package still lands and is the only one counted.
+    let conn = kasirmu_core::migrations::fresh_db();
+    Settings::set(&conn, keys::CREDIT_MAX_LIMIT, "50000").unwrap();
+    Settings::set(&conn, keys::DEFAULT_CURRENCY, "IDR").unwrap();
+    Settings::set(&conn, keys::TAX_ROUNDING_MODE, "half_up").unwrap();
+    let (path, _dir) = legacy_package(&[
+        (keys::STORE_NAME, "Packaged Store"),
+        (keys::CREDIT_MAX_LIMIT, "-1"),
+        (keys::DEFAULT_CURRENCY, "not-a-currency"),
+        (keys::TAX_ROUNDING_MODE, "round-half-even-ish"),
+    ]);
+
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        setting_bytes(&conn, keys::CREDIT_MAX_LIMIT),
+        Some(b"50000".to_vec()),
+        "a negative credit ceiling must not replace the operator's cap"
+    );
+    assert_eq!(
+        setting_bytes(&conn, keys::DEFAULT_CURRENCY),
+        Some(b"IDR".to_vec()),
+        "a garbage currency code must not re-denominate the store"
+    );
+    assert_eq!(
+        setting_bytes(&conn, keys::TAX_ROUNDING_MODE),
+        Some(b"half_up".to_vec()),
+        "an unknown tax rounding mode must not be stored verbatim"
+    );
+    assert_eq!(
+        setting_bytes(&conn, keys::STORE_NAME),
+        Some(b"Packaged Store".to_vec()),
+        "the ordinary row in the same package must still land"
+    );
+    assert_eq!(
+        summary.records_written, 1,
+        "refused typed rows are skipped, never counted as written"
+    );
+
+    // The gate is a filter, not a deleted arm: a valid typed value
+    // still restores, canonicalised the way the typed reader parses it.
+    let (path, _dir) = legacy_package(&[(keys::CREDIT_MAX_LIMIT, " 25000 ")]);
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+    assert_eq!(
+        setting_bytes(&conn, keys::CREDIT_MAX_LIMIT),
+        Some(b"25000".to_vec()),
+        "a valid credit ceiling must still restore, canonicalised"
+    );
+    assert_eq!(summary.records_written, 1);
+}
+
+#[test]
 fn kasirpkg_import_skips_settings_arm_past_the_distinct_key_cap() {
     // More distinct admitted keys than the settings table may hold:
     // the whole settings arm is skipped aggregated (one refusal), so
