@@ -187,7 +187,7 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 | POST | `/api/sync/pull` | JWT | pull other terminals' items (`since` cursor) |
 | GET | `/api/sync/status` | JWT | pending/conflict counts |
 | GET | `/api/sync/snapshot` | JWT | full snapshot pull (ETag/304, 15-min per-tenant cache) |
-| POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only |
+| POST | `/api/webhooks/stripe`, `/api/webhooks/square` | HMAC signature | **inbound** payment-provider events only; paid events finalize only when the amount net of refunds matches the issued payment row, otherwise acknowledged `ignored` |
 | POST | `/api/webhooks/midtrans` | SHA-512 signature | **inbound** Midtrans QRIS settlement notifications for charges issued via `POST /api/payment/midtrans/qris` |
 | GET/POST | `/api/webhooks` · DELETE `/api/webhooks/{id}` | admin key | **outbound** webhook endpoint registry for your scripts (§7.4) |
 

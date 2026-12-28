@@ -2726,7 +2726,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amplop any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev envelope events every exchange full http images install internal invalid inventory json kasirmu kategori lib limit list live memos never openapi opname panel penjualan permission plan pos post preset primary products produk push rates reference refund register retur returns revision router sales scope scripts secret served settings signed sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid",
+   "keywords": "against amplop any app audit auth both cannot cashier categories command contract crates dashboard default desktop dev envelope events every exchange full http images install internal invalid inventory json kasirmu kategori lib limit list live memos never openapi opname panel penjualan permission plan pos post preset products produk push rates reference refund register retur returns revision router row sales scope scripts secret served settings signed sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid",
    "audited": "2026-12-09"
   },
   {
