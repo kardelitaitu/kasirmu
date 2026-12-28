@@ -673,7 +673,9 @@ def _self_test_malformed_reports(floors: dict[str, float],
     _area_key = "/r/ui/src/features/demo/a.ts"
     _bad = []
     def _case(label, mut):
-        summary = _valid(); mut(summary); _bad.append((label, summary))
+        summary = _valid()
+        mut(summary)
+        _bad.append((label, summary))
     for _label, _val in (("NaN", float("nan")), ("Infinity", float("inf")),
                          ("string", "99"), ("bool", True), ("over-100", 150),
                          ("negative", -5), ("null", None)):
