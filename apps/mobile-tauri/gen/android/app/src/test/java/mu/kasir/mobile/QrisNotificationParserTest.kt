@@ -326,6 +326,80 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingSendAndWithdrawalNeverParseAsPayment() {
+        // Outgoing phrasing carrying the "berhasil" payment keyword used
+        // to parse as money arriving: "kamu telah kirim" does not match
+        // "mengirim", and cash withdrawals matched nothing at all. A sent
+        // transfer auto-confirming a pending sale of the same amount is
+        // goods released against money that left, not arrived.
+        for (text in listOf(
+            "Anda berhasil mengirim Rp 50.000 ke BUDI SANTOSO",
+            "Kamu berhasil kirim Rp 50.000 ke BUDI",
+            "Kamu berhasil membayar Rp 50.000 ke TOKO MAJU",
+            "QRIS: kamu telah mengirim Rp 50.000 ke BUDI",
+            "Penarikan tunai Rp 50.000 berhasil",
+            "Tarik tunai Rp 50.000 berhasil di ATM"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Sender-subject incoming text still parses: the reject phrases
+        // are anchored on kamu/anda, not on "mengirim" alone.
+        val incoming = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "BUDI mengirim Rp 50.000, dana masuk diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(incoming)
+        assertEquals(50000L, incoming!!.amountMinor)
+    }
+
+    @Test
+    fun abbreviatedAmountNeverTruncatesToSmallFigure() {
+        // Indonesian notifications abbreviate amounts ("Rp50rb" is
+        // 50.000, "Rp 1jt" is 1.000.000). The amount regex used to
+        // capture only the digits and drop the multiplier, reading
+        // Rp50rb as a 50-rupiah payment: a wrong amount that could
+        // auto-confirm a mismatched sale or fail to match the real
+        // one. Abbreviated figures are ambiguous in scale (and
+        // decimal-comma forms like "1,5jt" doubly so), so refuse
+        // rather than guess a multiplier.
+        for (text in listOf(
+            "Pembayaran QRIS Rp50rb berhasil diterima",
+            "Pembayaran QRIS Rp 50 rb berhasil diterima",
+            "Pembayaran QRIS Rp 50 ribu berhasil diterima",
+            "Pembayaran QRIS Rp50k berhasil diterima",
+            "Pembayaran QRIS Rp 1jt berhasil diterima",
+            "Pembayaran QRIS Rp 1,5jt berhasil diterima",
+            "Pembayaran QRIS Rp 2 juta berhasil diterima",
+            "Pembayaran QRIS IDR 150rb berhasil diterima"
+        )) {
+            assertNull(QrisNotificationParser.extractAmount(text))
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // An abbreviated labelled balance beside a real payment stays
+        // set aside, like a signed balance figure.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1jt. QRIS masuk Rp 50.000"))
+        // Ordinary words after a plain figure are not multipliers, and
+        // the trailing ",-" convention still parses.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 ke rekening kamu"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Pembayaran QRIS Rp 50.000,- berhasil diterima"))
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",

@@ -11,6 +11,15 @@
 //! error or wire semantics: the bridge doors still map outcomes onto
 //! their own error type.
 //!
+//! The residue moved here in the follow-up slice is the same kind of
+//! judgement: bind validation (non-empty state, loopback only), the
+//! wait's deadline/timeout/concurrency caps, accept-error
+//! classification, response framing and page selection, the callback
+//! verdict, the code-exchange retry timing, and the foreign-tenant
+//! credential judgement. The bridge keeps the socket, the threads,
+//! the runtime spawn, the recorded-binding read and the exact
+//! mapping of every refusal onto its own error arms.
+//!
 //! Invariants carried over unchanged: the query is parsed and never
 //! reflected (the failure sentence is chosen from a fixed list of the
 //! server's own reason tokens, so a crafted `link_error` cannot inject
@@ -22,6 +31,9 @@
 //! ephemeral port, so a callback carrying a foreign, missing or
 //! duplicated state is refused and the wait continues. The expected
 //! state itself never appears in any page, sentence or shown reason.
+
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
 
 /// What the browser redirect carried back to the loopback listener.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +305,232 @@ pub fn shown_reason(reason: &str) -> &str {
         "unknown"
     }
 }
+
+/// Largest request line the callback listener will buffer. The real
+/// redirect is `GET /?link_code=<code> HTTP/1.1` — well under a kilobyte;
+/// 8 KiB leaves generous room for a long code while refusing a peer that
+/// streams bytes with no newline.
+pub const MAX_REQUEST_LINE_BYTES: u64 = 8 * 1024;
+
+/// How long one callback connection may take to deliver its request line
+/// (or accept the response) before it is dropped as a slowloris.
+pub const CALLBACK_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Callback connections served at once. The browser needs one (plus a
+/// favicon fetch); the cap bounds thread growth under a local flood.
+pub const MAX_CONCURRENT_CALLBACK_CONNECTIONS: usize = 16;
+
+/// Why a loopback bind must be refused before any socket is opened.
+///
+/// The bridge maps each arm onto its own `Invalid` door error with
+/// [`LoopbackBindRefusal::message`] unchanged, so the refusal text a
+/// shell surfaces is exactly what it was when the check lived there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopbackBindRefusal {
+    /// An empty expected state is no state at all: a callback carrying
+    /// `state=` would match it, and any local process that finds the
+    /// port could inject a code.
+    EmptyState,
+    /// The listener accepts a credential over plain HTTP, so it must
+    /// never be reachable off-host, whatever a caller passes.
+    NonLoopback,
+}
+
+impl LoopbackBindRefusal {
+    /// The exact refusal sentence for this arm.
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::EmptyState => "the device-link state must not be empty",
+            Self::NonLoopback => "the device-link listener must bind loopback only",
+        }
+    }
+}
+
+/// Judges a proposed loopback bind: a non-empty expected state and a
+/// loopback address, in that order, so an open door is refused for
+/// the state reason even when the address is also wrong.
+pub fn validate_loopback_bind(expected_state: &str, ip: IpAddr) -> Result<(), LoopbackBindRefusal> {
+    if expected_state.is_empty() {
+        return Err(LoopbackBindRefusal::EmptyState);
+    }
+    if !ip.is_loopback() {
+        return Err(LoopbackBindRefusal::NonLoopback);
+    }
+    Ok(())
+}
+
+/// The `redirect_uri` to hand the licence server for a bound port.
+///
+/// The literal loopback address, not `localhost`: the server accepts
+/// only the literal, and it is the form a hosts file or DNS cannot
+/// re-point at another host.
+pub fn redirect_uri(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+/// The wait's deadline, saturated instead of panicking:
+/// `Instant::now() + timeout` overflows (and panics) for an absurd
+/// caller-supplied duration, which through `spawn_blocking` would
+/// kill the whole link flow. A year is effectively forever for a
+/// sign-in redirect, and the per-connection io timeout still bounds
+/// every served socket.
+pub fn callback_deadline(timeout: Duration) -> Instant {
+    callback_deadline_from(Instant::now(), timeout)
+}
+
+/// [`callback_deadline`] from a supplied start, so the saturation arm
+/// is pinned without depending on when the test runs.
+pub fn callback_deadline_from(now: Instant, timeout: Duration) -> Instant {
+    now.checked_add(timeout)
+        .unwrap_or_else(|| now + Duration::from_secs(365 * 24 * 60 * 60))
+}
+
+/// Whether an `accept` failure is a per-connection event rather than
+/// a listener failure. A client that resets before its connection is
+/// accepted (`ConnectionAborted`) or a signal interrupting the call
+/// (`Interrupted`) says nothing about the listener's health, and
+/// aborting the wait for either lets one junk connection kill a
+/// sign-in the browser is about to complete. `WouldBlock` is the
+/// non-blocking listener's ordinary no-connection-yet signal.
+pub fn is_transient_accept_error(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionAborted
+    )
+}
+
+/// One connection's io timeout: the smaller of the wait's remaining
+/// budget and [`CALLBACK_IO_TIMEOUT`], floored at a millisecond so a
+/// nearly-expired wait still gives the socket a defined timeout
+/// rather than the platform's zero-timeout meaning.
+pub fn callback_io_timeout(remaining: Duration) -> Duration {
+    remaining
+        .min(CALLBACK_IO_TIMEOUT)
+        .max(Duration::from_millis(1))
+}
+
+/// Whether a buffered request line exceeded the cap without ending:
+/// exactly at the cap, or over it but newline-terminated, is a line
+/// the parser may judge; over the cap with no newline is a peer
+/// streaming bytes to grow the buffer.
+pub fn request_line_too_long(request_line: &str) -> bool {
+    request_line.len() as u64 > MAX_REQUEST_LINE_BYTES && !request_line.ends_with('\n')
+}
+
+/// The status and page one served request is answered with. The page
+/// states the outcome it actually has: a failed flow gets its reason
+/// and no "return to the app" line, because the app is about to say
+/// the sign-in did not go through; a request that carried neither
+/// parameter (the favicon fetch, a foreign state) is a bare 404.
+pub fn callback_response(
+    outcome: Option<&LinkCallback>,
+    handoff: BrowserHandoff,
+) -> (&'static str, String) {
+    match outcome {
+        Some(LinkCallback::Code(_)) => ("200 OK", success_page(handoff)),
+        Some(LinkCallback::Error(reason)) => ("200 OK", failure_page(reason)),
+        None => ("404 Not Found", String::new()),
+    }
+}
+
+/// Frames one minimal HTTP/1.1 response, closing the connection.
+/// `Content-Length` counts bytes, not characters, so a page carrying
+/// multi-byte text is never truncated by its own header.
+pub fn http_response(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// The code a completed callback carried, or the refusal sentence
+/// the wizard explains. A failure the server reported through the
+/// redirect is a refusal, never a code to spend, and the sentence
+/// names only the [`shown_reason`] token: a crafted reason is
+/// reported as unknown, never reflected.
+pub fn callback_code(outcome: LinkCallback) -> Result<String, String> {
+    match outcome {
+        LinkCallback::Code(code) => Ok(code),
+        LinkCallback::Error(reason) => Err(format!(
+            "the sign-in was not completed ({})",
+            shown_reason(&reason)
+        )),
+    }
+}
+
+/// Attempts the code exchange gets before its last failure is the
+/// verdict: on mobile the OS network policy may take a moment to
+/// restore outbound socket permissions after the browser round-trip,
+/// so a first transport failure is not yet a verdict. A validation
+/// refusal is terminal regardless — the spent code is not presented
+/// again; that judgement stays with the caller, which owns the
+/// error type.
+pub const CONSUME_MAX_ATTEMPTS: u32 = 4;
+
+/// The pause before the first exchange attempt, giving the operating
+/// system a moment to transition the app window back to the
+/// foreground and unfreeze network egress.
+pub fn consume_settle_delay() -> Duration {
+    Duration::from_millis(600)
+}
+
+/// The pause before exchange attempt `attempt` (1-based retries):
+/// linear in the attempt, so a restoring network policy gets
+/// progressively more room without stalling a dead one for long.
+pub fn consume_retry_delay(attempt: u32) -> Duration {
+    Duration::from_millis(600 * u64::from(attempt))
+}
+
+/// A tenant id as it may be judged: trimmed, with a blank or absent
+/// value meaning "unnamed" rather than a tenant named spaces.
+pub fn normalized_tenant(tenant: Option<&str>) -> Option<&str> {
+    tenant.map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// Whether a pre-session link reply may store its sync credential here.
+///
+/// A bound install accepts only its own tenant's credential (same-tenant
+/// re-link after expiry stays possible); a foreign or unnamed tenant is
+/// refused, because storing it would silently reassign the terminal —
+/// and its sync stream — to another merchant. An unbound install accepts
+/// its first link, including a local-provisioned install that has users
+/// but no credential yet. Users plus a stored credential with NO recorded
+/// binding cannot prove sameness, so that overwrite is refused too:
+/// recovery from that state is an owner action, not a pre-session door.
+pub fn link_store_refused(
+    bound_tenant: Option<&str>,
+    populated: bool,
+    has_credential: bool,
+    incoming_tenant: Option<&str>,
+) -> bool {
+    let incoming = normalized_tenant(incoming_tenant);
+    match normalized_tenant(bound_tenant) {
+        Some(bound) => incoming != Some(bound),
+        None => populated && has_credential,
+    }
+}
+
+/// The tenant binding a completed link proved and the caller should
+/// record, if any: only an install with no recorded binding learns
+/// one, and only from a named incoming tenant, so a later foreign
+/// link is judged against it. A bound install keeps its binding; an
+/// unnamed link records nothing.
+pub fn tenant_binding_to_record<'a>(
+    bound_tenant: Option<&str>,
+    incoming_tenant: Option<&'a str>,
+) -> Option<&'a str> {
+    if normalized_tenant(bound_tenant).is_some() {
+        return None;
+    }
+    normalized_tenant(incoming_tenant)
+}
+
+/// The exact refusal a foreign-tenant link earns at the door. The
+/// bridge maps it onto its `PermissionDenied` arm unchanged.
+pub const LINK_STORE_REFUSED_MESSAGE: &str = "this device is already linked to a different \
+    account; unlinking or switching accounts requires the owner";
 
 #[cfg(test)]
 #[path = "desktop_link_tests.rs"]

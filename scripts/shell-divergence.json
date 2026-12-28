@@ -45,10 +45,6 @@
       "shell": "desktop",
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
     },
-    "currency_info_scoped": {
-      "shell": "desktop",
-      "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
-    },
     "deactivate_kds_device_scoped": {
       "shell": "desktop",
       "reason": "KDS device management is a kitchen-display surface registered only on desktop."
@@ -73,10 +69,6 @@
       "shell": "desktop",
       "reason": "Backup and restore were designed for the desktop's data-management screen. The tablet has its own twin where it needs one: create_backup_to writes to a picked content:// URI."
     },
-    "get_device_id_scoped": {
-      "shell": "desktop",
-      "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
-    },
     "get_hardware_fingerprint": {
       "shell": "desktop",
       "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
@@ -94,10 +86,6 @@
       "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
     },
     "get_license_status_scoped": {
-      "shell": "desktop",
-      "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
-    },
-    "get_local_ip_scoped": {
       "shell": "desktop",
       "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
     },
@@ -241,10 +229,6 @@
       "shell": "desktop",
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
     },
-    "ping_scoped": {
-      "shell": "desktop",
-      "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
-    },
     "publish_memo_scoped": {
       "shell": "desktop",
       "reason": "Memo AUTHORING is a manager surface registered only on desktop. The tablet registers the consumer pair (list_active_memos_scoped / acknowledge_memo_scoped), which is a different screen."
@@ -313,10 +297,6 @@
       "shell": "desktop",
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
     },
-    "settings_changed_sink_scoped": {
-      "shell": "desktop",
-      "reason": "Settings-change sync sink (commands/sync.rs, desktop lib.rs:1900) -- the desktop publishes local setting changes to the sync peer; the tablet has no such publisher. Corrected 2026-10-25: this entry carried the KDS sentence."
-    },
     "stop_memo_scoped": {
       "shell": "desktop",
       "reason": "Memo AUTHORING is a manager surface registered only on desktop. The tablet registers the consumer pair (list_active_memos_scoped / acknowledge_memo_scoped), which is a different screen."
@@ -326,10 +306,6 @@
       "reason": "Topology authoring is a desktop-only management surface; the tablet renders a notice instead of the editor (TopologyScreen.tsx returns before mounting it)."
     },
     "test_auth_connection": {
-      "shell": "desktop",
-      "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
-    },
-    "test_auth_connection_scoped": {
       "shell": "desktop",
       "reason": "Licensing and device-identity reads belong to the desktop's activation and diagnostics screens; the tablet answers what its own Settings surface needs (get_build_fingerprint, check_app_update) instead."
     },

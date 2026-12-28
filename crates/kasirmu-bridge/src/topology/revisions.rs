@@ -1,148 +1,37 @@
-//! Topology revision history (ADR #46).
+//! Topology revision history bridge wrappers (ADR #46).
 //!
-//! Apply already maintained a monotonic `revision` inside the graph envelope,
-//! but it overwrote the previous envelope — a revision NUMBER with no revision
-//! HISTORY. This module turns the number into rows.
-//!
-//! # Why the history has no gaps
-//!
-//! Apply is the only production write path that bumps `revision`. The plain
-//! `save_topology` command is `#[cfg(test)]` (`commands.rs:142`), deliberately,
-//! so that no second production write path is exposed over IPC. Every revision
-//! number the envelope counter produces therefore gets exactly one row here.
-//!
-//! # Why the INSERT belongs in Apply's transaction
-//!
-//! `insert_topology_revision` is called with the SAME `Transaction` that writes
-//! the envelope (ADR #46 §3). Anywhere else admits two failures:
-//!
-//! - **Before the workspace transaction** — a compensated Apply leaves a row
-//!   for a deploy that never happened, and its `revision` then collides with
-//!   the real one.
-//! - **After `commit()`** — a crash in that window loses the row for an Apply
-//!   that DID happen, which is worse: the history looks complete.
-//!
-//! The envelope write, the runtime-plan write, the request ledger, and the
-//! recovery-journal clear already share one `IMMEDIATE` transaction
-//! (`persistence.rs:265-272`, which documents a fixed lost-update TOCTOU). This
-//! insert joins them, so history and current state commit or roll back
-//! together.
-//!
-//! The cross-database recovery path needs no handling here. When it finds the
-//! desired diagram already present it only clears the journal — and the row was
-//! committed with that diagram. When it compensates, it restores the previous
-//! envelope and never increments `revision`, so no row is expected.//!
-//! Ported verbatim from
-//! `apps/desktop-tauri/src/commands/topology/revisions.rs` (Wave E step d-pre)
-//! as the fourth leaf of the `kasirmu_bridge::topology` mirror, so that persistence
-//! can resolve its `use super::revisions::*` device line after its own move.
+//! The database-backed bodies live in `modules_topology::revisions`
+//! (2026-12-28); this module keeps the old
+//! `kasirmu_bridge::topology::revisions::*` paths, re-exports the pure
+//! revision shapes from `foundation::topology_revision`, and rebuilds
+//! the exact `BridgeError` arms from `TopologyError`.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, Transaction};
 
 use crate::error::BridgeError;
 
-// The pure revision shapes and normalisation rules live in
-// `foundation::topology_revision`; this module re-exports them at the old
-// path and keeps every database-backed read/write beside its SQL.
 pub use foundation::topology_revision::{
     TOPOLOGY_CHANGE_NOTE_MAX_CHARS, TOPOLOGY_REVISION_RESTORABLE_KEEP, TopologyRevisionContext,
     TopologyRevisionGraph, TopologyRevisionLookup, TopologyRevisionPinResult,
     TopologyRevisionRowTuple, TopologyRevisionSummary, normalize_topology_revision_limit,
 };
 
-/// Tenant default, following the per-command-module convention in
-/// `commands/memo.rs:33` and `commands/legal_entities.rs:17`.
-///
-/// `topology_revisions.tenant_id` is stamped but the table is deliberately NOT
-/// in `RLS_TABLES` yet — exactly where `memo_revisions` sits. Enabling RLS is a
-/// policy decision the repo keeps separate from schema (ADR #46 §9).
-const DEFAULT_TENANT_ID: &str = "default";
-
-/// Validate and normalise a merchant-supplied change note (ADR #46 §6);
-/// pure body in `foundation::topology_revision`.
+/// Validate and normalise a merchant-supplied change note (ADR #46 §6).
 pub fn normalize_topology_change_note(raw: Option<&str>) -> Result<String, BridgeError> {
-    foundation::topology_revision::normalize_topology_change_note(raw).map_err(Into::into)
+    modules_topology::revisions::normalize_topology_change_note(raw).map_err(Into::into)
 }
 
-// ── Reading history back ───────────────────────────────────────
-
-/// An authority column's stored form: empty means absent. The insert
-/// writes `""` for a missing key/signature (the columns are NOT NULL),
-/// and every reader must agree that empty is absence, never a key
-/// whose name happens to be blank.
-fn non_empty(value: String) -> Option<String> {
-    if value.is_empty() { None } else { Some(value) }
-}
-
-/// Map one `topology_revisions` row to its summary, in the SELECT
-/// column order both listings share. One mapper, so the unscoped and
-/// tenant/org-scoped histories cannot drift in shape or in which
-/// corrupt column faults the listing.
-fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TopologyRevisionSummary> {
-    let key_id: String = r.get(14)?;
-    let signature: String = r.get(15)?;
-    Ok(TopologyRevisionSummary {
-        revision: r.get(0)?,
-        change_note: r.get(1)?,
-        published_at: r.get(2)?,
-        published_by: r.get(3)?,
-        pinned: r.get::<_, i64>(4)? != 0,
-        node_count: r.get(5)?,
-        wire_count: r.get(6)?,
-        workspace_creations: r.get(7)?,
-        workspace_updates: r.get(8)?,
-        workspace_archives: r.get(9)?,
-        contract_schema_version: r.get(10)?,
-        restorable: r.get::<_, i64>(11)? != 0,
-        org_id: r.get(12)?,
-        actor: r.get(13)?,
-        key_id: non_empty(key_id),
-        signature: non_empty(signature),
-        base_revision: r.get(16)?,
-    })
-}
-
-/// The summary SELECT both listings share. The column order is the
-/// contract `summary_from_row` indexes by, so it lives in one place:
-/// a column added to one listing but not the other would silently
-/// shift every index after it in that listing alone.
-const SUMMARY_SELECT: &str = "SELECT revision, change_note, published_at, published_by, pinned,
-                node_count, wire_count, workspace_creations, workspace_updates,
-                workspace_archives, contract_schema_version,
-                (diagram IS NOT NULL) AS restorable,
-                org_id, actor, key_id, signature, base_revision
-         FROM topology_revisions";
-
-/// Run one summary listing: prepare, map, collect. A corrupt row
-/// faults the collect (see `summary_from_row`); it never yields a
-/// partial history.
-fn query_revision_summaries(
-    conn: &Connection,
-    sql: &str,
-    params: impl rusqlite::Params,
-) -> Result<Vec<TopologyRevisionSummary>, BridgeError> {
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map(params, summary_from_row)?;
-    rows.collect::<Result<_, _>>().map_err(Into::into)
-}
-
-/// Read history newest-first for one branch. `branch_id` is `""` for the
-/// unscoped legacy graph, matching the write path.
+/// List revision summaries for one branch, newest first.
 pub fn list_topology_revision_summaries(
     conn: &Connection,
     branch_id: &str,
     limit: u32,
 ) -> Result<Vec<TopologyRevisionSummary>, BridgeError> {
-    query_revision_summaries(
-        conn,
-        &format!("{SUMMARY_SELECT} WHERE branch_id = ?1 ORDER BY revision DESC LIMIT ?2"),
-        params![branch_id, limit as i64],
-    )
+    modules_topology::revisions::list_topology_revision_summaries(conn, branch_id, limit)
+        .map_err(Into::into)
 }
 
-/// Read history newest-first for one branch, strictly isolated by tenant and org.
-///
-/// Implements §4.1 / §7 T1 tenant and organization isolation.
+/// List revision summaries scoped to one tenant/org, newest first.
 pub fn list_topology_revision_summaries_scoped(
     conn: &Connection,
     branch_id: &str,
@@ -150,338 +39,50 @@ pub fn list_topology_revision_summaries_scoped(
     org_id: &str,
     limit: u32,
 ) -> Result<Vec<TopologyRevisionSummary>, BridgeError> {
-    query_revision_summaries(
-        conn,
-        &format!(
-            "{SUMMARY_SELECT} WHERE branch_id = ?1 AND tenant_id = ?2 AND org_id = ?3 \
-             ORDER BY revision DESC LIMIT ?4"
-        ),
-        params![branch_id, tenant_id, org_id, limit as i64],
+    modules_topology::revisions::list_topology_revision_summaries_scoped(
+        conn, branch_id, tenant_id, org_id, limit,
     )
+    .map_err(Into::into)
 }
 
-/// Canonical payload string used for signing and verifying a topology revision (ADR-66).
-pub fn canonical_topology_revision_payload(
-    tenant_id: &str,
-    org_id: &str,
-    branch_id: &str,
-    revision: i64,
-    base_revision: Option<i64>,
-    envelope: &str,
-) -> String {
-    use sha2::{Digest, Sha256};
-    let envelope_hash = hex::encode(Sha256::digest(envelope.as_bytes()));
-    let base_str = base_revision.map_or_else(|| "none".to_string(), |b| b.to_string());
-    format!("{tenant_id}:{org_id}:{branch_id}:{revision}:{base_str}:{envelope_hash}")
-}
+/// Canonical payload a revision signature is computed over.
+pub use modules_topology::revisions::canonical_topology_revision_payload;
+/// Sign a canonical revision payload with HMAC-SHA256.
+pub use modules_topology::revisions::sign_topology_revision_payload;
+/// Verify a revision payload signature in constant time.
+pub use modules_topology::revisions::verify_topology_revision_signature;
 
-/// Compute HMAC-SHA256 signature for a topology revision payload (ADR-66 D4).
-pub fn sign_topology_revision_payload(key: &[u8], canonical_payload: &str) -> String {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    // INVARIANT: HMAC accepts a key of ANY length -- RFC 2104 defines no minimum or
-    // maximum for the key, and the hmac crate's `new_from_slice` returns Err only for
-    // algorithms with a fixed-size key (e.g. SipHash). The error message is the
-    // invariant stated in the one place a maintainer would look.
-    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
-        .expect("HMAC-SHA256 accepts any key length");
-    mac.update(canonical_payload.as_bytes());
-    hex::encode(mac.finalize().into_bytes())
-}
-
-/// Verify HMAC-SHA256 signature for a topology revision payload in constant time (ADR-66 D4).
-pub fn verify_topology_revision_signature(
-    key: &[u8],
-    canonical_payload: &str,
-    hex_signature: &str,
-) -> bool {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    let Ok(sig_bytes) = hex::decode(hex_signature) else {
-        return false;
-    };
-    // INVARIANT: as in `sign_topology_revision_payload` above, HMAC
-    // accepts a key of any length, so this construction cannot fail;
-    // the former `else { return false }` arm was unreachable and read
-    // as if a bad key were a signature verdict.
-    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
-        .expect("HMAC-SHA256 accepts any key length");
-    mac.update(canonical_payload.as_bytes());
-    mac.verify_slice(&sig_bytes).is_ok()
-}
-
-/// Fetch one revision, preserving the distinction between "absent" and
-/// "present but pruned".
-///
-/// Named `_row` rather than sharing the command's name: `commands.rs`
-/// glob-imports this module, and a local definition shadows a glob import —
-/// so an identically-named command would have resolved its own data call back
-/// to itself rather than here.
+/// Load one revision row (or its deflated/not-found shape).
 pub fn load_topology_revision_row(
     conn: &Connection,
     branch_id: &str,
     revision: i64,
 ) -> Result<TopologyRevisionLookup, BridgeError> {
-    // `diagram` is read as Option<String>; the row's existence is probed
-    // separately, so a deflated row is not mistaken for a missing one.
-    let row: Option<TopologyRevisionRowTuple> = conn
-        .query_row(
-            "SELECT diagram, change_note, published_at, published_by,
-                    contract_schema_version, org_id, actor, key_id, signature, base_revision
-             FROM topology_revisions
-             WHERE branch_id = ?1 AND revision = ?2",
-            params![branch_id, revision],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                ))
-            },
-        )
-        .optional()?;
-
-    let Some((
-        diagram,
-        change_note,
-        published_at,
-        published_by,
-        contract_version,
-        org_id,
-        actor,
-        key_id,
-        signature,
-        base_revision,
-    )) = row
-    else {
-        return Ok(TopologyRevisionLookup::NotFound);
-    };
-    let key_id = non_empty(key_id);
-    let signature = non_empty(signature);
-
-    match diagram {
-        Some(envelope) => Ok(TopologyRevisionLookup::Restorable {
-            change_note,
-            published_at,
-            published_by,
-            contract_schema_version: contract_version,
-            envelope,
-            org_id,
-            actor,
-            key_id,
-            signature,
-            base_revision,
-        }),
-        None => Ok(TopologyRevisionLookup::Deflated {
-            change_note,
-            published_at,
-            published_by,
-            org_id,
-            actor,
-            key_id,
-            signature,
-            base_revision,
-        }),
-    }
+    modules_topology::revisions::load_topology_revision_row(conn, branch_id, revision)
+        .map_err(Into::into)
 }
 
-/// The revision at which deflation begins for one branch, or `None` when the
-/// branch is inside its budget.
-///
-/// Extracted so the sweep and the pin result ask the SAME question. If they
-/// each re-derived the rule, a future change to one would let the UI promise
-/// retention the sweep then took back.
-fn unpinned_cutoff_revision(
-    conn: &Connection,
-    branch_id: &str,
-    keep_restorable: usize,
-) -> Result<Option<i64>, BridgeError> {
-    Ok(conn
-        .query_row(
-            "SELECT revision FROM topology_revisions
-             WHERE branch_id = ?1 AND pinned = 0
-             ORDER BY revision DESC
-             LIMIT 1 OFFSET ?2",
-            params![branch_id, keep_restorable as i64],
-            |r| r.get(0),
-        )
-        .optional()?)
-}
-
-/// Pin or unpin one revision (ADR #46 §4).
-///
-/// # Why this exists at all
-///
-/// §4 makes a pin what turns a revision table into a DEPLOY history: "a
-/// known-good graph stays restorable however busy the branch gets after it."
-/// Until this had a caller, `pinned` could only ever be 0 — the exemption
-/// logic was real and tested, but nothing in production could reach it, so the
-/// protection was inert.
-///
-/// # Pinning a deflated row succeeds
-///
-/// Marking the record is a legitimate thing to want, and the result reports
-/// `restorable: false`. Refusing would imply the snapshot could come back.
-///
-/// # The budget is recomputed, not assumed
-///
-/// Pins are additive (§4), so removing one re-ranks the branch and can push a
-/// DIFFERENT, older row out of the window. `pruned_by_next_sweep` answers only
-/// about the row named here.
+/// Pin or unpin one revision against retention cleanup.
 pub fn set_topology_revision_pinned(
     conn: &Connection,
     branch_id: &str,
     revision: i64,
     pinned: bool,
 ) -> Result<TopologyRevisionPinResult, BridgeError> {
-    // One transaction: the update and the read-backs that describe
-    // it commit or roll back together, so a fault after the UPDATE
-    // cannot report failure over a pin that silently took effect.
-    let tx = conn.unchecked_transaction()?;
-    let changed = tx.execute(
-        "UPDATE topology_revisions SET pinned = ?1
-         WHERE branch_id = ?2 AND revision = ?3",
-        params![pinned as i64, branch_id, revision],
-    )?;
-    if changed == 0 {
-        return Ok(TopologyRevisionPinResult {
-            status: "not-found",
-            revision,
-            pinned,
-            restorable: false,
-            pruned_by_next_sweep: false,
-        });
-    }
-
-    let restorable: bool = tx.query_row(
-        "SELECT (diagram IS NOT NULL) FROM topology_revisions
-         WHERE branch_id = ?1 AND revision = ?2",
-        params![branch_id, revision],
-        |r| r.get::<_, i64>(0).map(|v| v != 0),
-    )?;
-
-    // Predict what the PRODUCTION sweep will do, so this must use the
-    // production budget rather than the parameter the tests pass to
-    // `cleanup_old_topology_revisions`.
-    //
-    // A row being PINNED is exempt from deflation by definition (§4), so it
-    // can never be pruned — asking the cutoff question anyway reported a
-    // successful pin as "this will be deleted", which is the opposite of what
-    // a pin is for. Caught by a_pin_protects_a_row_the_sweep_would_otherwise_deflate.
-    // Already-deflated rows have nothing left for the sweep to
-    // prune, so they never warn: the warning is a biconditional
-    // with what the next sweep actually drops.
-    let pruned_by_next_sweep = !pinned
-        && restorable
-        && matches!(
-            unpinned_cutoff_revision(&tx, branch_id, TOPOLOGY_REVISION_RESTORABLE_KEEP)?,
-            Some(cutoff) if revision <= cutoff
-        );
-
-    tx.commit()?;
-    Ok(TopologyRevisionPinResult {
-        status: "updated",
-        revision,
-        pinned,
-        restorable,
-        pruned_by_next_sweep,
-    })
+    modules_topology::revisions::set_topology_revision_pinned(conn, branch_id, revision, pinned)
+        .map_err(Into::into)
 }
 
-/// Deflate revision snapshots older than the newest `keep_restorable` per
-/// branch (ADR #46 §4).
-///
-/// # Deflate, do not delete
-///
-/// The only mutation is `diagram = NULL`. The row survives with its
-/// who/when/why intact, which separates the two questions a day window
-/// conflates: "what happened here?" is answered forever (a ~200-byte metadata
-/// row), "can I restore this?" only for the recent window and anything pinned.
-///
-/// # Pinned rows are additive, not a substitution
-///
-/// Pinned rows are excluded from the ranking entirely, so pinning one does NOT
-/// consume a slot from the `keep_restorable` budget. A branch with 20 unpinned
-/// revisions plus 3 pinned keeps 23 restorable. A pin means "keep this one
-/// too", which is the only reading consistent with §4's claim that pinning is
-/// what makes the table a deploy history rather than a scratch pad.
-///
-/// # Idempotent and unlocked by design
-///
-/// The `diagram IS NOT NULL` guard makes a re-run a no-op, so no transaction
-/// wraps the per-branch loop: a failure partway through leaves some branches
-/// deflated and the next tick finishes the job. The cadence is 300s and the
-/// work is a few hundred bytes per branch, which does not justify holding the
-/// global write lock across all of it.
+/// Deflate old unpinned revision snapshots beyond the restorable keep.
 pub fn cleanup_old_topology_revisions(
     conn: &Connection,
     keep_restorable: usize,
 ) -> Result<usize, BridgeError> {
-    // Only branches with something left to deflate are visited, so a steady
-    // state costs one cheap indexed scan rather than a loop over every branch
-    // that has ever Applied.
-    let branches: Vec<String> = {
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT branch_id FROM topology_revisions
-             WHERE diagram IS NOT NULL AND pinned = 0",
-        )?;
-        stmt.query_map([], |r| r.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?
-    };
-
-    let mut deflated = 0usize;
-    for branch_id in branches {
-        // The (keep+1)-th newest UNPINNED revision is the oldest one that must
-        // survive; everything at or below it goes. `None` means the branch is
-        // still inside its budget, which is the common case.
-        let Some(cutoff) = unpinned_cutoff_revision(conn, &branch_id, keep_restorable)? else {
-            continue;
-        };
-
-        deflated += conn.execute(
-            "UPDATE topology_revisions
-             SET diagram = NULL
-             WHERE branch_id = ?1 AND pinned = 0 AND diagram IS NOT NULL AND revision <= ?2",
-            params![branch_id, cutoff],
-        )?;
-    }
-    Ok(deflated)
+    modules_topology::revisions::cleanup_old_topology_revisions(conn, keep_restorable)
+        .map_err(Into::into)
 }
 
-/// Write the operator-facing audit record for a SUCCESSFUL Apply (ADR #46 §6).
-///
-/// # Why audit at all, when the revision row already exists
-///
-/// The revision row is the durable history; this is the one the audit screen
-/// shows, and topology Apply wrote no audit record whatsoever before §6. Both
-/// are kept because they answer different audiences and live in different
-/// databases: `audit_log` is PER-STORE (`resolve_scope` -> `open_store`,
-/// `state.rs:601`) and the audit screen reads the store its viewer is scoped
-/// to, while `topology_revisions` is in the GLOBAL database keyed by branch.
-/// Writing here means an operator looking at a branch's audit log finds its
-/// topology changes without knowing the revision table exists.
-///
-/// # Redaction: what `SENSITIVE_DETAIL_KEYS` does and does not do
-///
-/// `log_audit` sanitises `details` by matching KEY NAMES case-insensitively
-/// against a fixed list (`db/audit.rs:16-37`), which includes `pin`, `token`,
-/// `secret`, and `password`. None of the keys below collide, so nothing here is
-/// redacted — worth stating because topology has PIN-pad hardware nodes and a
-/// key literally named `pin` would be silently blanked.
-///
-/// The corollary is the real limit: matching is by key, never by VALUE. A
-/// merchant who types "reset the back register's password to hunter2" into the
-/// change note has that stored verbatim, because `change_note` is not a
-/// sensitive key name. §6 accepts that — the note exists so history is
-/// readable, and it is written by staff who can already see the things they
-/// describe. Truncation to `MAX_DETAIL_LEN` still applies.
+/// Write the Apply audit record for one published revision.
 pub fn audit_topology_apply(
     store_conn: &Connection,
     branch_id: &str,
@@ -490,41 +91,13 @@ pub fn audit_topology_apply(
     wire_count: usize,
     ctx: &TopologyRevisionContext<'_>,
 ) -> Result<(), BridgeError> {
-    let details = serde_json::json!({
-        "branch_id": branch_id,
-        "revision": revision,
-        "change_note": ctx.change_note,
-        "nodes": node_count,
-        "wires": wire_count,
-        "workspace_creations": ctx.workspace_creations,
-        "workspace_updates": ctx.workspace_updates,
-        "workspace_archives": ctx.workspace_archives,
-    });
-    kasirmu_core::Store::new(store_conn).log_audit(&kasirmu_core::AuditEntry::new(
-        ctx.published_by,
-        "topology.apply",
-        Some("topology"),
-        // target_id is the branch, so the audit screen's entity filter can
-        // find every change to one branch's graph. `""` is the unscoped
-        // legacy graph, matching the revision row's own convention.
-        Some(branch_id),
-        Some(details.to_string()),
-        "success",
-    ))?;
-    Ok(())
+    modules_topology::revisions::audit_topology_apply(
+        store_conn, branch_id, revision, node_count, wire_count, ctx,
+    )
+    .map_err(Into::into)
 }
 
-/// Insert one immutable revision row, inside the caller's transaction.
-///
-/// `branch_id` is `""` for the unscoped legacy graph, NOT null — `UNIQUE`
-/// ignores NULLs in both SQLite and Postgres, so a nullable branch would let
-/// the unscoped graph store one revision number twice (migration header
-/// explains the constraint this protects).
-///
-/// Rows are inserted unpinned; pinning is a Phase 2 UI action. Nothing here
-/// ever UPDATEs `diagram`, `change_note`, or `revision` — prior revisions are
-/// immutable, and the only permitted mutation is deflation by the retention
-/// sweep (ADR #46 §4), which lives beside the sweep itself.
+/// Insert an immutable revision row inside the caller's transaction.
 pub fn insert_topology_revision(
     tx: &Transaction<'_>,
     branch_id: &str,
@@ -532,7 +105,8 @@ pub fn insert_topology_revision(
     graph: &TopologyRevisionGraph<'_>,
     ctx: &TopologyRevisionContext<'_>,
 ) -> Result<(), BridgeError> {
-    insert_topology_revision_scoped(tx, branch_id, DEFAULT_TENANT_ID, revision, graph, ctx)
+    modules_topology::revisions::insert_topology_revision(tx, branch_id, revision, graph, ctx)
+        .map_err(Into::into)
 }
 
 /// Insert an immutable revision row scoped to an explicit tenant (ADR-66).
@@ -544,49 +118,10 @@ pub fn insert_topology_revision_scoped(
     graph: &TopologyRevisionGraph<'_>,
     ctx: &TopologyRevisionContext<'_>,
 ) -> Result<(), BridgeError> {
-    let published_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let org_id = ctx.org_id.unwrap_or("default");
-    let actor = ctx.actor.unwrap_or(ctx.published_by);
-    let key_id = ctx.key_id.unwrap_or("");
-    let signature = ctx.signature.unwrap_or("");
-    tx.execute(
-        "INSERT INTO topology_revisions
-            (id, branch_id, tenant_id, revision, change_note, diagram,
-             workspace_creations, workspace_updates, workspace_archives,
-             node_count, wire_count, contract_schema_version,
-             pinned, published_at, published_by,
-             org_id, actor, key_id, signature, base_revision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-                 ?7, ?8, ?9,
-                 ?10, ?11, ?12,
-                 0, ?13, ?14,
-                 ?15, ?16, ?17, ?18, ?19)",
-        params![
-            uuid::Uuid::now_v7().to_string(),
-            branch_id,
-            tenant_id,
-            revision as i64,
-            ctx.change_note,
-            graph.envelope,
-            ctx.workspace_creations as i64,
-            ctx.workspace_updates as i64,
-            ctx.workspace_archives as i64,
-            graph.node_count as i64,
-            graph.wire_count as i64,
-            // The CONTRACT axis, not the envelope axis — foundation/src/topology_model.rs:273-285
-            // is explicit that the two must never be conflated, and ADR #46 §7's
-            // "can this still be restored?" question is answered by this one.
-            kasirmu_core::topology::TOPOLOGY_CONTRACT_SCHEMA_VERSION as i64,
-            published_at,
-            ctx.published_by,
-            org_id,
-            actor,
-            key_id,
-            signature,
-            ctx.base_revision,
-        ],
-    )?;
-    Ok(())
+    modules_topology::revisions::insert_topology_revision_scoped(
+        tx, branch_id, tenant_id, revision, graph, ctx,
+    )
+    .map_err(Into::into)
 }
 
 #[cfg(test)]

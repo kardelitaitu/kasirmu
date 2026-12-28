@@ -174,5 +174,6 @@ Promoting a stub, in order:
 | `promotions` | Stub | `sales` |
 | `giftcards` | Stub | `sales` |
 | `kitchen` | Stub | `sales`, `terminal` |
+| `topology` | Active | `settings` |
 
 > last audited 19-10-26 by docs-auditor

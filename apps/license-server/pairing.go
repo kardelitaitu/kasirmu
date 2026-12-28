@@ -44,7 +44,7 @@ type pairingSession struct {
 	DeviceName string         `json:"device_name"`
 	CreatedAt  time.Time      `json:"created_at"`
 	ExpiresAt  time.Time      `json:"expires_at"`
-	Status     string         `json:"status"` // "pending" | "claimed"
+	Status     string         `json:"status"` // "pending" | "claiming" | "claimed"
 	TenantID   string         `json:"tenant_id,omitempty"`
 	Email      string         `json:"email,omitempty"`
 	ClaimedAt  time.Time      `json:"claimed_at,omitempty"`
@@ -134,7 +134,10 @@ func (s *pairingStore) getByCode(code string) (*pairingSession, bool) {
 	if !ok || time.Now().After(session.ExpiresAt) {
 		return nil, false
 	}
-	return session, true
+	// Snapshot: callers read fields after the lock is released while a
+	// concurrent claim mutates the stored session.
+	snapshot := *session
+	return &snapshot, true
 }
 
 func (s *pairingStore) getByToken(token string) (*pairingSession, bool) {
@@ -145,10 +148,19 @@ func (s *pairingStore) getByToken(token string) (*pairingSession, bool) {
 	if !ok || time.Now().After(session.ExpiresAt) {
 		return nil, false
 	}
-	return session, true
+	snapshot := *session
+	return &snapshot, true
 }
 
-func (s *pairingStore) claim(code, tenantID, email string, terminalPayload map[string]any) (*pairingSession, error) {
+// beginClaim atomically reserves a pending session for one tenant
+// (pending -> claiming) BEFORE any sync-terminal registration happens.
+// Registration is a network call that reassigns/rotates the terminal
+// secret, so it must only ever run for the claim that already won:
+// registering first and checking afterwards let a refused concurrent
+// claim rotate the winner's credential away. The reservation is held
+// until finishClaim; a crash mid-claim leaves the code unusable until
+// its TTL, which is the pre-existing expiry behaviour for lost claims.
+func (s *pairingStore) beginClaim(code, tenantID, email string) (*pairingSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -157,16 +169,30 @@ func (s *pairingStore) claim(code, tenantID, email string, terminalPayload map[s
 	if !ok || time.Now().After(session.ExpiresAt) {
 		return nil, errors.New("invalid or expired pairing code")
 	}
-	if session.Status == "claimed" {
+	if session.Status != "pending" {
 		return nil, errors.New("pairing code already used")
 	}
 
-	session.Status = "claimed"
+	session.Status = "claiming"
 	session.TenantID = tenantID
 	session.Email = email
 	session.ClaimedAt = time.Now()
-	session.Terminal = terminalPayload
-	return session, nil
+	snapshot := *session
+	return &snapshot, nil
+}
+
+// finishClaim attaches the issued terminal payload and publishes the
+// claim (claiming -> claimed). Polls report "pending" until this runs,
+// so a tablet never observes a claimed session without its credential.
+func (s *pairingStore) finishClaim(code string, terminalPayload map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	norm := normalizePairingCode(code)
+	if session, ok := s.byCode[norm]; ok && session.Status == "claiming" {
+		session.Terminal = terminalPayload
+		session.Status = "claimed"
+	}
 }
 
 // ── POST /api/v1/pairing/start ──────────────────────────────────────
@@ -270,28 +296,23 @@ func handlePairingClaim(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "valid 8-character pairing code required"})
 		}
 
-		session, ok := globalPairingStore.getByCode(code)
-		if !ok {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid or expired pairing code"})
-		}
-		if session.Status == "claimed" {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "pairing code already used"})
+		// Reserve the code atomically first: only the winning claim may
+		// register (rotate) the sync terminal below.
+		session, err := globalPairingStore.beginClaim(code, tenant.Id, tenant.GetString("email"))
+		if err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]any{"error": err.Error()})
 		}
 
 		// Issue sync terminal credentials for this paired device
 		terminalPayload := terminalPayloadForLink(session.MachineID, tenant.Id)
-
-		claimedSession, err := globalPairingStore.claim(code, tenant.Id, tenant.GetString("email"), terminalPayload)
-		if err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": err.Error()})
-		}
+		globalPairingStore.finishClaim(code, terminalPayload)
 
 		log.Printf("/pairing/claim: paired device %s (code %s) with tenant %s", session.MachineID, code, tenant.Id)
 
 		return e.JSON(http.StatusOK, map[string]any{
 			"status":    "claimed",
 			"tenant_id": tenant.Id,
-			"code":      claimedSession.Code,
+			"code":      session.Code,
 		})
 	}
 }
@@ -318,7 +339,10 @@ func handlePairingPoll(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "session not found or expired"})
 		}
 
-		if session.Status == "pending" {
+		// "claiming" means the winning claim is still registering its
+		// sync terminal; keep the tablet polling until the credential
+		// is attached.
+		if session.Status == "pending" || session.Status == "claiming" {
 			return e.JSON(http.StatusOK, map[string]any{
 				"status": "pending",
 			})

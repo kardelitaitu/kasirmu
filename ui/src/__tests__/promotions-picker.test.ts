@@ -77,6 +77,21 @@ describe('evaluatePromotionEligibility', () => {
     );
     expect(result.map((r) => r.kind)).toEqual(['invalid-value', 'invalid-value']);
   });
+
+  it('does not offer a fixed or buy-x-get-y promotion with a negative value', () => {
+    // The engine refuses a negative value_minor for EVERY promo type with a
+    // Validation error (promotion_engine.rs), but the value backstop above
+    // only ran for percentage. A negative fixed/BXGY row was therefore
+    // offered, selected, and only refused at checkout mid-sale.
+    const result = evaluatePromotionEligibility(
+      [
+        promo({ promo_type: 'fixed_amount', value_minor: -500 }),
+        promo({ promo_type: 'buy_x_get_y', value_minor: -5 }),
+      ],
+      50_000,
+    );
+    expect(result.map((r) => r.kind)).toEqual(['invalid-value', 'invalid-value']);
+  });
 });
 
 // PROMO-PICKER-OFFERS-DEAD-PROMOTIONS-01. The picker reads the unfiltered

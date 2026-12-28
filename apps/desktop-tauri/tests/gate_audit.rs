@@ -312,8 +312,13 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // 23 require_session_permission calls (preview.rs 3, cart.rs 9,
         // hold_orders.rs 5, checkout.rs 6); bridge pos.rs and the shell shim
         // gate nothing. Key set unchanged.
+        //
+        // 23 -> 24 (2026-12-28, gate-debt slice 4): the cart
+        // deduction-location read in cart.rs grew the SALES_PROCESS gate
+        // its caller-named cart could not justify skipping. Key set
+        // unchanged.
         "pos",
-        23,
+        24,
         &["SALES_DISCOUNT", "SALES_OVERRIDE_PRICE", "SALES_PROCESS"],
     ),
     (
@@ -326,9 +331,12 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "PRODUCTS_UPDATE",
         ],
     ),
+    // 13 -> 15 (2026-12-28, gate-debt slice 2): the barcode and SKU
+    // lookup doors in the bridge grew the PRODUCTS_READ gate their
+    // list door and tablet twins already carried. Key set unchanged.
     (
         "products",
-        13,
+        15,
         &[
             "INVENTORY_ADJUST",
             "PRODUCTS_CREATE",
@@ -441,7 +449,9 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 12 -> 11 in b15cf5fd7 "refactor(sync): retire pending_sync_count_scoped,
     // the gated duplicate of the ungated count" -- the gate call retired with it.
     // 11 -> 13: two more SYNC_MANAGE gate calls.
-    ("sync", 13, &["SYNC_MANAGE"]),
+    // 13 -> 14 (2026-12-28, gate-debt slice 3): pg_sync_status_scoped
+    // gates on SYNC_MANAGE in the shell, like its start/stop pair.
+    ("sync", 14, &["SYNC_MANAGE"]),
     // Pinned at its measured shape: the sync test pins module declares the
     // gates the sync tests drive, but carries no gate CALL of its own, so the
     // census reads 0 from it. It is a row because the census walks every
@@ -672,22 +682,14 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     // STAFF_READ_IDENTITY/STAFF_UPDATE are measured on the desktop pin.
     ("staff", 0, &[]),
     ("stock_transfers", 0, &[]),
-    (
-        "subscription",
-        3,
-        &[
-            "ANALYTICS_VIEW",
-            "INVENTORY_LOCATIONS_MANAGE",
-            "LOYALTY_VIEW",
-            "REPORTS_VIEW",
-            "SALES_PROCESS",
-            "SALES_VIEW",
-            "SETTINGS_READ",
-            "STAFF_CREATE",
-            "SYNC_MANAGE",
-            "TOPOLOGY_WRITE",
-        ],
-    ),
+    // 10 -> 1 permission key: `5cfccc9cf` moved the tablet copy of the
+    // capability projection (whose `gate_permission` names every feature's
+    // permission) into kasirmu_bridge::subscription::SubscriptionReadPolicy, so
+    // the three tablet doors left in this module require settings:read and
+    // nothing else. The feature-to-permission map is measured under the bridge
+    // now (crates/kasirmu-bridge/src/subscription.rs); the desktop pin row above
+    // carries the same key set.
+    ("subscription", 3, &["SETTINGS_READ"]),
     // 8 -> 0: generated shim over the bridge (see the auth row above).
     ("sync", 0, &[]),
     (

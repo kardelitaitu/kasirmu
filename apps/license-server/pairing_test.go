@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 )
@@ -226,5 +228,106 @@ func TestPairingSessionExpiry(t *testing.T) {
 	// getByToken on expired session returns nil, false
 	if _, ok := store.getByToken("poll-expired"); ok {
 		t.Fatal("expected expired session to not be found by token")
+	}
+}
+
+// TestPairingConcurrentClaimsRegisterTerminalOnce pins that a refused
+// concurrent claim must not mutate sync-terminal state. Two tenants race
+// to claim the same code while terminal registration is slow: exactly one
+// claim may win, and the sync service must see exactly one registration —
+// for the winner. A losing registration would reassign/rotate the
+// terminal secret after the winner's payload was issued, stranding the
+// tablet with a stale credential bound to the wrong tenant.
+func TestPairingConcurrentClaimsRegisterTerminalOnce(t *testing.T) {
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	var mu sync.Mutex
+	var registeredTenants []string
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			TenantID string `json:"tenant_id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		registeredTenants = append(registeredTenants, body.TenantID)
+		mu.Unlock()
+		// Hold the registration open so both claims overlap in flight.
+		time.Sleep(300 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"terminal_id":"tablet-race","device_secret":"ds-race"}`))
+	}))
+	defer stub.Close()
+	t.Setenv("OZ_SYNC_API_URL", stub.URL)
+
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantA, _ := seedDashboardTenant(t, app, "racer-a@kasir.mu")
+	tenantB, _ := seedDashboardTenant(t, app, "racer-b@kasir.mu")
+	// seedDashboardTenant issues a shared session token, so give each
+	// racer its own session or both claims would resolve to one tenant.
+	tokenA, tokenB := "pairing-racer-a-token", "pairing-racer-b-token"
+	webOtpStore.createSession(hashWebToken(tokenA), tenantA)
+	webOtpStore.createSession(hashWebToken(tokenB), tenantB)
+
+	startRec := doJSON(mux, http.MethodPost, "/api/v1/pairing/start", "", `{"machine_id":"tablet-race"}`)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("start pairing failed: %d %s", startRec.Code, startRec.Body.String())
+	}
+	var startResp struct {
+		Code      string `json:"code"`
+		PollToken string `json:"poll_token"`
+	}
+	if err := json.Unmarshal(startRec.Body.Bytes(), &startResp); err != nil {
+		t.Fatalf("decode start response: %v", err)
+	}
+
+	codes := make(chan int, 2)
+	for _, token := range []string{tokenA, tokenB} {
+		go func(token string) {
+			rec := doJSON(mux, http.MethodPost, "/api/v1/pairing/claim", "Bearer "+token,
+				`{"code":"`+startResp.Code+`"}`)
+			codes <- rec.Code
+		}(token)
+	}
+	wins, refusals := 0, 0
+	for i := 0; i < 2; i++ {
+		switch code := <-codes; code {
+		case http.StatusOK:
+			wins++
+		case http.StatusBadRequest:
+			refusals++
+		default:
+			t.Fatalf("unexpected claim status %d", code)
+		}
+	}
+	if wins != 1 || refusals != 1 {
+		t.Fatalf("expected one winning and one refused claim, got %d wins / %d refusals", wins, refusals)
+	}
+
+	mu.Lock()
+	registrations := append([]string(nil), registeredTenants...)
+	mu.Unlock()
+	if len(registrations) != 1 {
+		t.Fatalf("sync terminal registered %d times (%v), want exactly once for the winning claim",
+			len(registrations), registrations)
+	}
+	if registrations[0] != tenantA && registrations[0] != tenantB {
+		t.Fatalf("terminal registered for unexpected tenant %q", registrations[0])
+	}
+
+	pollRec := doJSON(mux, http.MethodPost, "/api/v1/pairing/poll", "",
+		`{"poll_token":"`+startResp.PollToken+`"}`)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("poll failed: %d %s", pollRec.Code, pollRec.Body.String())
+	}
+	var pollResp struct {
+		Status   string `json:"status"`
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.Unmarshal(pollRec.Body.Bytes(), &pollResp); err != nil {
+		t.Fatalf("decode poll response: %v", err)
+	}
+	if pollResp.Status != "claimed" || pollResp.TenantID != registrations[0] {
+		t.Fatalf("poll = %+v, want claimed for registered tenant %q", pollResp, registrations[0])
 	}
 }

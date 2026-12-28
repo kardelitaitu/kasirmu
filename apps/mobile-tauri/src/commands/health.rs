@@ -33,6 +33,12 @@ pub async fn ping() -> Result<String, AppError> {
 #[specta::specta]
 /// Version.
 pub async fn version() -> Result<VersionInfo, AppError> {
+    shell_version().await
+}
+
+/// The tablet shell's compile-time identity, threaded to the bridge body
+/// (the env!/option_env! values are per-crate, so they resolve here).
+async fn shell_version() -> Result<VersionInfo, AppError> {
     kasirmu_bridge::health::version(
         env!("CARGO_PKG_NAME"),
         env!("CARGO_PKG_VERSION"),
@@ -60,14 +66,7 @@ pub async fn version_scoped(
     // The session is the whole point of the scoped call: a dead token must
     // not get version data.
     let _session = state.resolve_session(&session_token)?;
-    kasirmu_bridge::health::version(
-        env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION"),
-        env!("CARGO_PKG_RUST_VERSION"),
-        option_env!("TARGET").unwrap_or("unknown"),
-    )
-    .await
-    .map_err(Into::into)
+    shell_version().await
 }
 
 /// Get the stable device identifier for terminal binding.
@@ -86,11 +85,8 @@ pub async fn get_device_id(
 }
 
 pub(crate) async fn resolve_device_id(state: &crate::state::AppState) -> Result<String, AppError> {
-    {
-        let cached = state.terminal_id.lock().await;
-        if let Some(id) = cached.as_ref() {
-            return Ok(id.clone());
-        }
+    if let Some(id) = state.terminal_id.lock().await.as_ref() {
+        return Ok(id.clone());
     }
 
     let is_android = cfg!(target_os = "android");
@@ -104,13 +100,22 @@ pub(crate) async fn resolve_device_id(state: &crate::state::AppState) -> Result<
     Ok(id)
 }
 
+/// The identity this root writer may return or persist: trimmed, with
+/// blank read as absent (the boot/LAN classifier), and control chars
+/// refused outright — a garbled identity is no identity, and persisting
+/// one verbatim would flip or share the terminal binding between the
+/// consumers that trim and the ones that trust the stored value.
+fn normalized_device_id(id: Option<String>) -> Option<String> {
+    crate::state::normalize_terminal_id(id).filter(|id| !id.chars().any(char::is_control))
+}
+
 pub(crate) fn resolve_persistent_device_id(
     conn: &rusqlite::Connection,
     is_android: bool,
 ) -> Result<String, AppError> {
     if !is_android
         && let Ok(id) = std::env::var(COMPUTERNAME_ENV).or_else(|_| std::env::var(HOSTNAME_ENV))
-        && !id.trim().is_empty()
+        && let Some(id) = normalized_device_id(Some(id))
     {
         return Ok(id);
     }
@@ -119,10 +124,16 @@ pub(crate) fn resolve_persistent_device_id(
     // to provisioning adoption; a FAILED read (missing/locked settings table)
     // must not look like "first boot", because the code below would then mint
     // a fresh random device id and report an identity the tablet never stored.
-    if let Some(existing_id) = kasirmu_core::Settings::get(conn, "device.terminal_id")?
-        && !existing_id.trim().is_empty()
+    if let Some(raw_id) = kasirmu_core::Settings::get(conn, "device.terminal_id")?
+        && let Some(id) = normalized_device_id(Some(raw_id.clone()))
     {
-        return Ok(existing_id);
+        // Repair a padded stored spelling in place: returning the trimmed
+        // id while leaving the padded one persisted keeps the flip alive
+        // for every reader that trusts the stored value verbatim.
+        if id != raw_id {
+            kasirmu_core::Settings::set(conn, "device.terminal_id", &id)?;
+        }
+        return Ok(id);
     }
 
     // `?` for the same reason: an unreadable provisioning table is not "zero
@@ -133,13 +144,15 @@ pub(crate) fn resolve_persistent_device_id(
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<Result<_, _>>()?;
 
-    let id = if existing_rows.len() == 1 {
-        // Adopt the single existing provisioned terminal_id (e.g. legacy 'unknown-device')
-        existing_rows[0].clone()
-    } else {
-        // Fresh install: generate a persistent random device UUID
-        format!("android-{}", uuid::Uuid::new_v4().simple())
-    };
+    // Adopt the single existing provisioned terminal_id (e.g. legacy
+    // 'unknown-device'), normalized: a blank row adopted verbatim is an
+    // identity every such tablet shares, so blank/control-char rows fall
+    // through to the fresh-install UUID like zero/multiple rows do.
+    let id = match existing_rows.as_slice() {
+        [only] => normalized_device_id(Some(only.clone())),
+        _ => None,
+    }
+    .unwrap_or_else(|| format!("android-{}", uuid::Uuid::new_v4().simple()));
 
     // A device identity that could not be persisted is not a stable identity:
     // returning it would hand the caller a value that disappears on restart,
@@ -212,11 +225,10 @@ pub async fn get_storage_health(
     let db_path = &state.db_path;
     let space = platform_instance_guard::get_disk_space(db_path)
         .map_err(|e| AppError::Internal(format!("failed to query storage space: {e}")))?;
-    let is_low_space = space.available_bytes < platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES;
     Ok(StorageHealthResult {
         available_bytes: space.available_bytes,
         total_bytes: space.total_bytes,
-        is_low_space,
+        is_low_space: space.available_bytes < platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES,
         threshold_bytes: platform_instance_guard::LOW_STORAGE_THRESHOLD_BYTES,
     })
 }

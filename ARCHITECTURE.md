@@ -408,7 +408,7 @@ kasir.mu/
 │   ├─ instance-guard/ Process-level single-instance guard (the one crate here that may carry unsafe)
 │   └─ sync/           Offline-first sync engine (queue, transport, replication, LWW conflict)
 │
-├─ modules/           Business features (14 modules)
+├─ modules/           Business features (15 modules)
 │   ├─ sales/          Point-of-sale (core cart, checkout, sales history)
 │   ├─ inventory/      Product catalog, stock management
 │   ├─ crm/            Customer management
@@ -490,7 +490,7 @@ kasir.mu/
 │
 ├─ ARCHITECTURE.md    This file
 ├─ AGENTS.md           AI agent configuration
-└─ Cargo.toml          Workspace definition — 43 packages resolve from the glob members (20 crates, 14 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`), 41/18 until `kasirmu-license` landed 2026-12-25 (`2d82d39d6`), and 42/19 until `kasirmu-export` was extracted 2026-12-25 — the counts move whenever a crate lands, which is why the command, not the number, is the contract
+└─ Cargo.toml          Workspace definition — 44 packages resolve from the glob members (20 crates, 15 modules, 5 platform dirs, foundation, 3 apps) — re-derive with `cargo metadata --no-deps --format-version 1 | jq '.packages | length'`; this said 39/4 until `platform/instance-guard` landed on 2026-09-29, 40/17 until `kasirmu-test-support` landed on 2026-10-22 (`5541127d0`), 41/18 until `kasirmu-license` landed 2026-12-25 (`2d82d39d6`), and 42/19 until `kasirmu-export` was extracted 2026-12-25 — the counts move whenever a crate lands, which is why the command, not the number, is the contract
 ```
 
 ---
@@ -582,7 +582,7 @@ All 6 restructuring phases have been completed.
   sentence. The 44 → 59 → 67 → 69 → 74 → 76 → 84 series is that history in one line.
   The 131-file history was squashed into `20260813_init.sql` — not `init.sql`. `kasirmu_core::migrations::run(conn)` is invoked at
   **application-state construction**, not by a platform subsystem:
-  `apps/desktop-tauri/src/state.rs:294` (`migrations::run`), `apps/mobile-tauri/src/state.rs:449` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
+  `apps/desktop-tauri/src/state.rs:356` (`migrations::run`), `apps/mobile-tauri/src/state.rs:449` (`migrations::run`, inside `open_store_db`, called from `AppState::new`),
   `migrations::run` at `apps/cloud-server/src/db.rs:147` and `:156` (file and in-memory), `migrations::run` at `crates/kasirmu-api/src/lib.rs:712`
   (inside `build_serve_state`, called by `serve()`) and `crates/kasirmu-cli`. The `:212`/`:117`/`:134`/`:457` citations this line carried were
   correct when written and have drifted with the files they name — re-derive with
@@ -669,13 +669,13 @@ Each app crate has an identical command surface, wired through `platform-startup
 > Win32 mutex is FFI by definition. It is now in both places, and every component's
 > own README is reachable from
 > [`docs/architecture/codebase-map.md`](./docs/architecture/codebase-map.md). The
-> module list (14) and the workspace count (43 packages: 20 crates, 14 modules,
-> 5 platform dirs, `foundation`, 3 apps) were re-derived 2026-12-25 after the
-> `kasirmu-export` extraction and are correct.
+> module list (15) and the workspace count (44 packages: 20 crates, 15 modules,
+> 5 platform dirs, `foundation`, 3 apps) were re-derived 2026-12-28 after the
+> `modules-topology` extraction and are correct.
 
 ### modules/ (Business Modules)
-14 modules wired via the event bus in `platform-startup`:
-- **sales**, **inventory**, **crm**, **tax**, **settings**, **staff**, **reporting**, **terminal**, **currency**, **giftcards**, **kitchen**, **loyalty**, **promotions**, **purchasing**
+15 modules wired via the event bus in `platform-startup`:
+- **sales**, **inventory**, **crm**, **tax**, **settings**, **staff**, **reporting**, **terminal**, **currency**, **giftcards**, **kitchen**, **loyalty**, **promotions**, **purchasing**, **topology** (diagram envelope/template persistence, revision history, Apply recovery, terminal replication; session/permission doors stay in the bridge)
 - Each module registers event handlers (e.g. `SaleCompleted` → stock decrement, audit log, report update).
 - **Currency module** (`modules/currency`): Manages exchange rates, currency listings, and currency-format settings via `CurrencyRepository`. Provides `ExchangeRateRow`, `CurrencyDto`, `CurrencyError` (with `Platform`, `Db`, `Validation`, `NotFound` variants), and 15+ typed DB methods. All settings delegate to `platform_core::settings::Settings`. The original 15 `kasirmu-core` Store wrappers are `#[deprecated]` in favour of direct `CurrencyRepository` calls.
 
@@ -723,7 +723,7 @@ cd apps/desktop-tauri && cargo tauri dev       # launches Tauri dev window — r
 
 ## Extensibility
 - New device drivers can be added under `crates/kasirmu-hal/src/drivers/` by implementing the relevant trait.
-- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:464`).
+- Additional business logic can be scripted in Lua files placed in a `plugins/` directory under the app data dir — created at runtime, not present in the repo (`plugins_dir` at `apps/desktop-tauri/src/state.rs:487`).
 - Payment gateway integrations can be introduced as separate crates linked to `kasirmu-core`.
 - New REST endpoints go in `crates/kasirmu-api/src/routes/` and are registered in `lib.rs`.
 - See [MODULAR_APP_PLAN.md](./docs/records/superseded/MODULAR_APP_PLAN.md) for detailed execution roadmaps covering dynamic module lifecycle hot-reloading (`platform/kernel`), LAN peer-to-peer KDS sync, and Docker containerized cloud server deployments (`apps/cloud-server`).

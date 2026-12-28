@@ -36,6 +36,7 @@ modules-purchasing = { workspace = true }
 modules-promotions = { workspace = true }
 modules-giftcards = { workspace = true }
 modules-kitchen = { workspace = true }
+modules-topology = { workspace = true }
 platform-kernel = { workspace = true }
 chrono = { workspace = true }
 reqwest = { workspace = true }

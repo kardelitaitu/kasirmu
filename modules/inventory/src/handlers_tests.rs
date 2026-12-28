@@ -1363,3 +1363,108 @@ fn handler_refuses_a_padded_or_control_bearing_sale_line_sku() {
         "the valid line must roll back with the refused padded line"
     );
 }
+
+/// A blank, padded, or control-bearing `ingredient_product_id` is a
+/// corrupt recipe identity, not a stock shortage. Product ids are
+/// minted unpadded with no controls, so `" p1 "` can never
+/// exact-match the ingredient row it almost names. Before this guard
+/// the deduction UPDATE simply found no inventory row and refused as
+/// "insufficient stock for SKU CAKE" — naming the PARENT, because the
+/// LEFT JOIN yields no ingredient SKU to name — so the operator
+/// restocks the composite forever while the recipe corruption stays
+/// invisible and the sale never settles. The refusal must name
+/// `ingredient_product_id` itself, and roll the whole deduction
+/// back, including a valid line deducted before the garbled recipe.
+#[test]
+fn handler_refuses_a_blank_or_padded_ingredient_product_id() {
+    for bad_id in ["", "   ", " p1", "p1 ", " p1 ", "p\u{7}1"] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            seed_product(&conn); // COFFEE p1, qty 10
+            conn.execute_batch(
+                "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+                 VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+                 INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 5, '2025-01-01T00:00:00.000Z');",
+            )
+            .unwrap();
+            // Forge the corrupt recipe row the way a restored or
+            // externally edited database would carry it: the FK to
+            // products(id) is the write-side invariant, and this
+            // handler already distrusts stored recipe rows (the
+            // quantity_required guard) for the same reason.
+            conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+            conn.execute(
+                "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+                 VALUES ('r1', 'p2', ?1, 1)",
+                rusqlite::params![bad_id],
+            )
+            .unwrap();
+            conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        let err = handler
+            .handle(&sale_event("CAKE", 1))
+            .expect_err("a garbled ingredient id must refuse the deduction");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("ingredient_product_id"),
+            "the refusal must name the garbled ingredient_product_id for {bad_id:?}, got: {msg}"
+        );
+        assert!(
+            !msg.contains("insufficient stock"),
+            "a garbled ingredient id is not a shortage for {bad_id:?}, got: {msg}"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p1"),
+            10,
+            "a refused sale for {bad_id:?} must not move ingredient stock"
+        );
+        assert_eq!(
+            inventory_qty(&db, "p2"),
+            5,
+            "a refused sale for {bad_id:?} must not move composite stock"
+        );
+    }
+
+    // A garbled recipe after a valid line refuses the whole
+    // deduction: the valid line's decrement rolls back with it.
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, qty 10
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             VALUES ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES ('p2', 5, '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+        conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
+        conn.execute(
+            "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', ' p1 ', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("PRAGMA foreign_keys = ON", []).unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 3);
+    event
+        .line_items
+        .push(kasirmu_core::events::SaleCompletedLine {
+            sku: "CAKE".into(),
+            qty: 1,
+            unit_price_minor: 1000,
+            tax_minor: 0,
+            tax_rate_id: None,
+        });
+    handler
+        .handle(&event)
+        .expect_err("a garbled ingredient id must refuse the whole deduction");
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        10,
+        "the valid line must roll back with the refused garbled recipe"
+    );
+}

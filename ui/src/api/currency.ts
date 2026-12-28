@@ -2,7 +2,7 @@
 //
 // Specta pilot (2026-12-25): DTO types and command functions are
 // generated from Rust (ui/src/api/generated/tablet.ts — the subset both
-// shells register; desktop.ts adds currency_info_scoped). Generated
+// shells register). Generated
 // calls route through loggedInvoke. Do not hand-mirror these DTOs here.
 
 import { commands } from './generated/tablet';

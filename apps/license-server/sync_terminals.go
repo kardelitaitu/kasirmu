@@ -75,15 +75,29 @@ func registerSyncTerminal(machineID, tenantID string) (*terminalCredential, erro
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(syncTerminalHeader, adminKey)
 
-	client := &http.Client{Timeout: syncTerminalTimeout}
+	// Never follow redirects: Go copies custom headers from the initial
+	// request to the redirect target (only sensitive standard headers such
+	// as Authorization are stripped cross-host), so following one would
+	// hand x-admin-key — and on 307/308 the registration body — to
+	// whatever origin the Location header names. OZ_SYNC_API_URL must name
+	// the sync service's canonical address; a redirect is a
+	// misconfiguration and surfaces below as its 3xx status.
+	client := &http.Client{
+		Timeout: syncTerminalTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("sync service unreachable: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return nil, fmt.Errorf("sync service answered %d: %s", resp.StatusCode, strings.TrimSpace(string(detail)))
+		// Status only: this error is logged and returned to the linking
+		// caller as the failure reason, and the upstream body is not ours
+		// to relay — it can carry internal detail or secrets.
+		return nil, fmt.Errorf("sync service answered %d", resp.StatusCode)
 	}
 	var parsed struct {
 		TerminalID   string `json:"terminal_id"`

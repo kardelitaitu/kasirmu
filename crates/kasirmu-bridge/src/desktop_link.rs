@@ -15,6 +15,10 @@
 //! `foundation::desktop_link::shown_reason`.
 //!
 //! Key items: [`LoopbackListener`](crate::desktop_link::LoopbackListener) and [`LinkCallback`](crate::desktop_link::LinkCallback).
+//! The pure consume/retry policy and the callback verdict live in
+//! `foundation::desktop_link`; this module keeps the doors and the
+//! consume orchestration, mapping every refusal onto the exact
+//! `BridgeError` arm it carried before the moves.
 //!
 //! Invariants: the query is parsed and never reflected (the failure sentence is chosen from a
 //! fixed list of the server's own reason tokens, so a crafted `link_error` cannot inject markup
@@ -31,10 +35,13 @@ use std::net::SocketAddr;
 
 use crate::error::BridgeError;
 
-// The reason token shown to the user is foundation's pure projection;
-// the listener, callback shape and handoff are platform_core's. The
-// foundation `LinkCallback` is a distinct type and is not imported.
+// The consume/retry policy is foundation's pure projection; the
+// listener, callback shape and handoff are platform_core's. The
+// foundation `LinkCallback` is a distinct type, converted to only
+// inside `callback_code` below; `shown_reason` is named by the tests.
+#[cfg(test)]
 use foundation::desktop_link::shown_reason;
+use foundation::desktop_link::{CONSUME_MAX_ATTEMPTS, consume_retry_delay, consume_settle_delay};
 
 pub use platform_core::desktop_link::{
     BrowserHandoff, LinkCallback, LoopbackError, LoopbackListener,
@@ -47,6 +54,20 @@ pub(crate) use platform_core::desktop_link::{
     failure_sentences, is_transient_accept_error, listener_setup, parse_callback_target, serve,
     serve_with, success_page, write_response,
 };
+
+/// The code a completed callback carried, or the refusal sentence
+/// the wizard explains. The platform listener's callback shape is
+/// converted to foundation's so the verdict — a code passes, a
+/// failure reason refuses naming only the shown token, never a code
+/// to spend — stays foundation policy; the door maps the sentence
+/// onto `BridgeError::Invalid` unchanged.
+fn callback_code(outcome: LinkCallback) -> Result<String, String> {
+    let outcome = match outcome {
+        LinkCallback::Code(code) => foundation::desktop_link::LinkCallback::Code(code),
+        LinkCallback::Error(reason) => foundation::desktop_link::LinkCallback::Error(reason),
+    };
+    foundation::desktop_link::callback_code(outcome)
+}
 
 /// Awaits the blocking callback wait, mapping a panicked or
 /// cancelled wait task to the flow's `Internal` fault. Split out
@@ -76,19 +97,6 @@ fn spawn_callback_wait(
     })
 }
 
-/// The code a completed callback carried, or the refusal the
-/// wizard explains. A failure the server reported through the
-/// redirect is `Invalid`, never a code to spend.
-fn callback_code(outcome: LinkCallback) -> Result<String, BridgeError> {
-    match outcome {
-        LinkCallback::Code(code) => Ok(code),
-        LinkCallback::Error(reason) => Err(BridgeError::Invalid(format!(
-            "the sign-in was not completed ({})",
-            shown_reason(&reason)
-        ))),
-    }
-}
-
 /// Exchanges the callback's code for the linked account, retrying
 /// transport failures: on mobile the OS network policy may take a
 /// moment to restore outbound socket permissions after the browser
@@ -105,14 +113,15 @@ async fn consume_after_callback(
 
     // Give the operating system a moment to transition the app window back to the
     // foreground and unfreeze network egress before calling consume.
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    tokio::time::sleep(consume_settle_delay()).await;
 
-    // Retry consume_desktop_link up to 4 times on transport/network errors, because on
-    // mobile the OS network policy may take a moment to restore outbound socket permissions.
+    // Retry on transport/network errors (attempt count and spacing are
+    // foundation policy), because on mobile the OS network policy may
+    // take a moment to restore outbound socket permissions.
     let mut last_err = None;
-    for attempt in 0..4 {
+    for attempt in 0..CONSUME_MAX_ATTEMPTS {
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
+            tokio::time::sleep(consume_retry_delay(attempt)).await;
         }
         match consume_desktop_link(base_url, api_key, machine_id, code).await {
             Ok(account) => return Ok(account),
@@ -129,12 +138,13 @@ async fn consume_after_callback(
             }
         }
     }
-    // INVARIANT: the loop above iterates 0..4, so its body runs at least once and always
+    // INVARIANT: the loop above iterates 0..CONSUME_MAX_ATTEMPTS (non-zero), so its
+    // body runs at least once and always
     // either returns Ok or returns early on Validation — every remaining path assigns to
     // last_err. The Option is therefore Some here; the expect documents that, and cannot
     // fire. (ADR #33 requires the invariant be stated, not merely true.)
     Err(BridgeError::from(last_err.expect(
-        "the 0..4 loop always assigns last_err before falling through",
+        "the consume loop always assigns last_err before falling through",
     )))
 }
 
@@ -219,7 +229,7 @@ where
 
     // The wait blocks; parking it keeps the caller's runtime free.
     let outcome = await_callback(spawn_callback_wait(listener, timeout)).await?;
-    let code = callback_code(outcome)?;
+    let code = callback_code(outcome).map_err(BridgeError::Invalid)?;
     consume_after_callback(base_url, api_key, machine_id, &code).await
 }
 #[cfg(test)]

@@ -127,7 +127,11 @@ pub async fn get_over_quota_report_scoped(
 /// Adapter over [`kasirmu_bridge::subscription::load_capabilities`].
 #[allow(dead_code)] // sibling *_tests.rs is its only caller
 fn load_capabilities(db: &rusqlite::Connection) -> Result<SubscriptionCapabilitiesDto, AppError> {
-    kasirmu_bridge::subscription::load_capabilities(db).map_err(Into::into)
+    kasirmu_bridge::subscription::load_capabilities(
+        db,
+        kasirmu_bridge::subscription::SubscriptionReadPolicy::DESKTOP,
+    )
+    .map_err(Into::into)
 }
 
 /// Adapter over [`kasirmu_bridge::subscription::load_feature_verdict`].
@@ -139,8 +143,15 @@ fn load_feature_verdict(
     branch: &str,
     workspace: &str,
 ) -> Result<FeatureVerdict, AppError> {
-    kasirmu_bridge::subscription::load_feature_verdict(db, user_id, feature_key, branch, workspace)
-        .map_err(Into::into)
+    kasirmu_bridge::subscription::load_feature_verdict(
+        db,
+        user_id,
+        feature_key,
+        branch,
+        workspace,
+        kasirmu_bridge::subscription::SubscriptionReadPolicy::DESKTOP,
+    )
+    .map_err(Into::into)
 }
 
 /// Adapter over [`kasirmu_bridge::subscription::load_over_quota_report`].

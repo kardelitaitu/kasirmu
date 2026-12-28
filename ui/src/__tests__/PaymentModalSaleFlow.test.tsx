@@ -5936,3 +5936,231 @@ describe('PaymentModal — the open bill record (round 245)', () => {
     expect(String(args["label"])).toContain('Table 12');
   });
 });
+
+// ── Dismissal semantics (round 248) ──────────────────────────────
+//
+// The overlay is a click target with role="presentation" whose handler
+// (PaymentModal.tsx:handleBackdropClick) ignores a bubbled click, ignores a
+// click while the sale is committing, and otherwise starts the exit animation.
+// None of those three arms had ever run: every earlier case either drove the X
+// button or reached the receipt screen, so the backdrop path was never clicked.
+describe('PaymentModal — dismissal semantics (round 248)', () => {
+  it('starts the exit animation on a backdrop click and closes when it ends', async () => {
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    expect(overlay).not.toBeNull();
+    fireEvent.click(overlay);
+
+    // The exit class is set synchronously; the callback fires on the 300 ms timer.
+    expect(overlay).toHaveClass('payment-overlay--exit');
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  });
+
+  it('ignores a click that bubbled up from the panel', async () => {
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('dialog'));
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('refuses to close while the sale is committing', async () => {
+    // Hold complete_sale_scoped open so `processing` stays true (it is cleared
+    // in the finally of the completion handler).
+    const onClose = vi.fn();
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'complete_sale_scoped' || cmd === 'complete_sale') {
+        return new Promise(() => {});
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    const input = screen.getByLabelText(/amount tendered/i);
+    await userEvent.type(input, '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    fireEvent.click(overlay);
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('closes on a right swipe, and ignores one that is too short', async () => {
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+
+    // Under the 50 px floor: nothing happens.
+    fireEvent.touchStart(overlay, { touches: [{ clientX: 10, clientY: 10 }] });
+    fireEvent.touchEnd(overlay, { changedTouches: [{ clientX: 40, clientY: 12 }] });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+
+    // A qualifying right swipe (distance > vertical drift, > 50 px, < 300 ms).
+    fireEvent.touchStart(overlay, { touches: [{ clientX: 10, clientY: 10 }] });
+    fireEvent.touchEnd(overlay, { changedTouches: [{ clientX: 140, clientY: 14 }] });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  });
+
+  it('leaves a nested customer-search dialog to own the click', async () => {
+    // The roster reader must answer with an ARRAY: the overlay renders a derived
+    // list, so the shared mock's {""} default would throw on .map.
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'list_customers_scoped') return Promise.resolve([]);
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+    const onClose = vi.fn();
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: /select customer/i }));
+    await screen.findByRole('heading', { name: /select customer/i });
+
+    const overlay = document.querySelector('.payment-overlay') as HTMLElement;
+    fireEvent.click(overlay);
+    expect(overlay).not.toHaveClass('payment-overlay--exit');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+})
+
+// ── Stock-shortfall parsing (round 249) ──────────────────────────
+//
+// The settle catch turns a backend rejection back into a PartialStockResult by
+// finding the first '{' in the rejection text and parsing from there
+// (PaymentModal.tsx tryParsePartialStockResult). Three arms had never run: the
+// accepted payload, JSON that parses but is not a shortfall, and text whose JSON
+// is malformed (the catch).
+describe('PaymentModal — stock-shortfall parsing (round 249)', () => {
+  const shortfall = {
+    requiresResolution: true,
+    shortfalls: [
+      {
+        sku: 'COFFEE',
+        productName: 'Coffee',
+        requestedQty: 2,
+        primaryQtyAvailable: 1,
+        deficit: 1,
+        primaryLocationId: 'loc-1',
+        alternatives: [],
+      },
+    ],
+  };
+
+  const rejectSettleWith = (message: string) => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'complete_sale_scoped' || cmd === 'complete_sale') {
+        return Promise.reject({ message });
+      }
+      return DEFAULT_INVOKE_IMPL(cmd);
+    });
+  };
+
+  const settle = async (onClose = vi.fn()) => {
+    await renderWithFluent(
+      <PaymentModal
+        open
+        lineItems={[lineItem()]}
+        total={usd(700)}
+        userId="test-user-id"
+        sessionToken="mock-token"
+        onComplete={vi.fn()}
+        onClose={onClose}
+      />,
+    );
+    await userEvent.type(screen.getByLabelText(/amount tendered/i), '10');
+    await userEvent.click(screen.getByTestId('settle-button'));
+  };
+
+  it('opens the shortfall dialog when the rejection carries one', async () => {
+    rejectSettleWith('AppError: ' + JSON.stringify(shortfall));
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).not.toBeNull();
+    });
+  });
+
+  it('falls back to the generic error when the JSON is not a shortfall', async () => {
+    rejectSettleWith('AppError: ' + JSON.stringify({ requiresResolution: false, shortfalls: [] }));
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).toBeNull();
+    });
+    expect(document.querySelector('.payment-error-banner')).not.toBeNull();
+  });
+
+  it('falls back to the generic error when the message carries no JSON at all', async () => {
+    rejectSettleWith('AppError: transport closed');
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).toBeNull();
+    });
+    expect(document.querySelector('.payment-error-banner')).not.toBeNull();
+  });
+
+  it('falls back to the generic error when the JSON is malformed', async () => {
+    rejectSettleWith('AppError: {"requiresResolution": true, "shortfalls": [');
+    await settle();
+    await waitFor(() => {
+      expect(document.querySelector('.shortfall-overlay')).toBeNull();
+    });
+  });
+});

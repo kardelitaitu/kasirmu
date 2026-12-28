@@ -1149,12 +1149,16 @@ fn every_held_cart_command_carries_the_workspace_gate() {
 
     // AND THE DENOMINATOR: count the scoped commands in the module and compare. A sixth
     // command cannot arrive ungraded, because it would raise this count above the list.
-    let declared = flat.matches("pub async fn ").count()
-        + flat.matches("pub fn is_restaurant_pos_workspace").count();
-    assert!(
-        declared > commands.len(),
-        "the module declares {declared} public functions but this list grades {} command(s) \
-         plus the predicate. A new command needs its gate AND an entry above.",
+    // The workspace predicate itself now lives in
+    // `modules_sales::pos_helpers` and is re-exported here, so the
+    // denominator is the scoped commands alone: a sixth command
+    // raises this count above the graded list.
+    let declared = flat.matches("pub async fn ").count();
+    assert_eq!(
+        declared,
+        commands.len(),
+        "the module declares {declared} scoped command(s) but this list grades {}. \
+         A new command needs its gate AND an entry above.",
         commands.len()
     );
 }
@@ -1890,7 +1894,7 @@ async fn stale_attempt_id_on_a_different_cart_settles_a_new_sale() {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the
@@ -2082,7 +2086,7 @@ fn replay_guard_bridge() -> crate::testing::TestBridge {
             // so the fixture must provision the instance its own session claims.
             // `location_id` must name a row that EXISTS in this store DB's
             // `locations`: the baseline seeder creates the literal `'default'`
-            // (`migrations.rs:503`), not the canonical inventory UUID. And
+            // (`crates/kasirmu-core/src/migrations.rs:680`), not the canonical inventory UUID. And
             // `bound_location_id` is left NULL deliberately — it FKs to
             // `inventory_locations` (`20260813_init.sql:996`), which this store DB
             // does not seed, so naming one here fails the insert. NULL is also the
@@ -4900,6 +4904,37 @@ async fn deduction_location_read_and_override_gates() {
         .await
         .unwrap();
     assert!(ghost.is_none(), "a ghost cart has no deduction location");
+
+    // The cart carries no owner, so "the caller's own cart" cannot be
+    // checked: reading any named cart's deduction location is
+    // SALES_PROCESS work. A sales:view-only session in the SAME store
+    // must be refused, not handed the location.
+    let view_token = process_only
+        .token_granting(kasirmu_core::permissions::SALES_VIEW)
+        .await;
+    process_only.sessions().write().unwrap().insert(
+        view_token.clone(),
+        SessionContext::new(
+            "user-pin-sales:view".into(),
+            "role-pin-sales:view".into(),
+            "terminal-1".into(),
+            "s-deduction-gate".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+    let err = get_cart_deduction_location_scoped(&process_only.ctx(), started.cart_id, &view_token)
+        .await
+        .expect_err("reading a cart deduction location must need SALES_PROCESS");
+    match err {
+        BridgeError::PermissionDenied(message) => assert!(
+            message.contains("sales:process"),
+            "the refusal must be the SALES_PROCESS gate, got: {message}"
+        ),
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
 
     let bad_token =
         get_cart_deduction_location_scoped(&process_only.ctx(), started.cart_id, "bad-token").await;

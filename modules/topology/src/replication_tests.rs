@@ -1,5 +1,5 @@
-use super::super::revisions::sign_topology_revision_payload;
 use super::*;
+use crate::revisions::sign_topology_revision_payload;
 use rusqlite::Connection;
 use serde_json::json;
 
@@ -878,7 +878,7 @@ fn s21d_revision_insert_failure_rolls_back_the_setting() {
     let err = apply_single_replicated_revision(&mut conn, &s21d_rev(1, None), &config)
         .expect_err("a failing revision insert must refuse the apply");
     assert!(
-        matches!(err, TopologyReplicationError::Bridge(_)),
+        matches!(err, TopologyReplicationError::Topology(_)),
         "got {err:?}"
     );
     let setting_key = topology_setting_key(Some("branch-main")).unwrap();
@@ -940,7 +940,7 @@ fn s21d_settings_failure_and_unkeyable_branch_refuse_whole() {
     let err = apply_single_replicated_revision(&mut slash_conn, &slash_rev, &slash_config)
         .expect_err("a branch id that cannot key a setting must refuse");
     assert!(
-        matches!(err, TopologyReplicationError::Bridge(_)),
+        matches!(err, TopologyReplicationError::Topology(_)),
         "got {err:?}"
     );
     assert_eq!(
@@ -1021,8 +1021,22 @@ fn s21d_error_taxonomy_and_wire_shapes_are_stable() {
             received: "b-b".into(),
         }
         .to_string(),
-        TopologyReplicationError::from(BridgeError::Invalid("shape".into())).to_string(),
+        TopologyReplicationError::from(TopologyError::Invalid("shape".into())).to_string(),
     ];
+    // The Topology arm replaced the former Bridge arm in the
+    // modules-topology move: the rendered text must not move.
+    assert_eq!(
+        TopologyReplicationError::from(TopologyError::Invalid("shape".into())).to_string(),
+        "bridge error: invalid request: shape"
+    );
+    assert_eq!(
+        TopologyReplicationError::from(TopologyError::Db(rusqlite::Error::InvalidQuery))
+            .to_string(),
+        format!(
+            "bridge error: core error: sqlite: {}",
+            rusqlite::Error::InvalidQuery
+        )
+    );
     for needle in ["dns", "k1", "k2", "orphan", "t-b", "o-b", "b-b", "shape"] {
         assert!(
             rendered.iter().any(|line| line.contains(needle)),

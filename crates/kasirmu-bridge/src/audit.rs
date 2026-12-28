@@ -12,10 +12,13 @@
 //! non-scope-aware gate pair, kept as local helpers rather than swapped for a
 //! `BridgeCtx` method — and only then read or write.
 //!
-//! The wire DTOs/args and the pure cursor, review-mark, day-bound and
-//! CSV rules live in [`foundation::audit_dto`] and are re-exported here;
-//! this module keeps only the gated doors and their error-converting
-//! wrappers, so call sites and wire shapes are unchanged.
+//! The wire DTOs/args and the pure cursor, review-mark, day-bound,
+//! CSV, filter-normalization and value-construction rules live in
+//! [`foundation::audit_dto`] and are re-exported here; this module
+//! keeps only the gated doors — session/scope resolution, tier and
+//! permission gates, lock order, store reads/writes, and the exact
+//! `BridgeError` mapping of every foundation refusal — so call sites
+//! and wire shapes are unchanged.
 
 use kasirmu_core::availability::UsageCounts;
 use kasirmu_core::db::Store;
@@ -35,7 +38,10 @@ pub use foundation::audit_dto::{
     ListSecurityEventsScopedArgs, MarkAuditReviewedArgs, ReviewCheckpointDto, csv_row,
 };
 
-use foundation::audit_dto::audit_csv;
+use foundation::audit_dto::{
+    audit_csv, audit_export_details, audit_tier_denial, build_review_checkpoint, review_cursor,
+    security_export_details, system_export_entry, validate_cursor_pair,
+};
 #[cfg(test)]
 use foundation::audit_dto::{default_limit, default_limit_u64};
 
@@ -56,7 +62,8 @@ pub async fn list_audit_log_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
-    validate_cursor_pair(args.before_created_at.as_deref(), args.before_id.as_deref())?;
+    validate_cursor_pair(args.before_created_at.as_deref(), args.before_id.as_deref())
+        .map_err(BridgeError::from)?;
     let db = lock_store(&conn)?;
     let store = Store::new(&db);
     let (items, total, has_more) = store.list_audit_entries_filtered(
@@ -66,11 +73,7 @@ pub async fn list_audit_log_scoped(
         args.before_id.as_deref(),
         args.limit,
     )?;
-    Ok(AuditLogPageDto {
-        items: items.into_iter().map(AuditEntryDto::from).collect(),
-        total,
-        has_more,
-    })
+    Ok(AuditLogPageDto::from_entries(items, total, has_more))
 }
 
 /// Read the ORGANIZATION-level security trail — logins, logouts and staff
@@ -115,7 +118,8 @@ pub async fn list_security_events_scoped(
     let (session, _store_conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
-    validate_cursor_pair(args.before_created_at.as_deref(), args.before_id.as_deref())?;
+    validate_cursor_pair(args.before_created_at.as_deref(), args.before_id.as_deref())
+        .map_err(BridgeError::from)?;
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
     let (items, total, has_more) = store.list_security_events(
@@ -125,11 +129,7 @@ pub async fn list_security_events_scoped(
         args.before_id.as_deref(),
         args.limit,
     )?;
-    Ok(AuditLogPageDto {
-        items: items.into_iter().map(AuditEntryDto::from).collect(),
-        total,
-        has_more,
-    })
+    Ok(AuditLogPageDto::from_entries(items, total, has_more))
 }
 
 /// Lock the session store's connection, mapping a poisoned lock to the
@@ -141,16 +141,6 @@ fn lock_store(
 ) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, BridgeError> {
     conn.lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))
-}
-
-/// Bridge-door wrapper over [`foundation::audit_dto::validate_cursor_pair`]:
-/// the refusal keeps the exact `BridgeError::Invalid` wire arm and message.
-fn validate_cursor_pair(
-    before_created_at: Option<&str>,
-    before_id: Option<&str>,
-) -> Result<(), BridgeError> {
-    foundation::audit_dto::validate_cursor_pair(before_created_at, before_id)
-        .map_err(BridgeError::from)
 }
 
 /// Users and roles are global authentication records (ADR #4 / ADR #7);
@@ -205,9 +195,8 @@ async fn require_audit_tier(ctx: &BridgeCtx<'_>) -> Result<(), BridgeError> {
     drop(db);
     match ent.tier {
         SubscriptionTier::Premium | SubscriptionTier::Enterprise => Ok(()),
-        other => Err(BridgeError::PermissionDenied(format!(
-            "audit log requires the Premium plan or above (current tier: {})",
-            other.name()
+        other => Err(BridgeError::PermissionDenied(audit_tier_denial(
+            other.name(),
         ))),
     }
 }
@@ -227,27 +216,9 @@ pub async fn get_audit_review_status_scoped(
     let db = lock_store(&conn)?;
     let store = Store::new(&db);
     let checkpoint = store.latest_review_checkpoint()?;
-    let unreviewed_count = match &checkpoint {
-        // Strictly after the (created_at, id) high-water mark, so entries
-        // sharing its timestamp but sorting after its id still count; the
-        // `audit.review` event a mark writes never counts against itself.
-        Some(cp) => store.count_audit_entries_after_cursor(
-            &cp.reviewed_through_created_at,
-            &cp.reviewed_through_id,
-        )?,
-        // No checkpoint yet — everything reviewable is unreviewed.
-        None => store.count_audit_entries_after_cursor("1970-01-01T00:00:00.000Z", "")?,
-    };
-    Ok(AuditReviewStatusDto {
-        checkpoint: checkpoint.map(ReviewCheckpointDto::from),
-        unreviewed_count,
-    })
-}
-
-/// Bridge-door wrapper over [`foundation::audit_dto::normalize_review_mark`]:
-/// the refusal keeps the exact `BridgeError::Invalid` wire arm and message.
-fn normalize_review_mark(args: &MarkAuditReviewedArgs) -> Result<(String, String), BridgeError> {
-    foundation::audit_dto::normalize_review_mark(args).map_err(BridgeError::from)
+    let (after_created_at, after_id) = review_cursor(checkpoint.as_ref());
+    let unreviewed_count = store.count_audit_entries_after_cursor(after_created_at, after_id)?;
+    Ok(AuditReviewStatusDto::new(checkpoint, unreviewed_count))
 }
 
 /// Persist a server-side review checkpoint for the session's store (AUD-04).
@@ -263,17 +234,12 @@ pub async fn mark_audit_reviewed_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_VIEW).await?;
-    let (reviewed_through_created_at, reviewed_through_id) = normalize_review_mark(&args)?;
+    // Build (and refuse a garbage mark) before taking the store lock,
+    // exactly as the normalize step always ran ahead of it.
+    let cp = build_review_checkpoint(&args, &session.store_id, &session.user_id)
+        .map_err(BridgeError::from)?;
     let db = lock_store(&conn)?;
     let store = Store::new(&db);
-    let cp = kasirmu_core::AuditReviewCheckpoint {
-        id: uuid::Uuid::now_v7().to_string(),
-        store_id: session.store_id.clone(),
-        reviewer_user_id: session.user_id.clone(),
-        reviewed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        reviewed_through_created_at,
-        reviewed_through_id,
-    };
     store.save_review_checkpoint(&cp)?;
     Ok(ReviewCheckpointDto::from(cp))
 }
@@ -305,40 +271,22 @@ pub async fn export_audit_log_scoped(
         store.list_audit_entries_export(args.outcome.as_deref(), args.query.as_deref())?;
     let csv = audit_csv(&entries);
 
-    // The export action itself becomes an audit event (AUD-09 handoff scope),
-    // persisted to the store DB so it appears in the same audit log being
-    // exported.
-    // Built with `json!` like the security export below, so the two
-    // handoff rows share one construction and neither carries an
-    // infallible-serialisation fallback that could silently record a
-    // null filter the operator never asked for.
-    let details = serde_json::json!({
-        "outcome": args.outcome,
-        "query": args.query,
-        "row_count": entries.len(),
-    })
-    .to_string();
-    store.log_audit(&kasirmu_core::AuditEntry::new(
-        session.user_id.clone(),
-        "system.export",
-        Some("audit"),
-        None::<String>,
-        Some(details),
-        "success",
-    ))?;
+    // The export action itself becomes an audit event (AUD-09 handoff
+    // scope), persisted to the store DB so it appears in the same audit
+    // log being exported.
+    let details = audit_export_details(&args.outcome, &args.query, entries.len());
+    store.log_audit(&system_export_entry(session.user_id.clone(), details))?;
 
-    Ok(AuditExportDto {
-        csv,
-        row_count: entries.len() as u64,
-        generated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        requested_by: session.user_id,
-    })
+    Ok(AuditExportDto::new(csv, entries.len(), session.user_id))
 }
 
 // ── Security-event export (owner ruling D61-7 / D84) ────────────────
 
-/// Bridge-door wrapper over [`foundation::audit_dto::normalize_day_bound`]:
-/// the refusal keeps the exact `BridgeError::Invalid` wire arm and message.
+/// Test-seam wrapper over [`foundation::audit_dto::normalize_day_bound`],
+/// kept at this path so the refusal's exact `BridgeError::Invalid`
+/// wire arm stays pinned beside the doors; production reaches the rule
+/// through `normalize_security_export_filters`.
+#[cfg(test)]
 fn normalize_day_bound(day: &str, end_of_day: bool) -> Result<String, BridgeError> {
     foundation::audit_dto::normalize_day_bound(day, end_of_day).map_err(BridgeError::from)
 }
@@ -381,26 +329,9 @@ pub async fn export_security_events_scoped(
     require_audit_tier(ctx).await?;
     require_audit_permission(ctx, &session.user_id, permissions::AUDIT_EXPORT).await?;
 
-    // D84 ruling 3: normalize the day filters into fixed-width ISO
-    // bounds at this layer; from = inclusive midnight, to = EXCLUSIVE
-    // (day + 1) so the whole end day is included.
-    let created_after = match args.date_from.as_deref() {
-        Some(d) => Some(normalize_day_bound(d, false)?),
-        None => None,
-    };
-    let created_before = match args.date_to.as_deref() {
-        Some(d) => Some(normalize_day_bound(d, true)?),
-        None => None,
-    };
-    // D84 ruling 2: EXACT user_id; "system" resolves through the core
-    // SYSTEM_ACTOR constant (currently the same string, but the mapping
-    // is the contract, not the coincidence).
-    let actor = match args.actor.as_deref() {
-        Some(a) if a == kasirmu_core::db::audit_security::SYSTEM_ACTOR => {
-            Some(kasirmu_core::db::audit_security::SYSTEM_ACTOR.to_string())
-        }
-        other => other.map(str::to_string),
-    };
+    // D84 rulings 2+3 (exact actor, fixed-width day bounds) normalize
+    // in foundation; the refusal keeps the `BridgeError::Invalid` arm.
+    let filters = foundation::audit_dto::normalize_security_export_filters(&args)?;
 
     // Read the GLOBAL identity DB (see list_security_events_scoped's doc):
     // a store-scoped read would find no security rows at all.
@@ -408,9 +339,9 @@ pub async fn export_security_events_scoped(
         let db = ctx.lock_global().await;
         Store::new(&db).list_audit_entries_export_filtered(
             Some(kasirmu_core::db::audit_security::SECURITY_ACTIONS),
-            actor.as_deref(),
-            created_after,
-            created_before,
+            filters.actor.as_deref(),
+            filters.created_after,
+            filters.created_before,
             None,
             None,
         )?
@@ -419,32 +350,14 @@ pub async fn export_security_events_scoped(
 
     // AUD-09-style self-audit row, written to the session store's audit
     // log so the general audit page records the handoff.
-    let details = serde_json::json!({
-        "actions": "security",
-        "actor": args.actor,
-        "date_from": args.date_from,
-        "date_to": args.date_to,
-        "row_count": entries.len(),
-    })
-    .to_string();
+    let details =
+        security_export_details(&args.actor, &args.date_from, &args.date_to, entries.len());
     {
         let db = lock_store(&conn)?;
-        Store::new(&db).log_audit(&kasirmu_core::AuditEntry::new(
-            session.user_id.clone(),
-            "system.export",
-            Some("audit"),
-            None::<String>,
-            Some(details),
-            "success",
-        ))?;
+        Store::new(&db).log_audit(&system_export_entry(session.user_id.clone(), details))?;
     }
 
-    Ok(AuditExportDto {
-        csv,
-        row_count: entries.len() as u64,
-        generated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        requested_by: session.user_id,
-    })
+    Ok(AuditExportDto::new(csv, entries.len(), session.user_id))
 }
 
 #[cfg(test)]

@@ -1,0 +1,424 @@
+// ── TerminalManagementScreen: branch behaviours the flow suites miss ────
+//
+// The suites in src/__tests__ cover the table, the write paths and the
+// double-tap guards. This file lives with the feature and covers the
+// branches they never reach: reopening the SAME terminal's edit dialog,
+// the reset-overrides write, the binding selectors' store-change arms,
+// retry/empty-state recovery, and the register form's trim/null arms.
+//
+// Boundary mocks are the API modules plus the workspace/subscription hooks;
+// the popups, selectors and toggles run real.
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, render, screen, waitFor, within, fireEvent } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { FluentBundle, FluentResource } from '@fluent/bundle';
+import { ReactLocalization, LocalizationProvider } from '@fluent/react';
+import { ToastProvider } from '@/components/Toast';
+import TerminalManagementScreen from './TerminalManagementScreen';
+import terminalsFtl from '@/locales/terminals.ftl?raw';
+import sharedFtl from '@/locales/shared.ftl?raw';
+import type { TerminalDto } from '@/api/terminals';
+
+const { api, workspaces } = vi.hoisted(() => ({
+  api: {
+    list: vi.fn(),
+    register: vi.fn(),
+    update: vi.fn(),
+    remove: vi.fn(),
+    overrides: vi.fn(),
+    setOverride: vi.fn(),
+    deleteOverride: vi.fn(),
+    getBinding: vi.fn(),
+    setBinding: vi.fn(),
+    clearBinding: vi.fn(),
+    locations: vi.fn(),
+  },
+  workspaces: vi.fn(),
+}));
+
+vi.mock('@/api/terminals', () => ({
+  listTerminalsScoped: (...a: unknown[]) => api.list(...a),
+  registerTerminalScoped: (...a: unknown[]) => api.register(...a),
+  updateTerminalScoped: (...a: unknown[]) => api.update(...a),
+  deleteTerminalScoped: (...a: unknown[]) => api.remove(...a),
+  listTerminalOverridesScoped: (...a: unknown[]) => api.overrides(...a),
+  setTerminalOverrideScoped: (...a: unknown[]) => api.setOverride(...a),
+  deleteTerminalOverrideScoped: (...a: unknown[]) => api.deleteOverride(...a),
+  getDeviceBindingScoped: (...a: unknown[]) => api.getBinding(...a),
+  setDeviceBindingScoped: (...a: unknown[]) => api.setBinding(...a),
+  clearDeviceBindingScoped: (...a: unknown[]) => api.clearBinding(...a),
+}));
+vi.mock('@/api/locations', () => ({
+  listLocationsScoped: (...a: unknown[]) => api.locations(...a),
+}));
+vi.mock('@/api/workspaces', () => ({
+  listWorkspacesForStoreScoped: (...a: unknown[]) => workspaces(...a),
+}));
+vi.mock('@/contexts/WorkspaceContext', () => ({
+  useWorkspace: () => ({ sessionToken: 'tok-1' }),
+}));
+vi.mock('@/contexts/AuthContext', () => ({
+  useAuth: () => ({ session: { user_id: 'user-1' } }),
+}));
+vi.mock('@/contexts/SubscriptionContext', () => ({
+  useSubscription: () => ({ caps: null, state: 'active', loading: false, refresh: vi.fn() }),
+}));
+vi.mock('@/hooks/useStoreTimezone', () => ({ useStoreTimezone: () => '+07:00' }));
+
+const bundle = new FluentBundle('en-US');
+const errs = bundle.addResource(new FluentResource(terminalsFtl));
+bundle.addResource(new FluentResource(sharedFtl));
+if (errs.length) throw new Error('terminals.ftl did not parse: ' + errs.join(', '));
+const l10n = new ReactLocalization([bundle]);
+
+const renderScreen = () =>
+  render(
+    <LocalizationProvider l10n={l10n}>
+      <ToastProvider>
+        <TerminalManagementScreen />
+      </ToastProvider>
+    </LocalizationProvider>,
+  );
+
+const terminal = (over: Partial<TerminalDto> = {}): TerminalDto =>
+  ({
+    id: 't-1',
+    name: 'Front Counter',
+    deviceId: 'dev-001',
+    isActive: true,
+    lastSeenAt: '2026-07-01T12:00:00Z',
+    metadata: null,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-07-01T12:00:00Z',
+    ...over,
+  }) as TerminalDto;
+
+const UNBOUND = { bounded: false, boundStoreId: null, boundInstanceId: null, signatureValid: false };
+const BOUND = {
+  bounded: true,
+  boundStoreId: 'store-1',
+  boundInstanceId: 'inst-1',
+  signatureValid: true,
+};
+
+function rowOf(name: string): HTMLElement {
+  const row = screen.getByText(name).closest('tr');
+  if (!row) throw new Error('no table row for ' + name);
+  return row;
+}
+
+const openEdit = async (name = 'Front Counter') => {
+  await waitFor(() => expect(screen.getByText(name)).toBeInTheDocument());
+  await userEvent.click(within(rowOf(name)).getByRole('button', { name: /edit/i }));
+  await waitFor(() =>
+    expect(document.querySelector('#terminal-field-name')).not.toBeNull(),
+  );
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  api.list.mockResolvedValue([terminal()]);
+  api.register.mockResolvedValue({ id: 'new-t' });
+  api.update.mockResolvedValue({ id: 't-1' });
+  api.remove.mockResolvedValue(undefined);
+  api.overrides.mockResolvedValue([]);
+  api.setOverride.mockResolvedValue(undefined);
+  api.deleteOverride.mockResolvedValue(undefined);
+  api.getBinding.mockResolvedValue(UNBOUND);
+  api.setBinding.mockResolvedValue(undefined);
+  api.clearBinding.mockResolvedValue(undefined);
+  api.locations.mockResolvedValue([{ id: 'store-1', name: 'Main', is_primary: true }]);
+  workspaces.mockResolvedValue([
+    { instance_id: 'inst-1', name: 'Register', type_key: 'pos' },
+  ]);
+});
+
+describe('TerminalManagementScreen reopening the same terminal', () => {
+  it('re-reads overrides and binding when the same terminal is edited again after cancel', async () => {
+    api.overrides.mockResolvedValue([
+      { feature: 'cloud-sync', enabled: true, terminalId: 't-1' },
+    ]);
+    api.getBinding.mockResolvedValue(BOUND);
+    renderScreen();
+    await openEdit();
+
+    // First open: the override is on and the binding claim is shown.
+    const toggle = await waitFor(() => {
+      const el = document.querySelector('#toggle-cloud-sync');
+      expect(el).not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    await waitFor(() => expect((toggle as HTMLInputElement).checked).toBe(true));
+    await screen.findByRole('button', { name: /clear binding/i });
+    expect(api.overrides).toHaveBeenCalledTimes(1);
+    expect(api.getBinding).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByTestId('settings-popup-cancel'));
+    await waitFor(() =>
+      expect(document.querySelector('#terminal-field-name')).toBeNull(),
+    );
+
+    // Reopen the SAME terminal. The dialog must show the stored state again,
+    // not the cleared lists closeModal left behind: an operator who sees
+    // every toggle off and no binding will "fix" state that was never lost.
+    await openEdit();
+    await waitFor(() => expect(api.overrides).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.getBinding).toHaveBeenCalledTimes(2));
+    const reopened = document.querySelector('#toggle-cloud-sync') as HTMLInputElement;
+    await waitFor(() => expect((reopened as HTMLInputElement).checked).toBe(true));
+    expect(
+      await screen.findByRole('button', { name: /clear binding/i }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe('TerminalManagementScreen reset overrides latch', () => {
+  it('deletes each override once when Reset is double-tapped mid-flight', async () => {
+    api.overrides.mockResolvedValue([
+      { feature: 'cloud-sync', enabled: true, terminalId: 't-1' },
+    ]);
+    let release!: () => void;
+    api.deleteOverride.mockReturnValue(
+      new Promise<void>((res) => { release = () => res(); }),
+    );
+    renderScreen();
+    await openEdit();
+    const reset = await screen.findByRole('button', { name: /reset all overrides/i });
+
+    // Two dispatches in one tick: the overrides list (and so the button)
+    // only clears when the deletes land, so without a latch the second tap
+    // re-deletes the same rows and its NotFound reports a failed reset over
+    // one that worked -- the same replay every sibling write guards against.
+    act(() => {
+      fireEvent.click(reset);
+      fireEvent.click(reset);
+    });
+    expect(api.deleteOverride).toHaveBeenCalledTimes(1);
+    expect(api.deleteOverride).toHaveBeenCalledWith('tok-1', 't-1', 'cloud-sync');
+
+    release();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /reset all overrides/i })).toBeNull(),
+    );
+  });
+});
+
+describe('TerminalManagementScreen binding selector branches', () => {
+  it('shows a tampered signature and no instance for a store-only binding', async () => {
+    api.getBinding.mockResolvedValue({
+      bounded: true,
+      boundStoreId: 'store-1',
+      boundInstanceId: null,
+      signatureValid: false,
+    });
+    api.locations.mockResolvedValue([
+      { id: 'store-1', name: 'Main', is_primary: true },
+      { id: 'store-2', name: 'Branch', is_primary: false },
+    ]);
+    renderScreen();
+    await openEdit();
+
+    // The operator must see the claim is untrusted, not a plain "bound"
+    // state: a tampered binding signature is exactly what this line exists
+    // to surface.
+    await waitFor(() =>
+      expect(screen.getByText(/invalid \/ tampered/i)).toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/instance:/i)).toBeNull();
+    // Already bound, so the write is an update; and with no instance chosen
+    // it stays disarmed until the operator picks one.
+    const update = screen.getByRole('button', { name: /update binding/i });
+    expect((update as HTMLButtonElement).disabled).toBe(true);
+    const store = document.querySelector('#bind-store') as HTMLSelectElement;
+    expect(store.value).toBe('store-1');
+    const options = Array.from(store.options).map((o) => o.textContent);
+    expect(options).toContain('Main (Primary)');
+    expect(options).toContain('Branch');
+  });
+
+  it('clears a stale instance selection when the store changes, and reports a failed instance read', async () => {
+    api.getBinding.mockResolvedValue(BOUND);
+    api.locations.mockResolvedValue([
+      { id: 'store-1', name: 'Main', is_primary: true },
+      { id: 'store-2', name: 'Branch', is_primary: false },
+      { id: 'store-3', name: 'Depot', is_primary: false },
+    ]);
+    workspaces.mockImplementation((_tok: string, storeId: string) =>
+      storeId === 'store-3'
+        ? Promise.reject(new Error('ipc down'))
+        : Promise.resolve([
+            { instance_id: 'inst-1', name: 'Register', type_key: 'pos' },
+          ]),
+    );
+    renderScreen();
+    await openEdit();
+
+    const instance = document.querySelector('#bind-instance') as HTMLSelectElement;
+    await waitFor(() => expect(instance.value).toBe('inst-1'));
+
+    // Store-2 offers the same instance id, so the selection survives...
+    const store = document.querySelector('#bind-store') as HTMLSelectElement;
+    fireEvent.change(store, { target: { value: 'store-2' } });
+    await waitFor(() => expect(workspaces).toHaveBeenCalledWith('tok-1', 'store-2'));
+    await waitFor(() => expect(instance.value).toBe('inst-1'));
+
+    // ...but a store whose instance read fails must not keep the previous
+    // store's instance armed for Bind, and must say why the list is empty.
+    fireEvent.change(store, { target: { value: 'store-3' } });
+    await waitFor(() =>
+      expect(
+        screen.getByText(/failed to load this store's workspace instances/i),
+      ).toBeInTheDocument(),
+    );
+    expect(instance.value).toBe('');
+    expect(
+      (screen.getByRole('button', { name: /update binding/i }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('disarms the instance picker when the store selection is cleared', async () => {
+    api.getBinding.mockResolvedValue(BOUND);
+    renderScreen();
+    await openEdit();
+    const instance = document.querySelector('#bind-instance') as HTMLSelectElement;
+    await waitFor(() => expect(instance.value).toBe('inst-1'));
+
+    const store = document.querySelector('#bind-store') as HTMLSelectElement;
+    fireEvent.change(store, { target: { value: '' } });
+    await waitFor(() => expect(instance.value).toBe(''));
+    expect(instance.disabled).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: /update binding/i }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    // Clearing the picker is not clearing the binding: the stored claim and
+    // its Clear control stay until the operator actually clears it.
+    expect(screen.getByRole('button', { name: /clear binding/i })).toBeInTheDocument();
+  });
+});
+
+describe('TerminalManagementScreen table recovery states', () => {
+  it('recovers from a failed load when Retry succeeds', async () => {
+    api.list
+      .mockRejectedValueOnce(new Error('ipc down'))
+      .mockResolvedValue([terminal()]);
+    renderScreen();
+    const retry = await screen.findByRole('button', { name: /retry/i });
+    await userEvent.click(retry);
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+  });
+
+  it('opens the register dialog from the empty state action', async () => {
+    api.list.mockResolvedValue([]);
+    renderScreen();
+    await waitFor(() =>
+      expect(screen.getByText(/no terminals registered yet/i)).toBeInTheDocument(),
+    );
+    // Header button plus the empty-state action share the label; the empty
+    // state's is the one inside the card, and it must open the same dialog.
+    const actions = screen.getAllByRole('button', { name: /register terminal/i });
+    expect(actions.length).toBe(2);
+    await userEvent.click(actions[actions.length - 1]!);
+    await waitFor(() =>
+      expect(screen.getByText('Register New Terminal')).toBeInTheDocument(),
+    );
+  });
+
+  it('shows the terminal code badge only when the terminal carries a code', async () => {
+    api.list.mockResolvedValue([
+      terminal({ code: 'A7' } as Partial<TerminalDto>),
+      terminal({ id: 't-2', name: 'Bar', deviceId: 'dev-002' }),
+    ]);
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    expect(within(rowOf('Front Counter')).getByText('#A7')).toBeInTheDocument();
+    expect(within(rowOf('Bar')).queryByText(/^#/)).toBeNull();
+  });
+});
+
+describe('TerminalManagementScreen register form arms', () => {
+  it('trims name and device id and sends empty secret and metadata as null', async () => {
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const name = await waitFor(() => {
+      const el = document.querySelector('#terminal-field-name');
+      expect(el).not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    const device = document.querySelector('#terminal-field-device-id') as HTMLInputElement;
+    await userEvent.type(name, '  Back Counter  ');
+    await userEvent.type(device, '  dev-777  ');
+    await userEvent.click(screen.getByRole('button', { name: /^register$/i }));
+    await waitFor(() =>
+      expect(api.register).toHaveBeenCalledWith('tok-1', {
+        name: 'Back Counter',
+        deviceId: 'dev-777',
+        terminalSecret: null,
+        metadata: null,
+      }),
+    );
+  });
+
+  it('keeps Register disarmed for whitespace-only name or device id', async () => {
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(screen.getAllByText('Register Terminal')[0]!);
+    const name = await waitFor(() => {
+      const el = document.querySelector('#terminal-field-name');
+      expect(el).not.toBeNull();
+      return el as HTMLInputElement;
+    });
+    const device = document.querySelector('#terminal-field-device-id') as HTMLInputElement;
+    const save = screen.getByRole('button', { name: /^register$/i }) as HTMLButtonElement;
+    await userEvent.type(name, '   ');
+    await userEvent.type(device, 'dev-777');
+    expect(save.disabled).toBe(true);
+    await userEvent.clear(name);
+    await userEvent.type(name, 'Back Counter');
+    await userEvent.clear(device);
+    await userEvent.type(device, '   ');
+    expect(save.disabled).toBe(true);
+    expect(api.register).not.toHaveBeenCalled();
+  });
+});
+
+describe('TerminalManagementScreen first-time override', () => {
+  it('writes a first override and shows it as overridden after the refetch', async () => {
+    api.overrides
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        { feature: 'cloud-sync', enabled: true, terminalId: 't-1' },
+      ]);
+    renderScreen();
+    await openEdit();
+    const toggle = await waitFor(() => {
+      const el = document.querySelector('#toggle-cloud-sync') as HTMLInputElement;
+      expect(el).not.toBeNull();
+      expect(el.disabled).toBe(false);
+      return el;
+    });
+    expect(toggle.checked).toBe(false);
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(api.setOverride).toHaveBeenCalledWith('tok-1', 't-1', 'cloud-sync', true),
+    );
+    // The refetched row is what marks the feature overridden (badge + group
+    // count + Reset affordance); the optimistic flip alone must not invent it.
+    await waitFor(() => expect(toggle.checked).toBe(true));
+    await waitFor(() => {
+      const count = document.querySelector('.terminal-mgmt-feature-group-count');
+      expect(count).not.toBeNull();
+      // The count is interpolated inside bidi isolation marks.
+      expect(count?.textContent).toMatch(/1.*override/);
+    });
+    expect(screen.getByText('overridden')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /reset all overrides/i }),
+    ).toBeInTheDocument();
+  });
+});

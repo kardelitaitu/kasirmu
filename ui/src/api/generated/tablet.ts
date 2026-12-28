@@ -13588,7 +13588,8 @@ export type SubscriptionCapabilitiesDto_Deserialize = {
 	maxWarehouses?: number | null,
 	/**
 	 *  Per-location KDS screen cap (`None` = unlimited). Not a tenant-global
-	 *  quota — it governs each location separately (parity with desktop, §J B3).
+	 *  quota — it governs each location separately, which is why the over-quota
+	 *  report surfaces it as per-location rows rather than a usage row (§J B3).
 	 */
 	maxKdsScreens?: number | null,
 	/**  Maximum staff users (`None` = unlimited). */
@@ -13689,7 +13690,8 @@ export type SubscriptionCapabilitiesDto_Serialize = {
 	maxWarehouses: number | null,
 	/**
 	 *  Per-location KDS screen cap (`None` = unlimited). Not a tenant-global
-	 *  quota — it governs each location separately (parity with desktop, §J B3).
+	 *  quota — it governs each location separately, which is why the over-quota
+	 *  report surfaces it as per-location rows rather than a usage row (§J B3).
 	 */
 	maxKdsScreens: number | null,
 	/**  Maximum staff users (`None` = unlimited). */

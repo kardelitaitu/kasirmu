@@ -143,7 +143,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::categories::update_category_scoped,
             commands::categories::delete_category_scoped,
             commands::currencies::currency_info,
-            commands::currencies::currency_info_scoped,
             commands::currencies::list_currencies_scoped,
             // Bootstrap: get_default_currency is a pre-session READ —
             // CurrencyProvider sits above AuthProvider/WorkspaceProvider and
@@ -185,7 +184,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::stock_transfers::receive_stock_transfer_scoped,
             commands::stock_transfers::cancel_stock_transfer_scoped,
             commands::health::ping,
-            commands::health::ping_scoped,
             // `version` was the only health command registered without its ambient twin: every
             // pair above and below is `x` + `x_scoped`. The UI calls `version` from four sites
             // (useVersionStatus, UpdateBanner, LicenseActivationScreen, SessionLockScreen), so on
@@ -196,9 +194,7 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::health::version,
             commands::health::version_scoped,
             commands::health::get_device_id,
-            commands::health::get_device_id_scoped,
             commands::health::get_local_ip,
-            commands::health::get_local_ip_scoped,
             commands::health::get_storage_health,
             commands::health::export_diagnostics,
             commands::health::record_crash_report,
@@ -441,7 +437,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::license::get_license_status_scoped,
             commands::license::check_license_status_scoped,
             commands::license::test_auth_connection,
-            commands::license::test_auth_connection_scoped,
             commands::subscription::get_subscription_capabilities,
             commands::subscription::explain_feature_availability_scoped,
             commands::subscription::get_over_quota_report,
@@ -586,7 +581,6 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::sync::test_sync_connection_scoped,
             commands::sync::sync_run_scoped,
             commands::sync::sync_pull_scoped,
-            commands::sync::settings_changed_sink_scoped,
             commands::qris_auto::qris_auto_charge_scoped,
             commands::qris_auto::qris_auto_status_scoped,
             commands::qris_listener::get_qris_listener_status_scoped,

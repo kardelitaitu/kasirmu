@@ -305,3 +305,92 @@ fn resolve_persistent_device_id_fails_when_the_provisioning_read_fails() {
         "an unreadable provisioning table must not be read as zero rows: {resolved:?}"
     );
 }
+
+// ── Root-writer identity normalization ───────────────────────────
+// `resolve_persistent_device_id` is where the persistent identity is
+// minted/adopted and written to `device.terminal_id`. Boot seeding and
+// the LAN consumer already trim and read blank as unpaired, so a
+// padded/blank/control-char value returned or persisted verbatim here
+// flips identity between consumers — or, blank, is an identity every
+// such tablet shares.
+
+fn conn_with_provisioning_row(terminal_id: &str) -> rusqlite::Connection {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('loc-1', 'Main');
+         INSERT INTO roles (id, name) VALUES ('owner', 'Owner');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id) VALUES ('user-1', 'owner', 'x', 'Owner', 'owner');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO provisioning (terminal_id, location_id, owner_user_id, mode, home_region)
+         VALUES (?1, 'loc-1', 'user-1', 'local', 'global')",
+        [terminal_id],
+    )
+    .unwrap();
+    conn
+}
+
+#[test]
+fn resolve_persistent_device_id_trims_and_repairs_a_padded_setting() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "  preconfigured-tablet-01\n")
+        .unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, true).unwrap();
+    assert_eq!(
+        resolved, "preconfigured-tablet-01",
+        "a padded stored identity must resolve to the trimmed id every other consumer reads"
+    );
+    let saved = kasirmu_core::Settings::get(&conn, "device.terminal_id").unwrap();
+    assert_eq!(
+        saved.as_deref(),
+        Some("preconfigured-tablet-01"),
+        "the repair must be persisted, not just returned once"
+    );
+}
+
+#[test]
+fn resolve_persistent_device_id_rejects_a_control_char_setting() {
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "tablet\u{1}-01").unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, true).unwrap();
+    assert!(
+        resolved.starts_with("android-") && !resolved.chars().any(char::is_control),
+        "a control-char identity is not an identity; a fresh one must be minted: {resolved:?}"
+    );
+    let saved = kasirmu_core::Settings::get(&conn, "device.terminal_id").unwrap();
+    assert_eq!(saved.as_deref(), Some(resolved.as_str()));
+}
+
+#[test]
+fn resolve_persistent_device_id_adopts_a_padded_provisioning_row_trimmed() {
+    let conn = conn_with_provisioning_row("  unknown-device  ");
+
+    let resolved = resolve_persistent_device_id(&conn, true).unwrap();
+    assert_eq!(
+        resolved, "unknown-device",
+        "adoption must not strand the tablet on the padded spelling"
+    );
+    let saved = kasirmu_core::Settings::get(&conn, "device.terminal_id").unwrap();
+    assert_eq!(saved.as_deref(), Some("unknown-device"));
+}
+
+#[test]
+fn resolve_persistent_device_id_never_adopts_a_blank_or_control_char_row() {
+    for row in ["", "   ", "tablet\u{1}-01"] {
+        let conn = conn_with_provisioning_row(row);
+
+        let resolved = resolve_persistent_device_id(&conn, true).unwrap();
+        assert!(
+            resolved.starts_with("android-") && !resolved.chars().any(char::is_control),
+            "row {row:?} must not become a shared/garbled device identity: {resolved:?}"
+        );
+        let saved = kasirmu_core::Settings::get(&conn, "device.terminal_id").unwrap();
+        assert_eq!(saved.as_deref(), Some(resolved.as_str()));
+    }
+}

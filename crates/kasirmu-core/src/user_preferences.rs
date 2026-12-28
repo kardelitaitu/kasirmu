@@ -17,6 +17,24 @@ use crate::error::CoreError;
 /// across sessions and terminals.
 pub struct UserPreferences;
 
+/// Largest preference batch one `set_batch` call may carry. The biggest
+/// legitimate UI batch is the restaurant receipt save (14 keys); every
+/// other caller sends six or fewer.
+pub const MAX_PREFERENCE_BATCH_COUNT: usize = 64;
+
+/// Longest preference key, in bytes. Legitimate keys are short
+/// identifiers (longest today: `resto_rcpt_thousands_sep`, 24 bytes).
+pub const MAX_PREFERENCE_KEY_BYTES: usize = 128;
+
+/// Largest single preference value, in bytes. The biggest legitimate
+/// value is the restaurant receipt logo, a data URL for an image the
+/// UI caps at 2 MiB (~2.8 MB base64-encoded).
+pub const MAX_PREFERENCE_VALUE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Largest whole batch, in bytes of keys plus values. Count and
+/// per-value caps alone would still allow 64 x 4 MiB in one call.
+pub const MAX_PREFERENCE_BATCH_BYTES: usize = 8 * 1024 * 1024;
+
 impl UserPreferences {
     /// Load every preference for a user as a `(key, value)` map.
     pub fn get_all(conn: &Connection, user_id: &str) -> Result<HashMap<String, String>, CoreError> {
@@ -35,11 +53,48 @@ impl UserPreferences {
     }
 
     /// Upsert multiple preferences for a user inside a single transaction.
+    ///
+    /// The batch is refused whole (nothing written) when it exceeds
+    /// [`MAX_PREFERENCE_BATCH_COUNT`], carries an empty or overlong key
+    /// ([`MAX_PREFERENCE_KEY_BYTES`]), an oversize value
+    /// ([`MAX_PREFERENCE_VALUE_BYTES`]), or more than
+    /// [`MAX_PREFERENCE_BATCH_BYTES`] in total. The door is own-user
+    /// only, so the caps bound what one session can write into its own
+    /// rows rather than guarding another user's data.
     pub fn set_batch(
         conn: &Connection,
         user_id: &str,
         prefs: &[(String, String)],
     ) -> Result<(), CoreError> {
+        let refuse = |message: String| CoreError::Validation {
+            field: "user_preferences",
+            message,
+        };
+        if prefs.len() > MAX_PREFERENCE_BATCH_COUNT {
+            return Err(refuse(format!(
+                "batch of {} preferences exceeds the {MAX_PREFERENCE_BATCH_COUNT} cap",
+                prefs.len()
+            )));
+        }
+        let mut total_bytes = 0usize;
+        for (key, value) in prefs {
+            if key.is_empty() || key.len() > MAX_PREFERENCE_KEY_BYTES {
+                return Err(refuse(format!(
+                    "preference key must be 1..={MAX_PREFERENCE_KEY_BYTES} bytes"
+                )));
+            }
+            if value.len() > MAX_PREFERENCE_VALUE_BYTES {
+                return Err(refuse(format!(
+                    "preference value for {key} exceeds the {MAX_PREFERENCE_VALUE_BYTES} byte cap"
+                )));
+            }
+            total_bytes = total_bytes.saturating_add(key.len() + value.len());
+            if total_bytes > MAX_PREFERENCE_BATCH_BYTES {
+                return Err(refuse(format!(
+                    "batch exceeds the {MAX_PREFERENCE_BATCH_BYTES} byte cap"
+                )));
+            }
+        }
         let tx = conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(

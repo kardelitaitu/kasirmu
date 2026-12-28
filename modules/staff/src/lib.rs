@@ -13,7 +13,11 @@ next: none | perf: N/A
 //! ## Current state
 //!
 //! The StaffModule implements the [`Module`] trait and is registered
-//! with the kernel during application startup. The underlying backend
+//! with the kernel during application startup. The staff policy and
+//! DTO-mapping bodies (grant ceiling, role-assignment policy, staff
+//! reach, permission gate, DTO mappers) live in [`policy`] (moved
+//! from `kasirmu-bridge`, 2026-12-28) and are the runtime path behind
+//! the bridge's session-scoped staff doors. The remaining backend
 //! (DB CRUD, Tauri commands) and frontend (screens, API calls,
 //! Fluent locale) still live in their original locations:
 //!
@@ -46,10 +50,12 @@ next: none | perf: N/A
 #![deny(unsafe_code)]
 
 pub mod error;
+pub mod policy;
 pub mod repository;
 pub mod service;
 
 pub use error::StaffError;
+pub use policy::StaffPolicyError;
 
 // The id taxonomy now has ONE home: `platform_core::rbac::builtin_roles` (six ids). The four-constant
 // subset that used to live in `models.rs` was deleted rather than copied here.
@@ -67,7 +73,8 @@ use tracing::info;
 ///
 /// Implements the [`Module`] trait to participate in the kernel
 /// lifecycle. It currently acts as a registration and configuration layer;
-/// the production staff logic remains in the existing command and core DB
+/// the staff policy bodies live in [`policy`], while the remaining
+/// production staff logic stays in the existing command and core DB
 /// crates until the physical module migration is planned and validated.
 #[derive(Debug)]
 pub struct StaffModule;

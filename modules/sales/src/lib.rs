@@ -15,16 +15,14 @@ next: none | perf: N/A
 //! ## Current state
 //!
 //! The SalesModule implements the [`Module`] trait and is registered
-//! with the kernel during application startup. The underlying backend
-//! (DB CRUD, Tauri commands) and frontend (screens, API calls,
-//! Fluent locale) still live in their original locations:
-//!
+//! with the kernel during application startup. The pure POS helpers
+//! behind the bridge's session-scoped doors live in [`pos_helpers`]
+//! (moved from `kasirmu-bridge`, 2026-12-28) and are the runtime
+//! path; the remaining layers still live in their original locations:
 //! - Backend: `crates/kasirmu-core/src/db/sales.rs` + `apps/desktop-tauri/src/commands/pos.rs`
 //! - Frontend: `ui/src/features/sales/` + `ui/src/api/sales.ts`
 //! - Locale: `shared-ui/locales/sales.ftl`
-//!
-//! In subsequent phases, these files will be physically moved into
-//! `modules/sales/` as the module system matures.
+//!   In subsequent phases, these files will move into `modules/sales/`.
 //!
 //! ## Module manifest
 //!
@@ -34,10 +32,12 @@ next: none | perf: N/A
 
 pub mod error;
 pub mod models;
+pub mod pos_helpers;
 pub mod repository;
 pub mod service;
 
 pub use error::SalesError;
+pub use pos_helpers::{PaymentKind, PosHelperError};
 
 pub use foundation::{Cart, CartError, CartId, CartLine, LineId, Money, SaleStatus, Sku};
 pub use models::{

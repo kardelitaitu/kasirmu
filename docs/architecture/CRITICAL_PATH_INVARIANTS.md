@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:158`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:174`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -61,7 +61,7 @@ invariant itself:
 
 | Layer | Where | What it does |
 |---|---|---|
-| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:249` | `.filter(\|&v\| v >= 0)` on the new quantity inside `adjust_stock_at_location_with_reason`; rejects with `CoreError::InsufficientStockAtLocation`. **The two rows that used to sit here — `products_stock_query.rs:470` and `products_stock_adjust/batch.rs:156` — are inside `#[deprecated]` functions** (`products_stock_query.rs:435`, `batch.rs:132`), so they are no longer the guard. Corrected 2026-10-19: they do still run, because production callers of the deprecated `Store::adjust_stock` remain — `apps/mobile-tauri/src/commands/products.rs:76` and `crates/kasirmu-api/src/routes/products.rs:464` (re-derived 2026-12-25: the sync-replay stock arm no longer calls the wrapper, and the CLI's inventory adjust is NOT one of them: `crates/kasirmu-cli/src/commands/catalog.rs:229` calls the canonical `adjust_stock_with_reason`) — so read the floor as "guarded on the canonical path", not "unreachable" |
+| Rust guard | `crates/kasirmu-core/src/db/products_stock_adjust/adjust.rs:249` | `.filter(\|&v\| v >= 0)` on the new quantity inside `adjust_stock_at_location_with_reason`; rejects with `CoreError::InsufficientStockAtLocation`. **The two rows that used to sit here — `products_stock_query.rs:470` and `products_stock_adjust/batch.rs:156` — are inside `#[deprecated]` functions** (`products_stock_query.rs:435`, `batch.rs:132`), so they are no longer the guard. Corrected 2026-10-19: they do still run, because production callers of the deprecated `Store::adjust_stock` remain — `apps/mobile-tauri/src/commands/products.rs:64` and `crates/kasirmu-api/src/routes/products.rs:464` (re-derived 2026-12-25: the sync-replay stock arm no longer calls the wrapper, and the CLI's inventory adjust is NOT one of them: `crates/kasirmu-cli/src/commands/catalog.rs:229` calls the canonical `adjust_stock_with_reason`) — so read the floor as "guarded on the canonical path", not "unreachable" |
 | **Database (conditional)** | trigger pair `stock_summary_qty_nonnegative_{insert,update}` (`crates/kasirmu-core/migrations/20261012_stock_summary_qty_nonnegative.sql`) | rejects the `stock_summary` upsert — but **only when that location's binding has NOT opted into `allow_negative_stock`**, so it never fights the opt-in path. `rusqlite::ErrorCode::ConstraintViolation` (primary code 19) is mapped to the same error variant, which also covers a CHECK's 787 (`adjust.rs:290-299`) |
 
 **Measured, not assumed:** relaxing the Rust guard to `v >= i64::MIN` still fails,

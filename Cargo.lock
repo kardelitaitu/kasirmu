@@ -3507,7 +3507,11 @@ dependencies = [
  "kasirmu-test-support",
  "lettre",
  "modules-currency",
+ "modules-inventory",
+ "modules-sales",
+ "modules-staff",
  "modules-tax",
+ "modules-topology",
  "platform-core",
  "platform-instance-guard",
  "platform-kernel",
@@ -4597,6 +4601,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "modules-topology"
+version = "0.0.44"
+dependencies = [
+ "chrono",
+ "foundation",
+ "hex",
+ "hmac",
+ "kasirmu-core",
+ "platform-core",
+ "platform-kernel",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "specta",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5561,6 +5587,7 @@ dependencies = [
  "modules-staff",
  "modules-tax",
  "modules-terminal",
+ "modules-topology",
  "platform-core",
  "platform-kernel",
  "reqwest 0.12.28",

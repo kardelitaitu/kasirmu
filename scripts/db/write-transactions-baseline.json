@@ -86,12 +86,12 @@
       "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "INSERT OR REPLACE INTO hardware_profiles (terminal_id, profile_json, saved_at) VALUES"
     },
-    "crates/kasirmu-bridge/src/workspaces.rs:146:.execute": {
+    "crates/kasirmu-bridge/src/workspaces.rs:132:.execute": {
       "fn": "fn repair_store_db_from_global_rows",
-      "note": "Multi with :160 - fn repair_store_db_from_global_rows runs two sequential loops (parents in location/store_profiles at :147, then children in workspace_instances at :160). The repair is idempotent (INSERT OR IGNORE) and re-runs on the next boot, and each Err is logged with the instances-below-will-be-rejected warning, so a crash between the loops is repaired by the next start rather than by a transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
+      "note": "Multi with :145 - fn repair_store_db_from_global_rows runs two sequential loops (parents in location/store_profiles at :132, then children in workspace_instances at :145). The repair is idempotent (INSERT OR IGNORE) and re-runs on the next boot, and each Err is logged with the instances-below-will-be-rejected warning, so a crash between the loops is repaired by the next start rather than by a transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR IGNORE INTO {profile_table} (id, name) VALUES (?1, ?1)"
     },
-    "crates/kasirmu-bridge/src/workspaces.rs:159:.execute": {
+    "crates/kasirmu-bridge/src/workspaces.rs:145:.execute": {
       "fn": "fn repair_store_db_from_global_rows",
       "note": "The children loop of the same repair, idempotent and re-run on the next boot. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT OR IGNORE INTO workspace_instances (id, type_key, {instance_col"

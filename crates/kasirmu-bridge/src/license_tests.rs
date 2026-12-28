@@ -1357,9 +1357,6 @@ async fn slice17_scoped_read_doors_require_settings_read() {
         get_license_status_scoped(&ctx, "bad-token")
             .await
             .map(|_| ()),
-        test_auth_connection_scoped(&ctx, "bad-token")
-            .await
-            .map(|_| ()),
     ] {
         assert!(
             matches!(refused, Err(BridgeError::InvalidSession)),
@@ -1368,8 +1365,9 @@ async fn slice17_scoped_read_doors_require_settings_read() {
     }
 
     // A session without settings:read is refused on all three local
-    // reads (the auth probe stays session-only: reachability metadata,
-    // no stored key, and its success arm rides the stub test below).
+    // reads (the auth probe's scoped twin was retired in gate-debt
+    // slice 3; reachability stays on the unscoped pre-session probe,
+    // whose success arm rides the stub test below).
     for denied in [
         get_machine_id_scoped(&ctx, &viewer).await.map(|_| ()),
         get_hardware_fingerprint_scoped(&ctx, &viewer)
@@ -1626,18 +1624,15 @@ async fn slice17_child_sequence() {
     Settings::set(&conn, keys::MACHINE_ID, "machine-s17").expect("seed machine");
     let app = crate::testing::TestBridge::new().with_conn(conn);
     let ctx = app.ctx();
-    let viewer = app
-        .token_granting(kasirmu_core::permissions::STAFF_READ)
-        .await;
 
     // 1-2: unauthenticated health probe, operational then degraded.
     let ping = test_auth_connection().await.expect("ping");
     assert!(ping.ok, "{ping:?}");
     assert_eq!(ping.state, HealthState::Operational);
     assert!(ping.latency_ms.is_some());
-    let ping = test_auth_connection_scoped(&ctx, &viewer)
-        .await
-        .expect("scoped ping");
+    // Second probe on the unscoped door (the scoped twin was retired
+    // in gate-debt slice 3); the queued degraded response is unchanged.
+    let ping = test_auth_connection().await.expect("second ping");
     assert!(!ping.ok, "{ping:?}");
     assert_eq!(ping.state, HealthState::Degraded);
     assert!(ping.cause.is_some(), "{ping:?}");

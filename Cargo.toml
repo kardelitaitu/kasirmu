@@ -78,6 +78,7 @@ modules-reporting = { path = "modules/reporting" }
 modules-terminal = { path = "modules/terminal" }
 modules-currency = { path = "modules/currency" }
 modules-loyalty = { path = "modules/loyalty" }
+modules-topology = { path = "modules/topology" }
 # ── Planned verticals (stub modules) ──────────────────────────────────
 # Each already exists as a registered no-op Module implementing the
 # kernel lifecycle, owning its manifest.json + feature flag, with the

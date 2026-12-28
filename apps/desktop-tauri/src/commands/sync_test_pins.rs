@@ -150,3 +150,65 @@ fn conflict_list_reports_a_refusal_by_status_not_as_a_decode_failure() {
         );
     }
 }
+
+/// Gate-debt slice 3: `pg_sync_status_scoped` is shell-local (the daemon
+/// handle lives on `AppState`, outside the bridge), so its gate lives
+/// here like the start/stop pair. The status DTO names the PG host,
+/// database and dead-letter counts — sync infrastructure, not a session
+/// read — so a session without `SYNC_MANAGE` must be refused with the
+/// typed permission error, while a manager-tier session still reads it.
+#[tokio::test]
+async fn pg_sync_status_requires_sync_manage() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::session::SessionContext;
+    use tauri::Manager as _;
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    {
+        let store = Store::new(&conn);
+        store.seed_default_roles().unwrap();
+        conn.execute_batch(
+            "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-no-sync', 'No Sync', 'No sync permission', '[]', '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z');
+             INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-owner-pg', 'owner-pg', 'hash', 'Owner', 'role-owner', 1, '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z'),
+                ('user-cashier-pg', 'cashier-pg', 'hash', 'Cashier', 'role-no-sync', 1, '2026-12-28T00:00:00.000Z', '2026-12-28T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let state = AppState::for_test_with_conn(conn);
+    for (token, user_id, role_id) in [
+        ("token-owner-pg", "user-owner-pg", "role-owner"),
+        ("token-cashier-pg", "user-cashier-pg", "role-no-sync"),
+    ] {
+        state.session_store.write().unwrap().insert(
+            token.to_string(),
+            SessionContext::new(
+                user_id.into(),
+                role_id.into(),
+                "term-pg".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "store-pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = app.state::<AppState>();
+
+    let denied = pg_sync_status_scoped("token-cashier-pg".into(), state.clone()).await;
+    assert!(
+        matches!(denied, Err(AppError::PermissionDenied(_))),
+        "a session without SYNC_MANAGE must not read PG sync status, got {denied:?}",
+    );
+    let allowed = pg_sync_status_scoped("token-owner-pg".into(), state.clone()).await;
+    assert!(
+        allowed.is_ok(),
+        "a SYNC_MANAGE session must still read PG sync status, got {allowed:?}",
+    );
+}

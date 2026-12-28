@@ -462,6 +462,9 @@ async fn slice13_tax_crud_round_trip_and_category_assignment() {
     let rows = list_category_rates_scoped(&ctx, &read).await.unwrap();
     assert_eq!(rows[0].tax_rate_ids, vec![b.id.clone()]);
 
+    // 516ec660b / the module-level `refuse_garbled_id` ruling: a BLANK id in a
+    // rate-id list is a Validation refusal, not a silent None. A well-formed but
+    // unknown id still answers None (nothing to round).
     let modes = rounding_modes_scoped(&ctx, &read, &[a.id.clone(), "ghost".to_string()])
         .await
         .unwrap();
@@ -470,6 +473,10 @@ async fn slice13_tax_crud_round_trip_and_category_assignment() {
         Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate))
     );
     assert_eq!(modes.get("ghost"), Some(&None));
+    assert!(matches!(
+        rounding_modes_scoped(&ctx, &read, &[String::default()]).await,
+        Err(BridgeError::Core { .. })
+    ));
     // A blank id is not an unknown id: modules_tax refuses garbled
     // spellings for the whole batch, so a misspelled rate carrying a
     // statutory directive cannot silently read as "preference applies".

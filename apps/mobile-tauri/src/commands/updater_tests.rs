@@ -1948,3 +1948,34 @@ fn the_download_stream_is_capped_at_the_expected_size() {
         "the handle must shut down before the partial is removed"
     );
 }
+
+#[test]
+fn a_partially_malformed_version_never_shifts_its_components() {
+    // parse_version used to DROP a component it could not parse and compare
+    // the rest shifted one place left: "0.x.2" read as [0, 2], which is
+    // newer than the running 0.1.0, so a malformed manifest offered what
+    // is at best an unknown build as an update; and a floor of "0.x.40"
+    // read as [0, 40], flagging every 0.0.x device below-minimum even
+    // though an unparseable floor is documented to fail open. A version
+    // with any malformed component is unparseable as a whole: it offers
+    // no update and enforces no floor.
+    assert!(!is_version_newer("0.1.0", "0.x.2"));
+    assert!(!is_version_newer("0.0.41", "0..42"));
+    assert!(!is_version_newer("0.0.41", "0.0.42-beta"));
+    assert!(!is_version_newer("0.0.41", "0.0.4294967296"));
+    assert!(!is_below_min_supported("0.0.39", Some("0.x.40")));
+    assert!(!is_below_min_supported("0.0.39", Some("0..40")));
+    // The well-formed spellings the manifest generator emits still parse,
+    // including the optional v prefix and stray outer whitespace.
+    assert!(is_version_newer("0.0.41", " v0.0.42 "));
+    assert!(is_below_min_supported("0.0.39", Some("v0.0.40")));
+    // And the decision the renderer acts on: a malformed release version
+    // is not an available update, however installable its asset looks.
+    let result = decide_update(
+        manifest_at("0.x.2", None, Some("https://example.com/a.apk")),
+        "0.1.0",
+        "android-arm64-v8a",
+    );
+    assert!(!result.update_available);
+    assert!(!result.release_without_asset);
+}

@@ -8,9 +8,16 @@ can otherwise be undone by new logic landing back in core with nothing to notice
 The measure is deliberately narrow and mechanical: the number of NON-BLANK lines
 in production Rust source under crates/kasirmu-core/src, excluding
   - whole test files (a *_tests.rs basename, tests.rs, or anything under a tests/
-    directory), and
+    directory),
   - inline #[cfg(test)] mod <name> { ... } blocks inside an otherwise production
-    file.
+    file, and
+  - cfg(test)-only module files (owner ruling 2026-12-28): a file reached only
+    through #[cfg(test)] module declarations -- testing.rs, test_helpers.rs,
+    *_proptests.rs, sync_test_pins.rs -- plus its submodules and any file whose
+    own inner attribute is #![cfg(test)]. A file also declared for production,
+    or declared under cfg(any(test, ...)) where it can compile without test,
+    still counts, as does an undeclared file: the exclusion must never become
+    a hiding place for production logic.
 
 Comments and string bodies are masked before anything is counted, so a comment
 line is not a line of code and a brace inside a log message does not close a block.
@@ -42,8 +49,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 BASELINE_NAME = "core-size-baseline.json"
 SOURCE_DIR = Path("crates/kasirmu-core/src")
@@ -80,94 +90,44 @@ def load_json(path: Path, label: str):
         raise SystemExit(f"verify-core-size: {label} is not valid JSON: {exc}") from exc
 
 
+#: One pass over the constructs whose contents must not be read as code.
+#: Alternation order matters: comments before strings (a quote inside a
+#: comment opens nothing), raw strings before plain strings (the r# prefix
+#: is part of the token), char literals last (a lifetime apostrophe that
+#: does not close after one character matches nothing and is blanked below).
+_MASK_TOKEN_RE = re.compile(
+    r"//[^\n]*"
+    r"|/\*.*?(?:\*/|\Z)"
+    r'|r(#+)".*?"\1'
+    r'|r"(?:\\.|[^"\\])*"'
+    r'|"(?:\\.|[^"\\])*(?:"|\Z)'
+    r"|`(?:\\.|[^`\\])*(?:`|\Z)"
+    r"|'(?:\\.|[^'\\])'",
+    re.DOTALL,
+)
+_NON_NEWLINE_RE = re.compile(r"[^\n]")
+
+
 def mask_comments_and_strings(text: str) -> str:
     """Blank comment and string contents, preserving offsets and newlines.
 
     The same helper scripts/verify/verify-namespace-governance.py carries, and for the
     same reason: a brace inside a doc comment or a log message must not be read
     as the brace that closes a #[cfg(test)] module.
+
+    Regex-tokenised rather than char-by-char: the cfg(test) reachability scan
+    masks every file that declares a module, and the old per-character loop
+    made that scan alone cost several seconds per gate run. The token rules
+    are the old loop's, including blanking a lifetime apostrophe that opens
+    no char literal.
     """
-    out: list[str] = []
-    i = 0
-    in_string: str | None = None
-    in_block = False
-    while i < len(text):
-        char = text[i]
-        nxt = text[i + 1] if i + 1 < len(text) else ""
-        if in_block:
-            if char == "*" and nxt == "/":
-                in_block = False
-                out.extend("  ")
-                i += 2
-            else:
-                out.append("\n" if char == "\n" else " ")
-                i += 1
-            continue
-        if in_string:
-            if char == "\\" and i + 1 < len(text):
-                out.append("\n" if text[i + 1] == "\n" else " ")
-                out.append(" ")
-                i += 2
-                continue
-            if char == in_string:
-                in_string = None
-            out.append("\n" if char == "\n" else " ")
-            i += 1
-            continue
-        if char == "'":
-            if i + 1 < len(text) and text[i + 1] == "\\" and i + 2 < len(text):
-                out.append(" ")
-                i += 1
-                out.extend(" " * 2)
-                i += 2
-                if i < len(text) and text[i] == "'":
-                    out.append(" ")
-                    i += 1
-                continue
-            if i + 2 < len(text) and text[i + 2] == "'":
-                out.extend("   ")
-                i += 3
-                continue
-            out.append(" ")
-            i += 1
-        elif char == "r" and nxt in ('"', "#"):
-            hashes = 0
-            j = i + 1
-            while j < len(text) and text[j] == "#":
-                hashes += 1
-                j += 1
-            if j < len(text) and text[j] == '"':
-                terminator = '"' + "#" * hashes
-                out.append(" ")
-                k = j + 1
-                while k < len(text) and not text.startswith(terminator, k):
-                    out.append("\n" if text[k] == "\n" else " ")
-                    k += 1
-                if k < len(text):
-                    out.extend(" " * len(terminator))
-                    k += len(terminator)
-                i = k
-                continue
-            out.append(char)
-            i += 1
-        elif char in ('"', "`"):
-            in_string = char
-            out.append(" ")
-            i += 1
-        elif char == "/" and nxt == "/":
-            out.extend("  ")
-            i += 2
-            while i < len(text) and text[i] != "\n":
-                out.append(" ")
-                i += 1
-        elif char == "/" and nxt == "*":
-            in_block = True
-            out.extend("  ")
-            i += 2
-        else:
-            out.append(char)
-            i += 1
-    return "".join(out)
+    def blank(match: re.Match) -> str:
+        token = match.group(0)
+        if "\n" not in token:
+            return " " * len(token)
+        return _NON_NEWLINE_RE.sub(" ", token)
+
+    return _MASK_TOKEN_RE.sub(blank, text).replace("'", " ")
 
 
 def is_test_file(path: Path, source_dir: Path) -> bool:
@@ -179,67 +139,384 @@ def is_test_file(path: Path, source_dir: Path) -> bool:
     return any(part == "tests" for part in rel.parts[:-1])
 
 
-def strip_test_modules(masked: str) -> str:
-    """Remove #[cfg(test)] test scaffolding from masked source.
+class _ModuleDecl(NamedTuple):
+    """One `mod` declaration: span, name, shape, and test-only verdict."""
 
-    Two shapes are removed:
+    start: int
+    end: int
+    name: str
+    inline: bool
+    test_only: bool
+    path_attr: str | None
+    enclosing: tuple[str, ...]
 
-      * an inline module -- ``#[cfg(test)] mod tests { ... }`` -- where the
-        whole brace-balanced block goes;
-      * an external declaration -- ``#[cfg(test)] #[path = "..."] mod tests;``
-        -- where the attribute line(s) and the ``mod`` declaration are not
-        production code either, because the tests live in another file.
 
-    The masker has already blanked comments and strings, so the braces that
-    matter are real code. Depth is counted so a nested item does not close the
-    block early. A ``#[cfg(test)]`` attribute that is not followed by a ``mod``
-    item within a few lines is left alone: it may mark a unit-test-only helper
-    function, which is still production source.
+def _attribute_spans(masked: str) -> list[tuple[int, int, bool, str]]:
+    """(start, end, inner, body) for every attribute in masked source.
+
+    Strings and comments are already blank, so a bracket inside either cannot
+    unbalance the scan. The body is the masked text between the brackets; a
+    #[path = "..."] value is recovered from the raw source at the same
+    offsets, which the masker preserves.
     """
-    lines = masked.split("\n")
-    out: list[str] = []
+    spans: list[tuple[int, int, bool, str]] = []
     i = 0
-    n = len(lines)
-    while i < n:
-        if lines[i].strip().startswith("#[cfg(test)]"):
-            j = i
-            mod_line = None
-            mod_col = None
-            while j < n and j - i <= 5:
-                if "mod " in lines[j]:
-                    col = lines[j].find("{")
-                    if col != -1:
-                        mod_line = j
-                        mod_col = col
+    while True:
+        i = masked.find("#", i)
+        if i == -1:
+            return spans
+        j = i + 1
+        inner = j < len(masked) and masked[j] == "!"
+        if inner:
+            j += 1
+        if j >= len(masked) or masked[j] != "[":
+            i += 1
+            continue
+        depth = 0
+        k = j
+        while k < len(masked):
+            if masked[k] == "[":
+                depth += 1
+            elif masked[k] == "]":
+                depth -= 1
+                if depth == 0:
                     break
-                j += 1
-            if mod_line is not None:
-                depth = 1
-                k = mod_line
-                col = mod_col + 1
-                while k < n and depth > 0:
-                    row = lines[k]
-                    start = col if k == mod_line else 0
-                    for idx in range(start, len(row)):
-                        if row[idx] == "{":
-                            depth += 1
-                        elif row[idx] == "}":
-                            depth -= 1
-                            if depth == 0:
-                                break
-                    if depth == 0:
-                        break
-                    k += 1
-                out.append("")
-                i = k + 1
+            k += 1
+        if depth != 0:
+            return spans
+        spans.append((i, k + 1, inner, masked[j + 1:k]))
+        i = k + 1
+
+
+def _split_top_level(text: str) -> list[str]:
+    """Split on commas that are not nested in parentheses or brackets."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for i, char in enumerate(text):
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return parts
+
+
+def _cfg_implies_test(predicate: str) -> bool:
+    """True when a cfg predicate can only hold while compiling tests.
+
+    `test` itself, `all(test, ...)` (every arm must hold), and
+    `any(all(test, ...), test)` (every arm implies test). `any(test, ...)`
+    does NOT qualify: the module can compile in production under the other
+    arm, so it stays production. Anything unrecognised fails safe to False.
+    """
+    predicate = predicate.strip()
+    if predicate == "test":
+        return True
+    for fn, combine in (("all", any), ("any", all)):
+        if predicate.startswith(fn + "(") and predicate.endswith(")"):
+            arms = _split_top_level(predicate[len(fn) + 1:-1])
+            return bool(arms) and combine(_cfg_implies_test(arm) for arm in arms)
+    return False
+
+
+def _attr_implies_test(body: str) -> bool:
+    """True for a cfg(...) attribute body whose predicate implies test."""
+    body = body.strip()
+    return (
+        body.startswith("cfg(")
+        and body.endswith(")")
+        and _cfg_implies_test(body[len("cfg("):-1])
+    )
+
+
+def _matching_brace(masked: str, open_pos: int) -> int:
+    """Offset just past the brace matching masked[open_pos], or end of text."""
+    depth = 0
+    for i in range(open_pos, len(masked)):
+        if masked[i] == "{":
+            depth += 1
+        elif masked[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+    return len(masked)
+
+
+#: A module declaration after its attributes, visibility included. Anchored
+#: at the attribute group's end, so the visibility alternative costs nothing.
+_MOD_AFTER_ATTRS_RE = re.compile(
+    r"(?:pub\s*(?:\([^)]*\))?\s+)?"
+    r"(?:unsafe\s+)?"
+    r"(mod)\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*(;|\{)"
+)
+#: A bare module declaration anywhere in a file. The scan pattern stays
+#: minimal -- no visibility alternative -- because it runs over every file
+#: that declares a module; a test-only declaration's span starts at its
+#: attributes, so visibility only matters in the anchored pattern above.
+_MOD_RE = re.compile(r"\b(mod)\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*(;|\{)")
+
+
+def _record_module_decl(raw: str, masked: str, found: list, seen_mod_pos: set,
+                        start: int, match: re.Match,
+                        group: list[tuple[int, int, str]]) -> None:
+    """Append one declaration; dedupe keyed on the `mod` keyword.
+
+    The anchored pattern's match starts at the visibility, the bare scan's
+    at `mod`, and both must dedupe to one declaration or a pub(crate) test
+    module gains a phantom production declaration from the bare scan.
+    """
+    inline = match.group(3) == "{"
+    end = _matching_brace(masked, match.end() - 1) if inline else match.end()
+    test_only = any(_attr_implies_test(body) for _s, _e, body in group)
+    path_attr = None
+    for attr_start, attr_end, body in group:
+        if body.strip().startswith("path"):
+            value = re.search(r'"([^"]*)"', raw[attr_start:attr_end])
+            if value is not None:
+                path_attr = value.group(1)
+    found.append((start, end, match.group(2), inline, test_only, path_attr))
+    seen_mod_pos.add(match.start(1))
+
+
+def _attribute_group(masked: str, by_start: dict, start: int, end: int,
+                     body: str) -> tuple[list[tuple[int, int, str]], int]:
+    """The stacked attributes starting at one span, and where they end."""
+    group = [(start, end, body)]
+    pos = end
+    while True:
+        nxt = pos
+        while nxt < len(masked) and masked[nxt] in " \t\r\n":
+            nxt += 1
+        following = by_start.get(nxt)
+        if following is None or following[1]:
+            return group, nxt
+        group.append((nxt, following[0], following[2]))
+        pos = following[0]
+
+
+def _with_enclosing_modules(found: list) -> list[_ModuleDecl]:
+    """Declarations with their enclosing inline modules resolved.
+
+    A declaration inside an inline module that is itself test-only is
+    test-only too, whatever its own attributes say.
+    """
+    inline_spans = [decl for decl in found if decl[3]]
+    declarations: list[_ModuleDecl] = []
+    for start, end, name, inline, test_only, path_attr in found:
+        enclosing = sorted(
+            (span for span in inline_spans if span[0] < start < span[1]),
+            key=lambda span: span[1] - span[0],
+            reverse=True,
+        )
+        declarations.append(_ModuleDecl(
+            start=start,
+            end=end,
+            name=name,
+            inline=inline,
+            test_only=test_only or any(span[4] for span in enclosing),
+            path_attr=path_attr,
+            enclosing=tuple(span[2] for span in enclosing),
+        ))
+    return declarations
+
+
+def _module_declarations(raw: str, masked: str) -> list[_ModuleDecl]:
+    """Every module declaration in one file, with its test-only verdict.
+
+    A declaration is test-only when one of its cfg attributes implies test
+    (stacked cfg attributes must all hold, so one implying test is enough)
+    or when it sits inside an inline module that is itself test-only.
+    Visibility (`pub(crate) mod testing;`) and attribute order
+    (`#[path = "..."] #[cfg(test)] mod x;`) are both recognised -- the two
+    shapes the old line-based stripper missed.
+    """
+    attrs = _attribute_spans(masked)
+    by_start = {start: (end, inner, body) for start, end, inner, body in attrs}
+    found: list[tuple[int, int, str, bool, bool, str | None]] = []
+    seen_mod_pos: set[int] = set()
+    for start, end, inner, body in attrs:
+        if inner:
+            continue
+        group, pos = _attribute_group(masked, by_start, start, end, body)
+        match = _MOD_AFTER_ATTRS_RE.match(masked, pos)
+        if match is not None and match.start(1) not in seen_mod_pos:
+            _record_module_decl(raw, masked, found, seen_mod_pos,
+                                start, match, group)
+    for match in _MOD_RE.finditer(masked):
+        if match.start(1) not in seen_mod_pos:
+            _record_module_decl(raw, masked, found, seen_mod_pos,
+                                match.start(), match, [])
+    return _with_enclosing_modules(found)
+
+def _has_inner_cfg_test(masked: str) -> bool:
+    """True when the file gates itself with an inner #![cfg(test)]."""
+    return any(
+        inner and _attr_implies_test(body)
+        for _start, _end, inner, body in _attribute_spans(masked)
+    )
+
+
+def strip_test_modules(masked: str) -> str:
+    """Remove #[cfg(test)] module declarations from masked source.
+
+    Both shapes go: an inline module (``#[cfg(test)] mod tests { ... }``,
+    whole brace-balanced block) and an external declaration
+    (``#[cfg(test)] #[path = "..."] pub(crate) mod testing;``), attributes
+    included, because the module they name is test scaffolding either way.
+    Spans are blanked in place, preserving newlines and any production code
+    sharing the line. A #[cfg(test)] attribute on anything that is not a
+    module -- a helper function, say -- is left alone and still counts: the
+    ruling covers files and modules, not items.
+    """
+    chars = list(masked)
+    for decl in _module_declarations(masked, masked):
+        if not decl.test_only:
+            continue
+        for i in range(decl.start, decl.end):
+            if chars[i] != "\n":
+                chars[i] = " "
+    return "".join(chars)
+
+
+def _decl_target(source: Path, decl: _ModuleDecl) -> Path:
+    """The file an external module declaration resolves to (Rust's rules)."""
+    if decl.path_attr is not None:
+        base = source.parent.joinpath(*decl.enclosing)
+        target = base / decl.path_attr
+    else:
+        if source.name in ("lib.rs", "main.rs", "mod.rs"):
+            base = source.parent
+        else:
+            base = source.parent / source.stem
+        base = base.joinpath(*decl.enclosing)
+        candidates = [base / f"{decl.name}.rs", base / decl.name / "mod.rs"]
+        target = next((c for c in candidates if c.is_file()), candidates[0])
+    target = Path(os.path.normpath(target))
+    if target.is_dir():
+        target = target / "mod.rs"
+    return target.resolve()
+
+
+def _is_test_context(path: Path, root: Path) -> bool:
+    """A file whose plain declarations are test scaffolding by location."""
+    rel = path.relative_to(root)
+    return (
+        path.name.endswith("_tests.rs")
+        or path.name == "tests.rs"
+        or "tests" in rel.parts[:-1]
+        or "benches" in rel.parts[:-1]
+    )
+
+
+def _scan_module_declarations(root: Path):
+    """(files, external declarations per file, inner-#![cfg(test)] files)."""
+    files: list[Path] = []
+    declarations: dict[Path, list[_ModuleDecl]] = {}
+    inner_test: set[Path] = set()
+    for path in sorted(root.rglob("*.rs")):
+        if any(part in PER_FILE_SKIP_DIRS for part in path.relative_to(root).parts):
+            continue
+        resolved = path.resolve()
+        files.append(resolved)
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        # Only a file that can declare a module, or gate itself with an
+        # inner attribute, needs masking and parsing; the rest are leaves.
+        if "#!" not in raw and not (
+            ("mod " in raw or "mod\t" in raw or "mod\n" in raw)
+            and _MOD_RE.search(raw) is not None
+        ):
+            declarations[resolved] = []
+            continue
+        masked = mask_comments_and_strings(raw)
+        declarations[resolved] = [
+            decl for decl in _module_declarations(raw, masked) if not decl.inline
+        ]
+        if _has_inner_cfg_test(masked):
+            inner_test.add(resolved)
+    return files, declarations, inner_test
+
+
+def _module_edges(declarations: dict, file_set: set) -> list[tuple[Path, Path, bool]]:
+    """(source, target, test_only) for every declaration naming a real file."""
+    edges: list[tuple[Path, Path, bool]] = []
+    for source, decls in declarations.items():
+        for decl in decls:
+            target = _decl_target(source, decl)
+            if target in file_set:
+                edges.append((source, target, decl.test_only))
+    return edges
+
+
+def _production_reachable(root: Path, files: list, edges: list,
+                          inner_test: set) -> set[Path]:
+    """Files with a production route: undeclared, or declared for production
+    from a production file. Propagation runs to a fixed point."""
+    declared = {target for _source, target, _test in edges}
+    production = {
+        path for path in files
+        if path not in declared
+        and path not in inner_test
+        and not _is_test_context(path, root)
+    }
+    changed = True
+    while changed:
+        changed = False
+        for source, target, test_only in edges:
+            if (
+                not test_only
+                and source in production
+                and target not in production
+                and target not in inner_test
+            ):
+                production.add(target)
+                changed = True
+    return production
+
+
+def _test_only_reachable(root: Path, edges: list, production: set,
+                         inner_test: set) -> set[Path]:
+    """Files every route to which is test-gated, propagated to a fixed point."""
+    test_only_files = set(inner_test)
+    changed = True
+    while changed:
+        changed = False
+        for source, target, test_only in edges:
+            if target in production or target in test_only_files:
                 continue
-            if j < n and j - i <= 5 and lines[j].strip().startswith("mod ") and lines[j].strip().endswith(";"):
-                out.append("")
-                i = j + 1
-                continue
-        out.append(lines[i])
-        i += 1
-    return "\n".join(out)
+            if (
+                test_only
+                or source in test_only_files
+                or (source not in production and _is_test_context(source, root))
+            ):
+                test_only_files.add(target)
+                changed = True
+    return test_only_files
+
+
+def cfg_test_only_files(root: Path) -> set[Path]:
+    """Resolved paths of every cfg(test)-only module file under root.
+
+    Reachability decides, not the basename. A file is production-reachable
+    when some production file declares it without a test-implying cfg, or
+    when nothing declares it at all (crate roots, build scripts, orphans --
+    an undeclared file must keep counting, or deleting a declaration would
+    hide production logic from the ratchet). A file is cfg(test)-only when
+    every route to it is test-gated: declared under a test-implying cfg,
+    declared from inside a cfg(test)-only file or a *_tests.rs/tests/ file,
+    or gating itself with #![cfg(test)]. Submodules of a cfg(test)-only
+    file inherit the verdict through the same propagation, and a file with
+    even one production route is never excluded.
+    """
+    root = Path(root).resolve()
+    files, declarations, inner_test = _scan_module_declarations(root)
+    edges = _module_edges(declarations, set(files))
+    production = _production_reachable(root, files, edges, inner_test)
+    test_only_files = _test_only_reachable(root, edges, production, inner_test)
+    return test_only_files - production
 
 def count_lines(path: Path, source_dir: Path) -> int:
     raw = path.read_text(encoding="utf-8", errors="replace")
@@ -248,22 +525,30 @@ def count_lines(path: Path, source_dir: Path) -> int:
     return sum(1 for line in stripped.split("\n") if line.strip())
 
 
-def production_sources(root: Path) -> list[Path]:
+def production_sources(root: Path, excluded: set[Path] | None = None) -> list[Path]:
     source_dir = root / SOURCE_DIR
     if not source_dir.is_dir():
         return []
-    return sorted(path for path in source_dir.rglob("*.rs") if not is_test_file(path, source_dir))
+    if excluded is None:
+        excluded = cfg_test_only_files(root)
+    return sorted(
+        path for path in source_dir.rglob("*.rs")
+        if not is_test_file(path, source_dir) and path.resolve() not in excluded
+    )
 
 
-def repo_production_sources(root: Path) -> list[Path]:
+def repo_production_sources(root: Path, excluded: set[Path] | None = None) -> list[Path]:
     """Every production `.rs` in the checkout, by the same test-file rule.
 
     Deliberately NOT `SOURCE_DIR`-scoped: §6.2's bound is per file and applies
     to every crate and app, and the SC-3 harvest's two misses lived outside
     kasirmu-core. `benches/` is skipped because a criterion bench is
     measurement scaffolding, not production code, and `tests/` because the
-    rule's own exception covers it.
+    rule's own exception covers it. cfg(test)-only module files are skipped
+    by the same reachability rule as the whole-crate ratchet.
     """
+    if excluded is None:
+        excluded = cfg_test_only_files(root)
     out: list[Path] = []
     for path in sorted(root.rglob("*.rs")):
         rel = path.relative_to(root)
@@ -274,11 +559,13 @@ def repo_production_sources(root: Path) -> list[Path]:
             continue
         if path.name.endswith("_tests.rs") or path.name == "tests.rs":
             continue
+        if path.resolve() in excluded:
+            continue
         out.append(path)
     return out
 
-
-def per_file_measure(root: Path, limit: int, exceptions: dict) -> tuple[list[tuple[str, int, int]], int]:
+def per_file_measure(root: Path, limit: int, exceptions: dict,
+                     excluded: set[Path] | None = None) -> tuple[list[tuple[str, int, int]], int]:
     """(rows, over_limit) for the per-file budget. rows: (rel path, count, allowed).
 
     `allowed` is the exception's own limit when one is recorded and the plain
@@ -287,7 +574,7 @@ def per_file_measure(root: Path, limit: int, exceptions: dict) -> tuple[list[tup
     """
     rows: list[tuple[str, int, int]] = []
     over = 0
-    for path in repo_production_sources(root):
+    for path in repo_production_sources(root, excluded):
         rel = str(path.relative_to(root)).replace("\\", "/")
         allowed = limit
         entry = exceptions.get(rel)
@@ -315,7 +602,7 @@ def per_file_measure(root: Path, limit: int, exceptions: dict) -> tuple[list[tup
 DB_PREFIX = "crates/kasirmu-core/src/db/"
 
 
-def measure(root: Path):
+def measure(root: Path, excluded: set[Path] | None = None):
     """(total, file_count, per_file, db_total, non_db_total).
 
     `total` is what the original single-budget gate graded and is still reported, so the
@@ -326,7 +613,7 @@ def measure(root: Path):
     per_file: list[tuple[str, int]] = []
     total = 0
     db_total = 0
-    for path in production_sources(root):
+    for path in production_sources(root, excluded):
         count = count_lines(path, source_dir)
         rel = str(path.relative_to(root)).replace("\\", "/")
         per_file.append((rel, count))
@@ -351,11 +638,28 @@ def _rel(path: Path, root: Path) -> str:
         return str(path)
 
 
-def main(argv=None, root=None) -> int:
-    """r181: argv and root parameterized, the r166..r180 contract. root
-    redirects the measured tree AND the baseline (both read and written),
-    so --emit-baseline under a fixture writes the fixture's baseline."""
-    configure_streams()
+
+class _Counts(NamedTuple):
+    """The whole-crate measure: total, split by the ADR-67 db budget."""
+
+    total: int
+    file_count: int
+    per_file: list
+    db_total: int
+    non_db_total: int
+
+
+class _PerFile(NamedTuple):
+    """The per-file budget measure: rows, offenders, limit, longest file."""
+
+    rows: list
+    over: int
+    limit: int
+    worst: int
+
+
+def _parse_args(argv):
+    """The command line, exactly as main() has always accepted it."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, help="Repository root (defaults to the script parent).")
     parser.add_argument("--baseline-file", type=Path, help="Baseline JSON path.")
@@ -367,16 +671,25 @@ def main(argv=None, root=None) -> int:
     parser.add_argument("--per-file-baseline-file", type=Path, help="Per-file baseline JSON path.")
     parser.add_argument("--emit-per-file-baseline", action="store_true", help="Rewrite the per-file baseline from the current tree (no exceptions).")
     args = parser.parse_args(argv)
+    return args
 
-    if args.self_test:
-        return self_test()
 
-    root = Path(root).resolve() if root is not None else (
-        args.root or Path(__file__).resolve().parents[2])
+def _resolve_paths(args, root) -> tuple[Path, Path, Path]:
+    """(root, baseline, per-file baseline) for one run.
+
+    A root kwarg redirects the measured tree AND the baselines, so
+    --emit-baseline under a fixture writes the fixture's baseline.
+    """
+    if root is not None:
+        root = Path(root).resolve()
+    else:
+        root = (args.root or Path(__file__).resolve().parents[2]).resolve()
     baseline_path = args.baseline_file or (root / "scripts" / BASELINE_NAME)
     per_file_baseline_path = args.per_file_baseline_file or (root / "scripts" / PER_FILE_BASELINE_NAME)
-    total, file_count, per_file, db_total, non_db_total = measure(root)
+    return root, baseline_path, per_file_baseline_path
 
+
+def _per_file_budget(root: Path, per_file_baseline_path: Path, excluded: set) -> _PerFile:
     # ── the per-file budget (AGENTS.md §6.2) ─────────────────────────────────
     # Its own baseline, loaded FIRST so --emit-per-file-baseline can write it
     # without needing the whole-crate baseline to exist.
@@ -388,152 +701,191 @@ def main(argv=None, root=None) -> int:
         per_file_baseline = {}
     per_file_limit = int(per_file_baseline.get("limit", PER_FILE_LIMIT))
     per_file_exceptions = per_file_baseline.get("files") or {}
-    per_file_rows, per_file_over = per_file_measure(root, per_file_limit, per_file_exceptions)
-    worst = max((count for _rel, count, _allowed in per_file_rows), default=0)
+    rows, over = per_file_measure(root, per_file_limit, per_file_exceptions, excluded)
+    worst = max((count for _rel, count, _allowed in rows), default=0)
+    return _PerFile(rows=rows, over=over, limit=per_file_limit, worst=worst)
 
-    if args.emit_per_file_baseline:
-        document = {
-            "schema_version": 1,
-            "description": (
-                "Per-file production line budget (AGENTS.md §6.2: production .rs files under 1,000 lines, "
-                "preferably < 600). scripts/verify/verify-core-size.py fails when a production file exceeds its limit, "
-                "or the limit recorded for it under 'files'. An exception must name its reason."
-            ),
-            "measure": "non-blank lines per production .rs file, masked and test-stripped (same classifier as the whole-crate ratchet)",
-            "limit": PER_FILE_LIMIT,
-            "files": {},
-        }
-        per_file_baseline_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-        print(f"verify-core-size: wrote per-file baseline (limit {PER_FILE_LIMIT}, no exceptions, {len(per_file_rows)} production files)")
-        return 0
 
-    if args.per_file:
-        for rel, count, allowed in sorted(per_file_rows, key=lambda row: -row[1]):
-            mark = "OVER" if count > allowed else "    "
-            print(f"{mark} {count:6d} / {allowed:5d}  {rel}")
-        print(f"{worst:6d} longest; {per_file_over} file(s) over limit (limit {per_file_limit})")
-        if per_file_over:
-            return fail(
-                f"{per_file_over} production .rs file(s) exceed the {per_file_limit}-line AGENTS.md §6.2 budget: "
-                + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file_rows if count > allowed)
-                + ". Split the file, or record a reviewed exception with its reason in "
-                f"{_rel(per_file_baseline_path, root)}."
-            )
-        return 0
+def _emit_per_file_baseline(per_file_baseline_path: Path, per_file: _PerFile) -> int:
+    document = {
+        "schema_version": 1,
+        "description": (
+            "Per-file production line budget (AGENTS.md §6.2: production .rs files under 1,000 lines, "
+            "preferably < 600). scripts/verify/verify-core-size.py fails when a production file exceeds its limit, "
+            "or the limit recorded for it under 'files'. An exception must name its reason."
+        ),
+        "measure": "non-blank lines per production .rs file, masked and test-stripped, cfg(test)-only module files excluded (same classifier as the whole-crate ratchet)",
+        "limit": PER_FILE_LIMIT,
+        "files": {},
+    }
+    per_file_baseline_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    print(f"verify-core-size: wrote per-file baseline (limit {PER_FILE_LIMIT}, no exceptions, {len(per_file.rows)} production files)")
+    return 0
 
-    if args.emit_baseline:
-        document = {
-            "schema_version": 1,
-            "description": (
-                "Ceiling for the kasirmu-core production line count (Phase 3 P3.4, plan section 11.1). "
-                "scripts/verify/verify-core-size.py fails when the measured count rises above ceiling. "
-                "Lowering it is a deliberate edit, exactly as a retired namespace edge leaves "
-                "scripts/namespace-governance-baseline.json."
-            ),
-            "measure": "non-blank lines in crates/kasirmu-core/src production .rs files, minus inline #[cfg(test)] mod blocks",
-            "ceiling": total,
-            # ADR-67: `db/` is the crate's own Store layer and can never be extracted, so it
-            # gets its own budget. The two ceilings are INDEPENDENT and their sum is NOT
-            # `ceiling`: `ceiling` stays the whole-crate ratchet (so every historical raise
-            # keeps its meaning), while `db_ceiling` + `non_db_ceiling` partition TODAY's tree.
-            "db_ceiling": db_total,
-            "non_db_ceiling": non_db_total,
-            "measured_files": file_count,
-        }
-        baseline_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-        print(f"verify-core-size: wrote baseline (ceiling {total} = db {db_total} + non-db {non_db_total}, {file_count} files)")
-        return 0
 
-    if args.files:
-        for name, count in per_file:
-            print(f"{count:6d}  {name}")
-        print(f"{total:6d}  TOTAL ({file_count} files)")
-        return 0
+def _per_file_only_report(root: Path, per_file_baseline_path: Path, per_file: _PerFile) -> int:
+    for rel, count, allowed in sorted(per_file.rows, key=lambda row: -row[1]):
+        mark = "OVER" if count > allowed else "    "
+        print(f"{mark} {count:6d} / {allowed:5d}  {rel}")
+    print(f"{per_file.worst:6d} longest; {per_file.over} file(s) over limit (limit {per_file.limit})")
+    if per_file.over:
+        return fail(
+            f"{per_file.over} production .rs file(s) exceed the {per_file.limit}-line AGENTS.md §6.2 budget: "
+            + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file.rows if count > allowed)
+            + ". Split the file, or record a reviewed exception with its reason in "
+            f"{_rel(per_file_baseline_path, root)}."
+        )
+    return 0
 
-    baseline = load_json(baseline_path, "baseline")
-    if baseline is None:
-        return fail(f"baseline missing at {baseline_path}; run --emit-baseline")
 
+def _emit_baseline(baseline_path: Path, counts: _Counts) -> int:
+    document = {
+        "schema_version": 1,
+        "description": (
+            "Ceiling for the kasirmu-core production line count (Phase 3 P3.4, plan section 11.1). "
+            "scripts/verify/verify-core-size.py fails when the measured count rises above ceiling. "
+            "Lowering it is a deliberate edit, exactly as a retired namespace edge leaves "
+            "scripts/namespace-governance-baseline.json."
+        ),
+        "measure": "non-blank lines in crates/kasirmu-core/src production .rs files, minus #[cfg(test)] module declarations, inline blocks, and cfg(test)-only module files",
+        "ceiling": counts.total,
+        # ADR-67: `db/` is the crate's own Store layer and can never be extracted, so it
+        # gets its own budget. The two ceilings are INDEPENDENT and their sum is NOT
+        # `ceiling`: `ceiling` stays the whole-crate ratchet (so every historical raise
+        # keeps its meaning), while `db_ceiling` + `non_db_ceiling` partition TODAY's tree.
+        "db_ceiling": counts.db_total,
+        "non_db_ceiling": counts.non_db_total,
+        "measured_files": counts.file_count,
+    }
+    baseline_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    print(f"verify-core-size: wrote baseline (ceiling {counts.total} = db {counts.db_total} + non-db {counts.non_db_total}, {counts.file_count} files)")
+    return 0
+
+
+class _Deltas(NamedTuple):
+    """The measure against each ceiling; db fields None when unsplit."""
+
+    ceiling: int
+    delta: int
+    split: bool
+    db_ceiling: int | None
+    db_delta: int | None
+    non_db_ceiling: int | None
+    non_db_delta: int | None
+
+
+def _deltas(baseline: dict, counts: _Counts) -> _Deltas:
+    """Ceilings and deltas from the baseline.
+
+    ADR-67 second budget. `db_ceiling` is OPTIONAL on purpose: a baseline
+    written before the split has no such key, and the gate must keep
+    grading such a tree exactly as it did yesterday rather than refusing
+    it. Absent means "not yet split".
+    """
     ceiling = int(baseline.get("ceiling", 0))
-    delta = total - ceiling
-
-    # ADR-67 second budget. `db_ceiling` is OPTIONAL on purpose: a baseline written before
-    # the split has no such key, and the gate must keep grading such a tree exactly as it
-    # did yesterday rather than refusing it. Absent means "not yet split".
     db_ceiling = baseline.get("db_ceiling")
     split = isinstance(db_ceiling, int)
-    db_delta = db_total - db_ceiling if split else None
-    non_db_ceiling = int(baseline.get("non_db_ceiling", 0)) if split else None
-    non_db_delta = non_db_total - non_db_ceiling if split else None
+    return _Deltas(
+        ceiling=ceiling,
+        delta=counts.total - ceiling,
+        split=split,
+        db_ceiling=db_ceiling,
+        db_delta=counts.db_total - db_ceiling if split else None,
+        non_db_ceiling=int(baseline.get("non_db_ceiling", 0)) if split else None,
+        non_db_delta=(counts.non_db_total
+                      - int(baseline.get("non_db_ceiling", 0))) if split else None,
+    )
 
-    if args.json:
-        payload = {
-            "measured": total,
-            "ceiling": ceiling,
-            "delta": delta,
-            "measured_files": file_count,
-            "baseline_files": baseline.get("measured_files"),
-            # The SPLIT is reported even when no db ceiling is recorded, so a reader
-            # can always see how much of the number is immovable.
-            "db": db_total,
-            "non_db": non_db_total,
-            "db_ceiling": db_ceiling,
-            "db_delta": db_delta,
-            "non_db_delta": non_db_delta,
-            "ok": delta <= 0 and (db_delta is None or db_delta <= 0)
-                  and (non_db_delta is None or non_db_delta <= 0),
-            # The per-file budget: `longest` is the biggest production file and
-            # `over` the count of offenders, so a reader sees the §6.2 health of
-            # the tree without re-deriving it from the whole-crate numbers.
-            "per_file": {
-                "limit": per_file_limit,
-                "longest": worst,
-                "over": per_file_over,
-                "offenders": [
-                    {"file": rel, "count": count, "limit": allowed}
-                    for rel, count, allowed in per_file_rows if count > allowed
-                ],
-            },
-        }
-        print(json.dumps(payload, indent=2))
+
+def _print_json_report(baseline: dict, counts: _Counts, per_file: _PerFile,
+                       deltas: _Deltas) -> None:
+    """The stable JSON report."""
+    payload = {
+        "measured": counts.total,
+        "ceiling": deltas.ceiling,
+        "delta": deltas.delta,
+        "measured_files": counts.file_count,
+        "baseline_files": baseline.get("measured_files"),
+        # The SPLIT is reported even when no db ceiling is recorded, so a reader
+        # can always see how much of the number is immovable.
+        "db": counts.db_total,
+        "non_db": counts.non_db_total,
+        "db_ceiling": deltas.db_ceiling,
+        "db_delta": deltas.db_delta,
+        "non_db_delta": deltas.non_db_delta,
+        "ok": deltas.delta <= 0 and (deltas.db_delta is None or deltas.db_delta <= 0)
+              and (deltas.non_db_delta is None or deltas.non_db_delta <= 0),
+        # The per-file budget: `longest` is the biggest production file and
+        # `over` the count of offenders, so a reader sees the §6.2 health of
+        # the tree without re-deriving it from the whole-crate numbers.
+        "per_file": {
+            "limit": per_file.limit,
+            "longest": per_file.worst,
+            "over": per_file.over,
+            "offenders": [
+                {"file": rel, "count": count, "limit": allowed}
+                for rel, count, allowed in per_file.rows if count > allowed
+            ],
+        },
+    }
+    print(json.dumps(payload, indent=2))
+
+
+def _print_human_report(counts: _Counts, per_file: _PerFile,
+                        deltas: _Deltas) -> None:
+    """The human report: ceiling line, split line, per-file line."""
+    if deltas.delta > 0:
+        print(f"verify-core-size: measured {counts.total} vs ceiling {deltas.ceiling} (+{deltas.delta} lines)", file=sys.stderr)
     else:
-        if delta > 0:
-            print(f"verify-core-size: measured {total} vs ceiling {ceiling} (+{delta} lines)", file=sys.stderr)
-        else:
-            print(f"verify-core-size: measured {total} vs ceiling {ceiling} ({delta} lines, headroom {-delta})")
-        # Always print the split: 67.7% of this number cannot ever move, and a reader
-        # who does not know that will read every raise as drift.
-        line = f"  split: db {db_total}"
-        if split:
-            line += f" (ceiling {db_ceiling}, {db_delta:+d})"
-        line += f" + non-db {non_db_total}"
-        if split:
-            line += f" (ceiling {non_db_ceiling}, {non_db_delta:+d})"
-        print(line)
-        # The per-file half, on the same run: the longest production file and the
-        # number of offenders, so a green whole-crate line cannot be read as
-        # "§6.2 is clean".
-        if per_file_over:
-            print(
-                f"  per-file: {per_file_over} file(s) over the {per_file_limit}-line §6.2 limit — "
-                + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file_rows if count > allowed),
-                file=sys.stderr,
-            )
-        else:
-            print(f"  per-file: longest {worst} lines, 0 over the {per_file_limit}-line §6.2 limit")
+        print(f"verify-core-size: measured {counts.total} vs ceiling {deltas.ceiling} ({deltas.delta} lines, headroom {-deltas.delta})")
+    # Always print the split: 67.7% of this number cannot ever move, and a reader
+    # who does not know that will read every raise as drift.
+    line = f"  split: db {counts.db_total}"
+    if deltas.split:
+        line += f" (ceiling {deltas.db_ceiling}, {deltas.db_delta:+d})"
+    line += f" + non-db {counts.non_db_total}"
+    if deltas.split:
+        line += f" (ceiling {deltas.non_db_ceiling}, {deltas.non_db_delta:+d})"
+    print(line)
+    # The per-file half, on the same run: the longest production file and the
+    # number of offenders, so a green whole-crate line cannot be read as
+    # "§6.2 is clean".
+    if per_file.over:
+        print(
+            f"  per-file: {per_file.over} file(s) over the {per_file.limit}-line §6.2 limit — "
+            + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file.rows if count > allowed),
+            file=sys.stderr,
+        )
+    else:
+        print(f"  per-file: longest {per_file.worst} lines, 0 over the {per_file.limit}-line §6.2 limit")
 
-    if delta > 0:
+
+def _print_report(json_flag: bool, baseline: dict, counts: _Counts,
+                  per_file: _PerFile) -> _Deltas:
+    """Print the measure against its ceilings; return the deltas to grade."""
+    deltas = _deltas(baseline, counts)
+    if json_flag:
+        _print_json_report(baseline, counts, per_file, deltas)
+    else:
+        _print_human_report(counts, per_file, deltas)
+    return deltas
+
+
+def _grade(root: Path, baseline_path: Path, per_file_baseline_path: Path,
+           per_file: _PerFile, deltas: _Deltas) -> int:
+    """The verdict: each budget graded on every run, in ceiling order."""
+    if deltas.delta > 0:
         return fail(
-            f"kasirmu-core grew by {delta} production line(s) above the {ceiling}-line ceiling. "
+            f"kasirmu-core grew by {deltas.delta} production line(s) above the {deltas.ceiling}-line ceiling. "
             "Extract the new logic into its module, or lower the ceiling deliberately by editing "
             f"{_rel(baseline_path, root)} in a commit that says why."
         )
     # ADR-67: the db budget is graded separately, with its own message. "Extract it into
     # its module" is advice that cannot apply to one `impl Store` surface, so a rise here
     # is SQL debt rather than a modularity regression and the gate should say so.
-    if db_delta is not None and db_delta > 0:
+    if deltas.db_delta is not None and deltas.db_delta > 0:
         return fail(
-            f"kasirmu-core db/ grew by {db_delta} production line(s) above its {db_ceiling}-line "
+            f"kasirmu-core db/ grew by {deltas.db_delta} production line(s) above its {deltas.db_ceiling}-line "
             "budget. That layer is one `impl Store` surface and cannot be extracted into a "
             "module (ADR-67), so a rise here is SQL debt: raise db_ceiling in "
             f"{_rel(baseline_path, root)} in a commit that says why."
@@ -543,10 +895,10 @@ def main(argv=None, root=None) -> int:
     # ratchet was built to catch. Perturbing non_db_ceiling by 1 was measured to pass this
     # gate before this branch existed -- the split reported the breach and then graded only
     # the db half, which would have made the whole split decorative.
-    if non_db_delta is not None and non_db_delta > 0:
+    if deltas.non_db_delta is not None and deltas.non_db_delta > 0:
         return fail(
-            f"kasirmu-core (outside db/) grew by {non_db_delta} production line(s) above its "
-            f"{non_db_ceiling}-line budget. This is the population Phase 3 P3.4 polices: logic "
+            f"kasirmu-core (outside db/) grew by {deltas.non_db_delta} production line(s) above its "
+            f"{deltas.non_db_ceiling}-line budget. This is the population Phase 3 P3.4 polices: logic "
             "that could live in a module landing back in core. Extract it into its module, or "
             f"raise non_db_ceiling in {_rel(baseline_path, root)} in a commit that says why."
         )
@@ -554,69 +906,82 @@ def main(argv=None, root=None) -> int:
     # the SC-3 harvest's miss was invisible to a walk-down caller: the two files that
     # broke §6.2 were never in the list anyone was looking at. A check that only runs
     # when asked is the TG-1 shape -- green because nothing called it.
-    if per_file_over:
+    if per_file.over:
         return fail(
-            f"{per_file_over} production .rs file(s) exceed the {per_file_limit}-line AGENTS.md §6.2 budget: "
-            + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file_rows if count > allowed)
+            f"{per_file.over} production .rs file(s) exceed the {per_file.limit}-line AGENTS.md §6.2 budget: "
+            + ", ".join(f"{rel} ({count})" for rel, count, allowed in per_file.rows if count > allowed)
             + ". Split the file, or record a reviewed exception with its reason in "
             f"{_rel(per_file_baseline_path, root)}."
         )
     return 0
 
+def main(argv=None, root=None) -> int:
+    """r181: argv and root parameterized, the r166..r180 contract. root
+    redirects the measured tree AND the baseline (both read and written),
+    so --emit-baseline under a fixture writes the fixture's baseline."""
+    configure_streams()
+    args = _parse_args(argv)
+    if args.self_test:
+        return self_test()
+    root, baseline_path, per_file_baseline_path = _resolve_paths(args, root)
+    excluded = cfg_test_only_files(root)
+    counts = _Counts(*measure(root, excluded))
+    # The per-file baseline is loaded FIRST so --emit-per-file-baseline can
+    # write it without needing the whole-crate baseline to exist.
+    per_file = _per_file_budget(root, per_file_baseline_path, excluded)
+    if args.emit_per_file_baseline:
+        return _emit_per_file_baseline(per_file_baseline_path, per_file)
+    if args.per_file:
+        return _per_file_only_report(root, per_file_baseline_path, per_file)
+    if args.emit_baseline:
+        return _emit_baseline(baseline_path, counts)
+    if args.files:
+        for name, count in counts.per_file:
+            print(f"{count:6d}  {name}")
+        print(f"{counts.total:6d}  TOTAL ({counts.file_count} files)")
+        return 0
+    baseline = load_json(baseline_path, "baseline")
+    if baseline is None:
+        return fail(f"baseline missing at {baseline_path}; run --emit-baseline")
+    deltas = _print_report(args.json, baseline, counts, per_file)
+    return _grade(root, baseline_path, per_file_baseline_path, per_file, deltas)
 
-def self_test() -> int:
+
+def _self_test_per_file(check) -> None:
     import tempfile
+    # ── the per-file budget (SC-3) ───────────────────────────────────────────
+    # The classifier is shared, so the cases that matter here are the ones the
+    # whole-crate arm never grades: which files the per-file walk even SEES, and
+    # that an exception raises a ceiling instead of deleting the row.
+    pf_root = Path(tempfile.mkdtemp())
+    try:
+        (pf_root / "crates" / "x" / "src").mkdir(parents=True)
+        (pf_root / "crates" / "x" / "src" / "big.rs").write_text(
+            "".join(f"pub fn f{i}() {{}}\n" for i in range(1001)), encoding="utf-8")
+        (pf_root / "crates" / "x" / "src" / "big_tests.rs").write_text(
+            "".join(f"pub fn f{i}() {{}}\n" for i in range(2000)), encoding="utf-8")
+        (pf_root / "crates" / "x" / "benches").mkdir()
+        (pf_root / "crates" / "x" / "benches" / "bench.rs").write_text(
+            "".join(f"pub fn f{i}() {{}}\n" for i in range(2000)), encoding="utf-8")
+        rows, over = per_file_measure(pf_root, 1000, {})
+        seen = {rel for rel, _count, _allowed in rows}
+        check("a production file is seen", "crates/x/src/big.rs" in seen, True)
+        check("a *_tests.rs file is not seen", "crates/x/src/big_tests.rs" not in seen, True)
+        check("a bench file is not seen", "crates/x/benches/bench.rs" not in seen, True)
+        check("a 1001-line file is over", over, 1)
+        rows_exc, over_exc = per_file_measure(
+            pf_root, 1000, {"crates/x/src/big.rs": {"limit": 1200, "reason": "reviewed"}})
+        check("an exception raises that file's ceiling", over_exc, 0)
+        check("the exception keeps the row", any(rel == "crates/x/src/big.rs" for rel, _c, _a in rows_exc), True)
+        check("the raised ceiling is the recorded one",
+              [a for rel, _c, a in rows_exc if rel == "crates/x/src/big.rs"], [1200])
+    finally:
+        import shutil
+        shutil.rmtree(pf_root, ignore_errors=True)
 
-    cases = 0
-    failures = 0
 
-    def check(name: str, got, want) -> None:
-        nonlocal cases, failures
-        cases += 1
-        if got != want:
-            failures += 1
-            print(f"  x {name}: got {got!r}, want {want!r}", file=sys.stderr)
-
-    # The masker blanks a string body, so a brace inside a string vanishes.
-    check("comment is not code", mask_comments_and_strings("// }").strip(), "")
-    check("block comment is not code", mask_comments_and_strings("/* } */").strip(), "")
-    check("string brace is not code", mask_comments_and_strings('let s = "}";').count("}"), 0)
-    check("raw string brace is not code", mask_comments_and_strings('let s = r#"}"#;').count("}"), 0)
-    check("lifetime is not a char literal", mask_comments_and_strings("fn f<'a>(x: &'a str) -> &'a str { x }").count("{"), 1)
-
-    sample = (
-        "pub fn prod() -> u8 {\n"
-        "    1\n"
-        "}\n\n"
-        "#[cfg(test)]\n"
-        "mod tests {\n"
-        "    #[test]\n"
-        "    fn t() {\n"
-        "        assert_eq!(prod(), 1);\n"
-        "    }\n"
-        "}\n"
-    )
-    masked = mask_comments_and_strings(sample)
-    stripped = strip_test_modules(masked)
-    check("inline test module is stripped", sum(1 for l in stripped.split("\n") if l.strip()), 3)
-    check("production lines survive", "pub fn prod" in stripped, True)
-
-    tricky = '#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = "}";\n    }\n}\n'
-    tricky_masked = strip_test_modules(mask_comments_and_strings(tricky))
-    check("string brace does not close a test module early", sum(1 for l in tricky_masked.split("\n") if l.strip()), 0)
-
-    ext = "\n".join(["pub fn a() {}", "#[cfg(test)]", '#[path = "x_tests.rs"]', "mod tests;", ""])
-    ext_stripped = strip_test_modules(mask_comments_and_strings(ext))
-    check("external test declaration is not production", sum(1 for l in ext_stripped.split("\n") if l.strip()), 1)
-    ext_plus = ext + "pub fn b() {}\n"
-    ext_plus_stripped = strip_test_modules(mask_comments_and_strings(ext_plus))
-    check("code after an external declaration still counts", sum(1 for l in ext_plus_stripped.split("\n") if l.strip()), 2)
-    src = Path("/repo/crates/kasirmu-core/src")
-    check("test file by basename", is_test_file(src / "foo_tests.rs", src), True)
-    check("tests.rs is a test file", is_test_file(src / "tests.rs", src), True)
-    check("file under tests/ is a test file", is_test_file(src / "sync" / "tests" / "case.rs", src), True)
-    check("ordinary source file", is_test_file(src / "sale.rs", src), False)
-
+def _self_test_measure_and_shell(check) -> None:
+    import tempfile
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         base = root / SOURCE_DIR
@@ -709,36 +1074,157 @@ def self_test() -> int:
     check("--emit-baseline exits 0", rc, 0)
     check("--emit-baseline writes the FIXTURE's baseline", ceiling, 2)
 
-    # ── the per-file budget (SC-3) ───────────────────────────────────────────
-    # The classifier is shared, so the cases that matter here are the ones the
-    # whole-crate arm never grades: which files the per-file walk even SEES, and
-    # that an exception raises a ceiling instead of deleting the row.
-    pf_root = Path(tempfile.mkdtemp())
-    try:
-        (pf_root / "crates" / "x" / "src").mkdir(parents=True)
-        (pf_root / "crates" / "x" / "src" / "big.rs").write_text(
-            "".join(f"pub fn f{i}() {{}}\n" for i in range(1001)), encoding="utf-8")
-        (pf_root / "crates" / "x" / "src" / "big_tests.rs").write_text(
-            "".join(f"pub fn f{i}() {{}}\n" for i in range(2000)), encoding="utf-8")
-        (pf_root / "crates" / "x" / "benches").mkdir()
-        (pf_root / "crates" / "x" / "benches" / "bench.rs").write_text(
-            "".join(f"pub fn f{i}() {{}}\n" for i in range(2000)), encoding="utf-8")
-        rows, over = per_file_measure(pf_root, 1000, {})
-        seen = {rel for rel, _count, _allowed in rows}
-        check("a production file is seen", "crates/x/src/big.rs" in seen, True)
-        check("a *_tests.rs file is not seen", "crates/x/src/big_tests.rs" not in seen, True)
-        check("a bench file is not seen", "crates/x/benches/bench.rs" not in seen, True)
-        check("a 1001-line file is over", over, 1)
-        rows_exc, over_exc = per_file_measure(
-            pf_root, 1000, {"crates/x/src/big.rs": {"limit": 1200, "reason": "reviewed"}})
-        check("an exception raises that file's ceiling", over_exc, 0)
-        check("the exception keeps the row", any(rel == "crates/x/src/big.rs" for rel, _c, _a in rows_exc), True)
-        check("the raised ceiling is the recorded one",
-              [a for rel, _c, a in rows_exc if rel == "crates/x/src/big.rs"], [1200])
-    finally:
-        import shutil
-        shutil.rmtree(pf_root, ignore_errors=True)
 
+def _self_test_cfg_modules(check) -> None:
+    import tempfile
+    # cfg(test)-ONLY MODULES (owner ruling 2026-12-28). A module file reached
+    # only through a #[cfg(test)] declaration is test scaffolding whatever its
+    # basename -- `testing.rs`, `test_helpers.rs`, `*_proptests.rs` and
+    # `sync_test_pins.rs` all counted as production before this rule, while
+    # their *_tests.rs siblings did not. The declaration itself is not
+    # production either, visibility included: `pub(crate) mod testing;` used
+    # to count both of its lines because the stripper only recognised a bare
+    # `mod`. The guards matter as much as the exclusion: a file ALSO declared
+    # for production, a cfg(any(test, ...)) module (compilable without test),
+    # an undeclared file, and a cfg(test) helper FUNCTION all still count --
+    # the ruling covers files/modules, and none of those may become a hiding
+    # place for production logic.
+    def _stripped_count(source: str) -> int:
+        return sum(
+            1 for line in strip_test_modules(mask_comments_and_strings(source)).split("\n")
+            if line.strip()
+        )
+
+    check("cfg(test) declaration with visibility is not production",
+          _stripped_count("#[cfg(test)]\npub(crate) mod testing;\npub fn a() {}\n"), 1)
+    check("cfg(test) inline module with visibility is stripped",
+          _stripped_count("pub fn a() {}\n#[cfg(test)]\npub(crate) mod tests {\n    fn t() {}\n}\n"), 1)
+    check("cfg(all(test, ...)) declaration is not production",
+          _stripped_count('#[cfg(all(test, feature = "x"))]\nmod harness;\npub fn a() {}\n'), 1)
+    check("cfg(any(test, ...)) declaration still counts",
+          _stripped_count('#[cfg(any(test, feature = "x"))]\nmod harness;\npub fn a() {}\n'), 3)
+    check("a cfg(test) helper function still counts",
+          _stripped_count("#[cfg(test)]\nfn helper() {}\n"), 2)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        base = root / SOURCE_DIR
+        (base / "nested").mkdir(parents=True)
+        (base / "lib.rs").write_text(
+            "pub fn prod() {}\n"
+            "#[cfg(test)]\n"
+            "pub(crate) mod testing;\n"
+            "#[cfg(test)]\n"
+            '#[path = "harness.rs"]\n'
+            "mod harness;\n"
+            '#[cfg(all(test, feature = "x"))]\n'
+            "mod gated;\n"
+            "#[cfg(test)]\n"
+            "mod nested;\n"
+            "pub mod shared;\n"
+            "#[cfg(test)]\n"
+            '#[path = "shared.rs"]\n'
+            "mod shared_again;\n"
+            "pub mod inner;\n"
+            '#[cfg(any(test, feature = "x"))]\n'
+            "mod maybe;\n",
+            encoding="utf-8",
+        )
+        filler = "".join(f"pub fn f{i}() {{}}\n" for i in range(10))
+        for name in ("testing.rs", "harness.rs", "gated.rs"):
+            (base / name).write_text(filler, encoding="utf-8")
+        (base / "nested" / "mod.rs").write_text("mod helper;\n" + filler, encoding="utf-8")
+        (base / "nested" / "helper.rs").write_text(filler, encoding="utf-8")
+        (base / "shared.rs").write_text("pub fn s() {}\npub fn t() {}\n", encoding="utf-8")
+        (base / "inner.rs").write_text("#![cfg(test)]\n" + filler, encoding="utf-8")
+        (base / "maybe.rs").write_text(
+            "".join(f"pub fn m{i}() {{}}\n" for i in range(4)), encoding="utf-8")
+        (base / "orphan.rs").write_text("pub fn o() {}\n", encoding="utf-8")
+        total, files, per_file, _db, _non_db = measure(root)
+        # lib.rs 5 (prod fn, shared/inner declarations, the any(test, ...)
+        # attribute + declaration) + shared.rs 2 + maybe.rs 4 + orphan.rs 1.
+        check("cfg(test)-only module files are not production", total, 12)
+        check("cfg(test)-only module files leave the file count", files, 4)
+        counted = {rel for rel, _count in per_file}
+        check("a file also declared for production still counts",
+              any(rel.endswith("/shared.rs") for rel in counted), True)
+        check("a cfg(any(test, ...)) module file still counts",
+              any(rel.endswith("/maybe.rs") for rel in counted), True)
+        check("an undeclared file still counts",
+              any(rel.endswith("/orphan.rs") for rel in counted), True)
+        rows, _over = per_file_measure(root, 1000, {})
+        seen = {rel for rel, _count, _allowed in rows}
+        check("per-file budget skips cfg(test)-only files",
+              any(rel.endswith(("/testing.rs", "/harness.rs", "/gated.rs",
+                                 "/nested/mod.rs", "/nested/helper.rs", "/inner.rs"))
+                  for rel in seen), False)
+        check("per-file budget still sees the shared file",
+              any(rel.endswith("/shared.rs") for rel in seen), True)
+
+
+def _self_test_masker_and_strip(check) -> None:
+    # The masker blanks a string body, so a brace inside a string vanishes.
+    check("comment is not code", mask_comments_and_strings("// }").strip(), "")
+    check("block comment is not code", mask_comments_and_strings("/* } */").strip(), "")
+    check("string brace is not code", mask_comments_and_strings('let s = "}";').count("}"), 0)
+    check("raw string brace is not code", mask_comments_and_strings('let s = r#"}"#;').count("}"), 0)
+    check("lifetime is not a char literal", mask_comments_and_strings("fn f<'a>(x: &'a str) -> &'a str { x }").count("{"), 1)
+    # Offsets are preserved exactly, raw strings and escaped newlines
+    # included: the cfg(test) scan recovers #[path = "..."] values from the
+    # raw source at masked offsets, so a masker that shrinks a raw string
+    # would read the wrong slice. The old char loop did shrink them.
+    for source in ('let s = r#"}"#;\nlet t = 1;\n', 'let s = "a\\\n b";\nlet t = 1;\n'):
+        check("masking preserves offsets", len(mask_comments_and_strings(source)), len(source))
+
+    sample = (
+        "pub fn prod() -> u8 {\n"
+        "    1\n"
+        "}\n\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    #[test]\n"
+        "    fn t() {\n"
+        "        assert_eq!(prod(), 1);\n"
+        "    }\n"
+        "}\n"
+    )
+    masked = mask_comments_and_strings(sample)
+    stripped = strip_test_modules(masked)
+    check("inline test module is stripped", sum(1 for line in stripped.split("\n") if line.strip()), 3)
+    check("production lines survive", "pub fn prod" in stripped, True)
+
+    tricky = '#[cfg(test)]\nmod tests {\n    fn t() {\n        let s = "}";\n    }\n}\n'
+    tricky_masked = strip_test_modules(mask_comments_and_strings(tricky))
+    check("string brace does not close a test module early", sum(1 for line in tricky_masked.split("\n") if line.strip()), 0)
+
+    ext = "\n".join(["pub fn a() {}", "#[cfg(test)]", '#[path = "x_tests.rs"]', "mod tests;", ""])
+    ext_stripped = strip_test_modules(mask_comments_and_strings(ext))
+    check("external test declaration is not production", sum(1 for line in ext_stripped.split("\n") if line.strip()), 1)
+    ext_plus = ext + "pub fn b() {}\n"
+    ext_plus_stripped = strip_test_modules(mask_comments_and_strings(ext_plus))
+    check("code after an external declaration still counts", sum(1 for line in ext_plus_stripped.split("\n") if line.strip()), 2)
+    src = Path("/repo/crates/kasirmu-core/src")
+    check("test file by basename", is_test_file(src / "foo_tests.rs", src), True)
+    check("tests.rs is a test file", is_test_file(src / "tests.rs", src), True)
+    check("file under tests/ is a test file", is_test_file(src / "sync" / "tests" / "case.rs", src), True)
+    check("ordinary source file", is_test_file(src / "sale.rs", src), False)
+
+
+def self_test() -> int:
+    cases = 0
+    failures = 0
+
+    def check(name: str, got, want) -> None:
+        nonlocal cases, failures
+        cases += 1
+        if got != want:
+            failures += 1
+            print(f"  x {name}: got {got!r}, want {want!r}", file=sys.stderr)
+
+    _self_test_masker_and_strip(check)
+    _self_test_cfg_modules(check)
+    _self_test_measure_and_shell(check)
+    _self_test_per_file(check)
     if failures:
         print(f"verify-core-size --self-test: {failures}/{cases} FAILED", file=sys.stderr)
         return 1

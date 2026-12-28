@@ -1471,10 +1471,6 @@ async fn slice11_sync_scoped_doors_refuse_invalid_session() {
         Err(BridgeError::InvalidSession)
     ));
     assert!(matches!(
-        settings_changed_sink_scoped(&ctx, bad, "sync.enabled", Some("true".into())).await,
-        Err(BridgeError::InvalidSession)
-    ));
-    assert!(matches!(
         list_sync_conflicts_scoped(&ctx, bad, ListSyncConflictsArgs::default()).await,
         Err(BridgeError::InvalidSession)
     ));
@@ -1690,11 +1686,6 @@ async fn slice11_sync_settings_scoped_crud_and_validation_refusals() {
         get_pg_sync_settings_scoped(&ctx, &other).await,
         Err(BridgeError::PermissionDenied(_))
     ));
-    // The settings-changed sink authenticates, then no-ops.
-    settings_changed_sink_scoped(&ctx, &other, "anything", None)
-        .await
-        .unwrap();
-
     update_sync_settings_scoped(
         &ctx,
         &manage,
@@ -3704,11 +3695,6 @@ async fn s22a_sync_doors_with_unopenable_store_refuse_internal() {
             Path::new("/data/kasirmu/s22a-main.db"),
         )
     );
-    refused!(
-        "settings sink",
-        settings_changed_sink_scoped(&ctx, bad, "sync.enabled", Some("true".into()))
-    );
-
     // The conflict doors under the scoped-store credential policy read
     // credentials through the same unopenable store.
     let mut scoped_ctx = bridge.ctx();
@@ -4023,14 +4009,6 @@ async fn s23a_poisoned_store_lock_refuses_every_scoped_door() {
             },
         )
     );
-
-    // The settings-changed sink is a documented no-op: it authenticates
-    // and touches no store state, so a poisoned store lock does not
-    // refuse it. Pinning this keeps the no-op honest — if it ever grows
-    // a store write, this assertion is the reminder to gate it.
-    settings_changed_sink_scoped(&ctx, &manage, "sync.enabled", Some("true".into()))
-        .await
-        .expect("the no-op sink must not need the store lock");
 }
 
 fn s23a_rename_store_settings(bridge: &crate::testing::TestBridge, away: bool) {

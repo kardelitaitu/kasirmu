@@ -10,33 +10,22 @@
 //!
 //! Extracted from the shells' `desktop_link` commands, behaviour and
 //! refusal messages unchanged; the shells keep the browser handoff, the
-//! licence-server calls and the door wiring.
+//! licence-server calls and the door wiring. The tenant judgement itself
+//! is pure policy and lives in `foundation::desktop_link`, re-exported
+//! here; this module keeps the recorded-binding read over the bridge
+//! ctx, the device-secret strip, and the exact `BridgeError` mapping.
+
+use foundation::desktop_link::{LINK_STORE_REFUSED_MESSAGE, tenant_binding_to_record};
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 
-/// Whether a pre-session link reply may store its sync credential here.
-///
-/// A bound install accepts only its own tenant's credential (same-tenant
-/// re-link after expiry stays possible); a foreign or unnamed tenant is
-/// refused, because storing it would silently reassign the terminal —
-/// and its sync stream — to another merchant. An unbound install accepts
-/// its first link, including a local-provisioned install that has users
-/// but no credential yet. Users plus a stored credential with NO recorded
-/// binding cannot prove sameness, so that overwrite is refused too:
-/// recovery from that state is an owner action, not a pre-session door.
-pub fn link_store_refused(
-    bound_tenant: Option<&str>,
-    populated: bool,
-    has_credential: bool,
-    incoming_tenant: Option<&str>,
-) -> bool {
-    let incoming = incoming_tenant.map(str::trim).filter(|t| !t.is_empty());
-    match bound_tenant.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(bound) => incoming != Some(bound),
-        None => populated && has_credential,
-    }
-}
+/// Whether a pre-session link reply may store its sync credential
+/// here. The judgement is pure tenant policy in
+/// `foundation::desktop_link`; re-exported so shell and test call
+/// sites naming `kasirmu_bridge::desktop_link_guard::...` are
+/// unchanged.
+pub use foundation::desktop_link::link_store_refused;
 
 /// Strip the device secret from a link reply before it crosses IPC.
 ///
@@ -95,20 +84,12 @@ pub async fn store_earned_credential(
                 "refused a device-link credential for a tenant this install is not bound to"
             );
             return Err(BridgeError::PermissionDenied(
-                "this device is already linked to a different account; \
-                 unlinking or switching accounts requires the owner"
-                    .into(),
+                LINK_STORE_REFUSED_MESSAGE.into(),
             ));
         }
         // Record the binding this link just proved, so a later foreign
         // link is judged against it (and CRL identity reads the same row).
-        if bound
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .is_none()
-            && let Some(tenant) = tenant_id.map(str::trim).filter(|t| !t.is_empty())
-        {
+        if let Some(tenant) = tenant_binding_to_record(bound.as_deref(), tenant_id) {
             let _ = kasirmu_core::Settings::set(
                 &db,
                 kasirmu_core::settings::keys::LICENSE_TENANT_ID,

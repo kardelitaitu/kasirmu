@@ -65,7 +65,7 @@
    "path": "docs/architecture/codebase-map.md",
    "class": "generated",
    "title": "Codebase map — what each component is, and what it depends on",
-   "lines": 116,
+   "lines": 117,
    "headings": [
     "Codebase map — what each component is, and what it depends on",
     "The five tiers",
@@ -2780,7 +2780,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1064,
+   "lines": 1058,
    "headings": [
     "API Reference — kasir.mu",
     "commands::analytics (7)",
@@ -16451,7 +16451,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 14008,
+   "lines": 14566,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16715,9 +16715,20 @@
     "The residual dark floor, classified (2026-12-28)",
     "Round 230 — auto-layout with nothing to lay out (2026-12-28, UI)",
     "Round 233 — a --suggest for the Rust floors, and a probe that found a missing database (2026-12-28)",
-    "Round 237 — four red HEADs before the first Rust pair, and what they had in common (2026-12-28)"
+    "Round 237 — four red HEADs before the first Rust pair, and what they had in common (2026-12-28)",
+    "Round 240 — the first Rust pair of the campaign, and 18 crate floors ratcheted (2026-12-28)",
+    "Round 241 — a fresh UI pair, and the pair rule reaches the UI grader (2026-12-28, UI)",
+    "Round 242 — the Redis lane was dark because nobody started it (2026-12-28)",
+    "Round 244 — two environment facts before the next ratchet (2026-12-28)",
+    "Round 246 — the Redis pair lands, and five crate floors move (2026-12-28)",
+    "Round 247 — a legacy replay test, worth one line and one contract (2026-12-28)",
+    "Round 248 — how the payment dialog closes, and a census that drifted again (2026-12-28)",
+    "Round 249 — the shortfall parser's four gates, and a catch that cannot run (2026-12-28)",
+    "Round 250 — the swipe that goes back (2026-12-28)",
+    "Round 251 — three dead arms in the retail screen, and a ranking that finally runs at HEAD (2026-12-28)",
+    "Round 252 — the second confirming rust pair, and a ratchet that is running out of runway (2026-12-28, backend)"
    ],
-   "keywords": "amplop because bindings cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
+   "keywords": "amplop bindings cabang case disabled diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan lokasi opname outlet pajak pause pelanggan pembayaran penjualan printing rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",

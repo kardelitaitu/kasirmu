@@ -76,10 +76,6 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("health::notify_memory_pressure", "no_session_resolution"),
     ("health::get_build_fingerprint", "no_session_resolution"),
     (
-        "pos::get_cart_deduction_location_scoped",
-        "resolves_session_names_no_permission",
-    ),
-    (
         "settings::get_user_preferences_scoped",
         "resolves_session_names_no_permission",
     ),
@@ -125,7 +121,19 @@ pub const DEBT_LEDGER: &[(&str, &str)] = &[
     ("workspaces::resolve_boot_store", "no_session_resolution"),
     ("sync::test_sync_connection", "no_session_resolution"),
     (
+        "hardware::list_scanners_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::print_receipt_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
         "hardware::print_edc_settlement_slip_scoped",
+        "resolves_session_names_no_permission",
+    ),
+    (
+        "hardware::start_scanner_scoped",
         "resolves_session_names_no_permission",
     ),
     (
@@ -360,7 +368,17 @@ pub const REGISTERED_TOTAL: usize = 428;
 /// 71 -> 70 same batch: unscoped `license::check_license_status`
 /// replaced by the gated `check_license_status_scoped` registration
 /// (surface count unchanged, one debt row paid).
-pub const DEBT_CEILING: usize = 70;
+/// 70 -> 72 on 2026-12-28 (gate-debt slice 1, classifier honesty): the
+/// literal leg of `names_permission` now counts only REGISTERED
+/// permission keys, so three BRIDGE-7 hardware doors hidden by
+/// event/prefix literals (`hardware::print_receipt_scoped`,
+/// `hardware::list_scanners_scoped`, `hardware::start_scanner_scoped`)
+/// join the ledger as session-only, while
+/// `pos::get_cart_deduction_location_scoped` leaves it (gated on
+/// SALES_PROCESS in `ac15712e7`; its census tail is absorbed here).
+/// Net +2 measured; no door was ungated by this pass and the ruling
+/// stands — hardware is not gated here. Partition: 37 + 35 = 72.
+pub const DEBT_CEILING: usize = 72;
 
 /// Lowered from 89 by T11: `settings::set_hardware_settings` shed its row by deletion,
 /// not by gating. Its only argument beyond the DTO was a renderer-supplied `user_id` --
@@ -439,7 +457,9 @@ pub const NO_SESSION_RESOLUTION: usize = 37;
 /// reclassified as gated. Partition: 39 + 34 = 73 = DEBT_CEILING.
 /// 34 -> 33 on 2026-12-27 (gate-debt batch 2): sync settings read gated
 /// on SYNC_MANAGE in the bridge.
-pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 33;
+/// 33 -> 35 on 2026-12-28 (gate-debt slice 1): +3 hardware doors
+/// surfaced by the registered-key literal leg, -1 cart deduction paid.
+pub const RESOLVES_SESSION_NAMES_NO_PERMISSION: usize = 35;
 
 /// Registered names whose wrapper body the generator could not find (must be 0).
 pub const UNSOURCED: usize = 0;

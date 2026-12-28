@@ -72,9 +72,12 @@ pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::f
 // ── Manifest and DTO types ──────────────────────────────────────────
 
 // The pure update-decision layer (manifest/DTO shapes, ABI selection,
-// version comparison, `decide_update`, download arithmetic) lives in
-// `foundation::updater`:
+// `decide_update`, download arithmetic) lives in `foundation::updater`:
 // pure computation with no IO, shared-tier code rather than shell code.
+// The strict version parser below stays in this shell: it refuses a
+// version with any malformed component whole, and `decide_update`
+// gates the foundation decision on it, so a malformed manifest version
+// can never be offered as an update or enforce a floor.
 // Re-exported here so the command signatures, the specta registry and the
 // sibling tests keep naming one path. The URL trust rule lives in
 // `kasirmu_bridge::updater_guard` (it parses URLs with reqwest types
@@ -82,8 +85,7 @@ pub const DOWNLOAD_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::f
 // foundation decision.
 pub use foundation::updater::{
     AndroidPlatformAsset, AndroidUpdateManifest, UpdateCheckResult, detect_device_abi,
-    is_below_min_supported, is_version_newer, required_backup_storage_bytes,
-    required_storage_bytes, select_platform_asset,
+    required_backup_storage_bytes, required_storage_bytes, select_platform_asset,
 };
 // The download arithmetic is foundation code too; pub(crate) so the sibling
 // tests keep reaching it through super::* exactly as when it lived here.
@@ -132,6 +134,50 @@ pub struct PrepareUpdateResult {
 }
 
 // ── ABI Resolution & Semver Helpers ─────────────────────────────────
+
+/// Parse a version string into its numeric components.
+///
+/// One parser for both rules below, so "is there an update" and "is this build
+/// still supported" cannot disagree about what `0.0.42` means.
+fn parse_version(v: &str) -> Option<Vec<u32>> {
+    let v = v.trim();
+    let v = v.strip_prefix('v').unwrap_or(v);
+    v.split('.')
+        .map(|part| {
+            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| part.parse::<u32>().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+/// Compare two semver version strings (e.g. "0.0.41" and "0.0.42").
+/// Returns true if remote is strictly newer than current. A version that
+/// does not parse whole offers no update: dropping its malformed component
+/// used to shift the rest left, so "0.x.2" read as [0, 2] and outranked a
+/// running 0.1.0.
+pub fn is_version_newer(current: &str, remote: &str) -> bool {
+    match (parse_version(current), parse_version(remote)) {
+        (Some(current), Some(remote)) => remote > current,
+        _ => false,
+    }
+}
+
+/// Whether `current` is older than `minimum`.
+///
+/// Fail-OPEN on a version it cannot parse whole: a manifest that ships a
+/// typo in `min_supported_version` must not lock every tablet in the field
+/// out of the update flow — the operator can still install. Returns false
+/// when the manifest states no minimum at all.
+pub fn is_below_min_supported(current: &str, minimum: Option<&str>) -> bool {
+    let Some(minimum) = minimum else {
+        return false;
+    };
+    let (Some(running), Some(floor)) = (parse_version(current), parse_version(minimum)) else {
+        return false;
+    };
+    running < floor
+}
 
 /// Resolve updates cache directory: `$APPCACHE/updates/`.
 pub fn get_updates_dir(cache_root: &Path) -> PathBuf {
@@ -239,13 +285,28 @@ async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
 /// wrapper exists to inject the bridge guard's URL trust rule
 /// (`update_url_is_trusted`, HTTPS-or-loopback) as the predicate the
 /// foundation decision filters assets by, so a plain-HTTP or
-/// malformed-digest asset is never offered as installable.
+/// malformed-digest asset is never offered as installable. It also
+/// gates the result on the strict version parser above: a version that
+/// does not parse whole offers no update, is no release-without-asset,
+/// and enforces no floor.
 pub fn decide_update(
     manifest: AndroidUpdateManifest,
     current_version: &str,
     device_abi: &str,
 ) -> UpdateCheckResult {
-    foundation::updater::decide_update(manifest, current_version, device_abi, update_url_is_trusted)
+    let newer = is_version_newer(current_version, &manifest.version);
+    let below_min_supported =
+        is_below_min_supported(current_version, manifest.min_supported_version.as_deref());
+    let mut result = foundation::updater::decide_update(
+        manifest,
+        current_version,
+        device_abi,
+        update_url_is_trusted,
+    );
+    result.update_available &= newer;
+    result.release_without_asset &= newer;
+    result.below_min_supported = below_min_supported;
+    result
 }
 
 // ── Tauri Commands ──────────────────────────────────────────────────

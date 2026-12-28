@@ -7,6 +7,12 @@
       "path": "modules/loyalty/src/repository.rs",
       "target": "gift_cards (owned by giftcards)",
       "reason": "LoyaltyRepository::get_gift_card_by_number reads the gift_cards table owned by the giftcards module, while modules/loyalty/manifest.json declares only dependencies [crm]. Found by the Round 4 inventory; not surfaced by the modular-scaffolding plan. Fix: call the giftcards module or declare the dependency."
+    },
+    {
+      "rule": "cross-vertical-sql",
+      "path": "modules/topology/src/persistence.rs",
+      "target": "settings (owned by settings)",
+      "reason": "template_list prefix-scans settings keys for one branch topology template namespace; the diagram envelope, templates, runtime plan, ledger and recovery journal all live in the settings namespace (declared dependency settings in modules/topology/manifest.json, grant marker in src/persistence.rs). Every other settings access goes through the kasirmu_core::Settings facade; the prefix key listing has no facade equivalent. Fix: add a prefix-listing facade to the settings owner and route through it."
     }
   ]
 }

@@ -1,7 +1,10 @@
 //! Audit IPC wire types and pure audit-input rules: the entry, page,
 //! review and export DTOs and argument sets, keyset-cursor and
-//! review-mark validation, security-export day bounds, and the CSV
-//! export builder.
+//! review-mark validation, security-export day bounds and filter
+//! normalization, the CSV export builder, and the value-level
+//! construction the gated doors share (page/status/export assembly,
+//! review-checkpoint stamping, export handoff details and entry, and
+//! the Premium-tier denial message).
 //!
 //! Moved from kasirmu-bridge (`audit.rs`, which keeps the gated
 //! command doors, re-exports this surface, and maps
@@ -96,6 +99,20 @@ pub struct AuditLogPageDto {
     pub total: u64,
     /// Whether another page follows the cursor.
     pub has_more: bool,
+}
+
+impl AuditLogPageDto {
+    /// Assemble a page from the store read's `(items, total, has_more)`
+    /// triple, mapping every entry to its wire DTO. Shared by the
+    /// store-scoped log page and the organization security-events page
+    /// so the two doors can never project the same read differently.
+    pub fn from_entries(items: Vec<AuditEntry>, total: u64, has_more: bool) -> Self {
+        Self {
+            items: items.into_iter().map(AuditEntryDto::from).collect(),
+            total,
+            has_more,
+        }
+    }
 }
 
 /// Arguments for the store-scoped audit log query.
@@ -197,6 +214,33 @@ pub struct AuditReviewStatusDto {
     /// (all entries when no checkpoint exists).
     pub unreviewed_count: u64,
 }
+
+impl AuditReviewStatusDto {
+    /// Assemble the review status from the latest checkpoint (if any)
+    /// and the unreviewed count read against [`review_cursor`].
+    pub fn new(checkpoint: Option<AuditReviewCheckpoint>, unreviewed_count: u64) -> Self {
+        Self {
+            checkpoint: checkpoint.map(ReviewCheckpointDto::from),
+            unreviewed_count,
+        }
+    }
+}
+
+/// The `(created_at, id)` high-water mark the unreviewed count is read
+/// strictly after: the checkpoint's mark when one exists — strictly
+/// after it, so entries sharing its timestamp but sorting after its id
+/// still count, and the `audit.review` event a mark writes never counts
+/// against itself — or the epoch with an empty id when no checkpoint
+/// exists yet, which counts everything reviewable.
+pub fn review_cursor(checkpoint: Option<&AuditReviewCheckpoint>) -> (&str, &str) {
+    match checkpoint {
+        Some(cp) => (
+            cp.reviewed_through_created_at.as_str(),
+            cp.reviewed_through_id.as_str(),
+        ),
+        None => ("1970-01-01T00:00:00.000Z", ""),
+    }
+}
 /// Validate and normalize a review mark before it is persisted.
 ///
 /// The checkpoint is a high-water mark the unreviewed badge trusts, so a
@@ -229,6 +273,27 @@ pub fn normalize_review_mark(
         args.reviewed_through_id.clone(),
     ))
 }
+/// Validate a review mark and stamp the checkpoint row it persists:
+/// a fresh UUID v7 id and the review instant in the same fixed-width
+/// UTC millis form the mark itself is normalized to. The refusal is
+/// [`normalize_review_mark`]'s, unchanged; the bridge door calls this
+/// only after its tier and permission gates, then persists the row.
+pub fn build_review_checkpoint(
+    args: &MarkAuditReviewedArgs,
+    store_id: &str,
+    reviewer_user_id: &str,
+) -> Result<AuditReviewCheckpoint, AuditInputError> {
+    let (reviewed_through_created_at, reviewed_through_id) = normalize_review_mark(args)?;
+    Ok(AuditReviewCheckpoint {
+        id: uuid::Uuid::now_v7().to_string(),
+        store_id: store_id.to_string(),
+        reviewer_user_id: reviewer_user_id.to_string(),
+        reviewed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        reviewed_through_created_at,
+        reviewed_through_id,
+    })
+}
+
 /// Arguments for the server-side audit export (AUD-09).
 #[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -250,6 +315,75 @@ pub struct AuditExportDto {
     pub generated_at: String,
     /// User who requested the export.
     pub requested_by: String,
+}
+
+impl AuditExportDto {
+    /// Assemble an export result, stamping the generation instant in
+    /// the fixed-width UTC millis form every audit timestamp carries.
+    /// The bridge door builds this only after the handoff row is
+    /// persisted, so the stamp never predates the auditable write.
+    pub fn new(csv: String, row_count: usize, requested_by: String) -> Self {
+        Self {
+            csv,
+            row_count: row_count as u64,
+            generated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            requested_by,
+        }
+    }
+}
+
+/// The `details` JSON the full-log export records on its handoff row:
+/// the filter scope and row count, so the handoff itself is auditable.
+/// Built with `json!` like [`security_export_details`], so the two
+/// handoff rows share one construction and neither carries an
+/// infallible-serialisation fallback that could silently record a null
+/// filter the operator never asked for.
+pub fn audit_export_details(
+    outcome: &Option<String>,
+    query: &Option<String>,
+    row_count: usize,
+) -> String {
+    serde_json::json!({
+        "outcome": outcome,
+        "query": query,
+        "row_count": row_count,
+    })
+    .to_string()
+}
+
+/// The `details` JSON the security-event export records on its
+/// handoff row: the security action scope, the exact-actor and
+/// day-range filters as requested, and the row count.
+pub fn security_export_details(
+    actor: &Option<String>,
+    date_from: &Option<String>,
+    date_to: &Option<String>,
+    row_count: usize,
+) -> String {
+    serde_json::json!({
+        "actions": "security",
+        "actor": actor,
+        "date_from": date_from,
+        "date_to": date_to,
+        "row_count": row_count,
+    })
+    .to_string()
+}
+
+/// The `system.export` audit entry both export doors persist to the
+/// session store's audit log, so the general audit page records who
+/// exported what. It is deliberately NOT in
+/// [`crate::audit_security::SECURITY_ACTIONS`], so it never re-enters
+/// the security export.
+pub fn system_export_entry(user_id: String, details: String) -> AuditEntry {
+    AuditEntry::new(
+        user_id,
+        "system.export",
+        Some("audit"),
+        None::<String>,
+        Some(details),
+        "success",
+    )
 }
 
 /// Whether a spreadsheet would evaluate this cell as a formula.
@@ -375,6 +509,61 @@ pub fn normalize_parsed_day_bound(
         )));
     }
     Ok(format!("{}T00:00:00.000Z", bound.format("%Y-%m-%d")))
+}
+
+/// The security-export filters after normalization: the exact actor
+/// and the fixed-width ISO day bounds the core read compares against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecurityExportFilters {
+    /// Exact `user_id` actor filter, or `None` for every actor.
+    pub actor: Option<String>,
+    /// Inclusive lower bound (midnight of `date_from`), if requested.
+    pub created_after: Option<String>,
+    /// Exclusive upper bound (midnight after `date_to`), if requested.
+    pub created_before: Option<String>,
+}
+
+/// Normalize the security-export arguments into the filters the core
+/// read takes (owner ruling D61-7 / D84). Day bounds normalize first,
+/// `date_from` before `date_to`, so a doubly-invalid range refuses on
+/// the start day exactly as the door always has: `date_from` is the
+/// inclusive midnight, `date_to` the EXCLUSIVE midnight of the
+/// following day, so the whole end day is included (ruling 3). The
+/// actor is EXACT (ruling 2): `"system"` resolves through the
+/// [`crate::audit_security::SYSTEM_ACTOR`] constant — currently the
+/// same string, but the mapping is the contract, not the coincidence —
+/// and any other actor passes through verbatim, never fuzzy-matched.
+pub fn normalize_security_export_filters(
+    args: &ExportSecurityEventsArgs,
+) -> Result<SecurityExportFilters, AuditInputError> {
+    let created_after = match args.date_from.as_deref() {
+        Some(day) => Some(normalize_day_bound(day, false)?),
+        None => None,
+    };
+    let created_before = match args.date_to.as_deref() {
+        Some(day) => Some(normalize_day_bound(day, true)?),
+        None => None,
+    };
+    let actor = match args.actor.as_deref() {
+        Some(actor) if actor == crate::audit_security::SYSTEM_ACTOR => {
+            Some(crate::audit_security::SYSTEM_ACTOR.to_string())
+        }
+        other => other.map(str::to_string),
+    };
+    Ok(SecurityExportFilters {
+        actor,
+        created_after,
+        created_before,
+    })
+}
+
+/// The Premium+ audit-tier denial message naming the caller's current
+/// tier. The bridge door owns the tier decision itself (it reads the
+/// entitlement model and maps this onto
+/// `BridgeError::PermissionDenied`); only the message construction —
+/// the exact wire text — lives here.
+pub fn audit_tier_denial(tier_name: &str) -> String {
+    format!("audit log requires the Premium plan or above (current tier: {tier_name})")
 }
 
 #[cfg(test)]

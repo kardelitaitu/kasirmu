@@ -84,8 +84,6 @@ async fn low15_scoped_health_valid_session() {
         .await;
     let ctx = tb.ctx();
 
-    assert_eq!(ping_scoped(&ctx, &token).await.unwrap(), "pong");
-
     let v = version_scoped(
         &ctx,
         &token,
@@ -101,14 +99,15 @@ async fn low15_scoped_health_valid_session() {
     assert_eq!(v.rust_version, "1.85");
     assert_eq!(v.target, "aarch64-apple-darwin");
 
-    let device_id = get_device_id_scoped(&ctx, &token).await.unwrap();
+    // The ping/device/ip scoped twins were retired in gate-debt slice 3
+    // (no production caller); the unscoped probes are the live doors.
+    let device_id = get_device_id().await.unwrap();
     assert!(
         !device_id.trim().is_empty(),
         "device id must never be blank"
     );
-    assert_eq!(device_id, get_device_id().await.unwrap());
 
-    let ip = get_local_ip_scoped(&ctx, &token).await.unwrap();
+    let ip = get_local_ip().await.unwrap();
     let parsed: std::net::IpAddr = ip.parse().expect("local ip must parse as an IP address");
     assert!(!parsed.is_unspecified(), "local ip must not be 0.0.0.0/::");
 }
@@ -118,19 +117,7 @@ async fn low15_scoped_health_rejects_unknown_session() {
     let tb = Low15TestBridge::new();
     let ctx = tb.ctx();
     assert!(matches!(
-        ping_scoped(&ctx, "low15-no-such-session").await,
-        Err(BridgeError::InvalidSession)
-    ));
-    assert!(matches!(
         version_scoped(&ctx, "low15-no-such-session", "n", "v", "r", "t").await,
-        Err(BridgeError::InvalidSession)
-    ));
-    assert!(matches!(
-        get_device_id_scoped(&ctx, "low15-no-such-session").await,
-        Err(BridgeError::InvalidSession)
-    ));
-    assert!(matches!(
-        get_local_ip_scoped(&ctx, "low15-no-such-session").await,
         Err(BridgeError::InvalidSession)
     ));
 }

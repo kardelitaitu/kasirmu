@@ -16,31 +16,37 @@
 //! order, transaction boundaries, security-event placement and error paths are
 //! verbatim ports: a shim builds the context, calls one function here, and maps
 //! [`BridgeError`](crate::error::BridgeError) back to `AppError` so the wire shape never moves. The one
-//! exception is `grants_json`: roles.permissions is stored as a JSON array and
+//! The staff policy and DTO-mapping bodies (grant ceiling, role-assignment
+//! policy, staff reach, permission gate, DTO mappers) live in
+//! `modules_staff::policy` (bridge ceiling bank, 2026-12-28) and are
+//! re-exported / delegated to below, so shell imports and wire shapes are
+//! unchanged. The one exception is `grants_json`: roles.permissions is stored as a JSON array and
 //! `serde_json` is not an `kasirmu-bridge` dependency, so the shell still encodes it
 //! and passes the string in (the encoder cannot fail for a `Vec<String>`).
 
 use kasirmu_core::auth::hash_pin;
 use kasirmu_core::availability::UsageCounts;
 use kasirmu_core::db::Store;
-use kasirmu_core::db::assignments::{Assignment, AssignmentSpec, ScopeMode, ScopeType};
+#[cfg(test)]
+use kasirmu_core::db::assignments::ScopeType;
+use kasirmu_core::db::assignments::{Assignment, AssignmentSpec, ScopeMode};
 use kasirmu_core::db::audit_security::{
     SECURITY_ACTION_USER_CREATE, SECURITY_ACTION_USER_UPDATE, SECURITY_REASON_ACCOUNT_CREATED,
     SECURITY_REASON_ASSIGNMENT_CHANGED, SECURITY_REASON_PIN_ROTATED,
     SECURITY_REASON_PROFILE_CHANGED, SecurityEvent,
 };
-use kasirmu_core::db::profile::{SensitiveWritePolicy, UserProfile, mask_last4};
+use kasirmu_core::db::profile::SensitiveWritePolicy;
 use kasirmu_core::entitlements::Entitlements;
 use kasirmu_core::permissions;
 use kasirmu_core::subscription::TenantSubscription;
-use kasirmu_core::{AuditEntry, CoreError, Role, User};
+use kasirmu_core::{AuditEntry, Role};
 use kasirmu_security::mask::mask_token;
 use rusqlite::{Connection, OptionalExtension};
 
 use foundation::{validate_min_length, validate_not_empty};
 
 use crate::auth::record_security_event;
-use crate::ctx::{BridgeCtx, map_gate_error};
+use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
 use crate::picker::{PICKER_TICKET_TTL_SECS, sign_picker_ticket};
 
@@ -77,336 +83,122 @@ fn hash_staff_pin_with<E: std::fmt::Display>(
     hash(pin).map_err(|e| BridgeError::Internal(format!("hashing PIN: {e}")))
 }
 
-/// Verify a permission for one user against a [`Store`] already bound to the
-/// global identity DB. Port of `authz::require_permission_for_user`.
+// ── Staff policy (delegated) ────────────────────────────────────────
+//
+// The DTO mappers, grant ceiling, role-assignment policy, staff
+// reach and permission gate live in `modules_staff::policy` (bridge
+// ceiling bank, 2026-12-28); these re-exports and wrappers keep the
+// bridge paths the shells, `staff::trash`, `workspaces` and the
+// sibling tests call, and map `StaffPolicyError` arm-for-arm onto
+// the exact `BridgeError` variants the bodies produced before the
+// move (see `crate::error`).
+
+/// Pure DTO mappers and refusal constants, re-exported from
+/// `modules_staff::policy` so shell imports are unchanged.
+pub use modules_staff::policy::{
+    ROLE_GRANT_REFUSAL, STAFF_SCOPE_REFUSAL, assignment_dto, assignment_dto_unreadable,
+    to_staff_dto, to_staff_dto_with_role_name,
+};
+
+pub(crate) use modules_staff::policy::assignment_changed;
+use modules_staff::policy::requested_role_grants;
+
+/// Verify a permission for one user against a [`Store`] already bound
+/// to the global identity DB. Delegates to
+/// [`modules_staff::policy::require_permission_for_user`].
+///
+/// # Errors
+///
+/// [`BridgeError::PermissionDenied`] when the gate denies;
+/// [`BridgeError::Core`] on store errors.
 fn require_permission_for_user(
     store: &Store<'_>,
     user_id: &str,
     required: &str,
 ) -> Result<(), BridgeError> {
-    store
-        .require_permission(user_id, required)
-        .map_err(map_gate_error)
-}
-
-/// Build the wire DTO for one staff member with a pre-resolved role name.
-pub fn to_staff_dto_with_role_name(
-    user: &User,
-    role_name: String,
-    profile: Option<&UserProfile>,
-    assignment: Option<&Assignment>,
-) -> StaffMemberDto {
-    StaffMemberDto {
-        id: user.id.clone(),
-        staff_code: None,
-        username: user.username.clone(),
-        display_name: user.display_name.clone(),
-        avatar: profile.and_then(|p| p.avatar.clone()),
-        phone: profile.and_then(|p| p.phone.clone()),
-        // The live paths never produce a trashed row; the trash read stamps
-        // this after the fact.
-        deleted_at: None,
-        role_id: user.role_id.clone(),
-        role_name,
-        is_active: user.is_active,
-        national_id_masked: profile
-            .and_then(|p| p.national_id.as_deref())
-            .map(mask_last4)
-            .unwrap_or_else(|| "****".to_string()),
-        is_profile_complete: profile.is_some_and(|p| p.is_complete()),
-        assignment: assignment_dto(assignment),
-        created_at: if user.created_at.is_empty() {
-            None
-        } else {
-            Some(user.created_at.clone())
-        },
-    }
-}
-
-/// Build the wire DTO for one staff member from its role list, profile and
-/// assignment. Exposed for the shell re-export and the sibling test modules.
-pub fn to_staff_dto(
-    user: &User,
-    roles: &[Role],
-    profile: Option<&UserProfile>,
-    assignment: Option<&Assignment>,
-) -> StaffMemberDto {
-    let role_name = roles
-        .iter()
-        .find(|r| r.id == user.role_id)
-        .map(|r| r.name.clone())
-        .unwrap_or_default();
-    to_staff_dto_with_role_name(user, role_name, profile, assignment)
-}
-
-/// Render an assignment for the wire. Legacy users without an assignment
-/// row (pre-0048 databases) resolve as global all/all — the same effective
-/// semantics as `users.role_id` alone.
-pub fn assignment_dto(assignment: Option<&Assignment>) -> AssignmentDto {
-    match assignment {
-        Some(a) => AssignmentDto {
-            scope_mode: a.scope_mode.as_str().to_string(),
-            branches_all: a.branches_all,
-            branch_ids: a.branches.clone(),
-            workspaces_all: a.workspaces_all,
-            workspace_keys: a.workspaces.clone(),
-            scope_type: a
-                .scope_type
-                .map_or("organization", ScopeType::as_str)
-                .to_string(),
-            scope_id: a.scope_id.clone(),
-        },
-        None => AssignmentDto {
-            scope_mode: ScopeMode::Global.as_str().to_string(),
-            branches_all: true,
-            branch_ids: vec![],
-            workspaces_all: true,
-            workspace_keys: vec![],
-            scope_type: "organization".to_string(),
-            scope_id: None,
-        },
-    }
-}
-
-/// Render an assignment the gates will REFUSE (unreadable scope columns).
-///
-/// Deliberately not `global`: the wire value is what an admin reads before deciding, and
-/// showing the widest scope for a row that grants nothing is how a corrupt row looks like
-/// a promotion. Every list is empty and both `*_all` flags are false, so nothing here
-/// renders as wider than it is.
-pub fn assignment_dto_unreadable() -> AssignmentDto {
-    AssignmentDto {
-        scope_mode: "unreadable".to_string(),
-        branches_all: false,
-        branch_ids: vec![],
-        workspaces_all: false,
-        workspace_keys: vec![],
-        scope_type: "unreadable".to_string(),
-        scope_id: None,
-    }
+    Ok(modules_staff::policy::require_permission_for_user(
+        store, user_id, required,
+    )?)
 }
 
 /// Parse the wire `scope_mode` string, rejecting anything else.
+/// Delegates to [`modules_staff::policy::parse_scope_mode`].
+///
+/// # Errors
+///
+/// [`BridgeError::Invalid`] for an unrecognised scope mode.
 pub fn parse_scope_mode(s: &str) -> Result<ScopeMode, BridgeError> {
-    ScopeMode::parse(s).ok_or_else(|| BridgeError::Invalid(format!("invalid scope_mode: {s}")))
+    Ok(modules_staff::policy::parse_scope_mode(s)?)
 }
 
-/// Map the wire args to an kasirmu-core assignment spec.
+/// Map the wire args to a kasirmu-core assignment spec. Delegates to
+/// [`modules_staff::policy::assignment_spec`].
+///
+/// # Errors
+///
+/// [`BridgeError::Invalid`] for an unrecognised scope mode/type or a
+/// mismatched resource-scope pair.
 pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, BridgeError> {
-    // ADR #47 resource axis: absent/empty is the org-wide default so
-    // pre-ADR-47 callers are unchanged; anything else must parse and carry
-    // a valid (type, id) pair — the same rule the SQL pair triggers
-    // enforce, checked here for a typed error.
-    let scope_type = match args.scope_type.as_deref() {
-        None | Some("") => ScopeType::Organization,
-        Some(s) => ScopeType::parse(s)
-            .ok_or_else(|| BridgeError::Invalid(format!("invalid scope_type: {s}")))?,
-    };
-    let scope_id = args
-        .scope_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    match (scope_type, scope_id.as_deref()) {
-        (ScopeType::Organization, None) => {}
-        (ScopeType::Organization, Some(_)) => {
-            return Err(BridgeError::Invalid(
-                "organization scope must not carry a scope_id".into(),
-            ));
-        }
-        (_, None) => {
-            return Err(BridgeError::Invalid(format!(
-                "{} scope requires a scope_id",
-                scope_type.as_str()
-            )));
-        }
-        (_, Some(_)) => {}
-    }
-    Ok(AssignmentSpec {
-        scope_mode: parse_scope_mode(&args.scope_mode)?,
-        branches_all: args.branches_all,
-        branches: args.branch_ids.clone(),
-        workspaces_all: args.workspaces_all,
-        workspaces: args.workspace_keys.clone(),
-        scope_type,
-        scope_id,
-    })
+    Ok(modules_staff::policy::assignment_spec(args)?)
 }
 
-/// Build the authoring DTO from a domain role, adding the two facts the
-/// surface needs in order to decide what it may offer.
+/// Build the authoring DTO from a domain role. Delegates to
+/// [`modules_staff::policy::role_dto`].
+///
+/// # Errors
+///
+/// [`BridgeError::Core`] on store errors.
 pub fn role_dto(store: &Store<'_>, role: Role) -> Result<RoleDto, BridgeError> {
-    // Everything borrowed from `role` is read before its fields move into
-    // the DTO; `permission_keys` takes &self and `name`/`description` move.
-    let permissions = role.permission_keys();
-    let is_builtin = kasirmu_core::db::roles::is_builtin_role_id(&role.id);
-    let refs = store.role_reference_counts(&role.id)?;
-    let reference_count = refs.iter().map(|(_, count)| count).sum();
-    // Split rather than summed, because the kinds answer different questions:
-    // a workspace-type row blocks deletion while no account holds the role
-    // through it. Folding both into one number and printing "Used by N
-    // accounts" stated a fact about people never computed from people.
-    let grant_count = refs
-        .iter()
-        .filter(|(table, _)| matches!(*table, "role_workspace_types" | "role_workspaces"))
-        .map(|(_, count)| count)
-        .sum();
-    // Its own query, not `reference_count - grant_count`: an account whose
-    // assignment names a different role is a referrer of THIS one without
-    // being a holder of it, so no arithmetic over rows recovers the set. That
-    // is also why `reference_count` above is kept rather than derived.
-    let holder_count = store.role_holder_count(&role.id)?;
-    Ok(RoleDto {
-        id: role.id,
-        name: role.name,
-        description: role.description,
-        permissions,
-        deleted_at: None,
-        is_builtin,
-        reference_count,
-        holder_count,
-        grant_count,
-    })
-}
-
-/// The role authorization resolves for `user`: the assignment row when
-/// one exists, `users.role_id` for a legacy row without one — the same
-/// resolution `Store::require_permission` uses. An unreadable assignment
-/// loads as `None` here; the caller of the policy handles that arm
-/// separately (see [`enforce_role_assignment_policy`]).
-fn effective_role_id(store: &Store<'_>, user: &User) -> Result<String, BridgeError> {
-    Ok(store
-        .assignment_for_user(&user.id)?
-        .map_or_else(|| user.role_id.clone(), |a| a.role_id))
+    Ok(modules_staff::policy::role_dto(store, role)?)
 }
 
 /// Whether every grant of `role_id` is already held by `caller_role`.
+/// Delegates to [`modules_staff::policy::role_grants_subset_of_caller`].
+/// Test-only in the bridge: production callers are inside the policy
+/// module itself, and the sibling tests pin this bridge-shaped arm.
 ///
-/// Each target grant is judged through the caller's own RBAC resolver
-/// (`Role::has_permission`), so wildcards compose the way authorization
-/// composes them: a `*` target grant is a subset only of a `*` caller, a
-/// `<domain>:*` target grant only of `*` or the same domain wildcard,
-/// and an exact grant of `*`, its domain wildcard, or itself. That is
-/// what makes authored roles safe to judge by grant set rather than by
-/// id. An unresolvable target role is NOT a subset — its grants cannot
-/// be proven to be within the caller's, so the assignment needs
-/// `staff:manage_roles` and the downstream write still reports the
-/// missing role for a caller who holds it.
+/// # Errors
+///
+/// [`BridgeError::Core`] on store errors.
+#[cfg(test)]
 fn role_grants_subset_of_caller(
     store: &Store<'_>,
     caller_role: Option<&Role>,
     role_id: &str,
 ) -> Result<bool, BridgeError> {
-    let Some(role) = store.get_role(role_id)? else {
-        return Ok(false);
-    };
-    let grants = role.permission_keys();
-    Ok(match caller_role {
-        Some(caller) => grants.iter().all(|grant| caller.has_permission(grant)),
-        None => grants.is_empty(),
-    })
+    Ok(modules_staff::policy::role_grants_subset_of_caller(
+        store,
+        caller_role,
+        role_id,
+    )?)
 }
 
-/// The refusal for an authored role whose grant set is wider than its author's
-/// (M5).
-///
-/// One message covers every missing key, and it names at most the FIRST one the
-/// caller asked for — a key the caller typed, so naming it discloses nothing.
-/// It never enumerates the caller's own grants: that list is their authorization
-/// surface, not a hint.
-pub const ROLE_GRANT_REFUSAL: &str = "a role may only grant permissions its author holds";
-
-/// The requested grant keys, parsed the way [`Role::permission_keys`] parses a
-/// stored policy.
-///
-/// Malformed JSON yields an empty list — a list, never "everything". The write
-/// itself re-validates the same string core-side (`validate_permission_grants`)
-/// and refuses it, so a broken body cannot slip a grant past the subset check;
-/// at worst it reaches that validator with nothing to add.
-fn requested_role_grants(grants_json: &str) -> Vec<String> {
-    serde_json::from_str(grants_json).unwrap_or_default()
-}
-
-/// The caller's effective role, resolved exactly as authorization resolves it:
-/// the assignment row first, `users.role_id` as the legacy fallback (see
-/// [`effective_role_id`]).
-fn effective_caller_role(
-    store: &Store<'_>,
-    caller_user_id: &str,
-) -> Result<Option<Role>, BridgeError> {
-    let Some(user) = store.get_user(caller_user_id)? else {
-        return Ok(None);
-    };
-    let role_id = effective_role_id(store, &user)?;
-    Ok(store.get_role(&role_id)?)
-}
-
-/// Enforce the role-authoring grant ceiling (M5).
-///
-/// `staff:manage_roles` answers "may this caller author roles at all". It never
-/// answered "may this caller author a role that outranks the caller" — so before
-/// this check a branch manager holding that one key could mint a role carrying
-/// `sales:refund` (or `staff:manage_roles` itself) and hand it to an accomplice:
-/// a privilege escalation one write deep. The rule below is the one the
-/// assignment gate already applies to the role a USER may be given
-/// (`role_grants_subset_of_caller`): write only what you hold.
-///
-/// The comparison is against the REQUESTED final set, never against what the
-/// role currently carries, so removing a key is always allowed — including a key
-/// the author does not hold. Adding one the author lacks refuses the whole
-/// write: the grant set is stored and replaced wholesale, so there is no partial
-/// save to make.
-///
-/// The builtin Owner is exempt: it is the one org-global role whose seed is `*`,
-/// derived from `builtin_roles::OWNER` — the same constant the last-owner guard
-/// and `is_org_global_caller` already read, never a new name list. Admin is
-/// deliberately NOT exempt: its grant list is finite, and the ceiling is
-/// "what the author holds", not "what an org-global caller is". An unresolvable
-/// caller holds nothing, so every non-empty request is refused (fail closed).
+/// Enforce the role-authoring grant ceiling (M5). Delegates to
+/// [`modules_staff::policy::enforce_role_authoring_grants`].
 ///
 /// # Errors
 ///
-/// [`BridgeError::PermissionDenied`] carrying [`ROLE_GRANT_REFUSAL`] and the
-/// first missing key; [`BridgeError::Core`] on store errors.
+/// [`BridgeError::PermissionDenied`] carrying [`ROLE_GRANT_REFUSAL`]
+/// and the first missing key; [`BridgeError::Core`] on store errors.
 pub fn enforce_role_authoring_grants(
     store: &Store<'_>,
     caller_user_id: &str,
     requested: &[String],
 ) -> Result<(), BridgeError> {
-    let caller = effective_caller_role(store, caller_user_id)?;
-    if caller
-        .as_ref()
-        .is_some_and(|role| role.id == kasirmu_core::builtin_roles::OWNER)
-    {
-        return Ok(());
-    }
-    for key in requested {
-        if !caller.as_ref().is_some_and(|role| role.has_permission(key)) {
-            return Err(BridgeError::PermissionDenied(format!(
-                "{ROLE_GRANT_REFUSAL}; missing '{key}'"
-            )));
-        }
-    }
-    Ok(())
+    Ok(modules_staff::policy::enforce_role_authoring_grants(
+        store,
+        caller_user_id,
+        requested,
+    )?)
 }
 
-/// Enforce role-assignment policy (STAFF-02).
+/// Enforce role-assignment policy (STAFF-02). Delegates to
+/// [`modules_staff::policy::enforce_role_assignment_policy`].
 ///
-/// - Assigning a role whose grant set is not a subset of the caller's
-///   own grants requires `staff:manage_roles`. The Owner role (`*`) is
-///   the extreme case — a subset only of another `*` caller — and the
-///   Admin preset is the everyday one: a Manager (who holds
-///   `staff:create`/`staff:update` but not `staff:manage_roles`) may
-///   not create an Admin account with a caller-chosen PIN, nor promote
-///   a confederate to Admin, nor assign an authored role carrying keys
-///   the Manager lacks.
-/// - Editing an account whose CURRENT role already exceeds the
-///   caller's grants likewise requires `staff:manage_roles`, even when
-///   the target role is unchanged: resetting that account's PIN is
-///   taking over every grant it holds.
-/// - A caller may not change their own role (no self-promotion).
-/// - The last active Owner may not be deactivated, demoted, or edited away.
+/// # Errors
+///
+/// [`BridgeError::PermissionDenied`] for a policy refusal;
+/// [`BridgeError::Core`] on store errors.
 pub fn enforce_role_assignment_policy(
     store: &Store<'_>,
     caller_user_id: &str,
@@ -414,287 +206,70 @@ pub fn enforce_role_assignment_policy(
     target_role_id: &str,
     target_is_active: bool,
 ) -> Result<(), BridgeError> {
-    // The caller's effective role, resolved as authorization resolves
-    // it. Both command bodies gate on `staff:create`/`staff:update`
-    // before calling here, and that gate refuses an unreadable caller
-    // assignment outright, so the `users.role_id` fallback in
-    // `effective_role_id` only ever means a legacy row with no
-    // assignment. The unreadable check below keeps this function
-    // fail-closed even for a future caller that forgets the gate.
-    let caller_role = match store.get_user(caller_user_id)? {
-        Some(caller) => {
-            let role_id = effective_role_id(store, &caller)?;
-            store.get_role(&role_id)?
-        }
-        None => None,
-    };
-    let caller_role = caller_role.as_ref();
-
-    let mut needs_manage_roles = !role_grants_subset_of_caller(store, caller_role, target_role_id)?;
-
-    if let Some(target_id) = target_user_id
-        && let Some(target) = store.get_user(target_id)?
-    {
-        // Both spellings of the target's current role: the assignment
-        // authorization reads, and `users.role_id`. The writes keep
-        // them in sync, so a divergence is a corrupt-ish row — and a
-        // PIN reset on an account either spelling calls Admin is not
-        // a Manager's to make.
-        let mut current_role_ids = vec![target.role_id.clone()];
-        if let Some(assignment) = store.assignment_for_user(target_id)?
-            && assignment.role_id != target.role_id
-        {
-            current_role_ids.push(assignment.role_id);
-        }
-        for role_id in &current_role_ids {
-            if !role_grants_subset_of_caller(store, caller_role, role_id)? {
-                needs_manage_roles = true;
-            }
-        }
-    }
-
-    // An unreadable assignment row for either party cannot be proven
-    // to sit within the caller's grants (or to BE the caller's grants),
-    // so it takes the same `staff:manage_roles` arm; for the caller
-    // that check then denies on the corrupt row itself.
-    let (_, unreadable) = store.list_assignments_map_with_corrupt()?;
-    if unreadable.iter().any(|id| id == caller_user_id)
-        || target_user_id.is_some_and(|id| unreadable.iter().any(|u| u == id))
-    {
-        needs_manage_roles = true;
-    }
-
-    if needs_manage_roles {
-        require_permission_for_user(store, caller_user_id, permissions::STAFF_MANAGE_ROLES)?;
-    }
-
-    if let Some(target_id) = target_user_id {
-        // No self-promotion / self-deactivation: a user cannot change their
-        // own role and cannot deactivate their own account (STAFF-10).
-        if target_id == caller_user_id {
-            let caller = store
-                .get_user(caller_user_id)?
-                .ok_or_else(|| BridgeError::PermissionDenied("user not found".into()))?;
-            if caller.role_id != target_role_id {
-                return Err(BridgeError::PermissionDenied(
-                    "you cannot change your own role".into(),
-                ));
-            }
-            if !target_is_active {
-                return Err(BridgeError::PermissionDenied(
-                    "you cannot deactivate your own account".into(),
-                ));
-            }
-        }
-
-        // Last-owner protection: cannot deactivate/demote the last active Owner.
-        if let Some(target) = store.get_user(target_id)?
-            && target.role_id == kasirmu_core::builtin_roles::OWNER
-            && (target_role_id != kasirmu_core::builtin_roles::OWNER || !target_is_active)
-        {
-            let active_owners = store.count_active_owners()?;
-            if active_owners <= 1 {
-                return Err(BridgeError::PermissionDenied(
-                    "cannot deactivate or demote the last active Owner".into(),
-                ));
-            }
-        }
-    }
-
-    Ok(())
+    Ok(modules_staff::policy::enforce_role_assignment_policy(
+        store,
+        caller_user_id,
+        target_user_id,
+        target_role_id,
+        target_is_active,
+    )?)
 }
 
-/// The single refusal for "that account is outside your reach, or the reach
-/// you asked for exceeds your own" (H3).
+/// The caller's staff reach. Delegates to
+/// [`modules_staff::policy::caller_staff_reach`].
 ///
-/// ONE message covers three situations on purpose — the target is out of scope,
-/// the target does not exist, and the requested assignment is wider than the
-/// caller's own — so a refused caller cannot use the wording as an oracle for
-/// whether an out-of-scope account exists. It is also distinct from the gate's
-/// generic permission text, so a log reader can tell "wrong scope" from
-/// "missing `staff:update`" without the message naming the target.
-pub const STAFF_SCOPE_REFUSAL: &str =
-    "staff changes are limited to your own branch, store and permission scope";
-
-/// [`STAFF_SCOPE_REFUSAL`] as the error the staff writes return.
-fn staff_scope_refusal() -> BridgeError {
-    BridgeError::PermissionDenied(STAFF_SCOPE_REFUSAL.to_string())
-}
-
-/// Whether the caller administers staff org-wide: their effective role is the
-/// builtin Owner or Admin preset.
+/// # Errors
 ///
-/// Derived from the presets rather than invented: Owner holds `*`, and Admin's
-/// own description is "Global scope — everything except ownership transfer,
-/// billing, and irreversible org actions" (its grant list carries
-/// `staff:manage_roles`). MANAGER is deliberately NOT here even though
-/// `role_bypasses_workspace_assignment` lists it: that helper is documented as
-/// "sees every workspace IN ITS STORE" (MSL-21) — a store-level bypass, which
-/// is exactly the caller H3 must hold inside its own store and branch list.
-fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, BridgeError> {
-    let Some(user) = store.get_user(user_id)? else {
-        return Ok(false);
-    };
-    let role_id = effective_role_id(store, &user)?;
-    Ok(role_id == kasirmu_core::builtin_roles::OWNER
-        || role_id == kasirmu_core::builtin_roles::ADMIN)
-}
-
-/// The caller's staff reach: `Some(assignment)` restricts reads and writes
-/// alike to accounts that assignment covers, and `None` — meaning
-/// "unrestricted" — is reserved for an org-global Owner/Admin.
-///
-/// A caller with no assignment row is DENIED. It used to be the widest reach
-/// the schema could express (spec 0048 ruling 5), which made the accounts the
-/// RBAC model knew least about the ones able to rewrite anyone's staff record;
-/// `20261227_staff_assignment_backfill.sql` now gives every existing user the
-/// org-wide row that reading implied, so an absent row can only mean a user
-/// this database does not know, and it fails closed. A corrupt caller row also
-/// refuses — never reads as unrestricted.
+/// [`BridgeError::PermissionDenied`] carrying [`STAFF_SCOPE_REFUSAL`]
+/// for a caller with no readable assignment; [`BridgeError::Core`]
+/// on store errors.
 pub(crate) fn caller_staff_reach(
     store: &Store<'_>,
     caller_user_id: &str,
 ) -> Result<Option<Assignment>, BridgeError> {
-    if is_org_global_caller(store, caller_user_id)? {
-        return Ok(None);
-    }
-    match store.assignment_for_scope_verdict(caller_user_id) {
-        Ok(Some(reach)) => Ok(Some(reach)),
-        // Deny-by-default (H3 residual, 2026-12-26): no row is not "no limits".
-        // The backfill migration gives every migrated user the org-wide row the
-        // absent row used to imply, so this arm can only fire for a user the
-        // database does not know — and that caller must not administer staff.
-        Ok(None) | Err(CoreError::PermissionDenied(_)) => Err(staff_scope_refusal()),
-        Err(other) => Err(other.into()),
-    }
+    Ok(modules_staff::policy::caller_staff_reach(
+        store,
+        caller_user_id,
+    )?)
 }
 
-/// Whether `target_user_id` is inside `reach` (see [`caller_staff_reach`]).
-/// A target with no readable assignment is covered by nobody restricted —
-/// the same verdict the write policy gives it.
+/// Whether `target_user_id` is inside `reach`. Delegates to
+/// [`modules_staff::policy::staff_within_reach`].
+///
+/// # Errors
+///
+/// [`BridgeError::Core`] on store errors.
 pub(crate) fn staff_within_reach(
     store: &Store<'_>,
     reach: &Option<Assignment>,
     target_user_id: &str,
 ) -> Result<bool, BridgeError> {
-    match reach {
-        None => Ok(true),
-        Some(caller) => Ok(store.assignment_covers_assignment(caller, target_user_id)?),
-    }
+    Ok(modules_staff::policy::staff_within_reach(
+        store,
+        reach,
+        target_user_id,
+    )?)
 }
 
-/// Enforce staff-change reach (H3): the caller's own assignment must COVER the
-/// target's current assignment, and every assignment the caller asks for must be
-/// a SUBSET of the caller's own reach.
-///
-/// This is the half [`enforce_role_assignment_policy`] cannot answer. That
-/// function compares GRANT SETS — which permission keys a role carries — and
-/// never the caller's REACH: which branches, workspaces, store and resources the
-/// caller is scoped to. Without this check a branch manager holding
-/// `staff:update` could rewrite a user in another branch, hand out
-/// `branches_all`, or author a scope wider than their own.
-///
-/// Arms, in order:
-/// - **org-global caller** (Owner/Admin, `is_org_global_caller`) → allowed;
-///   this is the path every existing legit flow takes.
-/// - **caller with no assignment row** → REFUSED (deny-by-default, H3
-///   residual closed 2026-12-26). The backfill migration
-///   (`20261227_staff_assignment_backfill.sql`) gives every migrated user the
-///   org-wide row the absent row used to imply, so an absent row now means a
-///   user this database does not know. A corrupt row is refused too, never
-///   read as "no assignment".
-/// - **`target_user_id` given** → the target's assignment must be covered
-///   ([`Store::assignment_covers_assignment`]). A target row that is missing or
-///   unreadable is not covered, and a NONEXISTENT target returns the same
-///   refusal as an out-of-scope one — existence is never disclosed.
-/// - **`requested` given** → [`Assignment::grants`] for the branch/workspace
-///   dimensions plus the ADR #47 resource axis through
-///   [`Store::assignment_covers_resource`]. A requested `global` mode reads as
-///   all/all, so only a caller who already holds it can grant it.
-/// - **`requested` absent on a create** (`target_user_id` also absent) → refused
-///   for a restricted caller: the row `create_user_in_tx` writes when no spec is
-///   supplied is the schema default `global`/all/all, wider than every
-///   restricted caller. On an update the absent spec means "leave the scope",
-///   and the target's current scope was just proven to be within reach.
+/// Enforce staff-change reach (H3). Delegates to
+/// [`modules_staff::policy::enforce_staff_scope_policy`].
 ///
 /// # Errors
 ///
-/// [`BridgeError::PermissionDenied`] carrying [`STAFF_SCOPE_REFUSAL`] for every
-/// refusal above, and [`BridgeError::Core`] on store errors.
+/// [`BridgeError::PermissionDenied`] carrying [`STAFF_SCOPE_REFUSAL`]
+/// for every reach refusal; [`BridgeError::Core`] on store errors.
 pub fn enforce_staff_scope_policy(
     store: &Store<'_>,
     caller_user_id: &str,
     target_user_id: Option<&str>,
     requested: Option<&AssignmentSpec>,
 ) -> Result<(), BridgeError> {
-    let Some(caller) = caller_staff_reach(store, caller_user_id)? else {
-        return Ok(());
-    };
-    if let Some(target_id) = target_user_id
-        && !store.assignment_covers_assignment(&caller, target_id)?
-    {
-        return Err(staff_scope_refusal());
-    }
-    let Some(spec) = requested else {
-        return if target_user_id.is_some() {
-            Ok(())
-        } else {
-            Err(staff_scope_refusal())
-        };
-    };
-    if !caller.grants(spec) {
-        return Err(staff_scope_refusal());
-    }
-    let resource_covered = store.assignment_covers_resource(
+    Ok(modules_staff::policy::enforce_staff_scope_policy(
+        store,
         caller_user_id,
-        spec.scope_type,
-        spec.scope_id.as_deref().unwrap_or_default(),
-    )?;
-    if resource_covered != Some(true) {
-        return Err(staff_scope_refusal());
-    }
-    Ok(())
-}
-
-/// Whether `requested`'s scope differs from `current` on any field the write
-/// actually persists.
-///
-/// Compared on the EFFECTIVE dimension flags, with the id lists sorted and only
-/// where that dimension is a list, because `write_assignment_scope_on` DELETEs
-/// and re-INSERTs the dimension rows: the row order is not part of the grant, so
-/// `[a, b]` and `[b, a]` are the same scope and must not manufacture an audit
-/// event. Re-saving an unchanged scope therefore adds no row.
-fn assignment_changed(current: Option<&Assignment>, requested: &AssignmentSpec) -> bool {
-    let Some(current) = current else {
-        // No row to compare against: writing one IS a change.
-        return true;
-    };
-    if current.scope_mode != requested.scope_mode
-        || current.scope_type != Some(requested.scope_type)
-        || current.scope_id != requested.scope_id
-    {
-        return true;
-    }
-    let (current_branches_all, current_workspaces_all) = current.dimension_flags();
-    let (requested_branches_all, requested_workspaces_all) = match requested.scope_mode {
-        ScopeMode::Global => (true, true),
-        ScopeMode::Scoped => (requested.branches_all, requested.workspaces_all),
-    };
-    if current_branches_all != requested_branches_all
-        || current_workspaces_all != requested_workspaces_all
-    {
-        return true;
-    }
-    let sorted = |ids: &[String]| {
-        let mut ids = ids.to_vec();
-        ids.sort();
-        ids
-    };
-    let branches_changed =
-        !current_branches_all && sorted(&current.branches) != sorted(&requested.branches);
-    let workspaces_changed =
-        !current_workspaces_all && sorted(&current.workspaces) != sorted(&requested.workspaces);
-    branches_changed || workspaces_changed
+        target_user_id,
+        requested,
+    )?)
 }
 
 /// Sweep every session belonging to `user_id` except `keep_token` (STAFF-03),

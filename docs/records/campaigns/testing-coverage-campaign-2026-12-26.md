@@ -14005,3 +14005,562 @@ When an apply/pull reports `0` rows and the assertion prints only counts, put th
 into the assertion message. The guess ("add `track_serial`") cost one run; the message named
 `missing field track_serial`, then `is_active`, and the repair was mechanical. That message is now
 permanent.
+
+### The pre-flight is now a script (round 238)
+
+`bash scripts/verify/verify-rust-cov-preflight.sh` runs the three suites that own the pins the five
+breaks hit, with `--all-features` (the fifth break only fires there), and prints one OK line:
+
+```
+== gate audit (census pins) ==
+== bridge tax contract ==
+== mobile sync pull fixtures ==
+rust-cov-preflight: OK (three pin suites green under --all-features)
+```
+
+Under a minute warm; a wasted pair is ~35 minutes per run, so the trade is obvious.
+
+### Round 239 — the pair rule moved into the grader
+
+`--suggest` has decided every raise since round 196, but the *pair* rule -- take the lower of two
+confirming runs, never one run's number -- lived in the operator's head and in ad-hoc scripts. A
+crate can read half a point apart between two runs of the same tree (one flipped branch in a shared
+helper is enough), so the rule is not a formality.
+
+`verify-coverage-floors.py --suggest --json A --also B` now applies it: one row per crate, the
+proposal computed from `min(measured A, measured B)`, with both measurements printed. Two self-test
+cases pin it -- agreeing runs still propose `measured - 2`, and a crate that reads 100% in one run
+and 91% in the other proposes nothing at all.
+
+```
+$ python3.12 scripts/verify/verify-coverage-floors.py --suggest --json cov/a.json --also cov/b.json
+ratchet candidates from the PAIR (lower run - 2.0, floored to 0.1; RAISES only):
+  raise  foundation                    97.0 ->  97.4   (measured 99.5% / 99.5%)
+```
+
+## Round 240 — the first Rust pair of the campaign, and 18 crate floors ratcheted (2026-12-28)
+
+Six rounds of red-HEAD repair preceded this measurement, and that order was not optional: a
+workspace floor measured on a suite that aborts at test 4,500 is a number about the abort, not about
+the code.
+
+### The pair
+
+| run | tests | failures | workspace |
+|---|---|---|---|
+| A | 17,519 run, 17,519 passed, 17 skipped | 0 | 86.1% (123,939 / 143,961 lines) |
+| B | 17,519 run, 17,519 passed, 17 skipped | 0 | 86.0% (123,878 / 143,961 lines) |
+
+The DENOMINATOR is identical to the line -- 143,961 in both runs -- and the crate set is the same,
+which is the property that makes a pair meaningful. The numerator moves by 61 lines across TWO
+crates (`kasirmu-core` 92.7 -> 92.5, `platform-startup` 96.3 -> 96.4): the familiar one-flipped-arm
+jitter in a shared helper.
+
+Workspace coverage is **86.1%**, up from **84.7%** when the floors were last confirmed (round 156,
+2026-12-27) -- 1.4 points of real growth with no coverage-specific Rust work from this campaign.
+
+### The ratchet
+
+Eighteen floors moved, every one to `min(A, B) - 2.0`:
+
+| crate | floor | measured |
+|---|---|---|
+| kasirmu-crypto | 92.8 -> 97.7 | 99.7% |
+| modules-tax | 91.6 -> 96.3 | 98.4% |
+| platform-instance-guard | 90.1 -> 96.3 | 98.3% |
+| modules-inventory | 90.5 -> 96.0 | 98.0% |
+| kasirmu-notification | 94.6 -> 96.8 | 98.8% |
+| kasirmu-reporting | 96.1 -> 96.8 | 98.9% |
+| foundation | 97.0 -> 97.4 | 99.5% |
+| kasirmu-lan | 89.2 -> 91.6 | 93.6% |
+| kasirmu-logging | 90.9 -> 93.8 | 95.8% |
+| kasirmu-local-api | 92.3 -> 93.2 | 95.2% |
+| platform-sync | 90.1 -> 91.3 | 93.4% |
+| qris-core | 91.2 -> 93.0 | 95.1% |
+| kasirmu-api | 91.3 -> 92.4 | 94.5% |
+| kasirmu-cli | 92.4 -> 93.3 | 95.4% |
+| kasirmu-cloud | 89.3 -> 89.4 | 91.5% |
+| kasirmu-hal | 91.5 -> 92.2 | 94.3% |
+| kasirmu-payment | 92.6 -> 93.5 | 95.5% |
+| kasirmu-plugin | 93.4 -> 93.5 | 95.5% |
+
+The other twenty floors did not move, and the suggester is why we know that is right rather than
+lazy: every one already sits at `measured - 2.0`, so `--suggest` proposes nothing. Two crates
+illustrate the rounding discipline -- `kasirmu-core` reads 92.5% against a 90.4 floor (92.5 - 2.0 =
+90.5 at one decimal, but the unrounded 92.49 gives 90.4, so no row), and `platform-startup` reads
+96.3% against 94.4 (96.3 - 2.0 = 94.3, BELOW its floor, so nothing).
+
+After the write, the grader gates BOTH reports at the new floors and `--suggest --also` answers
+`nothing to raise` -- the manifest is exactly at its measurements again.
+
+### Lessons
+
+1. **A ratchet is only as good as the run behind it.** Five repairs and two environment fixes were
+   the price of a measurement; the numbers above are the first ones in six months that describe the
+   suite rather than its breakage.
+2. **Growth came from other lanes' tests, not from this campaign's.** Rust coverage rose 1.4 points
+   while the campaign worked on the UI floor -- worth stating plainly, because it means the Rust
+   floor had been drifting ABOVE the true value's slack, not below it.
+3. **The pair rule earned its keep immediately**: it is what kept `kasirmu-core` from being raised to
+   90.5 on run A's 92.7% when run B read 92.5%.
+
+## Round 241 — a fresh UI pair, and the pair rule reaches the UI grader (2026-12-28, UI)
+
+Round 240 left both floor families exactly at `measured - 2.0`, so the UI side needed a fresh
+measurement before anything could move: the last pair (`uicov230`) predated four rounds of test
+additions. This round took that pair and found **nothing stale** -- which is a result worth recording,
+because the previous three rounds had assumed otherwise.
+
+### The pair
+
+| run | tests | lines | statements | functions | branches |
+|---|---|---|---|---|---|
+| A | 16,799 passed, 3 skipped, 1 todo | 36,728/37,078 = 99.05% | 41,528/42,348 = 98.06% | 11,087/11,267 = 98.40% | 27,004/29,424 = 91.77% |
+| B | 16,799 passed, 3 skipped, 1 todo | 36,728/37,078 = 99.05% | 41,528/42,348 = 98.06% | 11,087/11,267 = 98.40% | 27,004/29,424 = 91.77% |
+
+Identical to the last digit on every metric -- including branches, which had jittered by one or two
+arms in earlier pairs. `--suggest` on each run, and then on the pair, answers `nothing to raise`:
+every aggregate and every one of the 34 areas already sits within 2.0 points of its floor.
+
+### The instrument: `--also` on the UI grader
+
+The UI grader could rank a single summary but had no pair mode, so area raises were judged by
+eyeballing two runs' `--suggest` output -- exactly the operator habit the Rust side replaced in round
+239. `verify-ui-coverage-floors.py --suggest --summary A --also B` now computes each proposal from
+the per-metric MINIMUM and prints both measurements:
+
+```
+$ python3.12 scripts/verify/verify-ui-coverage-floors.py --suggest \
+    --summary uicov241/a/coverage-summary.json --also uicov241/b/coverage-summary.json
+ui-coverage-floors --suggest: nothing to raise (the LOWER of the two runs is within
+  2.0 of every floor; 34 area(s) graded)
+```
+
+Two self-test cases pin the rule, and the first one needed the fixture fixed before it was honest:
+a synthetic pair of 100% and 87.6% against the REAL per-metric floors proposes three raises
+(statements, functions, branches all floor lower than 87.6 - 2.0), so the case now uses a uniform
+85.7 floor to test the pair rule instead of the branch floor.
+
+### Lessons
+
+1. **"The floors are stale" is a hypothesis, not a finding.** Three rounds assumed the UI floors
+   lagged the measurements; a fresh pair says they do not, and the cost of checking was six minutes.
+2. **A jitter-tolerant instrument beats a careful operator.** Both graders now take the lower of two
+   runs mechanically, so the rule cannot be forgotten under time pressure.
+3. **A self-test fixture that borrows the real manifest tests the manifest.** Use uniform floors when
+   the rule under test is about the pair, not about which metric has headroom.
+
+## Round 242 — the Redis lane was dark because nobody started it (2026-12-28)
+
+`kasirmu-cloud` is the weakest measured crate (91.5%), and its weakest file is
+`apps/cloud-server/src/redis_backend.rs` at **23 of 131 lines (18%)**. The file's own test module
+explains why: every integration test returns early unless `OZ_TEST_REDIS_URL` is set, and the pair
+recipe only ever exported `OZ_TEST_PG_URL`. The tests existed, were honest, and had never been run.
+
+Starting a Redis and pointing the suite at it:
+
+```
+OZ_TEST_PG_URL=postgres://postgres:postgres@localhost:15432/oz_cov_233 \
+OZ_TEST_REDIS_URL=redis://127.0.0.1:16379 \
+cargo test -p kasirmu-cloud --all-features --bin kasirmu-cloud
+test result: ok. 818 passed; 0 failed; 0 ignored
+```
+
+818 green; without `OZ_TEST_REDIS_URL` the same command leaves 40 PG-integration failures because
+both services are gated the same way. A Redis has been running locally all along
+(`ca1-redis-16379`, `redis:7-alpine`, `127.0.0.1:16379`) -- the environment was there, the recipe
+was not.
+
+The pair recipe now exports BOTH URLs, and a full confirming pair was launched with the second one
+in place. This is the cheapest coverage in the campaign so far: no new test was written, a 
+
+service was wired up.
+
+### Lesson
+
+**A service-gated test module reports zero even when its tests are unconditional.** The skip is at
+the top of each test, so the file reads as 'tested' in review and as 'dark' in coverage, and nothing
+in between ever complains. When a crate's measurement sags, check its environment variables before
+its assertions.
+
+### Round 243 — the pre-flight now refuses to measure a dark service lane
+
+The pre-flight from round 238 ran the three pin suites but said nothing about services, which is the
+hole round 242 fell through: a crate whose integration tests skip on a missing URL measures as dark
+and looks tested. It now demands both URLs and proves each endpoint accepts a connection
+(`/dev/tcp`, so no client binary is needed):
+
+```
+== services ==
+  postgres reachable at localhost:15432
+  redis reachable at 127.0.0.1:16379
+```
+
+With either variable unset it exits 2 with the reason (`OZ_TEST_REDIS_URL is unset -- a
+service-gated lane would measure as dark`) instead of quietly reporting a floor that describes half
+the suite.
+
+## Round 244 — two environment facts before the next ratchet (2026-12-28)
+
+### The Redis lane is in CI too, so the cloud raise is safe
+
+`dev-ci.yml`'s coverage job (and the PG lane's twin) already ship a `redis:7-alpine` service and
+export `OZ_TEST_REDIS_URL: redis://localhost:6379`, with a comment that says exactly what round 242
+re-learned locally: *without both, the tests skip and `redis_backend.rs` sits dark*. So the
+redis-enabled pair measures the same code CI measures; raising `kasirmu-cloud` on it cannot put the
+CI floor above what CI itself sees. The round-240 floors were, if anything, conservative for that
+crate.
+
+### Three ignored tests in `platform-sync` are winnable, but not for free
+
+`grep '#[ignore'` finds 42 skipped tests. Most are platform-gated (Keychain / `org.freedesktop.secrets`
+/ pending dispatch), but three in `platform/sync/tests/pg_integration.rs` say only *"requires a
+disposable PostgreSQL instance"* -- and this machine has one. With a `ozsync` role and database
+created in the test container, all three pass in **0.20 s**:
+
+```
+PG_SYNC_TEST_URL=postgresql://ozsync:ozsync@127.0.0.1:15432/ozsync \
+cargo test -p platform-sync --features pg --test pg_integration -- --ignored
+test result: ok. 3 passed; 0 failed
+```
+
+They cover the retention/anchor logic in `PgTransport` -- the weakest remaining crate
+(`platform-sync` 93.4%). They were left `#[ignore]`d because the DSN is hardcoded to a local
+`ozsync` database that CI does not have, so un-ignoring them today would turn three skips into three
+CI failures. The safe path is the one every other service-gated module uses -- gate on
+`PG_SYNC_TEST_URL` and return early when unset -- **plus** a CI service change so the floor and the CI
+measurement stay the same number. That CI change is not this department's to make alone, so the
+three tests are recorded here with their proof rather than switched on.
+
+### Round 245 — the exact invocation for those three tests
+
+The `--ignored` libtest path proved them, but a coverage pair runs nextest, so the invocation that
+matters is this one:
+
+```
+PG_SYNC_TEST_URL=postgresql://ozsync:ozsync@127.0.0.1:15432/ozsync \
+cargo nextest run -p platform-sync --features pg --run-ignored ignored-only
+Summary [1.238s] 29 tests run: 29 passed, 885 skipped
+```
+
+`ignored-only` runs the crate's three PG tests plus the 26 ordinary ones (the other ignored tests in
+the crate are not PG-gated and were fine), and `--no-report` + `cargo llvm-cov report` is the
+documented way to fold a second pass into one report. It has NOT been wired into the pair: the
+target directory is shared with the running pair, and a merge pass there would corrupt its profraw.
+Noted for the next recipe revision, with the same CI caveat as above.
+
+## Round 246 — the Redis pair lands, and five crate floors move (2026-12-28)
+
+The pair launched in round 242 (with `OZ_TEST_REDIS_URL` exported) completed both runs:
+
+| run | tests | failures | workspace |
+|---|---|---|---|
+| A | 17,566 run, 17,566 passed, 17 skipped | 0 | 86.3% (124,312 / 144,084 lines) |
+| B | 17,566 run, 17,566 passed, 17 skipped | 0 | 86.2% (124,246 / 144,084 lines) |
+
+Identical denominator again (144,084 lines), with the usual one-crate jitter -- this time
+`kasirmu-core` at 93.1% / 92.9%. The pair proposal therefore takes 92.9 - 2.0 for that crate, not the
+93.1 a single run would have claimed.
+
+### Five floors raised
+
+| crate | floor | measured (A / B) |
+|---|---|---|
+| kasirmu-cloud | 89.4 -> 90.3 | 92.4% / 92.4% |
+| kasirmu-core | 90.4 -> 90.8 | 93.1% / 92.9% |
+| modules-inventory | 96.0 -> 96.4 | 98.4% / 98.4% |
+| modules-sales | 93.0 -> 95.3 | 97.3% / 97.3% |
+| modules-staff | 91.6 -> 96.8 | 98.9% / 98.9% |
+
+`kasirmu-cloud` is the round's real prize: it was the weakest crate in the campaign and it moved
+because a Redis was started, not because a test was written. The other four rose on other lanes'
+tests landing between rounds.
+
+After the write: both reports gate OK, `--suggest --also` answers `nothing to raise`, `--self-test`
+and the ten-rung shell ladder stay green.
+
+### A trap worth recording
+
+Adding a `platform-sync` test at the end of `queue_tests.rs` by splicing at `rfind('}')` cut the last
+test function's closing brace and nested the new test INSIDE it. cargo compiled the file without
+complaint and the filter ran `0 tests` -- the tell that the test was not at module level. Reverted
+rather than patched; the test (a legacy `stock.movement` envelope case) is worth redoing at EOF with
+an append, never a splice.
+
+## Round 247 — a legacy replay test, worth one line and one contract (2026-12-28)
+
+`platform-sync` is the weakest remaining crate (93.5%), and `queue/legacy_apply.rs` looked promising:
+its `apply_remote` arm handles the deprecated non-atomic mirror of the CRDT stock-movement envelope.
+A test now pins that contract — both sides of the envelope land in ONE apply, and replaying an
+already-applied item adds no row:
+
+```
+test queue::tests::apply_remote_stock_movement_envelope_applies_both_sides_and_skips_a_replay ... ok
+```
+
+Measured honestly, it is worth **one line**: `legacy_apply.rs` moved 245/268 (91.4%) -> 246/268
+(91.8%) and the crate total stayed 515/551 (93.5%). The envelope path was already exercised by the
+atomic arm's tests through the same applier, which is why the cluster was smaller than the raw dark
+count suggested. The test is kept for the CONTRACT (replay idempotence is the property a daemon
+depends on), not for the point.
+
+### Where the rest of platform-sync's darkness actually is
+
+Measured from the pair's second run, as dark line RANGES rather than file totals:
+
+| file | dark lines | first ranges |
+|---|---|---|
+| `pg_transport.rs` | 103 | 153, 631, 641, 653, 663, 680, 684, 791, 797, 800, 851-852, 868 |
+| `queue.rs` | 63 | 190, 202, 205, 207, 210, 245, 305, 311, 351, 434-435, 460, 495 |
+| `queue/legacy_apply.rs` | 50 | 52, 62, 71, 75, 91-92, 99-100, 108, 121, 123, 136, 138, 140 |
+| `daemon_tick.rs` | 40 | 91, 105-106, 110, 221, 229, 271, 278, 286, 305, 442, 451, 459 |
+| `image_push.rs` | 35 | 43, 47-51, 61-62, 64, 109-110, 114-115, 157, 164, 223-225, 229, 239-240 |
+
+`pg_transport.rs` is dominated by the PG-gated path the three ignored tests would light (rounds
+244-245), so its 103 lines are blocked on the CI-parity decision rather than on new tests. The
+next reachable targets are `queue.rs`'s retry/backoff arms and `daemon_tick.rs`'s timer branches.
+
+### Round 247 — a new crate arrived and the grader refused to see it
+
+`4f171c115` (another lane) extracted the topology DB layer into `modules-topology` and registered a
+floor for it at the modules/support tier, with a decision note saying it is provisional until the
+next canonical pair. The crate was in the manifest and in the workspace, but not in the grader's
+`CRATE_PREFIXES`, so every run printed:
+
+```
+FAIL  modules-topology: a floor is recorded but CRATE_PREFIXES has no path for it, so it was never measured
+```
+
+The mapping is added (`modules/topology/`), and the grader keeps its other half of the contract: on a
+report taken BEFORE the crate existed it now says `no files under 'modules/topology/' in the report
+-- either the crate moved or the report is from a partial run`, which is exactly right. The 80.0
+floor stays provisional until a pair measured after the extraction, and `--suggest` will ratchet it
+to measured-2 then.
+
+## Round 248 — how the payment dialog closes, and a census that drifted again (2026-12-28)
+
+### A sixth red HEAD, found in three minutes because the preflight was in front of the pair
+
+`5cfccc9cf` moved the tablet's copy of the capability projection into
+`kasirmu_bridge::subscription::SubscriptionReadPolicy`. That projection contained
+`gate_permission`, the feature-to-permission map, so the tablet `subscription` module's own
+census fell from ten permission keys to one (`SETTINGS_READ`, required by its three remaining
+doors) and `gate_audit` failed:
+
+```
+subscription  keys  pin [ANALYTICS_VIEW, ... 10 keys ...]  source [SETTINGS_READ]
+```
+
+The pin is re-censused to `("subscription", 3, &["SETTINGS_READ"])` with a comment naming the
+commit and saying where the feature map is measured now (the bridge). `cargo test -p kasirmu-app
+--test gate_audit` -> 26 passed. Commit `a5efe1715`.
+
+Process lesson, and it cost one aborted pair (both runs exited 100 in under four minutes): the
+launch line piped the preflight into `tail`, and a pipeline's status is the LAST command's. The
+preflight failed loudly and the pair started anyway. Run the preflight unpiped, or with
+`set -o pipefail`, before launching anything that costs 35 minutes a run.
+
+### The slice: the backdrop path nobody had clicked
+
+`PaymentModal.tsx` had 31 dark statements and 84 dark arms. Three of them sit in
+`handleBackdropClick`, which had never executed a single line in its decisive arms: every earlier
+case either pressed the X button or reached the receipt screen. Four cases now drive it
+(`ui/src/__tests__/PaymentModalSaleFlow.test.tsx`, describe 'dismissal semantics (round 248)'):
+
+| case | arm it pins |
+|---|---|
+| backdrop click starts the exit and closes on the timer | `animateLeave(onClose)` (2113) |
+| a click that bubbled from the panel is ignored | `e.target !== e.currentTarget` (2110) |
+| a click while the sale is committing is ignored | `processing \|\| done` (2111) |
+| a nested customer-search dialog owns the click | `showCustomerSearch \|\| showQr` (2112) |
+
+Measured with a targeted v8 run on the file: 2110 -> 4 hits, 2111 -> 1, 2112 -> 1, 2113 -> 1
+(previously 0 for the two return arms and for the animate call in this path). The exit itself is a
+300 ms timer on `leaving` (`2092`, `setTimeout(handleLeaveEnd, MS_300)`), not an animationend, so
+the close assertion waits rather than firing a synthetic event.
+
+Harness trap: the customer roster reader must answer with an ARRAY. The overlay renders a DERIVED
+list, so the shared mock's `{}` default throws `customerSearchResults.map is not a function` — and
+the throw lands in a jsdom event listener, which reports as an uncaught error rather than a test
+failure attribution.
+
+### Dead on arrival
+
+`:327` `if (!leaving) return;` inside `handleLeaveEnd` cannot return early: the only caller is the
+effect at `2085-2089`, which is guarded by `if (!leaving) return` on the same render and clears its
+timer on cleanup, so no second call can arrive with `leaving` false. A guard that mirrors the
+effect which schedules it is the same class as a button mirroring its own `disabled`.
+
+## Round 249 — the shortfall parser's four gates, and a catch that cannot run (2026-12-28)
+
+`PaymentModal.tsx`'s settle catch turns a backend rejection back into a `PartialStockResult` by
+finding the first `{` in the rejection text and parsing from there. The reason it exists is
+recorded in the file: an `instanceof Error` check silently disabled the stock-shortfall dialog on
+every real device, because the shell sends `AppError` as a plain tagged object and `String()` of
+that is `"[object Object]"`, which has no brace. Four arms, none of which had ever run, are now
+each pinned by one case in `ui/src/__tests__/PaymentModalSaleFlow.test.tsx` (describe
+'stock-shortfall parsing (round 249)'):
+
+| arm | case |
+|---|---|
+| `2126` no `{` in the message -> null | rejects with `AppError: transport closed` |
+| `2130` accepted payload -> the dialog | a real shortfall envelope -> `.shortfall-overlay` |
+| `2132` parses but is not a shortfall -> null | `{requiresResolution:false, shortfalls:[]}` |
+| `2134` malformed JSON -> the catch's null | `{\"requiresResolution\": true, \"shortfalls\": [` |
+
+Measured with a targeted v8 run: 2126 -> 1, 2130 -> 1, 2132 -> 1, 2134 -> 1. The negative cases
+also assert the generic surface the operator actually sees (`.payment-error-banner`), so a future
+regression cannot pass by simply showing nothing.
+
+### Dead on arrival: the KDS catch around the fan-out
+
+Both settle paths wrap `loadKdsOrders` / `printKitchenChits` / `publishFiredCourses` in a try/catch
+that toasts `payment-toast-kds-failed` (`1218-1222` and `2009-2013`). That catch cannot run:
+
+- `loadKdsOrders` (931-955) catches its own rejection, calls `onError`, and returns `[]` — its doc
+  comment says "this never throws";
+- `printKitchenChits` (958-...) catches per order and toasts;
+- `publishFiredCourses` (886-914) catches per course and toasts.
+
+Every failure is already reported by the callee, and nothing between them can throw (a Map set and
+an array map over plain values). So the four statements are dead, and the toast they would raise is
+already raised by each callee with the same message.
+
+## Round 250 — the swipe that goes back (2026-12-28)
+
+The tablet's back gesture on the payment dialog is a `useSwipe` right handler that calls
+`animateLeave(onClose)` when the sale is neither committing nor done (`PaymentModal.tsx:334-336`).
+The call had never executed: every dismissal case used a pointer, and the gesture is touch-only.
+
+One case now drives it, and pins the threshold from the other side in the same test:
+
+| gesture | expectation |
+|---|---|
+| touchstart 10 -> touchend 40 (30 px) | nothing happens, no exit class |
+| touchstart 10 -> touchend 140 (130 px, 4 px vertical drift) | the dialog closes |
+
+`useSwipe` (ui/src/hooks/useSwipe.ts) qualifies a swipe only when the horizontal distance exceeds
+BOTH the vertical drift and 50 px, and the gesture lasts at most 300 ms; `fireEvent.touchStart` with
+`touches` and `fireEvent.touchEnd` with `changedTouches` is enough under jsdom — no timers needed
+beyond the dialog's own 300 ms exit. Measured: `:336` 0 -> 1.
+
+### Screening that ended in a revert: `queue.rs`'s dedup scan
+
+`platform/sync/src/queue.rs` was the next candidate by dark-line count, and the dedup fallback
+(`196-214`) looked like the gap: it skips pending payloads that are not JSON, and the semantic
+dedup test only feeds valid variants. A test was written for exactly that input class — a legacy
+row with payload `not json at all`, then a real enqueue that must NOT be suppressed:
+
+- with the test: `queue.rs` 663/715 lines
+- without it (the pair-233 report): `queue.rs` 663/715 lines
+
+Identical. The `if let Ok(...)` false arm was already exercised by the semantic test's
+non-matching rows, and cargo-llvm-cov's JSON carries **no branch data** (every Rust file reports
+`branches 0/0`), so an arm-level delta cannot be shown at all. Per the round-228 rule — a case that
+flips nothing against the pair is reverted rather than kept as redundant — the test was reverted.
+
+The transferable fact: on the Rust side, rank by DARK LINES only. There is no branch counter to
+rank by, which is why the UI rounds (v8, with per-arm counts) can hunt single arms and the Rust
+rounds cannot.
+
+## Round 251 — three dead arms in the retail screen, and a ranking that finally runs at HEAD (2026-12-28)
+
+The retail POS screen was ranked from a FRESH targeted run of its own seven suites rather than
+from the round-241 pair, because the pair's line numbers had drifted: 222 tests, `RetailPosScreen.tsx`
+1203 statements with **62 dark** and **117 dark arms**. Three candidates were chased; all three are
+dead, and each proof is a measurement rather than an opinion.
+
+### `:392` — the undo bar's empty-stack guard
+
+`handleUndoRemove` returns early when the undo stack is empty. The only route would be tapping Undo
+while the bar animates out, so the case was written to do exactly that: remove a line, tap Undo (stack
+empties, `useExitAnimation` starts the exit), then look for the button again. Measured: after the tap
+the `.retail-undo-bar` is already GONE from the DOM (`stillMounted` null), so the second tap cannot
+happen — `:392` reads 0 hits while `:393`/`:401` read 1. A guard whose control unmounts with the
+state it guards.
+
+A related observation from the first draft of that case, worth recording because it looks like a bug
+and is not one: two clicks dispatched in ONE `act()` both see the pre-flush stack and restore the
+line twice. React flushes between two real events, and the bar is gone after the first, so no operator
+can produce it.
+
+### `:2014` / `:2015` — the Escape cascade's credit and quick-return arms
+
+The screen's Escape handler closes the credit-reminders panel and the quick-return panel. Both panels
+open without closing anything else, yet the cascade never runs: the handler's FIRST line is
+`if (isAnyModalOpen()) return;` (`1988`, an `[aria-modal="true"]` query via modal-guard), and both
+overlays are `role="dialog" aria-modal="true"` — `RetailModals.tsx:418-426` for credit,
+`:871-880` for quick return — each carrying its own `onKeyDown` Escape. Measured with the test in
+place: `:2014` 0, `:2015` 0, while the shortcut that OPENS the credit panel (`:2068`) reads 1.
+
+This is the third instance of one class in this campaign: an Escape arm below an ARIA-modal guard,
+where the modal itself owns the key. Rounds 226 and 232 found the same shape on the restaurant menu
+editor and in PosScreen's overlay cascade.
+
+### What changed about the method
+
+Two of the three candidates above were written as tests first and measured second, and both tests
+were REVERTED once the targeted report showed zero new lines. The cheap order is the other way
+round: read the handler, then run its own suite with coverage on that one file, and only then write
+anything. A file-scoped coverage run costs about 40 seconds and answers the question the doc used to
+answer after the fact.
+
+## Round 252 — the second confirming rust pair, and a ratchet that is running out of runway (2026-12-28, backend)
+
+The pair owed since round 250 finished: `rustpair248`, launched 08:24:46 on HEAD `a5efe1715`,
+`--workspace --all-features`, PG + Redis attached, two full runs.
+
+| run | window | tests | result | workspace |
+|-----|--------|-------|--------|-----------|
+| A | 08:24:46 → 08:38 (636 s of test time) | 17,735 | 17,735 passed, 17 skipped, exit 0 | 86.4% (124,800/144,414) |
+| B | 08:38:56 → 08:52 (580 s) | 17,735 | 17,735 passed, 17 skipped, exit 0 | 86.4% (124,734/144,414) |
+
+Identical denominators (144,414 lines), 66 lines of jitter between the runs, gate `OK` on BOTH
+reports with 39 crates graded.
+
+### Two raises, not twenty
+
+`--suggest --also` (the pair-minimum rule from round 239) proposed exactly two:
+
+| crate | floor | measured (A / B) |
+|-------|-------|------------------|
+| kasirmu-app | 14.5 → **14.9** | 16.9% / 16.9% |
+| kasirmu-lan | 91.6 → **91.7** | 93.8% / 93.8% |
+
+Every other crate already sat within two points of its floor, so the ratchet is converging: the
+previous two pairs moved 41 floors between them, this one moved two. The genuine low outlier is
+still `kasirmu-app` (the desktop shell) at 16.9%, whose floor rides its measured value rather than
+the Critical tier's 90 — a shell that mostly forwards IPC is measured by the commands behind it.
+
+### modules-topology is no longer provisional
+
+The crate registered on creation with a provisional floor of 80.0 (round 247's note). Another lane
+closed that out on its own bridge pair (`70b59f094`, floor 98.0); this pair measures it at **100.0%**
+and the grader agrees (`ok modules-topology: 100.0% >= 98.0%`). The provisional-floor note is gone
+from the manifest and this pair is the evidence the 98.0 stands on.
+
+### What the pair cost, and the trap it repeated
+
+The launch line in round 248 was `preflight | tail -6 && pair.sh` — a pipeline returns the LAST
+command's status, so a failing preflight would have started both runs anyway. This launch ran the
+preflight unpiped and the pair only on its success. The pair itself is ~50 minutes of wall clock for
+two runs, which is why a red pin suite found by the preflight is worth far more than one found at
+minute 40 of run A.
+
+### The retail screen's cart-creation toast
+
+One more statement fell out of the retail screen the same round: `RetailPosScreen.tsx:1495`, the
+catch of `ensureCart()` — the only writer of `cartId`. Nothing in the suite had ever made
+`startSaleScoped` fail: the shared mock resolves `{ cartId: 'cart-1' }`, so every case already had a
+cart and the failure path had never been typed.
+
+The case renders a MANAGER session (`isManager: true`, delivered through a hoisted flag the
+`AuthContext` mock reads — its default is false, so the other 72 cases keep their cashier), seeds one
+cart line, rejects `startSaleScoped` once, clicks the line's `Override price for …` control (the only
+caller of `onEnsureCart` on its happy path) and asserts the `Failed to create sale cart` toast plus
+that `addLineScoped` never ran. Measured: `:1495` and `:1496` 0 → 1.
+
+The trap worth keeping: the cart panel renders the POS-state mock's `lines`, not the screen's own
+cart, so clicking a product tile cannot put anything in it. Seed the line through
+`createUsePosStateMock({ lines: [...] })` — the first draft of this case clicked a tile and found no
+override button at all.

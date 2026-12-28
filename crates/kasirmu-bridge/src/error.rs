@@ -138,10 +138,72 @@ impl From<kasirmu_core::CoreError> for BridgeError {
     }
 }
 
+impl From<modules_staff::policy::StaffPolicyError> for BridgeError {
+    fn from(e: modules_staff::policy::StaffPolicyError) -> Self {
+        // Arm-for-arm: authorization refusals stay PermissionDenied,
+        // caller-named refusals stay Invalid, and a store fault keeps
+        // its Core discriminator and message — the wire shape the
+        // staff policy bodies produced before they moved to
+        // modules-staff.
+        use modules_staff::policy::StaffPolicyError as E;
+        match e {
+            E::PermissionDenied(message) => Self::PermissionDenied(message),
+            E::Invalid(message) => Self::Invalid(message),
+            E::Core(core) => Self::from(core),
+        }
+    }
+}
+
 impl From<modules_currency::CurrencyError> for BridgeError {
     fn from(e: modules_currency::CurrencyError) -> Self {
         let core: kasirmu_core::CoreError = e.into();
         core.into()
+    }
+}
+
+impl From<modules_sales::pos_helpers::PosHelperError> for BridgeError {
+    fn from(e: modules_sales::pos_helpers::PosHelperError) -> Self {
+        // Arm-for-arm: caller-named refusals stay Invalid, corrupt
+        // stored payloads stay Internal, and core failures keep their
+        // typed discriminator — the wire shape the POS helpers
+        // produced before they moved to modules-sales.
+        use modules_sales::pos_helpers::PosHelperError as E;
+        match e {
+            E::Invalid(message) => Self::Invalid(message),
+            E::Internal(message) => Self::Internal(message),
+            E::Core(core) => core.into(),
+        }
+    }
+}
+
+impl From<modules_topology::TopologyError> for BridgeError {
+    fn from(e: modules_topology::TopologyError) -> Self {
+        // Arm-for-arm: core failures keep their typed discriminator and
+        // message, raw SQLite faults keep the Core/Db `sqlite: ` shape,
+        // and Invalid/PermissionDenied/Internal/TopologyValidation are
+        // rebuilt field-for-field — the wire shape the topology bodies
+        // produced before they moved to modules-topology.
+        use modules_topology::TopologyError as E;
+        match e {
+            E::Core(core) => core.into(),
+            E::Db(db) => db.into(),
+            E::Invalid(message) => Self::Invalid(message),
+            E::PermissionDenied(message) => Self::PermissionDenied(message),
+            E::TopologyValidation {
+                code,
+                node_id,
+                wire_id,
+                port_id,
+                message,
+            } => Self::TopologyValidation {
+                code,
+                node_id,
+                wire_id,
+                port_id,
+                message,
+            },
+            E::Internal(message) => Self::Internal(message),
+        }
     }
 }
 

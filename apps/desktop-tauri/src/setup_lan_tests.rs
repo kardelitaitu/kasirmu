@@ -123,3 +123,105 @@ fn loopback_auto_provision_is_stable_across_reload() {
     let second = load_or_create_loopback_psk_v2(&db).expect("reloads");
     assert_eq!(first.salt_hex(), second.salt_hex());
 }
+
+#[test]
+fn padded_tenant_ids_match_after_trimming() {
+    // The CRDT tenant gate compares exactly; a padded stored
+    // license.tenant_id (or padded wire tenant) mismatched the same
+    // tenant unpadded and every replicated delta was skipped on the
+    // desktop. A whitespace-only tenant is unstamped, not a tenant
+    // named spaces (which also mismatched every real batch).
+    let store = trimmed_tenant_id(Some(" tenant-a \n".to_string()));
+    let batch = trimmed_tenant_id(Some("tenant-a".to_string()));
+    assert!(kasirmu_lan::crdt_sync::delta_belongs_to_store(
+        store.as_deref(),
+        batch.as_deref()
+    ));
+    let padded_batch = trimmed_tenant_id(Some("\ttenant-a ".to_string()));
+    assert!(kasirmu_lan::crdt_sync::delta_belongs_to_store(
+        Some("tenant-a"),
+        padded_batch.as_deref()
+    ));
+    // A genuinely different tenant still refuses after trimming.
+    let other = trimmed_tenant_id(Some(" tenant-b ".to_string()));
+    assert!(!kasirmu_lan::crdt_sync::delta_belongs_to_store(
+        Some("tenant-a"),
+        other.as_deref()
+    ));
+}
+
+#[test]
+fn blank_tenant_ids_read_as_unstamped() {
+    assert_eq!(trimmed_tenant_id(None), None);
+    assert_eq!(trimmed_tenant_id(Some(String::new())), None);
+    assert_eq!(trimmed_tenant_id(Some("   ".to_string())), None);
+    // Interior whitespace is part of the value, not paste noise.
+    assert_eq!(
+        trimmed_tenant_id(Some(" tenant a ".to_string())),
+        Some("tenant a".to_string())
+    );
+}
+
+#[test]
+fn crdt_batch_mixed_with_another_tenants_item_is_refused() {
+    // The gate judged only the first item, then the whole batch was
+    // applied to the store: a batch led by this store's own item
+    // smuggled another tenant's mutations in behind it.
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["tenant-a", "tenant-b"]
+    ));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["tenant-a", "tenant-a", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_blank_first_item_does_not_smuggle_another_tenant() {
+    // Blank is unstamped and applies on its own, so a blank first item
+    // waved the rest of the batch through unjudged.
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["", "tenant-b"]
+    ));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        ["  ", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_mixing_two_tenants_is_refused_for_unstamped_store() {
+    // An unstamped store keeps the legacy apply for a single tenant's
+    // batch, but a batch naming two tenants cannot belong to one store.
+    assert!(!crdt_batch_belongs_to_store(None, ["tenant-a", "tenant-b"]));
+    assert!(!crdt_batch_belongs_to_store(
+        Some("  "),
+        ["tenant-a", "tenant-b"]
+    ));
+}
+
+#[test]
+fn crdt_batch_padded_same_tenant_applies() {
+    assert!(crdt_batch_belongs_to_store(
+        Some(" tenant-a "),
+        [" tenant-a", "tenant-a ", ""]
+    ));
+}
+
+#[test]
+fn crdt_batch_single_other_tenant_item_is_refused() {
+    assert!(!crdt_batch_belongs_to_store(Some("tenant-a"), ["tenant-b"]));
+}
+
+#[test]
+fn crdt_batch_unstamped_or_empty_keeps_legacy_apply() {
+    assert!(crdt_batch_belongs_to_store(Some("tenant-a"), ["", "  "]));
+    assert!(crdt_batch_belongs_to_store(None, ["tenant-a"]));
+    assert!(crdt_batch_belongs_to_store(
+        Some("tenant-a"),
+        std::iter::empty()
+    ));
+    assert!(crdt_batch_belongs_to_store(None, std::iter::empty()));
+}

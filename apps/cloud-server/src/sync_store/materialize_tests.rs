@@ -464,7 +464,14 @@ fn refund_payload_refuses_whitespace_bearing_refund_and_line_ids() {
         }
     }
     assert!(validate_refund_sale_payload(&refund()).is_ok());
-    for bad in [" refund-1", "refund-1 ", "refund 1", "refund\t1", ""] {
+    for bad in [
+        " refund-1",
+        "refund-1 ",
+        "refund 1",
+        "refund\t1",
+        "refund\u{7}1",
+        "",
+    ] {
         let mut payload = refund();
         payload.id = bad.to_string();
         assert_eq!(
@@ -506,6 +513,112 @@ fn refund_payload_refuses_whitespace_bearing_refund_and_line_ids() {
             line: Some(1)
         })
     );
+}
+
+/// `processed_by` is the staff identity refund attribution matches
+/// verbatim (`refunds.processed_by = ?` in shift totals): a
+/// padded/blank/control-bearing value attributes the refund to a
+/// user who can never match, silently dropping it from that user's
+/// totals. It is a required user id on the producer, never an
+/// optional — refuse the garbled spelling, never trim.
+#[test]
+fn refund_payload_refuses_garbled_processed_by() {
+    fn refund() -> RefundSalePayload {
+        RefundSalePayload {
+            id: "refund-1".to_string(),
+            sale_id: "sale-1".to_string(),
+            total_minor: 50_000,
+            currency: "IDR".to_string(),
+            reason: "wrong item".to_string(),
+            note: String::new(),
+            processed_by: "user-1".to_string(),
+            created_at: "2026-12-25T04:00:00.000Z".to_string(),
+            lines: Vec::new(),
+        }
+    }
+    assert!(validate_refund_sale_payload(&refund()).is_ok());
+    for bad in [
+        " user-1",
+        "user-1 ",
+        "user 1",
+        "user\t1",
+        "user\u{7}1",
+        "",
+        "   ",
+    ] {
+        let mut payload = refund();
+        payload.processed_by = bad.to_string();
+        assert_eq!(
+            validate_refund_sale_payload(&payload),
+            Err(RederiveError::InvalidIdentity {
+                field: "processed_by",
+                line: None
+            }),
+            "processed_by {bad:?} must be refused"
+        );
+    }
+}
+
+/// `customer_id` and `market_profile.location_id` are identities the
+/// materializer stores verbatim: a padded/blank/control-bearing
+/// customer id would link the sale to a customer row that can never
+/// match, and a garbled profile location id would bucket the sale
+/// under a location that does not exist (the location payload arm
+/// already refuses the same spelling for the location itself).
+/// Refuse, never trim. The documented absences stay legitimate:
+/// `customer_id: null` (walk-in sale) and an absent/null
+/// `market_profile` (no profile resolved).
+#[test]
+fn rederive_refuses_garbled_customer_and_profile_location_ids() {
+    // Producer shapes still validate.
+    let mut fixture = complete_sale_fixture();
+    fixture["customer_id"] = json!("cust-1");
+    assert!(rederive_sale_totals(&payload_from(fixture)).is_ok());
+    assert!(rederive_sale_totals(&payload_from(complete_sale_fixture())).is_ok());
+    let mut no_profile = complete_sale_fixture();
+    no_profile.as_object_mut().unwrap().remove("market_profile");
+    assert!(rederive_sale_totals(&payload_from(no_profile)).is_ok());
+
+    for bad in [
+        " cust-1",
+        "cust-1 ",
+        "cust 1",
+        "cust\t1",
+        "cust\u{7}1",
+        "",
+        "   ",
+    ] {
+        let mut fixture = complete_sale_fixture();
+        fixture["customer_id"] = json!(bad);
+        assert_eq!(
+            rederive_sale_totals(&payload_from(fixture)),
+            Err(RederiveError::InvalidIdentity {
+                field: "customer_id",
+                line: None
+            }),
+            "customer_id {bad:?} must be refused"
+        );
+    }
+    for bad in [
+        " loc-1",
+        "loc-1 ",
+        "loc 1",
+        "loc\t1",
+        "loc\u{7}1",
+        "",
+        "   ",
+    ] {
+        let mut fixture = complete_sale_fixture();
+        fixture["market_profile"]["location_id"] = json!(bad);
+        assert_eq!(
+            rederive_sale_totals(&payload_from(fixture)),
+            Err(RederiveError::InvalidIdentity {
+                field: "market_profile.location_id",
+                line: None
+            }),
+            "market_profile.location_id {bad:?} must be refused"
+        );
+    }
 }
 
 #[test]

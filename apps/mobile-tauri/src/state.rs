@@ -541,6 +541,18 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
         .unwrap_or(86400)
 }
 
+/// The one terminal-identity classifier: surrounding whitespace is
+/// paste/legacy noise, and a blank identity is an absent one (unpaired),
+/// never a device id peers can share. Boot seeding (`read_terminal_id`)
+/// and the LAN daemon both go through here, because the cached field is
+/// not only seeded at boot — the health flow can adopt a legacy
+/// provisioning row into the cache verbatim after boot, so a consumer
+/// that trusts the cache verbatim can present a blank/padded identity
+/// that the next boot would read back trimmed or absent.
+pub(crate) fn normalize_terminal_id(id: Option<String>) -> Option<String> {
+    crate::lan_identity::trimmed_lan_value(id)
+}
+
 /// The persisted terminal identity (`device.terminal_id`, written by the
 /// provisioning/health flow), or `None` when this tablet has not been
 /// provisioned yet. Blank is `None`: an empty identity is worse than an
@@ -551,11 +563,11 @@ fn read_session_ttl_seconds(conn: &Connection) -> i64 {
 /// every install despite its doc promising "set once at startup" —
 /// products and the LAN client read an absent identity forever.
 fn read_terminal_id(conn: &Connection) -> Option<String> {
-    kasirmu_core::Settings::get(conn, "device.terminal_id")
-        .ok()
-        .flatten()
-        .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty())
+    normalize_terminal_id(
+        kasirmu_core::Settings::get(conn, "device.terminal_id")
+            .ok()
+            .flatten(),
+    )
 }
 
 /// Per-process picker-ticket HMAC secret: 16 bytes (122 bits) from a
@@ -577,6 +589,31 @@ pub(crate) fn resolve_db_path(app: &AppHandle) -> Result<PathBuf, AppError> {
         .app_data_dir()
         .map_err(|e| AppError::Internal(format!("resolving app data dir: {e}")))?;
     resolve_db_path_in(&dir)
+}
+
+/// Decide the base directory the hardware-profile file fallback may
+/// read from: the database's own directory, and only when that is
+/// absolute. `None` means register no profile.
+///
+/// Lives here, not in `app_setup`, because `app_setup` is
+/// `#[cfg(not(test))]` on mobile — a decision kept there is one no
+/// test can reach (same extraction as `sync_origin`/`lan_identity`).
+/// `load_profile` falls back to
+/// `<base_dir>/terminal_profiles/<terminal_id>.json` when the database
+/// has no row, and a profile names the printer receipts are sent to.
+/// A relative base — a bare `kasir.db` whose parent is `""`, a
+/// `./kasir.db`, or a `"."` fallback for a parentless path — would
+/// read that file relative to whatever directory the process was
+/// launched from, so a planted profile there could redirect
+/// receipts. The database path is built from the app data dir, so a
+/// non-absolute parent means resolution already went wrong; failing
+/// closed (no profile, card terminals still register from the
+/// database) beats guessing a directory. Desktop twin: d3e7b46fc.
+pub(crate) fn hardware_profile_base_dir(db_path: &std::path::Path) -> Option<std::path::PathBuf> {
+    match db_path.parent() {
+        Some(parent) if parent.is_absolute() => Some(parent.to_path_buf()),
+        _ => None,
+    }
 }
 
 /// The path-resolution body, split from the `AppHandle` lookup so the
