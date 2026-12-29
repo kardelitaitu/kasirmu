@@ -650,3 +650,42 @@ fn registered_store_ids_come_from_locations() {
         ["store-a", "store-b"]
     );
 }
+
+#[test]
+fn requeue_across_stores_finds_bound_store_and_not_found_shape() {
+    let store_a = conn();
+    let store_b = conn();
+    seed_delivery(
+        &store_b,
+        "del-x",
+        "ep-1",
+        "evt-x",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    // Unknown everywhere: not-found, stores handed back untouched.
+    let err = requeue_delivery_across_stores(
+        vec![("store-a".into(), store_a), ("store-b".into(), store_b)],
+        "nope",
+        now(),
+    )
+    .unwrap_err();
+    assert_eq!(err.to_string(), "webhook delivery not found");
+    let store_b = conn();
+    seed_delivery(
+        &store_b,
+        "del-x",
+        "ep-1",
+        "evt-x",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    let (store_id, delivery, _conn) = requeue_delivery_across_stores(
+        vec![("store-a".into(), conn()), ("store-b".into(), store_b)],
+        "del-x",
+        now(),
+    )
+    .unwrap();
+    assert_eq!(store_id, "store-b");
+    assert_eq!(delivery.status, "pending");
+}

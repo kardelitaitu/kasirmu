@@ -1849,7 +1849,11 @@ export const commands = {
 	 *  new target; a
 	 *  target whose database cannot be opened is refused before the
 	 *  persisted setting or the running server is touched, and a restart
-	 *  failure restores the previous selection + old server.
+	 *  failure restores the previous selection + old server. A running
+	 *  LAN listener restarts onto the new store as well (even when
+	 *  loopback is stopped); if that restart fails, the switch stands,
+	 *  LAN is stopped with its last error set, and the failure is
+	 *  reported instead of a silent success over the old store.
 	 */
 	localApiSetStoreScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiStatus_Serialize>("local_api_set_store_scoped", { sessionToken, storeId }, options),
 	/**
@@ -1871,6 +1875,10 @@ export const commands = {
 	 *  server restarted before the error is reported. If restoring the
 	 *  old secret also fails, the rotated secret stands persisted and
 	 *  the server is restarted serving it, still reporting the failure.
+	 *  A running LAN listener restarts onto the new secret too (even
+	 *  when loopback is stopped); if that restart fails, the rotation
+	 *  stands, LAN is stopped with its last error set, and the failure
+	 *  is reported instead of a silent success over the old secret.
 	 */
 	localApiRotateSecretScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LocalApiRotateResult_Serialize>("local_api_rotate_secret_scoped", { sessionToken }, options),
 	/**
@@ -1964,11 +1972,22 @@ export const commands = {
 	 */
 	localApiDeleteWebhookScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("local_api_delete_webhook_scoped", { sessionToken, endpointId }, options),
 	/**
-	 *  Validation-only ping: exists, active, destination shape
-	 *  revalidated. Nothing is delivered yet (`delivered: false`,
-	 *  reason `delivery_engine_not_yet`).
+	 *  Real ping delivery: `delivered` true on a 2xx, `reason` empty
+	 *  then and a stable code otherwise.
 	 */
 	localApiPingWebhookScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<WebhookPingDto>("local_api_ping_webhook_scoped", { sessionToken, endpointId }, options),
+	/**
+	 *  Delivery log for one store, newest first (host-only rows, no
+	 *  secret or URL query), optionally narrowed to one endpoint.
+	 *  `limit` defaults to 50 and clamps to 1..=200.
+	 */
+	localApiListWebhookDeliveriesScoped: (sessionToken: string, storeId: string, endpointId: string | null, limit: number | null, options?: InvokeOptions) => __TAURI_INVOKE<WebhookDeliveryDto_Serialize[]>("local_api_list_webhook_deliveries_scoped", { sessionToken, storeId, endpointId, limit }, options),
+	/**
+	 *  Requeue a dead-lettered delivery (fresh 7-day window, attempts
+	 *  reset). Only `dead_letter` rows are requeueable; unknown and
+	 *  other-branch ids answer the not-found shape.
+	 */
+	localApiRequeueWebhookDeliveryScoped: (sessionToken: string, deliveryId: string, options?: InvokeOptions) => __TAURI_INVOKE<WebhookDeliveryDto_Serialize>("local_api_requeue_webhook_delivery_scoped", { sessionToken, deliveryId }, options),
 	/**
 	 *  List payables, newest first. `status` optionally filters to one lifecycle
 	 *  state. Requires `payables:view`.
@@ -16771,6 +16790,91 @@ export type WebSession = {
 };
 
 /**
+ *  One delivery-ledger row on the IPC wire (camelCase, D8).
+ *  Host-only by construction: no URL, no query, no secret — the
+ *  ledger itself carries none of those (D4). `next_attempt_at` is
+ *  `None` for terminal rows (delivered / dead_letter / cancelled),
+ *  which will never be attempted again without a requeue.
+ */
+export type WebhookDeliveryDto = WebhookDeliveryDto_Serialize | WebhookDeliveryDto_Deserialize;
+
+/**
+ *  One delivery-ledger row on the IPC wire (camelCase, D8).
+ *  Host-only by construction: no URL, no query, no secret — the
+ *  ledger itself carries none of those (D4). `next_attempt_at` is
+ *  `None` for terminal rows (delivered / dead_letter / cancelled),
+ *  which will never be attempted again without a requeue.
+ */
+export type WebhookDeliveryDto_Deserialize = {
+	/**  Delivery row id (per endpoint). */
+	id: string,
+	/**  The endpoint this delivery targets. */
+	endpointId: string,
+	/**  Stable event id (`evt_…`). */
+	eventId: string,
+	/**
+	 *  Event type (`sale.completed` / `sale.voided` /
+	 *  `refund.created` / `ping`).
+	 */
+	eventType: string,
+	/**  The entity the event is about (sale/refund/endpoint id). */
+	entityId: string,
+	/**
+	 *  `pending` / `delivering` / `delivered` / `dead_letter` /
+	 *  `cancelled`.
+	 */
+	status: string,
+	/**  Attempts made (counted at claim). */
+	attempts: number,
+	/**  When the next attempt is due; `None` when terminal. */
+	nextAttemptAt?: string | null,
+	/**  Stable failure code of the last attempt, if any. */
+	lastError?: string | null,
+	/**  When fan-out materialised the row. */
+	createdAt: string,
+	/**  Last state change. */
+	updatedAt: string,
+};
+
+/**
+ *  One delivery-ledger row on the IPC wire (camelCase, D8).
+ *  Host-only by construction: no URL, no query, no secret — the
+ *  ledger itself carries none of those (D4). `next_attempt_at` is
+ *  `None` for terminal rows (delivered / dead_letter / cancelled),
+ *  which will never be attempted again without a requeue.
+ */
+export type WebhookDeliveryDto_Serialize = {
+	/**  Delivery row id (per endpoint). */
+	id: string,
+	/**  The endpoint this delivery targets. */
+	endpointId: string,
+	/**  Stable event id (`evt_…`). */
+	eventId: string,
+	/**
+	 *  Event type (`sale.completed` / `sale.voided` /
+	 *  `refund.created` / `ping`).
+	 */
+	eventType: string,
+	/**  The entity the event is about (sale/refund/endpoint id). */
+	entityId: string,
+	/**
+	 *  `pending` / `delivering` / `delivered` / `dead_letter` /
+	 *  `cancelled`.
+	 */
+	status: string,
+	/**  Attempts made (counted at claim). */
+	attempts: number,
+	/**  When the next attempt is due; `None` when terminal. */
+	nextAttemptAt: string | null,
+	/**  Stable failure code of the last attempt, if any. */
+	lastError: string | null,
+	/**  When fan-out materialised the row. */
+	createdAt: string,
+	/**  Last state change. */
+	updatedAt: string,
+};
+
+/**
  *  An endpoint's metadata on the IPC wire (camelCase). By
  *  construction it cannot carry the secret or its ciphertext —
  *  only the 12-character prefix handle. `host` is derived from the
@@ -16864,9 +16968,8 @@ export type WebhookEndpointDto_Serialize = {
 };
 
 /**
- *  The ping response. Validation only until the delivery engine
- *  lands: `delivered` is always `false` and `reason` says why, so
- *  no caller can mistake a shape check for a delivered ping.
+ *  The ping response: a real `ping` event delivered through the
+ *  same claim/send/record path as money events (D2/D7).
  */
 export type WebhookPingDto = {
 	/**  The endpoint that was validated. */
@@ -16876,9 +16979,13 @@ export type WebhookPingDto = {
 	 *  revalidated against its class and the own-listener ports.
 	 */
 	validated: boolean,
-	/**  Always `false` in this slice — nothing was sent. */
+	/**  The receiver answered 2xx. */
 	delivered: boolean,
-	/**  Stable machine reason for non-delivery. */
+	/**
+	 *  Empty when delivered; a stable machine code otherwise
+	 *  (`http_500`, `timeout`, `paused`, `endpoint_busy`, …) —
+	 *  never a URL, host, or response content.
+	 */
 	reason: string,
 };
 

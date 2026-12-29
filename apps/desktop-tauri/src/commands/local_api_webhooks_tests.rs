@@ -8,7 +8,21 @@ use tauri::Manager as _;
 
 async fn webhook_app() -> tauri::App<tauri::test::MockRuntime> {
     use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
-    let state = crate::state::AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    // File-backed global DB inside the state's own scratch root:
+    // the ping door (and daemon) open the registry by path on a
+    // dedicated connection, so `db_path` must name the same file
+    // `state.db` wraps — the LAN fixture precedent.
+    let mut state = crate::state::AppState::for_test();
+    let global_path = state
+        .test_scratch
+        .as_ref()
+        .expect("test scratch")
+        .path()
+        .join("global.db");
+    let mut conn = rusqlite::Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    state.db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+    state.db_path = global_path;
     {
         let db = state.db.lock().await;
         // Active Free row: the desktop debug upgrade (debug_upgrade=true,
@@ -225,12 +239,6 @@ async fn webhook_roundtrip_with_audit_and_no_secret_leak() {
             .contains(&created.secret)
     );
 
-    let ping = ping_webhook_door(&state, "editor-token", &id)
-        .await
-        .unwrap();
-    assert!(ping.validated && !ping.delivered);
-    assert_eq!(ping.reason, "delivery_engine_not_yet");
-
     let updated = update_webhook_door(
         &state,
         "editor-token",
@@ -281,7 +289,6 @@ async fn webhook_roundtrip_with_audit_and_no_secret_leak() {
         actions,
         [
             "local_api.webhook.create",
-            "local_api.webhook.ping",
             "local_api.webhook.update",
             "local_api.webhook.rotate",
             "local_api.webhook.disable",
@@ -634,12 +641,6 @@ async fn the_registered_wrappers_round_trip_the_endpoint_lifecycle() {
     assert_ne!(rotated.secret, created.secret);
     assert_eq!(rotated.endpoint.id, id);
 
-    let ping = local_api_ping_webhook_scoped("editor-token".into(), id.clone(), state.clone())
-        .await
-        .unwrap();
-    assert!(ping.validated && !ping.delivered);
-    assert_eq!(ping.reason, "delivery_engine_not_yet");
-
     assert!(
         local_api_delete_webhook_scoped("editor-token".into(), id.clone(), state.clone())
             .await
@@ -652,5 +653,314 @@ async fn the_registered_wrappers_round_trip_the_endpoint_lifecycle() {
     assert!(
         matches!(again, Err(AppError::Invalid(ref m)) if m.contains("not found")),
         "{again:?}"
+    );
+}
+
+// ── ADR-89 daemon/door slice: real ping, delete-cancels, log, requeue ──
+
+async fn seed_delivery_row(
+    state: &AppState,
+    store_id: &str,
+    delivery_id: &str,
+    endpoint_id: &str,
+    status: &str,
+    created_at: &str,
+) {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    conn.execute(
+        "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body, created_at) \
+         VALUES (?1, 'sale.completed', ?2, NULL, ?3, ?4, '{\"id\":\"x\"}', ?4) ON CONFLICT(id) DO NOTHING",
+        rusqlite::params![
+            format!("evt-{delivery_id}"),
+            format!("sale-{delivery_id}"),
+            store_id,
+            created_at
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO webhook_deliveries \
+         (id, endpoint_id, event_id, status, attempts, next_attempt_at, lease_until, \
+          last_error, window_started_at, delivered_at, created_at, updated_at) \
+         VALUES (?1, ?2, ?3, ?4, 1, '2026-12-30T13:00:00.000Z', NULL, \
+                 CASE WHEN ?4 = 'dead_letter' THEN 'http_500' ELSE NULL END, \
+                 ?5, NULL, ?5, ?5)",
+        rusqlite::params![
+            delivery_id,
+            endpoint_id,
+            format!("evt-{delivery_id}"),
+            status,
+            created_at
+        ],
+    )
+    .unwrap();
+}
+
+async fn delivery_status(state: &AppState, store_id: &str, delivery_id: &str) -> String {
+    let (conn, _path) = local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+    let conn = conn.lock().await;
+    conn.query_row(
+        "SELECT status FROM webhook_deliveries WHERE id = ?1",
+        [delivery_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn ping_door_delivers_to_loopback_receiver() {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&captured);
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = sock.read(&mut buf).await.unwrap();
+        *sink.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+        sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    // Seed via the service layer (tier-independent), private class.
+    let created = {
+        let db = state.db.lock().await;
+        webhook_doors::create_webhook(
+            &db,
+            "store-1",
+            "local hook",
+            &format!("http://127.0.0.1:{port}/hook?token=query-secret"),
+            "private",
+            vec!["ping".into()],
+            "user-editor",
+            &[3099, 3100],
+            Some(20),
+            chrono::Utc::now(),
+        )
+        .unwrap()
+    };
+    let ping = local_api_ping_webhook_scoped(
+        "editor-token".into(),
+        created.endpoint.id.clone(),
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(ping.validated && ping.delivered, "{ping:?}");
+    assert_eq!(ping.reason, "");
+    let request = captured.lock().unwrap().clone();
+    assert!(request.contains("x-oz-event: ping"), "{request}");
+    assert!(!request.contains(&created.secret));
+    // Audit row is host-only.
+    let rows = audit_rows(&state, "store-1").await;
+    let ping_rows: Vec<_> = rows
+        .iter()
+        .filter(|r| r.1 == "local_api.webhook.ping")
+        .collect();
+    assert_eq!(ping_rows.len(), 1);
+    assert!(ping_rows[0].2.contains("127.0.0.1"), "{}", ping_rows[0].2);
+    assert!(!ping_rows[0].2.contains("query-secret"));
+    assert!(!ping_rows[0].2.contains(&created.secret));
+    // Disabled endpoint refuses; reader refuses before existence.
+    set_webhook_active_door(&state, "editor-token", &created.endpoint.id, false, None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ping_webhook_door(&state, "editor-token", &created.endpoint.id).await,
+        Err(AppError::Invalid(_))
+    ));
+    assert!(matches!(
+        ping_webhook_door(&state, "reader-token", &created.endpoint.id).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Other-branch caller: not-found shape, same as unknown.
+    assert!(matches!(
+        ping_webhook_door(&state, "branch-token", "nope").await,
+        Err(AppError::Invalid(ref m)) if m == "webhook endpoint not found"
+    ));
+}
+
+#[tokio::test]
+async fn delete_cancels_pending_deliveries_even_when_audit_fails() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-pending",
+        &seeded.endpoint.id,
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    )
+    .await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-dead",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-30T12:01:00.000Z",
+    )
+    .await;
+    // Audit failure must never block delete (D8) — and cancel runs
+    // before the audit attempt, so it lands regardless.
+    block_audit(&state, "store-1").await;
+    assert!(
+        delete_webhook_door(&state, "editor-token", &seeded.endpoint.id)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        delivery_status(&state, "store-1", "del-pending").await,
+        "cancelled"
+    );
+    // Dead letters stay for the log; only pending/delivering cancel.
+    assert_eq!(
+        delivery_status(&state, "store-1", "del-dead").await,
+        "dead_letter"
+    );
+}
+
+#[tokio::test]
+async fn delivery_log_door_is_bounded_ordered_and_branch_scoped() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    for i in 0..3 {
+        seed_delivery_row(
+            &state,
+            "store-1",
+            &format!("del-{i}"),
+            &seeded.endpoint.id,
+            "pending",
+            &format!("2026-12-30T12:0{i}:00.000Z"),
+        )
+        .await;
+    }
+    let log = list_webhook_deliveries_door(&state, "reader-token", "store-1", None, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(
+        log.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["del-2", "del-1"]
+    );
+    assert_eq!(log[0].endpoint_id, seeded.endpoint.id);
+    assert_eq!(log[0].event_type, "sale.completed");
+    let json = serde_json::to_string(&log).unwrap();
+    assert!(!json.contains(&seeded.secret), "{json}");
+    assert!(!json.contains("query-secret"), "{json}");
+    // Endpoint filter + wrapper gate.
+    let filtered = local_api_list_webhook_deliveries_scoped(
+        "reader-token".into(),
+        "store-1".into(),
+        Some(seeded.endpoint.id.clone()),
+        None,
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(filtered.len(), 3);
+    assert!(matches!(
+        list_webhook_deliveries_door(&state, "noperm-token", "store-1", None, None).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    // Branch caller cannot read another branch's log.
+    assert!(matches!(
+        list_webhook_deliveries_door(&state, "branch-token", "store-b", None, None).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+}
+
+#[tokio::test]
+async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-dead",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-pending",
+        &seeded.endpoint.id,
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    )
+    .await;
+    // Reader refused before existence; pending is a named refusal.
+    assert!(matches!(
+        requeue_webhook_delivery_door(&state, "reader-token", "del-dead").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    let err = requeue_webhook_delivery_door(&state, "editor-token", "del-pending")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AppError::Invalid(ref m) if m.contains("dead_letter") && m.contains("pending")),
+        "{err:?}"
+    );
+    assert!(matches!(
+        requeue_webhook_delivery_door(&state, "editor-token", "nope").await,
+        Err(AppError::Invalid(ref m)) if m == "webhook delivery not found"
+    ));
+    let requeued = local_api_requeue_webhook_delivery_scoped(
+        "editor-token".into(),
+        "del-dead".into(),
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(requeued.status, "pending");
+    assert_eq!(requeued.attempts, 0);
+    assert_eq!(
+        delivery_status(&state, "store-1", "del-dead").await,
+        "pending"
+    );
+    let rows = audit_rows(&state, "store-1").await;
+    let requeue_rows: Vec<_> = rows
+        .iter()
+        .filter(|r| r.1 == "local_api.webhook.requeue")
+        .collect();
+    assert_eq!(requeue_rows.len(), 1);
+    assert_eq!(requeue_rows[0].0, "user-editor");
+    assert!(
+        requeue_rows[0].2.contains("example.com"),
+        "{}",
+        requeue_rows[0].2
+    );
+    assert!(!requeue_rows[0].2.contains(&seeded.secret));
+    assert!(!requeue_rows[0].2.contains("query-secret"));
+
+    // Foreign branch delivery: same not-found shape as unknown.
+    let foreign = seed(&state, "store-b").await;
+    seed_delivery_row(
+        &state,
+        "store-b",
+        "del-foreign",
+        &foreign.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    assert!(matches!(
+        requeue_webhook_delivery_door(&state, "branch-token", "del-foreign").await,
+        Err(AppError::Invalid(ref m)) if m == "webhook delivery not found"
+    ));
+    assert_eq!(
+        delivery_status(&state, "store-b", "del-foreign").await,
+        "dead_letter"
     );
 }

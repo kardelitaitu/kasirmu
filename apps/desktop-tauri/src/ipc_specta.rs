@@ -469,6 +469,8 @@ pub(crate) const PILOT_COMMANDS: &[&str] = &[
     "local_api_rotate_webhook_secret_scoped",
     "local_api_delete_webhook_scoped",
     "local_api_ping_webhook_scoped",
+    "local_api_list_webhook_deliveries_scoped",
+    "local_api_requeue_webhook_delivery_scoped",
     "list_payables_scoped",
     "create_payable_scoped",
     "record_payable_payment_scoped",

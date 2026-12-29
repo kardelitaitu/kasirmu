@@ -115,6 +115,8 @@ fn legacy_invoke_handler(invoke: tauri::ipc::Invoke<tauri::Wry>) -> bool {
             commands::local_api_webhooks::local_api_rotate_webhook_secret_scoped,
             commands::local_api_webhooks::local_api_delete_webhook_scoped,
             commands::local_api_webhooks::local_api_ping_webhook_scoped,
+            commands::local_api_webhooks::local_api_list_webhook_deliveries_scoped,
+            commands::local_api_webhooks::local_api_requeue_webhook_delivery_scoped,
             commands::data::get_backup_status_scoped,
             commands::data::create_backup_scoped,
             commands::data::export_data,

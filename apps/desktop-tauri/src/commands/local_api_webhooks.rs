@@ -14,6 +14,14 @@
 //! the API-key doors, because an endpoint id must not be an
 //! existence oracle across branches.
 //!
+//! Ping is a real delivery through the engine; the delivery log
+//! (`settings:read`) and dead-letter requeue (`settings:edit`)
+//! complete the D8 surface. Delete cancels pending deliveries in
+//! the bound store before its best-effort audit, so an audit
+//! failure can neither block the delete nor leave a queued send
+//! behind. Ping and the daemon drain on dedicated connections —
+//! the shell's `state.db` lock is never held across a network send.
+//!
 //! Tier cap: create/enable load entitlements on the global DB via
 //! `build_entitlements(..., debug_upgrade = true)` — the desktop
 //! caps-DTO policy, so the door and the caps projection can never
@@ -38,8 +46,10 @@ use crate::error::AppError;
 use crate::local_api;
 use crate::local_api::webhook_doors;
 use crate::local_api::webhook_doors::{
-    CreatedWebhookDto, WebhookDoorError, WebhookEndpointDto, WebhookPingDto,
+    CreatedWebhookDto, WebhookDeliveryDto, WebhookDoorError, WebhookEndpointDto, WebhookPingDto,
 };
+use crate::local_api::webhooks::delivery::DrainConfig;
+use crate::local_api::webhooks::sender::{ReqwestSender, SystemResolver};
 use crate::state::AppState;
 use kasirmu_core::permissions;
 
@@ -127,20 +137,46 @@ async fn authorize_endpoint(
 }
 
 /// The desktop's own listener ports, refused as loopback webhook
-/// destinations: the configured local API port plus the running
-/// handle's bound port when it diverged (port 0 / restart race).
+/// destinations: the configured loopback + LAN ports plus each
+/// running handle's bound port when it diverged (port 0 / restart
+/// race).
 async fn own_ports(state: &AppState) -> Vec<u16> {
-    let configured = {
+    let mut ports = {
         let db = state.db.lock().await;
-        local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT)
+        vec![
+            local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT),
+            local_api::lan::read_lan_settings(&db)
+                .map(|s| s.port)
+                .unwrap_or(local_api::DEFAULT_LAN_PORT),
+        ]
     };
-    let mut ports = vec![configured];
     if let Some(handle) = state.local_api.lock().await.as_ref() {
         if !ports.contains(&handle.port) {
             ports.push(handle.port);
         }
     }
+    if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
+        if !ports.contains(&handle.port) {
+            ports.push(handle.port);
+        }
+    }
     ports
+}
+
+/// Drain knobs for ping/daemon: own ports plus the licence pause
+/// verdict (D9), read on the global DB with the desktop caps policy.
+async fn drain_config(state: &AppState) -> DrainConfig {
+    let ent_state = {
+        let db = state.db.lock().await;
+        let store = kasirmu_core::db::Store::new(&db);
+        kasirmu_core::entitlements::build_entitlements(
+            &store,
+            kasirmu_core::availability::UsageCounts::default(),
+            true,
+        )
+        .state
+    };
+    webhook_doors::drain_config(own_ports(state).await, &ent_state)
 }
 
 /// The fail-closed active-endpoint cap from the global DB's
@@ -423,7 +459,12 @@ async fn rotate_webhook_secret_door(
     Ok(rotated)
 }
 
-/// Door body of `local_api_delete_webhook_scoped`.
+/// Door body of `local_api_delete_webhook_scoped`. Ordering:
+/// registry delete first (a failed delete cancels nothing), then
+/// cancel pending deliveries in the bound store, then the
+/// best-effort audit — neither cancel nor audit failure blocks
+/// the delete (D8), and the drain sweep cancels any row a failed
+/// cancel left behind.
 async fn delete_webhook_door(state: &AppState, token: &str, id: &str) -> Result<bool, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
@@ -433,6 +474,12 @@ async fn delete_webhook_door(state: &AppState, token: &str, id: &str) -> Result<
         webhook_doors::delete_webhook(&db, &prior.store_id, id).map_err(door_err)?
     };
     if deleted {
+        webhook_doors::cancel_deliveries_best_effort(
+            &state.db_manager,
+            &prior.store_id,
+            id,
+            chrono::Utc::now(),
+        );
         audit_best_effort(
             state,
             &session.user_id,
@@ -444,8 +491,11 @@ async fn delete_webhook_door(state: &AppState, token: &str, id: &str) -> Result<
     Ok(deleted)
 }
 
-/// Door body of `local_api_ping_webhook_scoped`: validation only,
-/// nothing is delivered until the delivery engine lands.
+/// Door body of `local_api_ping_webhook_scoped`: a real `ping`
+/// delivery through the engine on dedicated connections (the
+/// shell DB lock is never held across the send), audited
+/// best-effort host-only. Permission and branch refusal precede
+/// any existence answer, as on every id-addressed door.
 async fn ping_webhook_door(
     state: &AppState,
     token: &str,
@@ -454,11 +504,22 @@ async fn ping_webhook_door(
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
     let prior = authorize_endpoint(state, &session, id).await?;
-    let ports = own_ports(state).await;
-    let ping = {
-        let db = state.db.lock().await;
-        webhook_doors::ping_webhook(&db, &prior.store_id, id, &ports).map_err(door_err)?
-    };
+    let cfg = drain_config(state).await;
+    let global = local_api::open_global_connection(&state.db_path).map_err(AppError::Internal)?;
+    let (store_conn, _path) = local_api::open_store_connection(&state.db_manager, &prior.store_id)
+        .map_err(AppError::Internal)?;
+    let sender = Arc::new(ReqwestSender::new(SystemResolver));
+    let ping = webhook_doors::ping_webhook_on_thread(
+        global,
+        store_conn,
+        prior.store_id.clone(),
+        id.to_string(),
+        sender,
+        cfg,
+        chrono::Utc::now(),
+    )
+    .await
+    .map_err(door_err)?;
     audit_best_effort(
         state,
         &session.user_id,
@@ -467,6 +528,78 @@ async fn ping_webhook_door(
     )
     .await;
     Ok(ping)
+}
+
+/// Door body of `local_api_list_webhook_deliveries_scoped`.
+async fn list_webhook_deliveries_door(
+    state: &AppState,
+    token: &str,
+    store_id: &str,
+    endpoint_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<WebhookDeliveryDto>, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_READ).await?;
+    let target =
+        resolve_webhook_store(state, &session, store_id, permissions::SETTINGS_READ).await?;
+    let (store_conn, _path) =
+        local_api::open_store_connection(&state.db_manager, &target).map_err(AppError::Internal)?;
+    let endpoint_id = endpoint_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    webhook_doors::list_webhook_deliveries(&store_conn, endpoint_id, limit).map_err(door_err)
+}
+
+/// Door body of `local_api_requeue_webhook_delivery_scoped`.
+/// Only stores inside the caller's branches enter the scan set,
+/// so another branch's delivery answers the same not-found shape
+/// as an unknown id. Only `dead_letter` rows requeue; the act
+/// audits best-effort host-only into the bound store.
+async fn requeue_webhook_delivery_door(
+    state: &AppState,
+    token: &str,
+    delivery_id: &str,
+) -> Result<WebhookDeliveryDto, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    let store_ids = {
+        let db = state.db.lock().await;
+        webhook_doors::registered_store_ids(&db).map_err(door_err)?
+    };
+    let mut stores = Vec::new();
+    for store_id in &store_ids {
+        if authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT)
+            .await
+            .is_err()
+        {
+            continue;
+        }
+        match local_api::open_store_connection(&state.db_manager, store_id) {
+            Ok((conn, _path)) => stores.push((store_id.clone(), conn)),
+            Err(e) => {
+                tracing::warn!(error = %e, store_id, "webhook requeue: store db unavailable")
+            }
+        }
+    }
+    let (_store_id, requeued, store_conn) =
+        webhook_doors::requeue_delivery_across_stores(stores, delivery_id, chrono::Utc::now())
+            .map_err(door_err)?;
+    let endpoint = {
+        let db = state.db.lock().await;
+        webhook_doors::get_webhook(&db, &requeued.endpoint_id).map_err(door_err)?
+    };
+    if let Some(endpoint) = endpoint
+        && let Err(e) = webhook_doors::write_webhook_requeue_audit(
+            &store_conn,
+            &session.user_id,
+            &endpoint,
+            &requeued,
+        )
+    {
+        tracing::error!(error = %e, delivery_id, "webhook requeue audit failed; act stands");
+    }
+    Ok(requeued)
 }
 
 /// Register a webhook endpoint bound to one store (ADR-89 D9).
@@ -596,9 +729,8 @@ pub async fn local_api_delete_webhook_scoped(
     delete_webhook_door(&state, &session_token, &endpoint_id).await
 }
 
-/// Validation-only ping: exists, active, destination shape
-/// revalidated. Nothing is delivered yet (`delivered: false`,
-/// reason `delivery_engine_not_yet`).
+/// Real ping delivery: `delivered` true on a 2xx, `reason` empty
+/// then and a stable code otherwise.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_ping_webhook_scoped(
@@ -611,6 +743,40 @@ pub async fn local_api_ping_webhook_scoped(
         require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     }
     ping_webhook_door(&state, &session_token, &endpoint_id).await
+}
+
+/// Delivery log for one store, newest first (host-only rows, no
+/// secret or URL query), optionally narrowed to one endpoint.
+/// `limit` defaults to 50 and clamps to 1..=200.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_list_webhook_deliveries_scoped(
+    session_token: String,
+    store_id: String,
+    endpoint_id: Option<String>,
+    limit: Option<i64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<WebhookDeliveryDto>, AppError> {
+    let session = state.resolve_session(&session_token)?;
+    require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
+    list_webhook_deliveries_door(&state, &session_token, &store_id, endpoint_id, limit).await
+}
+
+/// Requeue a dead-lettered delivery (fresh 7-day window, attempts
+/// reset). Only `dead_letter` rows are requeueable; unknown and
+/// other-branch ids answer the not-found shape.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_requeue_webhook_delivery_scoped(
+    session_token: String,
+    delivery_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<WebhookDeliveryDto, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    requeue_webhook_delivery_door(&state, &session_token, &delivery_id).await
 }
 
 #[cfg(test)]

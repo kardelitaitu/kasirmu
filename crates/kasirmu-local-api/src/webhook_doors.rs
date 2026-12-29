@@ -464,6 +464,56 @@ pub async fn ping_webhook<S: Sender + 'static>(
     })
 }
 
+/// Shell-facing ping: the engine future borrows both connections
+/// across the network send, so it is not `Send` — a Tauri command
+/// future must be. This wrapper owns the connections, runs the
+/// ping on a blocking thread with its own current-thread runtime,
+/// and returns a `Send` future. No shell lock is held either way:
+/// both connections are the caller's dedicated ones.
+#[allow(clippy::too_many_arguments)]
+pub async fn ping_webhook_on_thread<S: Sender + 'static>(
+    global: Connection,
+    store: Connection,
+    store_id: String,
+    id: String,
+    sender: Arc<S>,
+    cfg: DrainConfig,
+    now: DateTime<Utc>,
+) -> Result<WebhookPingDto, WebhookDoorError> {
+    tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| WebhookDoorError::Internal(format!("webhook ping runtime: {e}")))?;
+        runtime.block_on(ping_webhook(
+            &global, &store, &store_id, &id, &sender, &cfg, now,
+        ))
+    })
+    .await
+    .map_err(|e| WebhookDoorError::Internal(format!("webhook ping task: {e}")))?
+}
+
+/// Shell-facing tick twin of [`ping_webhook_on_thread`]: owns the
+/// connections, drains on a blocking thread, `Send` future for
+/// the daemon harness.
+pub async fn drain_webhook_tick_on_thread<S: Sender + 'static>(
+    global: Connection,
+    stores: Vec<(String, Connection)>,
+    sender: Arc<S>,
+    cfg: DrainConfig,
+    now: DateTime<Utc>,
+) -> Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, WebhookDoorError> {
+    tokio::task::spawn_blocking(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| WebhookDoorError::Internal(format!("webhook drain runtime: {e}")))?;
+        runtime.block_on(drain_webhook_tick(&global, stores, &sender, &cfg, now))
+    })
+    .await
+    .map_err(|e| WebhookDoorError::Internal(format!("webhook drain task: {e}")))?
+}
+
 /// Cancel every pending/delivering delivery for an endpoint in its
 /// bound store (D4 delete reach). Best-effort at the door: the
 /// drain sweep also cancels rows whose endpoint has vanished, so
@@ -610,6 +660,69 @@ pub fn requeue_webhook_delivery(
     }
     get_webhook_delivery(store, delivery_id)?
         .ok_or_else(|| WebhookDoorError::Internal(DELIVERY_NOT_FOUND.to_string()))
+}
+
+/// Find a delivery's bound store among already-opened,
+/// already-authorized store DBs and requeue it there. The shell
+/// authorizes each store before opening it, so a delivery in a
+/// store outside the caller's branches is simply not in the scan
+/// set and answers the same not-found shape as an unknown id.
+/// Returns the bound store id, the requeued row, and that store's
+/// connection (for the caller's audit write).
+pub fn requeue_delivery_across_stores(
+    stores: Vec<(String, Connection)>,
+    delivery_id: &str,
+    now: DateTime<Utc>,
+) -> Result<(String, WebhookDeliveryDto, Connection), WebhookDoorError> {
+    for (store_id, store_conn) in stores {
+        if get_webhook_delivery(&store_conn, delivery_id)?.is_some() {
+            let delivery = requeue_webhook_delivery(&store_conn, delivery_id, now)?;
+            return Ok((store_id, delivery, store_conn));
+        }
+    }
+    Err(WebhookDoorError::Invalid(DELIVERY_NOT_FOUND.to_string()))
+}
+
+/// Delete-reach cancel, best-effort with logging (D4/D8): open
+/// the bound store and cancel pending deliveries; any failure is
+/// logged and swallowed because the drain sweep cancels rows
+/// whose endpoint has vanished — a delete must never be blocked
+/// by, or resurrect sends through, a broken store DB.
+pub fn cancel_deliveries_best_effort(
+    db_manager: &platform_core::StoreDatabaseManager,
+    store_id: &str,
+    endpoint_id: &str,
+    now: DateTime<Utc>,
+) {
+    match crate::open_store_connection(db_manager, store_id) {
+        Ok((store_conn, _path)) => {
+            if let Err(e) = cancel_webhook_deliveries(&store_conn, endpoint_id, now) {
+                tracing::error!(
+                    error = %e,
+                    endpoint_id,
+                    "webhook delete: cancelling pending deliveries failed; drain sweep will cancel"
+                );
+            }
+        }
+        Err(e) => {
+            tracing::error!(
+                error = %e,
+                endpoint_id,
+                "webhook delete: bound store unavailable for cancel; drain sweep will cancel"
+            );
+        }
+    }
+}
+
+/// Drain knobs from the shell's facts: own listener ports plus
+/// the licence pause verdict for the entitlements state.
+#[must_use]
+pub fn drain_config(own_ports: Vec<u16>, state: &SubscriptionLifecycleState) -> DrainConfig {
+    DrainConfig {
+        own_ports,
+        paused: delivery_paused(state),
+        ..DrainConfig::default()
+    }
 }
 
 /// Whether the registry holds any endpoint at all — the daemon's
