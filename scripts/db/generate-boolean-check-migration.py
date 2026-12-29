@@ -205,15 +205,99 @@ def checked_ddl(table: str, ddl: str, columns: list[str]) -> str:
     return out.rstrip().rstrip(";") + ";"
 
 
-def render() -> str:
-    # Identifiers below are interpolated into generated migration text.
-    # They come only from the frozen PENDING census, never from input;
-    # refuse anything that is not a plain lowercase identifier so the
+def validate_census_identifiers() -> None:
+    # Identifiers are interpolated into generated migration text. They
+    # come only from the frozen PENDING census, never from input; refuse
+    # anything that is not a plain lowercase identifier so the
     # interpolation can never carry a quote or a statement break.
     for table, col in PENDING:
         for ident in (table, col):
             if not re.fullmatch(r"[a-z][a-z0-9_]*", ident):
                 raise SystemExit(f"error: unsafe identifier in census: {ident!r}")
+
+
+def validated_table_ddl(
+    db: sqlite3.Connection, table: str, columns: list[str]
+) -> str:
+    """Pre-state DDL for one pending table, after every fail-closed check."""
+    info = {r[1]: r for r in db.execute(f'PRAGMA table_info("{table}")')}
+    if not info:
+        raise SystemExit(f"error: pending table {table} does not exist")
+    for col in columns:
+        row = info.get(col)
+        if row is None:
+            raise SystemExit(f"error: {table}.{col} does not exist")
+        _cid, _name, typ, notnull, dflt, _pk = row
+        if typ.upper() != "INTEGER" or not notnull or dflt not in ("0", "1"):
+            raise SystemExit(
+                f"error: {table}.{col} is {typ} notnull={notnull} "
+                f"default={dflt}; census promised INTEGER NOT NULL DEFAULT 0|1"
+            )
+    ddl = db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+        (table,),
+    ).fetchone()[0]
+    for col in columns:
+        if re.search(rf"CHECK\s*\(\s*\"?{col}\"?\s+IN\s*\(\s*0\s*,\s*1\s*\)", ddl, re.I):
+            raise SystemExit(
+                f"error: {table}.{col} already has the CHECK in the "
+                "pre-state; the frozen census is stale"
+            )
+    triggers = [r[0] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?",
+        (table,))]
+    if triggers:
+        raise SystemExit(
+            f"error: {table} carries triggers {triggers}; a rebuild "
+            "would drop them -- extend the generator first"
+        )
+    return ddl
+
+
+def table_parts(
+    db: sqlite3.Connection, table: str, columns: list[str]
+) -> tuple[list[str], int]:
+    """Migration statements rebuilding one table; also its index count."""
+    ddl = validated_table_ddl(db, table, columns)
+    indexes = db.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type='index' "
+        "AND tbl_name=? AND sql IS NOT NULL ORDER BY name",
+        (table,),
+    ).fetchall()
+    all_cols = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
+    col_list = ", ".join(f'"{c}"' for c in all_cols)
+    rid = row_id_expr(db, table)
+
+    parts = [f"-- \u2500\u2500 {table} ({', '.join(columns)}) \u2500\u2500"]
+    for col in columns:
+        parts.append(
+            "INSERT INTO boolean_repair_log"
+            " (table_name, column_name, row_id, old_value, repaired_at)\n"
+            f"SELECT '{table}', '{col}', {rid}, \"{col}\","
+            " strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\n"
+            f'FROM "{table}" WHERE "{col}" NOT IN (0, 1);'
+        )
+        parts.append(
+            # skipcq: BAN-B608 -- generated migration text, not executed
+            # SQL; table/col are frozen census identifiers validated
+            # against [a-z][a-z0-9_]* in validate_census_identifiers().
+            f'UPDATE "{table}" SET "{col}" = 0 WHERE "{col}" NOT IN (0, 1);'
+        )
+    parts.append(checked_ddl(table, ddl, columns))
+    parts.append(
+        f"INSERT INTO {table}_new ({col_list})\n"
+        f'SELECT {col_list} FROM "{table}";'
+    )
+    parts.append(f'DROP TABLE "{table}";')
+    parts.append(f"ALTER TABLE {table}_new RENAME TO {table};")
+    for _name, sql in indexes:
+        parts.append(sql.rstrip().rstrip(";") + ";")
+    parts.append("")
+    return parts, len(indexes)
+
+
+def render() -> str:
+    validate_census_identifiers()
     db = build_pre_state()
     by_table: dict[str, list[str]] = {}
     for table, col in PENDING:
@@ -227,73 +311,11 @@ def render() -> str:
     parts: list[str] = [HEADER, "PRAGMA defer_foreign_keys = ON;", "", REPAIR_LOG_DDL, ""]
     total_indexes = 0
     for table in sorted(by_table):
-        columns = sorted(by_table[table])
-        info = {r[1]: r for r in db.execute(f'PRAGMA table_info("{table}")')}
-        if not info:
-            raise SystemExit(f"error: pending table {table} does not exist")
-        for col in columns:
-            row = info.get(col)
-            if row is None:
-                raise SystemExit(f"error: {table}.{col} does not exist")
-            _cid, _name, typ, notnull, dflt, _pk = row
-            if typ.upper() != "INTEGER" or not notnull or dflt not in ("0", "1"):
-                raise SystemExit(
-                    f"error: {table}.{col} is {typ} notnull={notnull} "
-                    f"default={dflt}; census promised INTEGER NOT NULL DEFAULT 0|1"
-                )
-        ddl = db.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
-            (table,),
-        ).fetchone()[0]
-        for col in columns:
-            if re.search(rf"CHECK\s*\(\s*\"?{col}\"?\s+IN\s*\(\s*0\s*,\s*1\s*\)", ddl, re.I):
-                raise SystemExit(
-                    f"error: {table}.{col} already has the CHECK in the "
-                    "pre-state; the frozen census is stale"
-                )
-        triggers = [r[0] for r in db.execute(
-            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?",
-            (table,))]
-        if triggers:
-            raise SystemExit(
-                f"error: {table} carries triggers {triggers}; a rebuild "
-                "would drop them -- extend the generator first"
-            )
-        indexes = db.execute(
-            "SELECT name, sql FROM sqlite_master WHERE type='index' "
-            "AND tbl_name=? AND sql IS NOT NULL ORDER BY name",
-            (table,),
-        ).fetchall()
-        total_indexes += len(indexes)
-        all_cols = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
-        col_list = ", ".join(f'"{c}"' for c in all_cols)
-        rid = row_id_expr(db, table)
-
-        parts.append(f"-- ── {table} ({', '.join(columns)}) ──")
-        for col in columns:
-            parts.append(
-                "INSERT INTO boolean_repair_log"
-                " (table_name, column_name, row_id, old_value, repaired_at)\n"
-                f"SELECT '{table}', '{col}', {rid}, \"{col}\","
-                " strftime('%Y-%m-%dT%H:%M:%fZ', 'now')\n"
-                f'FROM "{table}" WHERE "{col}" NOT IN (0, 1);'
-            )
-            parts.append(
-                # skipcq: BAN-B608 -- generated migration text, not executed
-                # SQL; table/col are frozen census identifiers validated
-                # against [a-z][a-z0-9_]* at the top of render().
-                f'UPDATE "{table}" SET "{col}" = 0 WHERE "{col}" NOT IN (0, 1);'
-            )
-        parts.append(checked_ddl(table, ddl, columns))
-        parts.append(
-            f'INSERT INTO {table}_new ({col_list})\n'
-            f'SELECT {col_list} FROM "{table}";'
+        table_statements, index_count = table_parts(
+            db, table, sorted(by_table[table])
         )
-        parts.append(f'DROP TABLE "{table}";')
-        parts.append(f'ALTER TABLE {table}_new RENAME TO {table};')
-        for _name, sql in indexes:
-            parts.append(sql.rstrip().rstrip(";") + ";")
-        parts.append("")
+        parts.extend(table_statements)
+        total_indexes += index_count
     if total_indexes != 49:
         raise SystemExit(
             f"error: {total_indexes} named indexes across the 21 tables, "
