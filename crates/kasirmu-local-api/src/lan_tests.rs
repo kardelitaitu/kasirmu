@@ -704,6 +704,77 @@ async fn lan_tls_end_to_end_keys_only() {
     );
 }
 
+/// ADR-88 D6/D7 end to end over real TLS: the failure bucket
+/// (20 per 5 minutes per peer) throttles credential probing
+/// pre-auth, rotating forwarding headers mints no fresh bucket,
+/// and the burst lands as an aggregated security audit row.
+#[tokio::test]
+async fn lan_failure_bucket_throttles_probing_over_tls() {
+    let fx = fixture("kasirmu-local-api-lan-rate").await;
+    let handle = fx.lan_future().await.unwrap();
+    let port = handle.port;
+    let cert = handle.cert_pem.clone();
+    let host = format!("kasirmu.local:{port}");
+    let bad_key = format!("kasir_{}", "0".repeat(64));
+
+    // A legitimate poller passes first (successes consume no
+    // failure allowance).
+    let (status, _) = tls_request(
+        port,
+        &cert,
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(fx.accounting_key.as_str()),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    for i in 0..20 {
+        let xff = format!("203.0.113.{i}");
+        let (status, _) = tls_request(
+            port,
+            &cert,
+            "GET",
+            "/api/v1/sales",
+            &host,
+            Some(&bad_key),
+            &[("X-Forwarded-For", &xff)],
+            None,
+        )
+        .await;
+        assert_eq!(status, 401, "probe {i} is an auth failure, not yet shed");
+    }
+    // 21st probe: failure bucket exhausted, shed pre-auth.
+    let (status, body) = tls_request(
+        port,
+        &cert,
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(&bad_key),
+        &[("X-Forwarded-For", "198.51.100.9")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 429, "{body}");
+    assert!(body.contains("rate_limited"), "{body}");
+
+    handle.stop_async().await;
+    crate::await_audit_writers().await;
+    let db = fx.api_db.lock().await;
+    let rows: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = ?1 AND details LIKE ?2",
+            rusqlite::params!["local_api.lan_security", "%auth_failure%"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(rows >= 1, "auth-failure burst audited, got {rows} rows");
+}
+
 #[tokio::test]
 async fn loopback_unaffected_by_lan_start_and_stop() {
     let fx = fixture("kasirmu-local-api-lan-loopback").await;

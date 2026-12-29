@@ -53,6 +53,9 @@ pub mod auth;
 /// Network-door limits (body/timeout/concurrency/header/connection
 /// ceilings, admin-before-body gate) shared by every mount.
 pub mod door;
+/// Per-peer LAN rate limiting (ADR-88 D6): pre-auth and
+/// auth-failure token buckets keyed on the socket peer.
+pub mod lan_rate_limit;
 /// Mount surface declaration (ADR-88 D4).
 pub mod mount;
 /// Postgres data layer for the REST handlers (Phase 1.2).
@@ -624,6 +627,10 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     // Write-audit runs INSIDE auth (added before the auth layer, so auth
     // stays outermost and 401s never reach it) and needs the validated
     // claims from request extensions.
+    // ADR-88 D6/D7: the LAN rate limiter reports aggregated
+    // auth-failure security events to the same sink that records
+    // writes; clone before the audit layer consumes it.
+    let security_sink = audit.clone();
     let protected = match audit {
         Some(sink) => protected.layer(middleware::from_fn_with_state(
             // ADR-88 D7: the middleware also needs the surface it audits
@@ -643,6 +650,24 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
         },
         api_key_auth::combined_auth_middleware,
     ));
+
+    // ADR-88 D6: on LAN the per-peer buckets run OUTSIDE auth
+    // (added after the auth layer), so a flood sheds before the
+    // key verifier touches the database; auth failures feed the
+    // stricter bucket and the aggregated security events (D7).
+    // Other surfaces are untouched: loopback keeps door limits
+    // only, cloud keeps its own limiters.
+    let protected = if surface == mount::MountSurface::Lan {
+        protected.layer(middleware::from_fn_with_state(
+            lan_rate_limit::LanRateLimitState {
+                limiter: std::sync::Arc::new(lan_rate_limit::LanRateLimiter::new()),
+                security: security_sink,
+            },
+            lan_rate_limit::lan_rate_limit_middleware,
+        ))
+    } else {
+        protected
+    };
 
     let app = Router::new().merge(public).merge(admin).merge(protected);
     // Tenancy posture from the surface declaration (ADR-88 D4): a
