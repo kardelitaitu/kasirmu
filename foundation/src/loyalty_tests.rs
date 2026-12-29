@@ -420,3 +420,37 @@ fn lifetime_spend_reversal_delta_telescopes_exactly() {
         i64::MAX
     );
 }
+
+#[test]
+fn loyalty_reversal_delta_nonpositive_cumulative_and_overflow() {
+    // A non-positive cumulative refund reverses nothing even when a
+    // prior reversal is already recorded: the delta must not go
+    // negative and credit points back (mutation pin: `<= 0` -> `< 0`
+    // returned `Some(-5)` for the first case).
+    assert_eq!(loyalty_reversal_delta(10, 0, 100, 5), Some(0));
+    assert_eq!(loyalty_reversal_delta(10, -5, 100, 5), Some(0));
+    // A cumulative target that does not fit i64 is `None`, never a
+    // clamped award the caller would deduct (mutation pin:
+    // overflow -> `i64::MAX` survived). The exact-fit boundary
+    // still reverses the whole award.
+    assert_eq!(loyalty_reversal_delta(i64::MAX, 2, 1, 0), None);
+    assert_eq!(loyalty_reversal_delta(i64::MAX, 1, 1, 0), Some(i64::MAX));
+}
+
+#[test]
+fn lifetime_spend_reversal_delta_negative_prior_and_raw_floor() {
+    // A negative prior cumulative (corrupt rows) clamps to zero, so a
+    // full refund reverses exactly the accrued base and never more
+    // (mutation pin: dropping the clamp's lower bound reversed
+    // 19_999 of a 10_000 base here).
+    assert_eq!(
+        lifetime_spend_reversal_delta(Some(10_000), 100, 100, -100),
+        10_000
+    );
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), -50, 100, 0), 0);
+    // The no-denominator branch floors at zero too: a prior beyond
+    // the cumulative reverses nothing rather than crediting lifetime
+    // spend back (mutation pin: removing that branch's `max(0)`).
+    assert_eq!(lifetime_spend_reversal_delta(Some(10_000), 20, 0, 70), 0);
+    assert_eq!(lifetime_spend_reversal_delta(None, 20, -100, 70), 0);
+}

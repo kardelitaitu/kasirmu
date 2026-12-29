@@ -293,3 +293,65 @@ fn list_query_shapes_and_escaping() {
         ]
     );
 }
+
+#[test]
+fn expiry_exact_instant_is_not_yet_expired() {
+    // The card expires once `now` has PASSED the expiry instant; at
+    // the instant itself it is still redeemable (mutation pin:
+    // `now > expiry` -> `now >= expiry` survived).
+    let expiry = "2026-06-01T00:00:00Z";
+    let at = chrono::DateTime::parse_from_rfc3339(expiry)
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert!(refuse_expired_card_at(Some(expiry), at).is_ok());
+    let after = at + chrono::Duration::seconds(1);
+    assert_eq!(
+        validation(refuse_expired_card_at(Some(expiry), after).unwrap_err()).0,
+        "expiry_date"
+    );
+}
+
+#[test]
+fn expired_card_refused_at_redemption_and_top_up_doors() {
+    // Both money doors consult the expiry rule, in door order before
+    // the currency check (mutation pins: removing the expiry call
+    // from either door survived — only the helper was tested).
+    let mut expired = card("active", 10_000, "IDR");
+    expired.expiry_date = Some("2020-01-01T00:00:00Z".into());
+    assert_eq!(
+        validation(validate_card_for_redemption(&expired, 100, Some("USD")).unwrap_err()).0,
+        "expiry_date"
+    );
+    assert_eq!(
+        validation(validate_card_for_top_up(&expired, Some("USD")).unwrap_err()).0,
+        "expiry_date"
+    );
+    // A frozen card passes the top-up status gate, so expiry is the
+    // refusal that stops a top-up crediting a dead card.
+    expired.status = "frozen".into();
+    assert_eq!(
+        validation(validate_card_for_top_up(&expired, Some("IDR")).unwrap_err()).0,
+        "expiry_date"
+    );
+}
+
+#[test]
+fn list_query_search_matches_issued_to_and_clauses_conjoin() {
+    // Search matches card number OR issued-to under the same
+    // placeholder, distinct filters conjoin (never broaden), and
+    // newest cards list first (mutation pins: dropping the
+    // issued-to arm, joining with OR, and ASC order all survived).
+    let full = gift_card_list_query(&GiftCardFilter {
+        search: Some("cust".into()),
+        status: Some("active".into()),
+        issued_to: Some("cust".into()),
+        min_balance: Some(5_000),
+    });
+    assert!(full.sql.contains("g.issued_to LIKE ?1"), "{}", full.sql);
+    assert_eq!(full.sql.matches(" AND ").count(), 3, "{}", full.sql);
+    assert!(
+        full.sql.trim_end().ends_with("ORDER BY g.updated_at DESC"),
+        "{}",
+        full.sql
+    );
+}
