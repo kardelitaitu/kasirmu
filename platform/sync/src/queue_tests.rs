@@ -7982,6 +7982,86 @@ fn complete_sale_different_lines_without_local_lines_is_suppressed_hazard() {
     assert_eq!(inventory_qty(&store, "COFFEE"), 47);
 }
 
+/// HAZARD PIN (legacy-identity design decision needed): a
+/// `complete_sale` minted before `sale_id` existed carries no sale
+/// identity, so `remote_effect_key` names no effect and the receipt
+/// is delivery-only. The same item redelivered is a benign skip,
+/// but the same payload under a FRESH item id deducts a second
+/// time — and nothing here can tell that apart from a second,
+/// genuinely distinct legacy sale with identical lines, which is
+/// why no content-hash key is invented in this arm: deduping on
+/// content would swallow that distinct sale (silent stock
+/// inflation), while refusing absent `sale_id` outright would
+/// quarantine every pre-field payload still in flight. Both current
+/// producers always send `sale_id`
+/// (`Sale::complete_sale_sync_payload`), so the open decision is
+/// when pre-field payloads are declared extinct and absent
+/// `sale_id` becomes a permanent Validation refusal like the
+/// present-but-empty shape already is. Flip this pin then; do not
+/// delete it.
+#[test]
+fn legacy_complete_sale_without_sale_id_redelivery_double_deducts_hazard() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+    let payload = r#"{"line_items":[{"sku":"COFFEE","qty":2}]}"#;
+
+    let first = OfflineQueueItem::new("complete_sale", payload.to_string());
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+
+    // Same delivery redelivered: the item receipt dedupes it.
+    assert!(
+        !queue.apply_remote_atomic(&store, &first).unwrap(),
+        "same item id must stay a benign receipt skip"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 48);
+
+    // Same payload under a fresh item id: no sale identity means no
+    // effect key, so the deduction lands again.
+    let redelivery = OfflineQueueItem::new("complete_sale", payload.to_string());
+    assert!(
+        queue.apply_remote_atomic(&store, &redelivery).unwrap(),
+        "HAZARD: absent sale_id names no effect, so a fresh-id redelivery re-applies"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        46,
+        "HAZARD: legacy complete_sale without sale_id double-deducts on redelivery"
+    );
+
+    // Present-but-empty is NOT legacy: it already refuses on both
+    // dispatchers and deducts nothing.
+    let empty = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"","line_items":[{"sku":"COFFEE","qty":1}]}"#.to_string(),
+    );
+    let err = queue
+        .apply_remote_atomic(&store, &empty)
+        .expect_err("present-but-empty sale_id must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "expected Validation, got {err:?}"
+    );
+    let empty_legacy = OfflineQueueItem::new(
+        "complete_sale",
+        r#"{"sale_id":"  ","line_items":[{"sku":"COFFEE","qty":1}]}"#.to_string(),
+    );
+    let err = queue
+        .apply_remote(&store, &empty_legacy)
+        .expect_err("legacy present-but-empty sale_id must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { .. }),
+        "expected Validation, got {err:?}"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        46,
+        "refusals deduct nothing"
+    );
+}
+
 /// HAZARD PIN (tombstone design decision needed): `product.deleted`
 /// is keyed `product:<sku>:delete` in the effect ledger, so a delete
 /// lands ONCE EVER per sku on this terminal. Delete -> recreate ->
