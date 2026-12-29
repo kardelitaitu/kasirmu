@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 80.0,
+    "kasirmu-app": 81.0,
     "kasirmu-mobile": 60.9
   },
   "_measured_bridge_2026_12_25": {
@@ -1634,6 +1634,13 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30b": {
+    "date": "2026-12-30",
+    "decision": "Raise kasirmu-app 80.0 -> 81.0 (measured minus 2.2, rounded down to one decimal). Recorded act per _moving_a_floor; not a target.",
+    "measured": "two consecutive cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report probes, report rendered from the profraws: 10165/12213 = 83.23% and 10159/12207 = 83.22% over the 86 files under apps/desktop-tauri/src/. The denominators differ by six lines in ONE file (commands/local_api_lan.rs) because a foreign lane was editing that file between the runs; every other file is line-identical between the pair.",
+    "why_now": "The previous floor (80.0) was set on 2026-12-30 from a 84.39% reading; eleven test slices since then (LAN boot, rotation matrix, served-change restart, the deadlock repair) plus foreign lanes moved the crate to 83.2% on the CURRENT tree. Keeping 80.0 would have left 3.2 points of unpaid ratchet.",
+    "not_graded_here": "The probe is the LIB target: apps/desktop-tauri/src/main.rs is not instrumented in it. The floor value itself is what the gate grades from the canonical workspace report, and it sits two points below the lib measurement."
   },
   "_ratchet_app_2026_12_30": {
     "date": "2026-12-30",
