@@ -1312,13 +1312,13 @@ async fn set_store_rollback_restore_failure_restarts_with_persisted_store() {
     );
 }
 
-// ── The two command wrappers reachable without an AppHandle ────────
+// ── Command doors reachable without an AppHandle ───────────────────
 //
-// The other four wrappers (set_enabled / set_port / set_store /
-// rotate_secret) take a concrete tauri::AppHandle for image_dir_for,
-// so AppHandle<MockRuntime> cannot call them - the same wall as
-// products_images and health. status and mint_token take only the
-// state, so they are driven here through a real mock app.
+// status and mint_token take only the state, so they are driven here
+// through a real mock app. The four mutating wrappers take a concrete
+// tauri::AppHandle for image_dir_for, so AppHandle<MockRuntime> cannot
+// call them; their session/permission gates live in the *_door helpers
+// (image dir resolved lazily after auth) and are driven directly below.
 
 async fn local_api_app() -> tauri::App<tauri::test::MockRuntime> {
     let state = crate::state::AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
@@ -1431,4 +1431,137 @@ async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
     let refused =
         local_api_mint_token_scoped("reader-token".into(), "x".into(), None, app.state()).await;
     assert!(refused.is_err(), "settings:read is not enough to mint");
+}
+
+// ── Mutating doors: session/permission gates ───────────────────────
+
+/// Persisted local-API intent + secret, for no-mutation assertions.
+async fn door_snapshot(
+    state: &AppState,
+) -> (Option<String>, Option<String>, Option<String>, String) {
+    let db = state.db.lock().await;
+    let get = |key: &str| kasirmu_core::Settings::get(&db, key).unwrap();
+    (
+        get(local_api::SETTINGS_ENABLED),
+        get(local_api::SETTINGS_PORT),
+        get(local_api::SETTINGS_STORE),
+        local_api::load_or_create_secret(&db).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn mutating_doors_refuse_reader_and_ghost_without_mutating() {
+    let app = local_api_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4010").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let before = door_snapshot(&state).await;
+    // A refused caller must never reach image-dir resolution.
+    let no_dir =
+        || -> Result<PathBuf, AppError> { panic!("image dir resolved before auth succeeded") };
+
+    // settings:read is not settings:edit, on every mutating door. The
+    // unknown store / invalid port probes also pin no-oracle ordering:
+    // permission refusal precedes argument validation, so a reader
+    // cannot probe store existence or port rules through these doors.
+    for result in [
+        set_enabled_door(&state, "reader-token", true, no_dir).await,
+        set_port_door(&state, "reader-token", 80, no_dir).await,
+        set_store_door(&state, "reader-token", "ghost-store", no_dir).await,
+        rotate_secret_door(&state, "reader-token", no_dir).await,
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+    for result in [
+        set_enabled_door(&state, "ghost", true, no_dir).await,
+        set_port_door(&state, "ghost", 4021, no_dir).await,
+        set_store_door(&state, "ghost", "", no_dir).await,
+        rotate_secret_door(&state, "ghost", no_dir).await,
+    ] {
+        assert!(
+            matches!(result, Err(AppError::InvalidSession)),
+            "{result:?}"
+        );
+    }
+
+    assert_eq!(
+        door_snapshot(&state).await,
+        before,
+        "refusals must not mutate"
+    );
+    assert!(state.local_api.lock().await.is_none(), "no server started");
+}
+
+#[tokio::test]
+async fn mutating_doors_drive_stopped_mutations_for_editor() {
+    let app = local_api_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-door");
+    let dir = scratch.path().join("images");
+    let secret_before = door_snapshot(&state).await.3;
+
+    let s = set_port_door(&state, "local-api-token", 4021, || Ok(dir.clone()))
+        .await
+        .unwrap();
+    assert_eq!(s.port, 4021);
+    assert!(!s.running);
+
+    // Unknown store is an argument refusal for an authorised caller,
+    // and the persisted selection is left alone.
+    let err = set_store_door(&state, "local-api-token", "ghost-store", || Ok(dir.clone()))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    assert_eq!(door_snapshot(&state).await.2, None);
+
+    // Stopped rotation swaps the secret (leaked-secret recovery path).
+    rotate_secret_door(&state, "local-api-token", || Ok(dir.clone()))
+        .await
+        .unwrap();
+    assert_ne!(door_snapshot(&state).await.3, secret_before);
+
+    let s = set_enabled_door(&state, "local-api-token", false, || Ok(dir.clone()))
+        .await
+        .unwrap();
+    assert!(!s.enabled);
+    assert!(!s.running);
+}
+
+#[tokio::test]
+async fn mutating_doors_refuse_deactivated_holder() {
+    let app = local_api_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let before = door_snapshot(&state).await;
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "UPDATE users SET is_active = 0 WHERE id = 'user-local-api'",
+            [],
+        )
+        .unwrap();
+    }
+    // The session token still resolves; holder liveness must refuse.
+    let no_dir =
+        || -> Result<PathBuf, AppError> { panic!("image dir resolved before auth succeeded") };
+    for result in [
+        set_port_door(&state, "local-api-token", 4021, no_dir).await,
+        rotate_secret_door(&state, "local-api-token", no_dir).await,
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+    assert_eq!(
+        door_snapshot(&state).await,
+        before,
+        "refusals must not mutate"
+    );
 }
