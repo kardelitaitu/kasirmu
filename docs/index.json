@@ -2900,7 +2900,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 358,
+   "lines": 364,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",

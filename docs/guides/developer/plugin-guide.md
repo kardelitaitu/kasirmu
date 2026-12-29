@@ -59,6 +59,12 @@ approved on the record. That is the intended fail-closed default, not a bug.
 The log names the file, the plugin and each missing permission, and prints the
 JSON shape to paste. **There is no file = nothing loads.**
 
+A plugin id may appear only once inside `grants`. A repeated id — including
+an escaped spelling of the same id — refuses the whole file as invalid,
+naming the duplicate key, rather than letting the last entry silently
+replace the approval a reviewer read first. The same refusal already
+applies to repeated top-level fields.
+
 **What this does and does not buy you.** It turns a self-declaration into an
 explicit, auditable approval, and it fails closed by default. It is **not**
 tamper resistance on its own: `plugin-grants.json` sits in the plugins
