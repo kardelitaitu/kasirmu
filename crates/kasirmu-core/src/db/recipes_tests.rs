@@ -725,3 +725,82 @@ fn set_recipe_allows_a_stocked_retail_sub_assembly() {
     assert_eq!(details.len(), 1);
     assert_eq!(details[0].ingredient_product_id, "cheese");
 }
+
+fn ingredient(id: &str) -> RecipeIngredientInput {
+    RecipeIngredientInput {
+        ingredient_product_id: id.into(),
+        quantity_required: 1,
+        unit: "pcs".into(),
+    }
+}
+
+#[test]
+fn set_recipe_rejects_a_transitive_retail_cycle() {
+    // Self-reference is refused, but the same invariant one hop out
+    // was not: cheese -> bun -> patty, then patty -> cheese closes a
+    // cycle. Every consumer is one level deep, so nothing loops --
+    // instead availability is circular (each product's servings are
+    // bounded by the next product's finished stock, round the ring)
+    // and selling any member deducts the next member as if it were a
+    // stocked sub-assembly of itself. Refuse at authoring, by name,
+    // leaving the prior recipes untouched.
+    let conn = fresh();
+    seed_products(&conn);
+    let store = Store::new(&conn);
+    store.set_recipe("cheese", &[ingredient("bun")]).unwrap();
+    store.set_recipe("bun", &[ingredient("patty")]).unwrap();
+
+    let err = store
+        .set_recipe("patty", &[ingredient("cheese")])
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "ingredient_product_id"),
+        "got {err:?}"
+    );
+    assert!(store.get_recipe_ingredients("patty").unwrap().is_empty());
+    assert_eq!(store.get_recipe_ingredients("cheese").unwrap().len(), 1);
+    assert_eq!(store.get_recipe_ingredients("bun").unwrap().len(), 1);
+}
+
+#[test]
+fn set_recipe_allows_a_diamond_with_a_shared_leaf() {
+    // Boundary: burger -> cheese -> bun and burger -> salad -> bun
+    // share a leaf without any path back to burger. A visited-set
+    // walk that confused "seen twice" with "cycle" would refuse a
+    // legitimate stocked sub-assembly shape.
+    let conn = fresh();
+    seed_products(&conn);
+    let store = Store::new(&conn);
+    store.set_recipe("cheese", &[ingredient("bun")]).unwrap();
+    store.set_recipe("salad", &[ingredient("bun")]).unwrap();
+
+    let details = store
+        .set_recipe("burger", &[ingredient("cheese"), ingredient("salad")])
+        .unwrap();
+    assert_eq!(details.len(), 2);
+}
+
+#[test]
+fn set_recipe_terminates_on_a_planted_cycle_and_lets_it_be_repaired() {
+    // Pre-existing rows (pre-fix authoring, sync, direct SQL) can
+    // already form cheese <-> bun. The cycle probe must terminate
+    // on that graph, must not refuse an unrelated parent naming a
+    // cycle member, and must leave the repair door open: rewriting
+    // one member's recipe to a leaf breaks the ring.
+    let conn = fresh();
+    seed_products(&conn);
+    conn.execute_batch(
+        "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required, unit) VALUES
+            ('c1', 'cheese', 'bun', 1, 'pcs'),
+            ('c2', 'bun', 'cheese', 1, 'pcs');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let details = store.set_recipe("burger", &[ingredient("cheese")]).unwrap();
+    assert_eq!(details.len(), 1);
+
+    let repaired = store.set_recipe("bun", &[ingredient("patty")]).unwrap();
+    assert_eq!(repaired.len(), 1);
+    assert_eq!(repaired[0].ingredient_product_id, "patty");
+}
