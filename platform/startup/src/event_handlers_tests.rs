@@ -333,6 +333,16 @@ fn sync_enqueuer_creates_offline_entry() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].action, "complete_sale");
     assert!(pending[0].payload.contains("sale-sync-1"));
+    // Exact money fields, not a substring: total_minor + 1 in the
+    // payload survived mutation, and this row is what sync pushes.
+    let payload: serde_json::Value = serde_json::from_str(&pending[0].payload).unwrap();
+    assert_eq!(payload["sale_id"], "sale-sync-1");
+    assert_eq!(payload["total_minor"], 700);
+    assert_eq!(payload["currency"], "USD");
+    assert_eq!(payload["customer_id"], serde_json::Value::Null);
+    assert_eq!(payload["line_items"][0]["sku"], "COFFEE");
+    assert_eq!(payload["line_items"][0]["qty"], 2);
+    assert_eq!(payload["line_items"][0]["unit_price_minor"], 350);
     assert_eq!(pending[0].status, OfflineQueueStatus::Pending);
 }
 
