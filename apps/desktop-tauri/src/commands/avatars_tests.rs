@@ -60,6 +60,14 @@ fn scope_to(
 /// cashier holding no staff grant, and an outsider assigned only to
 /// store-b; sessions for the first three on store-a.
 fn avatar_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
+    avatar_app_with_media(None)
+}
+
+/// Same fixture, optionally carrying the media root startup would inject so a
+/// set can reach the ingest instead of refusing at the shim.
+fn avatar_app_with_media(
+    media_cache_dir: Option<std::path::PathBuf>,
+) -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     let dir = tempdir();
     let conn = migrations::fresh_db();
     migrations::seed_provisioned_baseline(&conn);
@@ -84,6 +92,7 @@ fn avatar_app() -> (tauri::App<tauri::test::MockRuntime>, tempfile::TempDir) {
     }
     let mut state = AppState::for_test_with_conn(conn);
     state.db_manager = StoreDatabaseManager::new(dir.path().to_path_buf(), migrations::ALL);
+    state.media_cache_dir = media_cache_dir;
     for (token, user, role) in [
         (OWNER, "user-owner", "role-owner"),
         (MANAGER, "user-manager", "role-manager"),
@@ -358,4 +367,76 @@ async fn set_avatar_without_a_media_root_refuses_in_the_shim_and_persists_nothin
         Some(HASH),
         "a refused set must leave the stored hash untouched"
     );
+}
+/// With the media root startup would inject, `set_avatar_scoped` reaches the
+/// ingest instead of refusing: a real PNG is transcoded, content-addressed,
+/// stored under that root, and the returned hash lands in `users.avatar`.
+/// The clear door then removes the column, and a granted manager may write
+/// another user's photo through the same root.
+#[tokio::test]
+async fn a_media_root_lets_the_set_ingest_a_real_png_and_the_clear_remove_it() {
+    let media_root_holder = tempdir();
+    let media_root = media_root_holder.path().join("media");
+    let (app, dir) = avatar_app_with_media(Some(media_root.clone()));
+    let source = dir.path().join("face.png");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 50, 50, 255]))
+        .save_with_format(&source, image::ImageFormat::Png)
+        .expect("write the source png");
+    let state = app.state::<AppState>();
+
+    // Self-write: no grant needed, and the returned hash is what is stored.
+    let hash = set_avatar_scoped(
+        CASHIER.into(),
+        "user-cashier".into(),
+        source.display().to_string(),
+        state.clone(),
+    )
+    .await
+    .expect("a real media root must accept the set");
+    assert!(!hash.is_empty(), "the set must answer the content hash");
+    assert_eq!(
+        stored_avatar(&app, "user-cashier").await.as_deref(),
+        Some(hash.as_str())
+    );
+    // The content store may nest by prefix; walk the injected root rather
+    // than assuming a flat layout.
+    let mut pending = vec![media_root.clone()];
+    let mut found = false;
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("media root must exist after ingest") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(&hash))
+            {
+                found = true;
+            }
+        }
+    }
+    assert!(
+        found,
+        "the ingested bytes must live under the injected root"
+    );
+
+    // A granted manager may write the cashier's photo through the same root.
+    let manager_hash = set_avatar_scoped(
+        MANAGER.into(),
+        "user-cashier".into(),
+        source.display().to_string(),
+        state.clone(),
+    )
+    .await
+    .expect("staff:update must reach the cashier");
+    assert_eq!(
+        manager_hash, hash,
+        "the same bytes are the same content hash"
+    );
+
+    // Clearing removes the column; reading it back answers None.
+    clear_avatar_scoped(CASHIER.into(), "user-cashier".into(), state.clone())
+        .await
+        .expect("a self-clear must succeed");
+    assert_eq!(stored_avatar(&app, "user-cashier").await, None);
 }

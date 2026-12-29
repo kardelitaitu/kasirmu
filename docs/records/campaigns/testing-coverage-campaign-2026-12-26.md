@@ -17939,3 +17939,25 @@ The lesson is structural, not a mistake in either test: **at this point a new te
 Honest position at HEAD (410801ae7): app-lib 8349/10072 = **82.89%**, suite 857 passed | 0 failed | 1 ignored, full-sweep green. The remaining ~17% is not untested logic; it is instrumentation the mock runtime cannot reach.
 
 What would move it is a production change, and that needs the owner's decision, so I wrote it up as docs/plans/_active/todo-coverage-seams-kasirmu-app.md with the three seams and their blast radius, instead of quietly editing production signatures to make a number go up.
+
+## Round 348 - seam 1 taken: the media root is now state, and the avatar ingest is reachable
+
+Goal round 84. Three rounds of new tests had moved 0.00%, so I stopped writing tests against the walls and took the cheapest of the three seams I wrote up at the end of round 347 (documented in docs/plans/_active/todo-coverage-seams-kasirmu-app.md). This is a PRODUCTION change, deliberately small and behaviour-preserving:
+
+- AppState gains `media_cache_dir: Option<PathBuf>` (state.rs). AppState::new resolves it ONCE from the handle (`resolve_media_cache_dir(Some(app.path().app_cache_dir()))`), exactly the expression bridge_ctx used to evaluate per call.
+- bridge_ctx (commands/authz.rs) now clones that field instead of calling back into Tauri. Same value, same None semantics, one fewer Manager call per command.
+- The for_test constructors carry None, which is what they effectively had before (no handle).
+
+Why this is the safe seam: the resolution rule (absolute only, else no media root) is untouched and already pinned by the four resolver tests from round 345 - which, as round 347 admits, added no new lines but do pin exactly this contract. A test can now hand the shell a real root the way startup does, which is what unblocked the avatar ingest.
+
+### New test (avatars_tests.rs, 8 -> 9)
+
+a_media_root_lets_the_set_ingest_a_real_png_and_the_clear_remove_it: builds a real 64x64 PNG, injects a temp media root, and drives (1) the cashier's self-write through the ingest - non-empty hash returned, users.avatar holds it, and the content-addressed file is found by walking the injected root (the store nests, so the test walks rather than assuming flat); (2) the manager's staff:update write of the same bytes, which must answer the SAME hash (content addressing); (3) the self-clear, after which users.avatar is NULL again.
+
+### Measured gain (filtered llvm-cov pair, avatars::tests)
+
+avatars.rs 35/47 = 74.5% -> **44/47 = 93.6%**. That is +9 real lines - the first line gain since round 81 - and what remains (32, 65, 86 decorator lines and the .await lines under them) is macro-generated, i.e. the ceiling.
+
+### Blast radius checked
+
+AppState is constructed in AppState::new, for_test, for_test_with_conn, for_test_with_db_manager (the last two delegate to for_test), and the only other reader of the resolved value was bridge_ctx. Full app-lib suite run after the change is recorded below.

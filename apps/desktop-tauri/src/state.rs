@@ -181,6 +181,14 @@ pub struct AppState {
     /// `None` in test or headless contexts where no UI is attached.
     pub app: Option<AppHandle>,
 
+    /// Media cache root resolved from the app handle at startup, and only
+    /// when it is absolute (see `resolve_media_cache_dir`). Carried as a plain
+    /// field so `bridge_ctx` can inject it without calling back into Tauri, and
+    /// so a test can hand the shell a real root the way startup does. `None`
+    /// means no media root: product-image and avatar doors refuse rather than
+    /// read or write relative to the launch CWD.
+    pub media_cache_dir: Option<PathBuf>,
+
     /// Path to the SQLite database file (for diagnostics + `kasirmu-cli` reuse).
     pub db_path: PathBuf,
 
@@ -545,11 +553,16 @@ impl AppState {
             "AppState initialised"
         );
 
+        // Resolved once, here, so every later `bridge_ctx` borrow is a clone
+        // and no command path has to reach back into the handle.
+        let media_cache_dir = resolve_media_cache_dir(Some(app.path().app_cache_dir()));
+
         Ok(Self {
             db,
             db_manager,
             registry,
             app: Some(app.clone()),
+            media_cache_dir,
             db_path,
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
@@ -1205,6 +1218,7 @@ impl AppState {
             db_manager: StoreDatabaseManager::new(store_dir, kasirmu_core::migrations::ALL),
             registry: Arc::new(DriverRegistry::default()),
             app: None,
+            media_cache_dir: None,
             db_path: ":memory:".into(),
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),

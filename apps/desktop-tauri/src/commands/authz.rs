@@ -185,13 +185,11 @@ impl crate::state::AppState {
     #[allow(dead_code)] // consumed by Wave A command shims
     pub(crate) fn bridge_ctx(&self) -> BridgeCtx<'_> {
         // The media root is a shell concern: `AppHandle` / `Manager` never
-        // enter kasirmu-bridge, so `app_cache_dir()` is resolved here and
-        // injected as a plain PathBuf. `None` when this shell holds no
-        // handle; a failed or non-absolute resolution degrades the same
-        // way (see `resolve_media_cache_dir` in state.rs).
-        let media_cache_dir = crate::state::resolve_media_cache_dir(
-            self.app.as_ref().map(|app| app.path().app_cache_dir()),
-        );
+        // enter kasirmu-bridge, so startup resolves `app_cache_dir()` once and
+        // stores it as a plain PathBuf on the state; this borrow is a clone.
+        // `None` when this shell holds no handle, when the resolution failed,
+        // or when it was not absolute (see `resolve_media_cache_dir`).
+        let media_cache_dir = self.media_cache_dir.clone();
 
         BridgeCtx {
             db: &self.db,
