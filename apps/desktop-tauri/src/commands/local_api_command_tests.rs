@@ -1623,6 +1623,75 @@ async fn mint_wrapper_refuses_served_store_outside_assignment_branches() {
     .unwrap();
 }
 
+/// The lifecycle doors act on whichever store the API serves (or will
+/// serve on enable/boot): enabling exposes it, disabling/port-change
+/// restart it, and rotation revokes its tokens and named keys. A
+/// branch-scoped `settings:edit` holder assigned to store-1 must not
+/// drive any of them while the API serves store-b — the mint door's
+/// served-store rule. Their own branch, and an unrestricted editor,
+/// still can; a refusal mutates nothing and never resolves the
+/// image dir.
+#[tokio::test]
+async fn lifecycle_doors_refuse_served_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4010").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    let before = door_snapshot(&state).await;
+    let no_dir =
+        || -> Result<PathBuf, AppError> { panic!("image dir resolved before auth succeeded") };
+    for result in [
+        set_enabled_door(&state, "branch-token", true, no_dir).await,
+        set_enabled_door(&state, "branch-token", false, no_dir).await,
+        set_port_door(&state, "branch-token", 4021, no_dir).await,
+        rotate_secret_door(&state, "branch-token", no_dir)
+            .await
+            .map(|r| r.status),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "branch editor must not drive lifecycle for a foreign served store: {result:?}"
+        );
+    }
+    assert_eq!(
+        door_snapshot(&state).await,
+        before,
+        "a refused lifecycle door must not mutate settings or the secret"
+    );
+
+    // An unrestricted editor drives the same served store.
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    set_port_door(&state, "local-api-token", 4021, dir)
+        .await
+        .unwrap();
+
+    // The branch editor drives lifecycle once the API serves their
+    // own branch: port persist, disable persist, secret rotation.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let secret_before = door_snapshot(&state).await.3;
+    set_port_door(&state, "branch-token", 4022, dir)
+        .await
+        .unwrap();
+    set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+    rotate_secret_door(&state, "branch-token", dir)
+        .await
+        .unwrap();
+    assert_ne!(
+        door_snapshot(&state).await.3,
+        secret_before,
+        "own-branch rotation must actually rotate"
+    );
+}
+
 // ── Mutating doors: session/permission gates ───────────────────────
 
 /// Persisted local-API intent + secret, for no-mutation assertions.

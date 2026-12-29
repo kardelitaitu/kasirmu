@@ -442,8 +442,8 @@ pub async fn local_api_set_enabled_scoped(
     set_enabled_door(&state, &session_token, enabled, || image_dir_for(&state)).await
 }
 
-/// Door body of `local_api_set_enabled_scoped`: session + `settings:edit`
-/// gate, then the lifecycle helper. Split from the wrapper (which only
+/// Door body of `local_api_set_enabled_scoped`: session + served-store
+/// `settings:edit` gate, then the lifecycle helper. Split from the wrapper (which only
 /// resolves the image dir) so the gate is testable without an
 /// `AppHandle`; the dir closure runs only after auth succeeds, so a
 /// refused caller never reaches path resolution or any mutation.
@@ -454,7 +454,7 @@ async fn set_enabled_door(
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiStatus, AppError> {
     let session = state.resolve_session(token)?;
-    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    require_permission_on_served_store(state, &session).await?;
     run_set_enabled(state, image_dir()?, enabled).await
 }
 
@@ -496,14 +496,14 @@ async fn set_port_door(
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiStatus, AppError> {
     let session = state.resolve_session(token)?;
-    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    require_permission_on_served_store(state, &session).await?;
     run_set_port(state, image_dir()?, port).await
 }
 
 /// Branch-scope gate for a caller-supplied store target under
 /// `permission`; returns the resolved target (empty = primary).
-/// Shared by the served-store switch, the mint door and the
-/// API-key doors.
+/// Shared by the served-store switch and the API-key doors, and
+/// (via the served-store helper below) the lifecycle and mint doors.
 ///
 /// The command wrapper's session gate evaluates the SESSION store; a
 /// target store named by (or served for) the call must ALSO sit
@@ -521,11 +521,9 @@ async fn authorize_store_target(
     permission: &str,
 ) -> Result<String, AppError> {
     let db = state.db.lock().await;
-    let trimmed = store_id.trim();
-    let target = if trimmed.is_empty() {
-        local_api::primary_store_id(&db)
-    } else {
-        trimmed.to_string()
+    let target = match store_id.trim() {
+        "" => local_api::primary_store_id(&db),
+        trimmed => trimmed.to_string(),
     };
     let store = kasirmu_core::db::Store::new(&db);
     require_permission_for_user_scoped(
@@ -536,6 +534,22 @@ async fn authorize_store_target(
         Some(&session.type_key),
     )?;
     Ok(target)
+}
+
+/// `settings:edit` on the session store AND on the store the local
+/// API serves (the running handle's store, else the persisted
+/// selection the next enable/boot will serve): the lifecycle doors
+/// expose, stop, restart and re-credential that store, and the mint
+/// door issues a credential for it, so a branch-scoped editor must
+/// hold the grant inside that store's branches too — the session
+/// gate alone would let them drive another branch's API.
+async fn require_permission_on_served_store(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+) -> Result<String, AppError> {
+    require_permission_for_session(state, session, permissions::SETTINGS_EDIT).await?;
+    let served = state.local_api_served_store_id().await;
+    authorize_store_target(state, session, &served, permissions::SETTINGS_EDIT).await
 }
 
 /// Choose which store the local API serves. Empty string resets to the
@@ -622,7 +636,7 @@ async fn rotate_secret_door(
     image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
 ) -> Result<LocalApiRotateResult, AppError> {
     let session = state.resolve_session(token)?;
-    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    require_permission_on_served_store(state, &session).await?;
     run_rotate_secret(state, image_dir()?).await
 }
 
@@ -648,14 +662,10 @@ pub async fn local_api_mint_token_scoped(
     state: tauri::State<'_, AppState>,
 ) -> Result<kasirmu_api::auth::TokenResponse, AppError> {
     let session = state.resolve_session(&session_token)?;
-    require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    // The token is a credential for the SERVED store, so gate on
-    // that store's branches too, not only the session store (the
-    // set-store/named-key target rule). It carries no store
-    // binding: this judges the store served at mint time, and
+    // The token is a credential for the SERVED store and carries no
+    // store binding: this judges the store served at mint time, and
     // secret rotation revokes outstanding tokens.
-    let served = state.local_api_served_store_id().await;
-    authorize_store_target(&state, &session, &served, permissions::SETTINGS_EDIT).await?;
+    require_permission_on_served_store(&state, &session).await?;
     let scope = local_api::resolve_mint_permissions(preset.as_deref(), full_access)
         .map_err(AppError::Invalid)?;
     let secret = {
