@@ -266,3 +266,34 @@ async fn the_custom_report_door_requires_reports_export_not_merely_view() {
         "the refusal must name the permission it wanted: {message}"
     );
 }
+
+#[tokio::test]
+async fn the_scope_adapter_opens_the_session_store_and_enforces_the_permission_it_is_given() {
+    let (state, _temp) = reports_state();
+    let app = mock_app(state);
+    let state = app.state::<AppState>();
+
+    // A permitted session gets the SESSION store's connection, not the global
+    // one: a store table answers on it.
+    let scoped = resolve_report_scope(state.inner(), REPORTS_TOKEN, permissions::REPORTS_VIEW)
+        .await
+        .expect("the reports role may view");
+    let rows: i64 = scoped
+        .lock()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .expect("the arc is the store database");
+    assert_eq!(rows, 0, "a provisioned store starts with no sales");
+
+    // The permission argument is honoured as given: a key the role does not
+    // hold is refused through the same adapter.
+    let denied =
+        resolve_report_scope(state.inner(), REPORTS_TOKEN, permissions::SETTINGS_EDIT).await;
+    assert!(
+        matches!(denied, Err(AppError::PermissionDenied(_))),
+        "{denied:?}"
+    );
+
+    let ghost = resolve_report_scope(state.inner(), "ghost-token", permissions::REPORTS_VIEW).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
+}

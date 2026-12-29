@@ -16342,7 +16342,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17650,
+   "lines": 17668,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16699,7 +16699,8 @@
     "Round 331 - the ADR #47 resource gate on the session choke point",
     "Round 332 - the store-database opener: the retry loop and both failure wordings",
     "Round 333 - the LAN setup helpers that take a plain connection",
-    "Round 334 - the promotions apply/read doors"
+    "Round 334 - the promotions apply/read doors",
+    "Round 335 - the reports scope adapter"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather real retur return sinkronisasi src still stok struk tmp toko v1"
   },

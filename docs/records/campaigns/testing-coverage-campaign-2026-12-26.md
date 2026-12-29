@@ -17647,3 +17647,21 @@ The 17 remaining dark lines are the apply SUCCESS path (needs a promotion row wh
 /Volumes/External/kasirmu-tmp/prom70.json.
 
 Commit: test(coverage): drive the promotion apply and sale-application doors.
+
+## Round 335 - the reports scope adapter
+
+Goal round 70 (third slice). commands/reports.rs measured 387/423 (91.5%): the 25 one-line doors were already driven by a single provisioned-fixture case, but resolve_report_scope - the AppError adapter the doors share - had never been called directly (its allow(dead_code) note says the sibling tests assert on its signature, and none did).
+
+### What landed: 387/423 -> 398/423 (94.1%), 3/3 green (+1 case, +11 lines)
+
+1. A permitted session gets the SESSION store's connection (a store table answers on the returned Arc), not the global db.
+2. The permission ARGUMENT is honoured as given: a key the role does not hold (settings:edit) is PermissionDenied through the same adapter, so the adapter cannot be reused with an unchecked permission.
+3. A ghost token is InvalidSession.
+
+Everything left in the file is the #[tauri::command] decorators.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/rep70.json.
+
+Commit: test(coverage): drive the reports scope adapter.
