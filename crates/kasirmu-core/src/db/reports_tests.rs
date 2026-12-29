@@ -3809,3 +3809,59 @@ fn inventory_turnover_nets_refunds_and_excludes_voided() {
     );
     assert_eq!(row.range_days, 31);
 }
+
+/// Conservation (partial bucket): a range that cuts a week/month bucket
+/// must count COGS and refunded cost for the SAME in-range rows whose
+/// revenue/refunds it counts, so weekly/monthly COGS equals the daily
+/// sum over that range. Sales/refunds elsewhere in the bucket but
+/// outside the range contribute neither revenue nor cost.
+#[test]
+fn weekly_and_monthly_partial_bucket_cogs_match_daily_sum() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at) VALUES
+            ('pb-before', 20000, 'USD', 1, 'completed', '2026-07-20T09:00:00Z'),
+            ('pb-in',      1000, 'USD', 1, 'completed', '2026-07-22T09:00:00Z'),
+            ('pb-after',   9000, 'USD', 1, 'completed', '2026-07-25T09:00:00Z');
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position, cost_minor) VALUES
+            ('pb-lb', 'pb-before', 'PB-A', 2, 10000, 20000, 'USD', 0, 4000),
+            ('pb-li', 'pb-in',     'PB-A', 2,   500,  1000, 'USD', 0,  300),
+            ('pb-la', 'pb-after',  'PB-A', 1,  9000,  9000, 'USD', 0, 5000);
+         INSERT INTO refunds (id, sale_id, total_minor, currency, processed_by, created_at) VALUES
+            ('pb-rfb', 'pb-before', 10000, 'USD', 'user-1', '2026-07-20T12:00:00Z'),
+            ('pb-rfi', 'pb-in',       500, 'USD', 'user-1', '2026-07-23T12:00:00Z');
+         INSERT INTO refund_lines (id, refund_id, sale_line_id, sku, qty, unit_minor, line_minor, currency) VALUES
+            ('pb-rlb', 'pb-rfb', 'pb-lb', 'PB-A', 1, 10000, 10000, 'USD'),
+            ('pb-rli', 'pb-rfi', 'pb-li', 'PB-A', 1,   500,   500, 'USD');",
+    )
+    .unwrap();
+    let s = store(&conn);
+    // Wed 22 .. Fri 24 cuts both the Mon-first week of Jul 20 and July.
+    let daily = s.daily_revenue("2026-07-22", "2026-07-24").unwrap();
+    let daily_cogs: i64 = daily.iter().map(|r| r.cogs_minor).sum();
+    assert_eq!(daily_cogs, 300, "daily: 2x300 sold cost - 1x300 refunded");
+    let weekly = s.weekly_revenue("2026-07-22", "2026-07-24").unwrap();
+    assert_eq!(weekly.len(), 1);
+    assert_eq!(
+        (
+            weekly[0].total_minor,
+            weekly[0].refund_minor,
+            weekly[0].cogs_minor,
+            weekly[0].gross_profit_minor
+        ),
+        (1000, 500, 300, 200),
+        "weekly partial bucket must not import Mon/Sat cost or refunded cost"
+    );
+    let monthly = s.monthly_revenue("2026-07-22", "2026-07-24").unwrap();
+    assert_eq!(monthly.len(), 1);
+    assert_eq!(
+        (
+            monthly[0].total_minor,
+            monthly[0].refund_minor,
+            monthly[0].cogs_minor,
+            monthly[0].gross_profit_minor
+        ),
+        (1000, 500, 300, 200),
+        "monthly partial bucket must not import out-of-range July cost"
+    );
+}
