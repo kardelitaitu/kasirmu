@@ -34,4 +34,24 @@ fn terminal_error_from_rusqlite() {
     let rusqlite_err = rusqlite::Error::QueryReturnedNoRows;
     let err = TerminalError::from(rusqlite_err);
     assert!(matches!(err, TerminalError::Db(_)));
+    // The Display prefix is what an operator greps logs for: a database
+    // failure must not read as a validation or namespace refusal.
+    let shown = format!("{err}");
+    assert!(
+        shown.starts_with("database error: "),
+        "Db display must name the database, got {shown:?}"
+    );
+}
+
+#[test]
+fn terminal_error_from_namespace() {
+    use kasirmu_core::db::namespaced::NamespaceError;
+
+    let err = TerminalError::from(NamespaceError::Sql("unquotable statement".into()));
+    assert!(matches!(err, TerminalError::Namespace(_)));
+    let shown = format!("{err}");
+    assert!(
+        shown.starts_with("namespace error: ") && shown.contains("unquotable statement"),
+        "Namespace display must name the namespace and keep the reason, got {shown:?}"
+    );
 }

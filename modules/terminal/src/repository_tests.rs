@@ -145,6 +145,7 @@ fn get_terminal_blank_stored_secret_reads_as_absent() {
         ("t-spaces", "   "),
         ("t-tabs", "\t\n"),
         ("t-padded", " s3cret "),
+        ("t-single", "x"),
     ] {
         conn.execute(
             "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, ?3, 1)",
@@ -169,6 +170,15 @@ fn get_terminal_blank_stored_secret_reads_as_absent() {
             .as_deref(),
         Some(" s3cret "),
         "a padded real secret is exact credential material, kept verbatim"
+    );
+    assert_eq!(
+        repo.get_terminal("t-single")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("x"),
+        "a single-character secret is still credential material, never absent"
     );
 }
 
@@ -283,8 +293,8 @@ fn get_terminal_refusal_messages_name_the_reason() {
     };
     let id_message = message_of(repo.get_terminal("").unwrap_err());
     assert!(
-        id_message.contains("must not be blank"),
-        "blank id refusal must name the reason, got {id_message:?}"
+        id_message.starts_with("terminal ") && id_message.contains("must not be blank"),
+        "blank id refusal must name the terminal domain and the reason, got {id_message:?}"
     );
     let device_message = message_of(repo.get_terminal("t-blank-device").unwrap_err());
     assert!(
@@ -295,5 +305,23 @@ fn get_terminal_refusal_messages_name_the_reason() {
     assert!(
         active_message.contains("must be 0 or 1") && active_message.contains("got 2"),
         "non-boolean is_active refusal must name the rule and the stored value, got {active_message:?}"
+    );
+}
+
+/// A database failure must surface as an error, never as `Ok(None)`:
+/// "no such terminal" and "the lookup could not run" demand opposite
+/// caller behaviour — a caller treating `None` as safe to provision
+/// would mint a fresh terminal identity over a store it merely
+/// failed to read.
+#[test]
+fn get_terminal_surfaces_database_failure() {
+    let conn = fresh();
+    conn.execute_batch("DROP TABLE terminals;").unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    let err = repo.get_terminal("t-1").unwrap_err();
+    assert!(
+        matches!(err, TerminalError::Db(_) | TerminalError::Namespace(_)),
+        "dropped table must surface as a database/namespace error, got {err:?}"
     );
 }
