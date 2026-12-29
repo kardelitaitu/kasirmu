@@ -8963,6 +8963,187 @@ fn location_effect_keys_name_create_and_delete_but_not_update() {
     );
 }
 
+/// Conflict-matrix cell for `location.created`: the effect receipt
+/// (`location:<id>:create`) proves a create landed, not that THIS
+/// delivery describes the same location. A same-id redelivery
+/// carrying a different profile — two terminals created the id
+/// independently (a different `created_at` incarnation), or the same
+/// version stamp with different content — was suppressed by the
+/// receipt before the arm could compare, so each terminal kept its
+/// own currency/tax identity for the location and the divergence
+/// never dead-lettered (the `product.created` cell, 3fd2ff8e3, one
+/// family over). An identical redelivery stays a benign receipt
+/// skip, and so does a stale replay of the same incarnation after a
+/// `location.updated` renamed the row: its older stamp is history,
+/// not divergence. `is_primary` is never compared — it describes
+/// the origin terminal and is stored only when no local primary
+/// exists.
+#[test]
+fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let create = |name: &str, currency: &str, created_at: &str, updated_at: &str| {
+        OfflineQueueItem::new(
+            "location.created",
+            &serde_json::json!({
+                "id": "loc-div-1",
+                "name": name,
+                "address": "1 Main St",
+                "tax_id": "TAX-1",
+                "currency": currency,
+                "timezone": "Asia/Jakarta",
+                "is_primary": false,
+                "created_at": created_at,
+                "updated_at": updated_at,
+            })
+            .to_string(),
+        )
+    };
+    let born = "2025-06-01T10:00:00.000Z";
+
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &create("Branch One", "IDR", born, born))
+            .unwrap()
+    );
+    // Identical redelivery under a fresh item id: benign receipt skip.
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &create("Branch One", "IDR", born, born))
+            .unwrap(),
+        "an identical redelivery is absorbed by the effect receipt"
+    );
+    assert!(store.list_remote_failures().unwrap().is_empty());
+
+    // A later update renames the row; replaying the original create
+    // afterwards is a stale same-incarnation delivery, not divergence.
+    let renamed = OfflineQueueItem::new(
+        "location.updated",
+        remote_location_payload(
+            "loc-div-1",
+            "Branch One Renamed",
+            "2025-06-01T11:00:00.000Z",
+        ),
+    );
+    assert!(queue.apply_remote_atomic(&store, &renamed).unwrap());
+    assert!(
+        !queue
+            .apply_remote_atomic(&store, &create("Branch One", "IDR", born, born))
+            .unwrap(),
+        "a stale create replay after an update stays a benign skip"
+    );
+
+    // Same version stamp as the stored row, different content.
+    let same_version = create("Other Branch", "USD", born, "2025-06-01T11:00:00.000Z");
+    let error = queue
+        .apply_remote_atomic(&store, &same_version)
+        .expect_err("a same-version differing redelivery must not be receipt-suppressed");
+    assert!(
+        matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+        "divergence is a permanent Conflict, got {error:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&same_version.id)
+            .unwrap(),
+        "the divergence quarantines visibly for an operator"
+    );
+
+    // A different incarnation (minted independently on another
+    // terminal) convicts even with a newer stamp, and each compared
+    // field convicts on its own.
+    for variant in [
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "USD",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-2", "currency": "IDR",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "9 Other St", "tax_id": "TAX-1", "currency": "IDR",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "IDR",
+            "timezone": "Asia/Makassar", "is_primary": false,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"}),
+    ] {
+        let item = OfflineQueueItem::new("location.created", &variant.to_string());
+        let error = queue
+            .apply_remote_atomic(&store, &item)
+            .expect_err("a single-field divergence must not be receipt-suppressed");
+        assert!(
+            matches!(error, kasirmu_core::error::CoreError::Conflict { .. }),
+            "single-field divergence is a Conflict, got {error:?} for {variant}"
+        );
+    }
+
+    // Same profile from another incarnation, differing only in
+    // currency spelling and the origin's primary flag: benign.
+    let twin = OfflineQueueItem::new(
+        "location.created",
+        &serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "idr",
+            "timezone": "Asia/Jakarta", "is_primary": true,
+            "created_at": "2025-06-02T10:00:00.000Z",
+            "updated_at": "2025-06-02T10:00:00.000Z"})
+        .to_string(),
+    );
+    assert!(
+        !queue.apply_remote_atomic(&store, &twin).unwrap(),
+        "an identical-profile redelivery stays a benign skip"
+    );
+
+    let landed = store
+        .get_location_profile("loc-div-1")
+        .unwrap()
+        .expect("landed location remains");
+    assert_eq!(landed.name, "Branch One Renamed");
+    assert_eq!(landed.currency, "IDR");
+    assert_eq!(landed.tax_id, "TAX-1");
+
+    // Legacy mirror parity: no receipt there, so the arm itself must
+    // refuse the differing same-version create instead of the
+    // upsert's silent keep-first.
+    let legacy_born = remote_location_payload("loc-div-legacy", "Legacy One", born);
+    queue
+        .apply_remote(
+            &store,
+            &OfflineQueueItem::new("location.created", &legacy_born),
+        )
+        .unwrap();
+    let legacy_divergent = OfflineQueueItem::new(
+        "location.created",
+        &serde_json::json!({"id": "loc-div-legacy", "name": "Legacy One",
+            "address": "1 Main St", "tax_id": "TAX-1", "currency": "USD",
+            "timezone": "Asia/Jakarta", "is_primary": false,
+            "created_at": born, "updated_at": born})
+        .to_string(),
+    );
+    assert!(
+        matches!(
+            queue.apply_remote(&store, &legacy_divergent),
+            Err(kasirmu_core::error::CoreError::Conflict { .. })
+        ),
+        "legacy arm must Conflict on a differing location.created"
+    );
+    assert_eq!(
+        store
+            .get_location_profile("loc-div-legacy")
+            .unwrap()
+            .expect("legacy location remains")
+            .currency,
+        "IDR"
+    );
+}
+
 /// Old-client quarantine: an action this build does not implement
 /// (a newer client's verb) is a permanent refusal on both
 /// dispatchers — quarantined on the first failure, never receipted

@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::appliers_envelope::envelope_deltas;
 use super::appliers_payloads::{
-    FinalizeSalePayload, PaymentPayload, RefundPayload, SalePayload, StockMovementPayload,
-    VoidSalePayload,
+    FinalizeSalePayload, LocationPayload, PaymentPayload, RefundPayload, SalePayload,
+    StockMovementPayload, VoidSalePayload,
 };
 use super::appliers_refund::refund_already_applied;
 use super::appliers_stock::stock_movement_already_applied;
@@ -186,6 +186,98 @@ pub(super) fn refuse_conflicting_complete_sale_lines(
     }
 }
 
+/// Compare two producer stamps as instants when both parse (RFC 3339
+/// or the SQLite naive shape, read as UTC — the shapes
+/// `stamp_is_newer` in kasirmu-core accepts), else as strings.
+fn location_stamp_cmp(sent: &str, stored: &str) -> std::cmp::Ordering {
+    fn parse(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+        chrono::DateTime::parse_from_rfc3339(raw)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .ok()
+            .or_else(|| {
+                ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"]
+                    .iter()
+                    .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(raw, fmt).ok())
+                    .map(|d| d.and_utc())
+            })
+    }
+    match (parse(sent), parse(stored)) {
+        (Some(sent), Some(stored)) => sent.cmp(&stored),
+        _ => sent.cmp(stored),
+    }
+}
+
+/// Refuse a `location.created` whose profile diverges from the row
+/// its id already landed — the catalog cell one family over from
+/// `product.created`. The receipt (`location:<id>:create`) proves a
+/// create landed, not that THIS delivery describes the same
+/// location: two terminals that created the id independently each
+/// keep their own currency/tax identity while the second create is
+/// receipt-suppressed (or, on the legacy mirror / a first delivery
+/// against a locally created row, silently keep-first in the
+/// upsert's monotonic guard).
+///
+/// Divergence is content (name/address/tax_id/currency/timezone;
+/// never `is_primary`, which describes the origin terminal) under
+/// either a different `created_at` incarnation or the SAME
+/// `updated_at` version stamp as the stored row. A same-incarnation
+/// delivery stamped older than the row is a stale replay from
+/// before a `location.updated` and stays benign, as does a newer
+/// one (the update channel owns it; the primary re-enqueue shape
+/// re-sends the stored profile under the create action). An absent
+/// row is the arm's upsert, and a blank/padded id is the arm's
+/// identity refusal — both left alone here.
+pub(super) fn refuse_divergent_location_create(
+    conn: &rusqlite::Connection,
+    payload: &LocationPayload,
+) -> Result<(), CoreError> {
+    if payload.id.trim().is_empty() || payload.id.trim() != payload.id {
+        return Ok(());
+    }
+    type LocationRow = (String, String, String, String, String, String, String);
+    let existing: Option<LocationRow> = conn
+        .query_row(
+            "SELECT name, address, tax_id, currency, timezone, created_at, updated_at \
+             FROM locations WHERE id = ?1",
+            rusqlite::params![payload.id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((name, address, tax_id, currency, timezone, created_at, updated_at)) = existing else {
+        return Ok(());
+    };
+    let same_content = name == payload.name
+        && address == payload.address
+        && tax_id == payload.tax_id
+        && normalised_currency(&currency) == normalised_currency(&payload.currency)
+        && timezone == payload.timezone;
+    if same_content {
+        return Ok(());
+    }
+    let different_incarnation =
+        location_stamp_cmp(&payload.created_at, &created_at) != std::cmp::Ordering::Equal;
+    let same_version =
+        location_stamp_cmp(&payload.updated_at, &updated_at) == std::cmp::Ordering::Equal;
+    if different_incarnation || same_version {
+        Err(CoreError::Conflict {
+            entity: "location",
+            field: "id",
+        })
+    } else {
+        Ok(())
+    }
+}
+
 /// Refuse a redelivery whose content diverges from the domain row its
 /// identity already landed, BEFORE the effect-receipt skip can
 /// suppress it silently (conflict-matrix same-identity cells).
@@ -223,6 +315,12 @@ pub(super) fn refuse_conflicting_complete_sale_lines(
 /// tests -- and an identical redelivery stays a benign skip. Only
 /// receipted deliveries compare: a first delivery runs the arm,
 /// which owns validation and the same comparison.
+///
+/// `location.created` is the same catalog cell as
+/// `product.created` (see `refuse_divergent_location_create`): a
+/// receipted create describing a different incarnation, or the
+/// stored version with different content, Conflicts instead of
+/// being suppressed while each terminal keeps its own profile.
 ///
 /// finalize/void have no content to compare, only status: when a
 /// receipt already exists (consumed while the sale was absent) and
@@ -372,6 +470,12 @@ pub(super) fn refuse_conflicting_redelivery(
                     field: "sku",
                 }),
             }
+        }
+        "location.created" if already_receipted => {
+            if let Ok(payload) = serde_json::from_str::<LocationPayload>(&item.payload) {
+                refuse_divergent_location_create(conn, &payload)?;
+            }
+            Ok(false)
         }
         "complete_sale" => {
             if let Ok(payload) = serde_json::from_str::<SalePayload>(&item.payload) {
