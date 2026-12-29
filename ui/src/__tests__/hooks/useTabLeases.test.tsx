@@ -156,7 +156,9 @@ describe('useTabLeases hook', () => {
     expect(conflict?.terminalId).toBe('terminal-ipad-waiter');
     expect(conflict?.terminalName).toBe('Waiter iPad 1');
     expect(conflict?.tabId).toBe('sale-42');
-    expect(conflict?.expiresAt).toBe(Date.parse(acquiredAt) + 300_000);
+    // Expiry counts from receipt (the Rust tracker's rule), not from the
+    // peer's acquired_at, which was a second before receipt here.
+    expect(conflict?.expiresAt).toBe(Date.parse(acquiredAt) + 1000 + 300_000);
   });
 
   it('clears the LAN conflict when tables:lock-released arrives', async () => {
@@ -471,5 +473,108 @@ describe('useTabLeases hook', () => {
     await act(async () => {});
     expect(result.current.currentTerminalId).toBe('local-terminal');
     expect(result.current.currentTerminalName).toBe('Terminal');
+  });
+
+  // The Rust tracker (crates/kasirmu-lan/src/table_sync.rs) owner-checks a
+  // release (`release` only removes a lease held by the releasing terminal)
+  // and normalises a wire TTL (zero/missing defaults to 300_000, anything
+  // longer clamps to 600_000, expiry counted from receipt). The desktop and
+  // mobile shells emit the RAW wire frame to this hook, so the hook must
+  // apply the same rules or the UI registry diverges from the tracker: a
+  // foreign/stale release erased the holder's conflict warning, and a peer
+  // could mint a near-permanent phantom lock with a huge TTL or a
+  // future-dated acquired_at.
+  it('does not let a foreign terminal release another terminal lease', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+
+    legacy('tables:lock-acquired', {
+      table_id: 'table-foreign-release',
+      terminal_id: 'holder-terminal',
+      held_cart_id: 'sale-foreign-release',
+      lease_ttl_ms: 300_000,
+      acquired_at: new Date().toISOString(),
+    });
+    expect(result.current.getConflict('sale-foreign-release')?.terminalId).toBe('holder-terminal');
+
+    legacy('tables:lock-released', {
+      table_id: 'table-foreign-release',
+      terminal_id: 'someone-else',
+      released_at: new Date().toISOString(),
+    });
+    expect(result.current.getConflict('sale-foreign-release')?.terminalId).toBe('holder-terminal');
+
+    legacy('tables:lock-released', {
+      table_id: 'table-foreign-release',
+      terminal_id: 'holder-terminal',
+      released_at: new Date().toISOString(),
+    });
+    expect(result.current.getConflict('sale-foreign-release')).toBeNull();
+    expect(result.current.leases['sale-foreign-release']).toBeUndefined();
+  });
+
+  it('does not let a foreign release erase this terminal own claimed lease', async () => {
+    const { result } = renderWithWorkspace();
+    await act(async () => {});
+    await act(async () => {
+      await result.current.claimLease('sale-own-release', 'Table Own');
+    });
+    expect(result.current.leases['sale-own-release']).toBeDefined();
+
+    legacy('tables:lock-released', {
+      table_id: 'sale-own-release',
+      terminal_id: 'peer-terminal',
+      released_at: new Date().toISOString(),
+    });
+    expect(result.current.leases['sale-own-release']).toBeDefined();
+    expect(result.current.getConflict('sale-own-release')).toBeNull();
+  });
+
+  it('normalises a LAN lease TTL like the Rust tracker', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+    const now = Date.now();
+
+    // Zero states no duration: the tracker defaults it, it does not expire
+    // the lease at the grant instant.
+    legacy('tables:lock-acquired', {
+      table_id: 'table-ttl-zero',
+      terminal_id: 'peer-zero',
+      lease_ttl_ms: 0,
+      acquired_at: new Date(now).toISOString(),
+    });
+    expect(result.current.leases['table-ttl-zero']?.expiresAt).toBe(now + 300_000);
+    expect(result.current.getConflict('table-ttl-zero')?.terminalId).toBe('peer-zero');
+
+    // Missing TTL carries the same wire default the Rust serde layer applies.
+    legacy('tables:lock-acquired', {
+      table_id: 'table-ttl-missing',
+      terminal_id: 'peer-missing',
+      acquired_at: new Date(now).toISOString(),
+    });
+    expect(result.current.leases['table-ttl-missing']?.expiresAt).toBe(now + 300_000);
+
+    // An over-long TTL clamps instead of minting a phantom lock.
+    legacy('tables:lock-acquired', {
+      table_id: 'table-ttl-huge',
+      terminal_id: 'peer-huge',
+      lease_ttl_ms: Number.MAX_SAFE_INTEGER,
+      acquired_at: new Date(now).toISOString(),
+    });
+    expect(result.current.leases['table-ttl-huge']?.expiresAt).toBe(now + 600_000);
+  });
+
+  it('counts LAN lease expiry from receipt, not a peer clock', async () => {
+    const { result } = renderHook(() => useTabLeases());
+    await act(async () => {});
+    const now = Date.now();
+
+    legacy('tables:lock-acquired', {
+      table_id: 'table-future-clock',
+      terminal_id: 'peer-future',
+      lease_ttl_ms: 300_000,
+      acquired_at: new Date(now + 86_400_000).toISOString(),
+    });
+    expect(result.current.leases['table-future-clock']?.expiresAt).toBe(now + 300_000);
   });
 });

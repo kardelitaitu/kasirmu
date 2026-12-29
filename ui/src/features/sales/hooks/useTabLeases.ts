@@ -25,6 +25,14 @@ export interface TabLease {
 
 export const TAB_LEASE_DURATION_MS = 60_000; // 60 seconds auto-expiry
 
+// Wire TTL rules mirrored from the Rust tracker
+// (crates/kasirmu-lan/src/table_sync.rs: DEFAULT_TABLE_LEASE_TTL_MS /
+// MAX_REMOTE_LEASE_TTL_MS). The shells emit the raw LAN frame to this hook,
+// so without the same normalisation a peer could mint a near-permanent
+// phantom lock here while the tracker had already clamped it.
+const LAN_DEFAULT_LEASE_TTL_MS = 300_000;
+const LAN_MAX_LEASE_TTL_MS = 600_000;
+
 /** Wire shape emitted by the Rust LAN bridge (`TableLockAcquired`, snake_case). */
 interface TableLockAcquiredWire {
   table_id: string;
@@ -169,15 +177,25 @@ export function useTabLeases() {
       // never surface it as a conflict (`getConflict` ignores keys this window
       // holds and our terminal id).
       const key = wireLeaseKey(wire);
-      const acquiredMs = wire.acquired_at ? Date.parse(wire.acquired_at) : Date.now();
-      const ttl = wire.lease_ttl_ms ?? TAB_LEASE_DURATION_MS;
+      const now = Date.now();
+      const acquiredMs = wire.acquired_at ? Date.parse(wire.acquired_at) : Number.NaN;
+      // Zero/missing/non-finite states no duration and defaults, exactly as
+      // the tracker treats it; an over-long TTL clamps. Expiry counts from
+      // receipt, not the peer's acquired_at clock, so a future-dated frame
+      // cannot extend the lock past its TTL.
+      const ttl =
+        typeof wire.lease_ttl_ms === 'number' &&
+        Number.isFinite(wire.lease_ttl_ms) &&
+        wire.lease_ttl_ms > 0
+          ? Math.min(wire.lease_ttl_ms, LAN_MAX_LEASE_TTL_MS)
+          : LAN_DEFAULT_LEASE_TTL_MS;
       const lease: TabLease = {
         tabId: key,
         tableNumber: wire.table_id,
         terminalId: wire.terminal_id,
         terminalName: wire.terminal_label || wire.terminal_id,
-        timestamp: Number.isNaN(acquiredMs) ? Date.now() : acquiredMs,
-        expiresAt: (Number.isNaN(acquiredMs) ? Date.now() : acquiredMs) + ttl,
+        timestamp: Number.isNaN(acquiredMs) ? now : acquiredMs,
+        expiresAt: now + ttl,
       };
       memoryLeases[key] = lease;
       tableLeaseKeys[wire.table_id] = key;
@@ -195,17 +213,23 @@ export function useTabLeases() {
       if (!wire || !wire.table_id) return;
       // The release frame carries only `table_id`; look up which lease key
       // was created for that table and remove it (plus any direct key) so a
-      // released lock never lingers as a phantom conflict.
+      // released lock never lingers as a phantom conflict. Owner-checked
+      // like the Rust tracker (`TableLeaseTracker::release`): only the
+      // terminal holding a lease can release it, so a foreign or stale
+      // release frame cannot erase the holder's conflict warning (or this
+      // terminal's own claimed lease).
       const mapped = tableLeaseKeys[wire.table_id];
-      if (mapped) {
-        delete memoryLeases[mapped];
-        ownHeldKeys.delete(mapped);
-        delete tableLeaseKeys[wire.table_id];
-      }
-      const keys = [wireLeaseKey(wire), wire.table_id];
+      const keys = new Set<string>([
+        ...(mapped ? [mapped] : []),
+        wireLeaseKey(wire),
+        wire.table_id,
+      ]);
       for (const k of keys) {
+        const lease = memoryLeases[k];
+        if (lease && lease.terminalId !== wire.terminal_id) continue;
         delete memoryLeases[k];
         ownHeldKeys.delete(k);
+        if (mapped === k) delete tableLeaseKeys[wire.table_id];
       }
       notifyListeners();
     })
