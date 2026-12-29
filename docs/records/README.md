@@ -787,6 +787,7 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Engineering Journal - part 12](journal/JOURNAL-part-12.md) | — |
 | general | [Engineering Journal - part 13](journal/JOURNAL-part-13.md) | — |
 | general | [Engineering Journal - part 14](journal/JOURNAL-part-14.md) | — |
+| general | [Engineering Journal - part 15](journal/JOURNAL-part-15.md) | — |
 | general | [Engineering Journal - part 2 of 8](journal/JOURNAL-part-2.md) | — |
 | general | [Engineering Journal - part 3 of 8](journal/JOURNAL-part-3.md) | — |
 | general | [Engineering Journal - part 4 of 8](journal/JOURNAL-part-4.md) | — |

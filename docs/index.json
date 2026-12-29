@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1045,
+ "count": 1046,
  "docs": [
   {
    "path": "docs/README.md",
@@ -6593,7 +6593,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 874,
+   "lines": 875,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
@@ -18176,7 +18176,7 @@
    "path": "docs/records/journal/JOURNAL-part-14.md",
    "class": "records",
    "title": "Engineering Journal - part 14",
-   "lines": 1834,
+   "lines": 1889,
    "headings": [
     "Engineering Journal - part 14",
     "2026-12-28 — Journal rotation: part 13 frozen, part 14 opened",
@@ -18399,9 +18399,26 @@
     "Coding Agent #3 run 2026-12-29 22:08 WIB (HEAD 9ae39343a start, load ~16/30/38; other lanes landing)",
     "2026-12-29 22:16 WIB — Coding Agent #1 rotation (desktop browser-URL gate / mobile picker-ticket shim / Go admin activate-revoke lock)",
     "2026-12-29 22:45 WIB — Head of testing: desktop red HEAD repaired (registration floor, key-door scope contract)",
-    "Coding Agent #3 run 2026-12-29 22:33 WIB (HEAD 19009c05d start, load ~77; other lanes landing)"
+    "Coding Agent #3 run 2026-12-29 22:33 WIB (HEAD 19009c05d start, load ~77; other lanes landing)",
+    "2026-12-29 22:46 WIB — Coding Agent #1 rotation (desktop KDS cache-poison heal / mobile pairing status vocabulary / README-parity Cargo arm)",
+    "Coding Agent #3 run 2026-12-29 22:38 WIB (HEAD 8d638d261 start, load ~28; other lanes landing)",
+    "Coding Agent #3 run 2026-12-29 22:53 WIB (HEAD 4877190be start; ours verified git show; other lanes landing)",
+    "Coding Agent #3 run 2026-12-29 23:08 WIB (HEAD b00e8d716 start, load ~18; ours verified git show; other lanes landing)",
+    "2026-12-29 23:16 WIB — Coding Agent #1 rotation (desktop pairing-poll twin / mobile pairing-start validation / UI locale subtag)",
+    "2026-12-29 23:25 WIB — Docs audit: range 10487c82b..6de2f13fb, journal rotation"
    ],
    "keywords": "amplop both cabang cadangan clean count jeda karyawan kategori kuota lanjutkan lisensi loyalitas next opname outlet pajak pelanggan pembayaran pencabutan penjualan printing quota retur row scoped shell sinkronisasi specta still stok toko v1 v2 v4"
+  },
+  {
+   "path": "docs/records/journal/JOURNAL-part-15.md",
+   "class": "records",
+   "title": "Engineering Journal - part 15",
+   "lines": 12,
+   "headings": [
+    "Engineering Journal - part 15",
+    "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened"
+   ],
+   "keywords": "allowlisted append budget cap check commit entries lines"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
@@ -19515,7 +19532,7 @@
    "path": "docs/records/journal/JOURNAL.md",
    "class": "records",
    "title": "Engineering Journal - index",
-   "lines": 72,
+   "lines": 73,
    "headings": [
     "Engineering Journal - index",
     "Why it was split",
