@@ -18,6 +18,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -179,8 +180,34 @@ func (s *exchangeStore) mint(tenantID, originTokenHash string, createdAt, absolu
 	return code, nil
 }
 
-// consume atomically reads and deletes the code. Returns the entry, or
-// nil when the code is unknown/expired (both treated identically).
+// peek reads a live code's entry without consuming it, returning a
+// snapshot copy so callers can never mutate the stored entry. A
+// refusal that must preserve the code for a retry inside its TTL (a
+// suspended tenant reactivated moments later, a transient database
+// or entropy failure, an origin session restored) validates through
+// peek and only takes once it will honour the code; the consume that
+// follows is still the single-use gate, so two racing consumers that
+// both peeked cannot both spend it (pendingStore.peek precedent).
+// Returns nil when the code is unknown/expired (both treated
+// identically); an expired entry is left for the sweep, not deleted
+// here — peek never mutates the store.
+func (s *exchangeStore) peek(code string) *exchangeEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[hashExchangeCode(code)]
+	if !ok || time.Now().After(entry.expiresAt) {
+		return nil
+	}
+	snapshot := *entry
+	return &snapshot
+}
+
+// consume atomically reads and deletes the code: the single-use take.
+// In the consume handler it runs only after every validation and the
+// successor-token generation have succeeded, so no refusal burns a
+// code and a race loser (entry already taken) is refused here.
+// Returns the entry, or nil when the code is unknown/expired/already
+// taken (all treated identically).
 func (s *exchangeStore) consume(code string) *exchangeEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -235,6 +262,28 @@ func handleExchangeIssue(app core.App) func(e *core.RequestEvent) error {
 			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired session"})
 		}
+		// Tenant-active check before the ceiling, mint budget, and
+		// session touch (set-password precedent): a tenant suspended
+		// after login must not mint successor sessions through this
+		// door, and retrying while suspended must neither burn mint
+		// budget nor keep the session alive. Missing/non-active is
+		// the same uniform 401 as an expired session; a genuine
+		// database failure is an honest 500, never a session oracle.
+		// No subscription gate here by design — entitlement is
+		// enforced at the doors that spend it, not at code mint.
+		tenant, err := app.FindRecordById("tenants", tenantID)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+				return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired session"})
+			}
+			log.Printf("/web/exchange-issue: tenant lookup failed for tenant %q: %v", tenantID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not mint exchange code"})
+		}
+		if tenant.GetString("status") != "active" {
+			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
+			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired session"})
+		}
 		// Store ceiling first, so a full store refuses without
 		// spending the tenant's mint budget on retries.
 		if webExchangeStore.full() {
@@ -279,7 +328,11 @@ type exchangeConsumeRequest struct {
 }
 
 // handleExchangeConsume consumes a one-time code and issues a fresh
-// session for the bound tenant. Single-use: the code is deleted on read.
+// session for the bound tenant. Validate-before-burn: the code is
+// peeked and every check (absolute deadline, tenant active, origin
+// liveness) plus successor-token generation run before the atomic
+// take, so no refusal burns the code — only the successful take
+// spends it, which is also the single-use gate for racing consumers.
 func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
 		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, webMaxBodyBytes)
@@ -306,7 +359,7 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 		if code == "" || len(code) < 32 {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "code is required"})
 		}
-		entry := webExchangeStore.consume(code)
+		entry := webExchangeStore.peek(code)
 		if entry == nil || !time.Now().Before(entry.absoluteExpiresAt) {
 			// The originating login's absolute deadline may pass inside
 			// the 30s code TTL; exchanging then would issue a stillborn
@@ -316,12 +369,27 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
 		tenant, err := app.FindRecordById("tenants", entry.tenantID)
-		if err != nil || tenant.GetString("status") != "active" {
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				// Tenant gone: same uniform 401 as an unknown/expired
+				// code. The code is not burned (peek only), though a
+				// deleted tenant will not return inside the TTL.
+				return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+			}
+			// A genuine database failure must not masquerade as an
+			// invalid code, and must not burn it: the retry after
+			// the database recovers can still honour the code.
+			log.Printf("/web/exchange-consume: tenant lookup failed for tenant %q: %v", entry.tenantID, err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not start a session"})
+		}
+		if tenant.GetString("status") != "active" {
 			// Non-active tenant: same uniform 401 as an unknown/expired
 			// code, matching verify-otp. Without this, an account
 			// suspended inside the code TTL still earns a successor
 			// session here even though every other issuance door
-			// (OTP, password, desktop link) refuses it.
+			// (OTP, password, desktop link) refuses it. The code is
+			// not burned: reactivated inside the TTL, it still
+			// consumes.
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
 		if entry.originTokenHash != "" {
@@ -331,7 +399,9 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 			// same uniform 401 as an unknown/expired code. Sibling
 			// codes from the same origin are covered by the same
 			// per-consume check; while the origin stays alive they
-			// remain consumable. sessionInfo is the non-extending
+			// remain consumable. The refusal does not burn the code
+			// (peek only), so a restored origin session inside the
+			// TTL can still honour it. sessionInfo is the non-extending
 			// liveness check (no sliding-TTL refresh). The origin
 			// session is deliberately NOT revoked here: it is the
 			// marketing-host session and the successor is the admin
@@ -343,13 +413,25 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 				return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 			}
 		}
-		// The successor token inherits the original login's absolute
-		// deadline — exchange must not launder a fresh 30 days.
-		token, expiresAt, err := issueWebSessionContinuing(tenant.Id, entry.createdAt, entry.absoluteExpiresAt)
+		// Pre-generate the successor token BEFORE the take: token
+		// generation is the only fallible step left (entropy), and
+		// its failure must answer 500 without burning the code, so
+		// the retry after entropy recovers still succeeds. The
+		// successor inherits the original login's absolute deadline
+		// — exchange must not launder a fresh 30 days.
+		token, err := generateWebToken()
 		if err != nil {
 			log.Printf("/web/exchange-consume: session issuance failed for tenant %q: %v", tenant.Id, err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not start a session"})
 		}
+		// Atomic take: the single-use gate. A racing consumer that
+		// validated the same code loses here with the uniform 401
+		// and its pre-generated token is discarded, never stored.
+		taken := webExchangeStore.consume(code)
+		if taken == nil {
+			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+		}
+		expiresAt := webOtpStore.createSessionContinuing(hashWebToken(token), tenant.Id, taken.createdAt, taken.absoluteExpiresAt)
 		log.Printf("/web/exchange-consume: session issued for tenant %q via one-time code", tenant.Id)
 		return e.JSON(http.StatusOK, webSessionResponse(app, tenant, token, expiresAt))
 	}

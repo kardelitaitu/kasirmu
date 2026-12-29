@@ -1,7 +1,9 @@
 package main
 
 // Coverage slice A (web_exchange.go): the full() expired sweep, the
-// consume session-issuance failure arm, and tenant isolation of the
+// consume session-issuance failure arm (flipped by slice 2 of the
+// validate-before-burn hardening: the failure no longer burns the
+// code), and tenant isolation of the
 // successor session. The issue store-full race arm in
 // handleExchangeIssue (mint returning errExchangeStoreFull after the
 // full() peek passed) is deliberately left uncovered: reaching it
@@ -42,11 +44,12 @@ func TestExchangeStoreFull_ExpiredAtCeilingDropsAndReportsNotFull(t *testing.T) 
 	}
 }
 
-// When session issuance fails after the code is consumed (dead
-// entropy source), consume must answer the uniform 500, issue no
-// session, and still burn the code: the entry is deleted on read, so
-// a retry cannot resurrect it once entropy recovers.
-func TestExchangeConsume_SessionIssuanceFailureBurnsCode(t *testing.T) {
+// When session-token generation fails (dead entropy source), consume
+// must answer the uniform 500, issue no session, and NOT burn the
+// code: validation and token generation run before the atomic take,
+// so once entropy recovers the same code retries into a session —
+// and only that successful take spends it.
+func TestExchangeConsume_SessionIssuanceFailureDoesNotBurnCode(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
 	tenantID, token := seedDashboardTenant(t, app, "exchange-entropy-consume@test.com")
@@ -63,6 +66,7 @@ func TestExchangeConsume_SessionIssuanceFailureBurnsCode(t *testing.T) {
 	sessionsBefore := len(webOtpStore.sessions)
 	webOtpStore.mu.Unlock()
 
+	origRandRead := randRead
 	stubRandRead(t, func([]byte) (int, error) { return 0, errRandDown })
 
 	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+minted.Code+`"}`)
@@ -83,12 +87,34 @@ func TestExchangeConsume_SessionIssuanceFailureBurnsCode(t *testing.T) {
 		t.Errorf("failed issuance must store no session: before %d, after %d", sessionsBefore, sessionsAfter)
 	}
 
-	// The code was deleted on read before issuance was attempted, so
-	// replaying it is the uniform 401 even though issuance would
-	// still fail — the code cannot be retried into a session.
+	// Entropy recovers inside the code TTL: the same code must retry
+	// into a session, because the 500 refusal never took it.
+	randRead = origRandRead
+	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+minted.Code+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry after entropy recovery: expected 200 (code not burned), got %d: %s", rec.Code, rec.Body.String())
+	}
+	var issued struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil || issued.Token == "" {
+		t.Fatalf("expected a session token, got %s err %v", rec.Body.String(), err)
+	}
+	if got := webOtpStore.getSession(hashWebToken(issued.Token)); got != tenantID {
+		t.Errorf("retry session resolves to %q, want %q", got, tenantID)
+	}
+
+	webOtpStore.mu.Lock()
+	sessionsAfterRetry := len(webOtpStore.sessions)
+	webOtpStore.mu.Unlock()
+	if sessionsAfterRetry != sessionsBefore+1 {
+		t.Errorf("exactly one session after retry: before %d, after %d", sessionsBefore, sessionsAfterRetry)
+	}
+
+	// The successful take spent the code: replay is the uniform 401.
 	rec = doJSON(mux, http.MethodPost, "/api/v1/web/exchange-consume", "", `{"code":"`+minted.Code+`"}`)
 	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("replay after issuance failure: expected 401 (code burned), got %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("replay after successful retry: expected 401, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if !strings.Contains(rec.Body.String(), "invalid or expired code") {
 		t.Errorf("expected uniform invalid-or-expired error, got %s", rec.Body.String())
