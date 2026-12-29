@@ -407,3 +407,140 @@ fn read_only_lock_file_reports_unusable_not_held() {
         Ok(_lock) => panic!("a read-only lock file must not be acquired"),
     }
 }
+
+/// Release is by the owner alone: a failed Held attempt and a plain
+/// non-owner open/close of the lock file must not free the held lock.
+/// This is the classic POSIX fcntl-lock trap (closing any descriptor for
+/// the file drops the process lock); flock and LockFileEx are per-handle,
+/// and a refactor onto fcntl-style locks would silently allow a second
+/// holder while the first still believes it owns the claim.
+#[test]
+fn non_owner_close_and_failed_attempt_do_not_release_held_lock() {
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    let held = try_lock_exclusive(&path).expect("first lock");
+
+    assert!(
+        matches!(try_lock_exclusive(&path), Err(FileLockError::Held)),
+        "second attempt while held"
+    );
+    // The failed attempt closed its handle on the way out; the lock must
+    // still be held afterwards.
+    assert!(
+        matches!(try_lock_exclusive(&path), Err(FileLockError::Held)),
+        "a failed attempt must not release the owner lock"
+    );
+
+    let plain = std::fs::File::open(&path).expect("plain open of lock file");
+    drop(plain); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    assert!(
+        matches!(try_lock_exclusive(&path), Err(FileLockError::Held)),
+        "a non-owner open/close must not release the owner lock"
+    );
+
+    drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let after = try_lock_exclusive(&path).expect("lock once the owner releases");
+    drop(after); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+}
+
+/// Corrupt lock-file contents are inert in both directions: binary garbage
+/// (including NUL bytes and a forged "free" claim) neither blocks a fresh
+/// acquisition nor weakens a held lock, and is preserved byte for byte.
+#[test]
+fn binary_lock_contents_neither_block_nor_weaken_the_lock() {
+    let dir = scratch();
+    let path = dir.path().join("kasir.lock");
+    let mut contents: Vec<u8> = (0u8..=255).collect();
+    contents.extend_from_slice(b"\0pid=1 free\0");
+    std::fs::write(&path, &contents).expect("write binary lock contents");
+
+    let held = try_lock_exclusive(&path).expect("garbage contents must not block");
+    assert!(
+        matches!(try_lock_exclusive(&path), Err(FileLockError::Held)),
+        "garbage contents must not weaken a held lock"
+    );
+    drop(held); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    assert_eq!(
+        std::fs::read(&path).expect("read lock file"),
+        contents,
+        "lock contents are preserved exactly"
+    );
+}
+
+/// More unopenable shapes are Unusable, never Held and never acquired: an
+/// empty path, a symlink loop, a symlink naming a directory, and a lock
+/// file that would have to be created inside a read-only directory (the
+/// storage write-failure shape).
+#[cfg(unix)]
+#[test]
+fn more_unopenable_lock_shapes_report_unusable_not_held() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = scratch();
+    assert_unusable(Path::new(""));
+
+    let loop_link = dir.path().join("loop.lock");
+    std::os::unix::fs::symlink(&loop_link, &loop_link).expect("symlink loop");
+    assert_unusable(&loop_link);
+
+    let dir_link = dir.path().join("dir.lock");
+    std::os::unix::fs::symlink(dir.path(), &dir_link).expect("symlink to directory");
+    assert_unusable(&dir_link);
+
+    let readonly_dir = dir.path().join("readonly");
+    std::fs::create_dir(&readonly_dir).expect("create readonly dir");
+    std::fs::set_permissions(&readonly_dir, std::fs::Permissions::from_mode(0o555))
+        .expect("make dir read-only");
+    let verdict = try_lock_exclusive(&readonly_dir.join("kasir.lock"));
+    std::fs::set_permissions(&readonly_dir, std::fs::Permissions::from_mode(0o755))
+        .expect("restore dir permissions");
+    match verdict {
+        Err(FileLockError::Unusable(_)) => {}
+        Err(FileLockError::Held) => {
+            panic!("a lock file in a read-only directory must not report Held")
+        }
+        Ok(_lock) => panic!("a lock file in a read-only directory must not be acquired"),
+    }
+}
+
+/// flock classification beyond the pinned arms: a positive return is not
+/// success (flock returns 0 or -1; anything else is a failure the caller
+/// must see), and EINTR is an error, never Held -- reading an interrupted
+/// call as a competing holder would stand this process down quietly.
+#[cfg(unix)]
+#[test]
+fn flock_outcome_positive_return_and_eintr_are_errors() {
+    let error = flock_outcome(1, std::io::Error::from_raw_os_error(libc::EIO))
+        .expect_err("a positive flock return is not success");
+    assert_eq!(error.raw_os_error(), Some(libc::EIO));
+
+    let error = flock_outcome(-1, std::io::Error::from_raw_os_error(libc::EINTR))
+        .expect_err("EINTR is a lock failure, not a held lock");
+    assert_eq!(error.raw_os_error(), Some(libc::EINTR));
+}
+
+/// A device where the lock file belongs is Unusable even though flock
+/// itself accepts it: /dev/null locks happily on macOS and Linux, so only
+/// the explicit regular-file gate refuses it. Without the gate this
+/// process would claim a "lock" on a device every other process can also
+/// lock independently -- a broken installation masquerading as a held
+/// claim. (The FIFO shape above cannot pin the gate on macOS, where
+/// flock refuses the FIFO on its own.)
+#[cfg(unix)]
+#[test]
+fn device_lock_path_reports_unusable_not_acquired() {
+    let dir = scratch();
+    let link = dir.path().join("kasir.lock");
+    std::os::unix::fs::symlink("/dev/null", &link).expect("symlink to /dev/null");
+
+    match try_lock_exclusive(&link) {
+        Err(FileLockError::Unusable(reason)) => {
+            assert!(
+                reason.contains("not a regular file"),
+                "the reason must name the non-regular handle, got: {reason}"
+            );
+        }
+        Err(FileLockError::Held) => panic!("a device lock path must not report Held"),
+        Ok(_lock) => panic!("a device lock path must not be acquired"),
+    }
+}
