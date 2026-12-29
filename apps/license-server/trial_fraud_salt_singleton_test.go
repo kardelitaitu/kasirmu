@@ -386,7 +386,7 @@ func TestTrialFraudSaltSingleton_SaveLosingToWinnerIsSuccess(t *testing.T) {
 func TestTrialFraudSaltSingleton_RemintOverRetainedRowsWarns(t *testing.T) {
 	app, _ := dashboardMux(t)
 	defer app.Cleanup()
-	retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"device-1"})
+	retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"111111111111111"})
 	if err != nil || retained != 3 {
 		t.Fatalf("retain = (%d, %v), want (3, nil)", retained, err)
 	}
@@ -405,7 +405,7 @@ func TestTrialFraudSaltSingleton_RemintOverRetainedRowsWarns(t *testing.T) {
 	if !strings.Contains(out, "WARNING") || !strings.Contains(out, "3 retained") {
 		t.Errorf("re-mint log = %q, want a WARNING naming the 3 retained rows", out)
 	}
-	for _, leak := range []string{oldSalt, newSalt, "gone@test.com", "device-1"} {
+	for _, leak := range []string{oldSalt, newSalt, "gone@test.com", "111111111111111"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("re-mint log leaked %q: %q", leak, out)
 		}

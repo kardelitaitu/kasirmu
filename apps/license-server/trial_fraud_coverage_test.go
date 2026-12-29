@@ -128,7 +128,7 @@ func TestTrialFraudCovRetainExactShapeAndBlockedVariants(t *testing.T) {
 	app := tfCovApp(t)
 
 	retained := tfCovRetain(t, app, "  Mixed.Case@Example.COM ", []string{
-		"  DEVICE-ALPHA ", "device-alpha", " Device-Beta ",
+		"  AAAAAAAAAAAAAAA ", "aaaaaaaaaaaaaaa", " BBBBBBBBBBBBBBB ",
 	})
 	if retained != 5 {
 		t.Fatalf("retained = %d, want 5 (1 email + 2 device + 2 pair)", retained)
@@ -149,10 +149,10 @@ func TestTrialFraudCovRetainExactShapeAndBlockedVariants(t *testing.T) {
 	wantHashes := map[string]string{}
 	for _, e := range []trialFraudEntry{
 		{kind: "email", value: email},
-		{kind: "device", value: "device-alpha"},
-		{kind: "device", value: "device-beta"},
-		{kind: "pair", value: email + "|device-alpha"},
-		{kind: "pair", value: email + "|device-beta"},
+		{kind: "device", value: "aaaaaaaaaaaaaaa"},
+		{kind: "device", value: "bbbbbbbbbbbbbbb"},
+		{kind: "pair", value: email + "|aaaaaaaaaaaaaaa"},
+		{kind: "pair", value: email + "|bbbbbbbbbbbbbbb"},
 	} {
 		wantHashes[trialFraudHash(salt, e.kind, e.value)] = e.kind
 	}
@@ -171,7 +171,7 @@ func TestTrialFraudCovRetainExactShapeAndBlockedVariants(t *testing.T) {
 		}
 		for _, field := range []string{"hash", "kind"} {
 			v := strings.ToLower(row.GetString(field))
-			for _, pii := range []string{"mixed.case", "example.com", "device-alpha", "device-beta"} {
+			for _, pii := range []string{"mixed.case", "example.com", "aaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbb"} {
 				if strings.Contains(v, pii) {
 					t.Errorf("retained %s leaks PII %q: %q", field, pii, v)
 				}
@@ -183,7 +183,7 @@ func TestTrialFraudCovRetainExactShapeAndBlockedVariants(t *testing.T) {
 	}
 
 	tfCovAssertBlocked(t, app, " MIXED.CASE@EXAMPLE.COM ", "unrelated-device", true, "email variant on new device")
-	tfCovAssertBlocked(t, app, "fresh@example.com", " DEVICE-ALPHA ", true, "device variant under new email")
+	tfCovAssertBlocked(t, app, "fresh@example.com", " AAAAAAAAAAAAAAA ", true, "device variant under new email")
 	tfCovAssertBlocked(t, app, " Mixed.Case@example.com", "device-BETA ", true, "email and device variants together")
 	tfCovAssertBlocked(t, app, "unrelated@example.com", "unrelated-device", false, "unrelated email and device")
 }
@@ -195,19 +195,19 @@ func TestTrialFraudCovRetainExactShapeAndBlockedVariants(t *testing.T) {
 func TestTrialFraudCovRetainIdempotentAndSecondEmailSameDevice(t *testing.T) {
 	app := tfCovApp(t)
 
-	if got := tfCovRetain(t, app, "first@example.com", []string{"device-alpha", "device-beta"}); got != 5 {
+	if got := tfCovRetain(t, app, "first@example.com", []string{"aaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbb"}); got != 5 {
 		t.Fatalf("first retain = %d, want 5", got)
 	}
 	before := tfCovRowSnapshot(tfCovRetainedRows(t, app))
 
-	if got := tfCovRetain(t, app, " FIRST@example.com ", []string{" Device-Beta", "DEVICE-ALPHA "}); got != 0 {
+	if got := tfCovRetain(t, app, " FIRST@example.com ", []string{" BBBBBBBBBBBBBBB", "AAAAAAAAAAAAAAA "}); got != 0 {
 		t.Errorf("idempotent re-retain = %d, want 0", got)
 	}
 	if after := tfCovRowSnapshot(tfCovRetainedRows(t, app)); !reflect.DeepEqual(after, before) {
 		t.Errorf("rows changed on idempotent re-retain:\nbefore %v\nafter  %v", before, after)
 	}
 
-	if got := tfCovRetain(t, app, "second@example.com", []string{"device-alpha"}); got != 2 {
+	if got := tfCovRetain(t, app, "second@example.com", []string{"aaaaaaaaaaaaaaa"}); got != 2 {
 		t.Errorf("second email on retained device retained = %d, want 2 (email + pair)", got)
 	}
 	rows := tfCovRetainedRows(t, app)
@@ -218,7 +218,7 @@ func TestTrialFraudCovRetainIdempotentAndSecondEmailSameDevice(t *testing.T) {
 		t.Errorf("kind counts = %v, want %v", got, want)
 	}
 	tfCovAssertBlocked(t, app, "second@example.com", "unrelated-device", true, "second email on new device")
-	tfCovAssertBlocked(t, app, "third@example.com", "device-beta", true, "first tenant device under third email")
+	tfCovAssertBlocked(t, app, "third@example.com", "bbbbbbbbbbbbbbb", true, "first tenant device under third email")
 	tfCovAssertBlocked(t, app, "third@example.com", "unrelated-device", false, "unrelated email and device")
 }
 
@@ -230,15 +230,15 @@ func TestTrialFraudCovBlankInputs(t *testing.T) {
 	t.Run("blank email retains device only", func(t *testing.T) {
 		app := tfCovApp(t)
 
-		if got := tfCovRetain(t, app, "   ", []string{" Device-Only "}); got != 1 {
+		if got := tfCovRetain(t, app, "   ", []string{" DDDDDDDDDDDDDDD "}); got != 1 {
 			t.Fatalf("retained = %d, want 1 (device only)", got)
 		}
 		rows := tfCovRetainedRows(t, app)
 		if got, want := tfCovKindCounts(rows), map[string]int{"device": 1}; !reflect.DeepEqual(got, want) {
 			t.Errorf("kind counts = %v, want %v", got, want)
 		}
-		tfCovAssertBlocked(t, app, "fresh@example.com", " DEVICE-ONLY ", true, "retained device under fresh email")
-		tfCovAssertBlocked(t, app, "", "device-only", true, "retained device with blank email")
+		tfCovAssertBlocked(t, app, "fresh@example.com", " DDDDDDDDDDDDDDD ", true, "retained device under fresh email")
+		tfCovAssertBlocked(t, app, "", "ddddddddddddddd", true, "retained device with blank email")
 		tfCovAssertBlocked(t, app, "fresh@example.com", "other-device", false, "fresh email on other device")
 		tfCovAssertBlocked(t, app, "fresh@example.com", "", false, "no email row was retained")
 		tfCovAssertBlocked(t, app, "", "", false, "both blank")
@@ -279,7 +279,7 @@ func TestTrialFraudCovPairOnlyIsolation(t *testing.T) {
 		t.Fatalf("find %s collection: %v", trialFraudCollection, err)
 	}
 	const email = "pair-only@example.com"
-	const device = "pair-device-1"
+	const device = "ccccccccccccccc"
 	rec := core.NewRecord(coll)
 	rec.Set("hash", trialFraudHash(salt, "pair", email+"|"+device))
 	rec.Set("kind", "pair")
@@ -292,7 +292,7 @@ func TestTrialFraudCovPairOnlyIsolation(t *testing.T) {
 	}
 
 	tfCovAssertBlocked(t, app, email, device, true, "exact pair")
-	tfCovAssertBlocked(t, app, " PAIR-ONLY@EXAMPLE.COM ", " Pair-Device-1 ", true, "exact pair in variant case/spacing")
+	tfCovAssertBlocked(t, app, " PAIR-ONLY@EXAMPLE.COM ", " CCCCCCCCCCCCCCC ", true, "exact pair in variant case/spacing")
 	tfCovAssertBlocked(t, app, email, "other-device", false, "same email, other device")
 	tfCovAssertBlocked(t, app, "other@example.com", device, false, "other email, same device")
 	tfCovAssertBlocked(t, app, email, "", false, "email alone")

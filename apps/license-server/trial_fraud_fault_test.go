@@ -229,7 +229,7 @@ func TestTrialFraudFault_RetainCollectionAbsentSkips(t *testing.T) {
 		t.Fatalf("drop collection: %v", err)
 	}
 
-	retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"device-1"})
+	retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"111111111111111"})
 	if err != nil || retained != 0 {
 		t.Fatalf("retain without the collection = (%d, %v), want (0, nil) skip", retained, err)
 	}
@@ -242,7 +242,7 @@ func TestTrialFraudFault_RetainLookupFailure(t *testing.T) {
 	defer app.Cleanup()
 
 	faulty := &sliceMFaultApp{App: app, failCollection: trialFraudCollection}
-	retained, err := retainTrialFraudHashes(faulty, "gone@test.com", []string{"device-1"})
+	retained, err := retainTrialFraudHashes(faulty, "gone@test.com", []string{"111111111111111"})
 	if retained != 0 || !errors.Is(err, errInjectedFault) ||
 		!strings.Contains(err.Error(), "looking up "+trialFraudCollection+" collection") {
 		t.Fatalf("retain with a failing lookup = (%d, %v), want (0, wrapped fault)", retained, err)
@@ -257,7 +257,7 @@ func TestTrialFraudFault_RetainEnsureSaltFailure(t *testing.T) {
 	tfDeleteSalt(t, app)
 
 	faulty := &sliceMFaultApp{App: app, failSave: trialFraudCollection}
-	retained, err := retainTrialFraudHashes(faulty, "gone@test.com", []string{"device-1"})
+	retained, err := retainTrialFraudHashes(faulty, "gone@test.com", []string{"111111111111111"})
 	if retained != 0 || !errors.Is(err, errInjectedFault) ||
 		!strings.Contains(err.Error(), "saving trial fraud salt") {
 		t.Fatalf("retain with a failing salt save = (%d, %v), want (0, wrapped fault)", retained, err)
@@ -273,17 +273,17 @@ func TestTrialFraudFault_RetainCollectionRelookupFailure(t *testing.T) {
 
 	// Baseline: a healthy retain records email+device+pair, and a repeat
 	// retain of the same entries adds nothing (already-retained skip).
-	if retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"device-1"}); err != nil || retained != 3 {
+	if retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"111111111111111"}); err != nil || retained != 3 {
 		t.Fatalf("healthy retain = (%d, %v), want (3, nil)", retained, err)
 	}
-	if retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"device-1"}); err != nil || retained != 0 {
+	if retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"111111111111111"}); err != nil || retained != 0 {
 		t.Fatalf("repeat retain = (%d, %v), want (0, nil)", retained, err)
 	}
 
 	// First lookup (existence check) succeeds; the salt row is present so
 	// ensureTrialFraudSalt needs no lookup; the re-lookup then fails.
 	faulty := &tfFaultApp{App: app, failFindCollectionAfter: 1}
-	retained, err := retainTrialFraudHashes(faulty, "other@test.com", []string{"device-2"})
+	retained, err := retainTrialFraudHashes(faulty, "other@test.com", []string{"222222222222222"})
 	if retained != 0 || !errors.Is(err, errInjectedFault) {
 		t.Fatalf("retain with a failing re-lookup = (%d, %v), want (0, injected fault)", retained, err)
 	}
@@ -313,7 +313,7 @@ func TestTrialFraudFault_RetainEmptySaltRefused(t *testing.T) {
 		"UPDATE "+trialFraudCollection+" SET hash = '' WHERE id = {:id}",
 		map[string]any{"id": salt.Id})
 
-	retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"device-1"})
+	retained, err := retainTrialFraudHashes(app, "gone@test.com", []string{"111111111111111"})
 	if retained != 0 || err == nil ||
 		!strings.Contains(err.Error(), "trial fraud salt unavailable") {
 		t.Fatalf("retain with an empty salt = (%d, %v), want (0, salt unavailable)", retained, err)
