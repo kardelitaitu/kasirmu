@@ -90,8 +90,13 @@ pub struct LoyaltyAccountWithDetails {
 /// returning the delta over `already_reversed`. Per-refund rounding
 /// undershoots a full refund paid in pieces (award 3, refunds
 /// 10%+10%+80% reverse 0+0+2); the cumulative target reverses exactly.
-/// `None` when the target does not fit `i64`. A non-positive sale total
-/// or cumulative refund reverses nothing.
+/// The cumulative share is capped at the sale total and the delta at
+/// the award itself — as the lifetime-spend twin caps at the accrued
+/// base — so an over-refund (duplicate refunds applied from two
+/// terminals) never reverses more points than were earned, and a
+/// prior reversal beyond the target reverses nothing rather than
+/// crediting points back. `None` when the target does not fit `i64`.
+/// A non-positive sale total or cumulative refund reverses nothing.
 #[must_use]
 pub fn loyalty_reversal_delta(
     earned_points: i64,
@@ -102,11 +107,16 @@ pub fn loyalty_reversal_delta(
     if sale_total_minor <= 0 || cumulative_refunded_minor <= 0 {
         return Some(0);
     }
-    let num = i128::from(earned_points) * i128::from(cumulative_refunded_minor);
+    let share = cumulative_refunded_minor.min(sale_total_minor);
+    let num = i128::from(earned_points) * i128::from(share);
     let den = i128::from(sale_total_minor);
     i64::try_from((num * 2 + den) / (den * 2))
         .ok()
-        .map(|target| target.saturating_sub(already_reversed))
+        .map(|target| {
+            target
+                .saturating_sub(already_reversed)
+                .clamp(0, earned_points.max(0))
+        })
 }
 
 /// Base-currency lifetime spend to deduct for a refund, rounding the
