@@ -263,13 +263,18 @@ pub async fn claim_table_lease_scoped(
         acquired_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
     let now_ms = now_epoch_ms();
-    let granted = match state.table_lease_tracker.write() {
-        Ok(mut tracker) => tracker.try_acquire(lock.clone(), now_ms),
-        Err(_) => {
-            return Err(AppError::from(BridgeError::Internal(
-                "table lease tracker lock poisoned".into(),
-            )));
-        }
+    // Recover a poisoned guard, as the setup_lan arms do: the tracker is a
+    // plain map of whole leases mutated by single insert/remove steps, so a
+    // panic under the guard cannot leave a lease half-written. Refusing
+    // here wedged every later claim for the session while peers kept
+    // acting on their holders; recovery preserves the holder, so a foreign
+    // lease still conflicts below.
+    let granted = {
+        let mut tracker = state.table_lease_tracker.write().unwrap_or_else(|p| {
+            tracing::warn!("table lease tracker poisoned; recovering guard to claim");
+            p.into_inner()
+        });
+        tracker.try_acquire(lock.clone(), now_ms)
     };
     if let Err(current) = granted {
         return Err(AppError::from(BridgeError::Invalid(format!(
@@ -304,26 +309,28 @@ pub async fn release_table_lease_scoped(
     // A claim is keyed by the table id while release only carries the cart id
     // (`tab_id`), so resolve the lease by either key before removing it —
     // otherwise a release leaves a phantom conflict behind until TTL expiry.
+    // Recover a poisoned guard here too: falling back to the cart id as
+    // the key published a LockReleased no peer could match to the table,
+    // and skipping the write below left the lease in place until TTL.
     let held_table_id = state
         .table_lease_tracker
         .read()
-        .ok()
-        .and_then(|tracker| {
-            tracker
-                .active_leases(now_epoch_ms())
-                .into_iter()
-                .find(|l| {
-                    l.table_id == tab_id || l.held_cart_id.as_deref() == Some(tab_id.as_str())
-                })
-                .map(|l| l.table_id)
-        })
+        .unwrap_or_else(|p| p.into_inner())
+        .active_leases(now_epoch_ms())
+        .into_iter()
+        .find(|l| l.table_id == tab_id || l.held_cart_id.as_deref() == Some(tab_id.as_str()))
+        .map(|l| l.table_id)
         .unwrap_or_else(|| tab_id.clone());
     let released = kasirmu_lan::TableLockReleased {
         table_id: held_table_id,
         terminal_id: terminal_id.clone(),
         released_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
-    if let Ok(mut tracker) = state.table_lease_tracker.write() {
+    {
+        let mut tracker = state.table_lease_tracker.write().unwrap_or_else(|p| {
+            tracing::warn!("table lease tracker poisoned; recovering guard to release");
+            p.into_inner()
+        });
         tracker.release(&released);
     }
     let event = kasirmu_lan::TableSyncEvent::LockReleased(released);

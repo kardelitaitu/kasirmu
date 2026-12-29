@@ -635,12 +635,17 @@ mod floor {
     }
 }
 
-/// Both lease doors outlive an unusable tracker: the claim refuses with the
-/// reason instead of panicking, and the release still runs (it cannot resolve
-/// the table id, so it falls back to the cart id as the key) because clearing a
-/// lease is the safe direction.
+/// A poisoned tracker must not wedge either lease door for the rest of
+/// the session. The tracker is a plain map of whole leases (single
+/// insert/remove steps), so recovering the guard cannot expose a
+/// half-written lease -- the same rationale as the setup_lan arms.
+/// Before the fix the claim returned Internal forever after one panic
+/// under the guard, while the release silently skipped the tracker yet
+/// still published LockReleased keyed by the cart id, leaving the real
+/// lease in place until TTL. Recovery must preserve holders: a foreign
+/// lease still conflicts and still cannot be released by this terminal.
 #[tokio::test]
-async fn both_lease_doors_survive_a_poisoned_tracker_lock() {
+async fn both_lease_doors_recover_a_poisoned_tracker_lock() {
     let (state, token) = state_with_owner();
     let app = tauri::test::mock_builder()
         .manage(state)
@@ -651,6 +656,28 @@ async fn both_lease_doors_survive_a_poisoned_tracker_lock() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .unwrap();
     let state = app.state::<AppState>();
+    // Seed a foreign hold and this terminal's own hold, then poison.
+    {
+        let mut tracker = state.inner().table_lease_tracker.write().unwrap();
+        for (table_id, terminal_id, cart) in [
+            ("Table 9", "terminal-ipad-waiter", "sale-99"),
+            ("Table 7", "local-terminal", "sale-42"),
+        ] {
+            tracker
+                .try_acquire(
+                    kasirmu_lan::TableLockAcquired {
+                        table_id: table_id.into(),
+                        terminal_id: terminal_id.into(),
+                        terminal_label: None,
+                        held_cart_id: Some(cart.into()),
+                        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+                        acquired_at: chrono::Utc::now().to_rfc3339(),
+                    },
+                    now_epoch_ms(),
+                )
+                .unwrap();
+        }
+    }
     let tracker = state.inner().table_lease_tracker.clone();
     std::thread::spawn(move || {
         let _guard = tracker.write().unwrap();
@@ -658,7 +685,17 @@ async fn both_lease_doors_survive_a_poisoned_tracker_lock() {
     })
     .join()
     .ok();
+    let holder = |table: &str| {
+        state
+            .inner()
+            .table_lease_tracker
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_lease(table, now_epoch_ms())
+            .map(|l| l.terminal_id.clone())
+    };
 
+    // The foreign holder is preserved and still conflicts (not Internal).
     let err = claim_table_lease_scoped(
         token.clone(),
         "sale-9".into(),
@@ -668,11 +705,34 @@ async fn both_lease_doors_survive_a_poisoned_tracker_lock() {
     .await
     .unwrap_err();
     assert!(
-        matches!(err, AppError::Internal(ref message) if message.contains("poisoned")),
-        "a claim against an unusable tracker must name the poison, got {err:?}"
+        matches!(err, AppError::Invalid(_)),
+        "a claim against a foreign lease after poison must conflict, got {err:?}"
     );
+    assert_eq!(holder("Table 9").as_deref(), Some("terminal-ipad-waiter"));
 
-    release_table_lease_scoped(token, "sale-9".into(), state.clone())
+    // A free table can still be claimed after poison.
+    claim_table_lease_scoped(
+        token.clone(),
+        "sale-8".into(),
+        Some("Table 8".into()),
+        state.clone(),
+    )
+    .await
+    .expect("claim must recover a poisoned tracker, not wedge forever");
+    assert_eq!(holder("Table 8").as_deref(), Some("local-terminal"));
+
+    // Releasing by cart id resolves and clears this terminal's lease,
+    // and cannot clear the foreign lease.
+    release_table_lease_scoped(token.clone(), "sale-42".into(), state.clone())
         .await
-        .expect("releasing a lease must never fail because the tracker is unusable");
+        .expect("release must recover a poisoned tracker");
+    assert_eq!(holder("Table 7"), None, "release must clear the tracker");
+    release_table_lease_scoped(token, "sale-99".into(), state.clone())
+        .await
+        .expect("foreign release attempt must not error");
+    assert_eq!(
+        holder("Table 9").as_deref(),
+        Some("terminal-ipad-waiter"),
+        "a foreign lease must survive this terminal's release"
+    );
 }
