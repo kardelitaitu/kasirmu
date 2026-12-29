@@ -502,8 +502,24 @@ interface MockKeyInput {
   preset?: string | null;
   permissions?: string[] | null;
   neverExpires?: boolean;
+  expiresInDays?: number | null;
   keyId?: string;
 }
+
+// The mint/key-door presets, verbatim from
+// `kasirmu_api::read_tiers` (PRESET_NAMES + resolve_preset) — the
+// preview must offer exactly the scopes the real door grants
+// (ADR-87 slice 6). `accounting` is PII-bearing (sales:view);
+// `ecommerce-sync` deliberately has no sales:view.
+const LOCAL_API_PRESETS: Record<string, readonly string[]> = {
+  terminal: ['products:read', 'categories:read', 'reference:read', 'plan:read', 'products:upload_images'],
+  dashboard: ['products:read', 'inventory:view', 'reports:view', 'analytics:view'],
+  audit: ['audit:view', 'reports:view'],
+  accounting: ['sales:view', 'inventory:view', 'reports:view'],
+  'inventory-sync': ['products:read', 'inventory:view', 'inventory:adjust'],
+  'catalog-sync': ['products:read', 'products:create', 'categories:read', 'reference:read', 'products:upload_images'],
+  'ecommerce-sync': ['products:read', 'inventory:view', 'inventory:adjust', 'products:create', 'sales:status_update'],
+};
 
 interface MockApiKey {
   id: string;
@@ -568,18 +584,36 @@ const localApiHandlers: Record<string, MockHandler> = {
   'local_api_create_key_scoped': (payload) => {
     const raw = (payload ?? {}) as { args?: MockKeyInput } & MockKeyInput;
     const input: MockKeyInput = raw.args ?? raw;
-    const presets: Record<string, string[]> = {
-      terminal: ['products:read'],
-      dashboard: ['sales:view', 'reports:view'],
-      audit: ['audit:view', 'reports:view'],
-    };
-    const preset = typeof input.preset === 'string' ? input.preset : null;
-    const permissions = Array.isArray(input.permissions)
-      ? (input.permissions as string[])
-      : preset !== null
-        ? presets[preset]
-        : undefined;
-    if (!permissions) throw new Error('choose a preset or an explicit permission list');
+    // Mirror api_key_doors::create_key refusals (ADR-87 slice 6):
+    // exactly one scope choice, known preset, and an expiry choice
+    // that is never-expire XOR a 1..=3650-day lifetime (365 default).
+    const preset = typeof input.preset === 'string' ? input.preset.trim() : null;
+    const explicit = Array.isArray(input.permissions) ? (input.permissions as string[]) : null;
+    if (preset !== null && explicit !== null) {
+      throw new Error('choose a preset or an explicit permission list, not both');
+    }
+    if (preset === null && explicit === null) {
+      throw new Error('choose a preset or an explicit permission list');
+    }
+    let permissions: string[];
+    if (preset !== null) {
+      const resolved = LOCAL_API_PRESETS[preset];
+      if (!resolved) {
+        throw new Error(
+          `unknown API key preset: ${preset} (expected one of ${Object.keys(LOCAL_API_PRESETS).join(', ')})`,
+        );
+      }
+      permissions = [...resolved];
+    } else {
+      permissions = explicit as string[];
+    }
+    const expiresInDays = typeof input.expiresInDays === 'number' ? input.expiresInDays : null;
+    if (input.neverExpires && expiresInDays !== null) {
+      throw new Error('choose never-expire or an expiry in days, not both');
+    }
+    if (expiresInDays !== null && (!Number.isInteger(expiresInDays) || expiresInDays < 1 || expiresInDays > 3650)) {
+      throw new Error(`expires_in_days must be between 1 and 3650, got ${expiresInDays}`);
+    }
     const id = `mock-key-${localApiKeys.length + 1}`;
     const key = {
       id,
@@ -590,7 +624,7 @@ const localApiHandlers: Record<string, MockHandler> = {
       createdAt: new Date().toISOString(),
       expiresAt: input.neverExpires
         ? null
-        : new Date(Date.now() + 365 * 24 * 3600_000).toISOString(),
+        : new Date(Date.now() + (expiresInDays ?? 365) * 24 * 3600_000).toISOString(),
       revokedAt: null as string | null,
       lastUsedAt: null,
       createdBy: 'mock-user',
@@ -624,9 +658,31 @@ const localApiHandlers: Record<string, MockHandler> = {
     return count;
   },
   'local_api_mint_token_scoped': (payload) => {
-    const raw = (payload ?? {}) as { label?: string; expiryHours?: number; args?: { label?: string; expiryHours?: number } };
+    const raw = (payload ?? {}) as {
+      label?: string;
+      expiryHours?: number | null;
+      preset?: string | null;
+      fullAccess?: boolean | null;
+      args?: { label?: string; expiryHours?: number | null; preset?: string | null; fullAccess?: boolean | null };
+    };
     const input = raw.args ?? raw;
-    const hours = typeof input.expiryHours === 'number' && input.expiryHours > 0 ? input.expiryHours : 24;
+    // Mirror resolve_mint_permissions: preset XOR fullAccess, unknown
+    // preset refused; neither defaults to dashboard (nothing to echo
+    // in the token shape). Expiry clamps to 1..=24h like
+    // mint_token_scoped — a longer ask is shortened, not honoured.
+    const preset = typeof input.preset === 'string' ? input.preset : null;
+    if (preset !== null && input.fullAccess === true) {
+      throw new Error('choose a preset or full access, not both');
+    }
+    if (preset !== null && !LOCAL_API_PRESETS[preset]) {
+      throw new Error(
+        `unknown preset: ${preset} (expected one of ${Object.keys(LOCAL_API_PRESETS).join(', ')})`,
+      );
+    }
+    const hours =
+      typeof input.expiryHours === 'number' && Number.isFinite(input.expiryHours)
+        ? Math.min(24, Math.max(1, input.expiryHours))
+        : 24;
     return {
       // A browser mock holds no signing secret; the token is an opaque placeholder
       // with the shape the panel renders (token / expires_at / token_id).

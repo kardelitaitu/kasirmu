@@ -682,6 +682,79 @@ describe('dev-mock scoped command aliasing', () => {
     expect(stopped.baseUrl).toBeNull();
   });
 
+  // ADR-87 slice 6: the mock's preset table must equal the real
+  // read_tiers presets verbatim (crates/kasirmu-api/src/read_tiers.rs),
+  // or the browser preview offers scopes the door would not grant —
+  // the old table had terminal=[products:read] and a dashboard set
+  // carrying sales:view the real dashboard preset deliberately lacks.
+  it('local API key presets match the real preset sets verbatim', async () => {
+    const expected: Record<string, string[]> = {
+      terminal: ['products:read', 'categories:read', 'reference:read', 'plan:read', 'products:upload_images'],
+      dashboard: ['products:read', 'inventory:view', 'reports:view', 'analytics:view'],
+      audit: ['audit:view', 'reports:view'],
+      accounting: ['sales:view', 'inventory:view', 'reports:view'],
+      'inventory-sync': ['products:read', 'inventory:view', 'inventory:adjust'],
+      'catalog-sync': ['products:read', 'products:create', 'categories:read', 'reference:read', 'products:upload_images'],
+      'ecommerce-sync': ['products:read', 'inventory:view', 'inventory:adjust', 'products:create', 'sales:status_update'],
+    };
+    for (const [preset, permissions] of Object.entries(expected)) {
+      const created = await invoke<{ key: { permissions: string[] } }>(
+        'local_api_create_key_scoped',
+        { sessionToken: 'tok', name: preset, storeId: 'store-1', preset, permissions: null, neverExpires: false, expiresInDays: null },
+      );
+      expect(created.key.permissions, preset).toEqual(permissions);
+    }
+  });
+
+  it('local API key expiry choice mirrors the door (90d, never, conflict, bounds)', async () => {
+    const create = (args: Record<string, unknown>) =>
+      invoke<{ key: { expiresAt: string | null } }>('local_api_create_key_scoped', {
+        sessionToken: 'tok', name: 'expiry', storeId: 'store-1',
+        preset: 'dashboard', permissions: null, neverExpires: false, expiresInDays: null,
+        ...args,
+      });
+    const before = Date.now();
+    const ninety = await create({ expiresInDays: 90 });
+    const lifetimeMs = Date.parse(ninety.key.expiresAt ?? '') - before;
+    expect(lifetimeMs).toBeGreaterThanOrEqual(90 * 24 * 3600_000);
+    expect(lifetimeMs).toBeLessThan(90 * 24 * 3600_000 + 5 * 60_000);
+
+    const never = await create({ neverExpires: true });
+    expect(never.key.expiresAt).toBeNull();
+
+    await expect(create({ neverExpires: true, expiresInDays: 90 })).rejects.toThrow();
+    await expect(create({ expiresInDays: 0 })).rejects.toThrow();
+    await expect(create({ expiresInDays: 3651 })).rejects.toThrow();
+    await expect(create({ preset: 'superuser' })).rejects.toThrow(/unknown/);
+    await expect(create({ permissions: ['sales:view'] })).rejects.toThrow();
+    await expect(create({ preset: null })).rejects.toThrow();
+  });
+
+  it('local API mint mirrors the door scope choice and 1..=24h clamp', async () => {
+    const mint = (args: Record<string, unknown>) =>
+      invoke<{ expires_at: string }>('local_api_mint_token_scoped', {
+        sessionToken: 'tok', label: 'preview', expiryHours: null, preset: null, fullAccess: null,
+        ...args,
+      });
+    await expect(mint({ preset: 'accounting' })).resolves.toBeTruthy();
+    await expect(mint({ fullAccess: true })).resolves.toBeTruthy();
+    await expect(mint({ preset: 'accounting', fullAccess: true })).rejects.toThrow();
+    await expect(mint({ preset: 'superuser' })).rejects.toThrow(/unknown/);
+
+    // Real door clamps expiry_hours to 1..=24 (mint_token_scoped);
+    // it does not reject or honour a longer ask.
+    const before = Date.now();
+    const clamped = await mint({ expiryHours: 720 });
+    const clampedMs = Date.parse(clamped.expires_at) - before;
+    expect(clampedMs).toBeGreaterThanOrEqual(24 * 3600_000);
+    expect(clampedMs).toBeLessThan(24 * 3600_000 + 5 * 60_000);
+
+    const floored = await mint({ expiryHours: 0 });
+    const flooredMs = Date.parse(floored.expires_at) - before;
+    expect(flooredMs).toBeGreaterThanOrEqual(3600_000);
+    expect(flooredMs).toBeLessThan(3600_000 + 5 * 60_000);
+  });
+
   it.each(PAYMENT_GATEWAY_CMDS)('payment gateway %s has an explicit handler, not a fall-through null', async (cmd, args) => {
     const { unhandled } = await resolvesToData(cmd, args);
     expect(unhandled).toBe(false);
