@@ -20,12 +20,25 @@ pub(crate) const MAX_PLUGIN_SIDECAR_BYTES: u64 = 256 * 1024;
 /// callers map the error into their own variant. Callers for whom an
 /// absent file is legitimate (grants, signature) stat first.
 pub(crate) fn read_sidecar_bounded(path: &Path, what: &str) -> Result<String, PluginError> {
+    let file = open_without_blocking(path)
+        .map_err(|e| PluginError::Manifest(format!("cannot read {what} {path:?}: {e}")))?;
+    // Refuse non-regular files (FIFO, device, directory) on the opened
+    // handle: reading one could block forever (a FIFO with no writer)
+    // or stream without bound, and a sidecar is by definition a plain
+    // file. The non-blocking open above is what makes this check
+    // reachable for a FIFO instead of hanging inside `open`.
+    let is_file = file
+        .metadata()
+        .map(|meta| meta.is_file())
+        .map_err(|e| PluginError::Manifest(format!("cannot read {what} {path:?}: {e}")))?;
+    if !is_file {
+        return Err(PluginError::Manifest(format!(
+            "cannot read {what} {path:?}: not a regular file"
+        )));
+    }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| {
-            file.take(MAX_PLUGIN_SIDECAR_BYTES + 1)
-                .read_to_end(&mut bytes)
-        })
+    file.take(MAX_PLUGIN_SIDECAR_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| PluginError::Manifest(format!("cannot read {what} {path:?}: {e}")))?;
     if bytes.len() as u64 > MAX_PLUGIN_SIDECAR_BYTES {
         return Err(PluginError::Manifest(format!(
@@ -34,6 +47,51 @@ pub(crate) fn read_sidecar_bounded(path: &Path, what: &str) -> Result<String, Pl
     }
     String::from_utf8(bytes)
         .map_err(|e| PluginError::Manifest(format!("{what} {path:?} is not valid UTF-8: {e}")))
+}
+
+/// Open `path` read-only without ever blocking in `open`.
+///
+/// On Unix a plain `File::open` of a FIFO waits for a writer, so a
+/// non-regular file planted where a plugin sidecar or script belongs
+/// would hang plugin load before any refusal could run. `O_NONBLOCK`
+/// makes the open return immediately; the caller then refuses
+/// anything that is not a regular file on the opened handle, which
+/// also closes the stat-then-swap window a pre-open check alone
+/// would leave. For regular files the flag has no effect on reads.
+/// The flag value is spelled per-OS because this crate carries no
+/// `libc` dependency; unlisted Unixes fall back to a plain open and
+/// rely on the caller's regular-file check.
+pub(crate) fn open_without_blocking(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        const O_NONBLOCK: i32 = 0x0004;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            target_os = "linux",
+            target_os = "android"
+        )))]
+        const O_NONBLOCK: i32 = 0;
+        options.custom_flags(O_NONBLOCK);
+    }
+    options.open(path)
 }
 
 /// A plugin manifest (`plugin.toml`).

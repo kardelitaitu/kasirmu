@@ -536,3 +536,70 @@ fn in_directory_symlink_script_loads_under_its_canonical_name() {
     assert_eq!(scripts[0].relative_path, "real/main.lua");
     assert_eq!(scripts[0].contents, b"-- real bytes");
 }
+
+// ── Mutation-survivor pins (Coding Agent #3, 2026-12-29) ──────────
+
+/// Script-size boundary: exactly the cap loads (one byte over is
+/// already refused by `oversized_script_is_rejected` above).
+#[test]
+fn script_at_exact_size_cap_loads() {
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(dir.path(), "exact", &["main.lua"], &[]);
+    std::fs::write(
+        dir.path().join("exact/main.lua"),
+        vec![b'-'; MAX_SCRIPT_FILE_SIZE as usize],
+    )
+    .unwrap();
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1);
+    assert_eq!(
+        registry.plugins[0].scripts[0].contents.len() as u64,
+        MAX_SCRIPT_FILE_SIZE
+    );
+}
+
+/// The fingerprint covers the declared version: a version-only change
+/// on disk must not read as an unchanged plugin set.
+#[test]
+fn fingerprint_covers_declared_version() {
+    let dir = kasirmu_test_support::tempdir();
+    let plugin_dir = dir.path().join("versioned");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(plugin_dir.join("main.lua"), "-- unchanged bytes").unwrap();
+    let manifest = |version: &str| {
+        format!(
+            "[plugin]\nname = \"versioned\"\nversion = \"{version}\"\n\n\
+             [capabilities]\nscripts = [\"main.lua\"]\n\n\
+             [permissions]\nrequired_permissions = [\"cart:read\"]\n"
+        )
+    };
+    std::fs::write(plugin_dir.join("plugin.toml"), manifest("1.0.0")).unwrap();
+    let first = hash_plugin_set(&load_plugins(dir.path()).unwrap());
+    std::fs::write(plugin_dir.join("plugin.toml"), manifest("1.0.1")).unwrap();
+    let second = hash_plugin_set(&load_plugins(dir.path()).unwrap());
+    assert_ne!(
+        first, second,
+        "a version-only change must move the fingerprint"
+    );
+}
+
+/// A FIFO declared as a script must reject that plugin, not block:
+/// opening a FIFO for reading waits for a writer, so without a
+/// regular-file check BEFORE the open, one planted FIFO hangs the
+/// whole plugin load before signature or grant refusal can run.
+/// The healthy sibling plugin still loads.
+#[cfg(unix)]
+#[test]
+fn fifo_script_skips_only_that_plugin_instead_of_blocking() {
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(dir.path(), "good-one", &["a.lua"], &[("a.lua", "-- ok")]);
+    write_plugin(dir.path(), "fifo-one", &["pipe.lua"], &[]);
+    let status = std::process::Command::new("mkfifo")
+        .arg(dir.path().join("fifo-one/pipe.lua"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed: {status}");
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(registry.len(), 1, "only the healthy plugin loads");
+    assert_eq!(registry.plugins[0].manifest.plugin.name, "good-one");
+}

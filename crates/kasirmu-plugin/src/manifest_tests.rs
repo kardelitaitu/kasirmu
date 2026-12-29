@@ -533,3 +533,120 @@ fn wrong_typed_required_permissions_names_expected_shape() {
         "refusal must name the expected shape, got: {err}"
     );
 }
+
+// ── Mutation-survivor pins (Coding Agent #3, 2026-12-29) ──────────
+
+/// Every recognised permission name must parse to its OWN variant and
+/// render back to the same name: a swapped arm (e.g. `tax:write`
+/// parsing as `TaxRead`, or the reverse escalation) must not survive.
+#[test]
+fn permission_names_round_trip_to_their_own_variant() {
+    let expected = [
+        ("cart:read", Permission::CartRead),
+        ("cart:write", Permission::CartWrite),
+        ("tax:read", Permission::TaxRead),
+        ("tax:write", Permission::TaxWrite),
+        ("inventory:read", Permission::InventoryRead),
+        ("inventory:write", Permission::InventoryWrite),
+        ("reporting:read", Permission::ReportingRead),
+        ("system:time", Permission::SystemTime),
+        ("log:write", Permission::LogWrite),
+    ];
+    assert_eq!(ALL_PERMISSION_NAMES.len(), expected.len());
+    for (name, variant) in expected {
+        assert!(ALL_PERMISSION_NAMES.contains(&name), "{name} unlisted");
+        assert_eq!(permission_from_str(name), Some(variant.clone()), "{name}");
+        assert_eq!(variant.to_string(), name);
+    }
+    assert_eq!(permission_from_str("cart:delete"), None);
+}
+
+/// Name boundary: exactly 64 chars is accepted (65 already refused
+/// above); underscore and a leading hyphen are refused — the charset
+/// and first-character checks each carry weight the other cannot.
+#[test]
+fn plugin_name_boundary_and_charset_are_pinned() {
+    let load_named = |name: &str| {
+        let dir = kasirmu_test_support::tempdir();
+        let path = dir.path().join("plugin.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[plugin]\nname = \"{name}\"\nversion = \"1.0.0\"\n\n\
+                 [permissions]\nrequired_permissions = [\"cart:read\"]\n"
+            ),
+        )
+        .unwrap();
+        PluginManifest::load(&path)
+    };
+    assert!(load_named(&"a".repeat(64)).is_ok(), "64-char name accepted");
+    for bad in ["my_plugin", "-leading-hyphen"] {
+        let err = load_named(bad).expect_err("invalid name must refuse");
+        assert!(
+            matches!(err, crate::error::PluginError::Manifest(_)),
+            "expected Manifest refusal for {bad:?}, got {err:?}"
+        );
+    }
+}
+
+/// Hook-name boundary: exactly 128 chars is accepted, 129 refused.
+#[test]
+fn hook_name_at_max_length_is_accepted() {
+    let load_hook = |hook: &str| {
+        let dir = kasirmu_test_support::tempdir();
+        let path = dir.path().join("plugin.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[plugin]\nname = \"hooky\"\nversion = \"1.0.0\"\n\n\
+                 [capabilities]\nhooks = [\"{hook}\"]\n\n\
+                 [permissions]\nrequired_permissions = [\"cart:read\"]\n"
+            ),
+        )
+        .unwrap();
+        PluginManifest::load(&path)
+    };
+    assert!(
+        load_hook(&"h".repeat(128)).is_ok(),
+        "128-char hook accepted"
+    );
+    let err = load_hook(&"h".repeat(129)).expect_err("129-char hook must refuse");
+    assert!(matches!(err, crate::error::PluginError::Manifest(_)));
+}
+
+/// Sidecar boundary: a manifest of exactly the byte cap is accepted
+/// (one byte over is already refused by the oversize pin above).
+#[test]
+fn manifest_at_exact_sidecar_cap_is_accepted() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    let mut toml = String::from("[plugin]\nname = \"padded\"\nversion = \"1.0.0\"\n#");
+    let pad = MAX_PLUGIN_SIDECAR_BYTES as usize - toml.len() - 1;
+    toml.push_str(&"x".repeat(pad));
+    toml.push('\n');
+    assert_eq!(toml.len() as u64, MAX_PLUGIN_SIDECAR_BYTES);
+    std::fs::write(&path, toml).unwrap();
+    PluginManifest::load(&path).expect("manifest at exactly the cap loads");
+}
+
+/// A FIFO where `plugin.toml` should be must refuse, not block:
+/// opening a FIFO for reading waits for a writer, so a non-regular
+/// sidecar would hang plugin load (and with it startup) before any
+/// refusal could be reported. The same bounded reader serves the
+/// grants and signature sidecars.
+#[cfg(unix)]
+#[test]
+fn fifo_manifest_is_refused_instead_of_blocking() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed: {status}");
+    let err = PluginManifest::load(&path).expect_err("FIFO manifest must refuse");
+    assert!(
+        matches!(err, crate::error::PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+}
