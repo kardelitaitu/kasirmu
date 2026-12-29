@@ -78,12 +78,12 @@ deployment, by design:
   the loopback server. mDNS discovery is not implemented yet, so
   clients build against the entered IP address. **Local outbound
   webhooks are contract-first** (ADR-89): for
-  webhooks, the registry, transactional capture, and delivery engine
-  have landed and §7.7 documents the receiver contract, but the
-  desktop daemon spawn and Settings UI wiring land next — until then
-  captured events accumulate undelivered and the IPC ping door still
-  answers `delivery_engine_not_yet`. Poll (§7.6.1) remains the live
-  local integration shape today; cloud webhooks are §7.4;
+  webhooks, the registry, transactional capture, delivery engine,
+  and desktop delivery daemon have landed and §7.7 documents the
+  receiver contract: captured events drain on boot and on a 15 s
+  poll, and the IPC ping door delivers a real signed `ping`.
+  Poll (§7.6.1) remains the reconciliation shape; cloud webhooks
+  are §7.4;
 - no `/api/sync/*` and no Swagger/Scalar UI pages — those
   are cloud-server extras. `GET /api/openapi.json` **is** served: the
   machine-readable contract for exactly this surface, operations
@@ -912,14 +912,14 @@ print(set_status("completed"))
 
 ### 7.7 Local outbound webhooks (desktop surface, ADR-89)
 
-> **Availability, honestly:** the endpoint registry, transactional
-> event capture, destination validation, and delivery engine have
-> landed. The desktop daemon spawn and Settings UI wiring land
-> next; until then captured events accumulate undelivered, endpoints
-> cannot yet be managed from the shipped UI, and the IPC ping door
-> still returns `delivery_engine_not_yet` (the service-layer ping is
-> real). This section is the contract to build a receiver against —
-> it is not a claim that a stock install pushes today.
+> **Availability:** the endpoint registry, transactional event
+> capture, destination validation, delivery engine, and desktop
+> delivery daemon have landed. The daemon drains on boot and
+> polls every 15 s (capture has no push seam into the shell, so
+> that interval bounds delivery latency after a sale), and the
+> IPC ping door delivers a real signed `ping` through the same
+> engine. Nothing sends while the desktop app is closed; the
+> queue is durable and drains on next boot.
 
 Local webhooks are **default-off, per-endpoint consent**: no
 endpoint exists until an operator creates one in the desktop app
@@ -1412,18 +1412,17 @@ Documented so scripts don't build on sand:
    the push commits (a crash in that window loses the fan-out, not the
    data); no per-endpoint delivery history UI yet (outbox rows are the
    record).
-4. **LAN discovery is not available yet, and local webhooks are
-   not delivering yet** (ADR-88/89, LAN part updated 2026-12-30).
+4. **LAN discovery is not available yet** (ADR-88/89, updated
+   2026-12-30).
    LAN mode itself is live and documented in §7.8 — listener, TLS
    identity, rate limiting, tier gate, desktop lifecycle and
    Settings panel have landed — but the optional mDNS advertiser
    (ADR-88 Slice 7) has not, so there is no discovery to build
-   against; use the entered IP address. For webhooks, the registry,
-   capture, and delivery engine landed; desktop daemon spawn and
-   Settings UI wiring land next, and the IPC ping door still answers
-   `delivery_engine_not_yet` — §7.7 is the receiver contract to
-   build against, and polling (§7.6) remains the live local
-   integration shape for event-like needs.
+   against; use the entered IP address. Local webhooks deliver:
+   the desktop daemon drains on boot and polls every 15 s, and
+   the IPC ping door sends a real signed `ping` — §7.7 is the
+   receiver contract, and polling (§7.6) remains the
+   reconciliation shape for missed events.
 5. **utoipa migration** (generating the spec from handler code) is recorded
    in spec 0047 as the eventual permanent fix; deliberately not done yet.
 

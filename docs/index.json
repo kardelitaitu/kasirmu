@@ -2749,7 +2749,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1462,
+   "lines": 1461,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2785,7 +2785,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "address against amplop answer any app audit auth bind both bound cannot cashier certificate client crates created days default delivery envelope error event every full grantable http images invalid jeda kasirmu lanjutkan legacy list listener live loopback memos missing must needs never opname panel pause penjualan plan port pos post produk rates reference refund refused register required resume retry retur revoked router sales scope scripts secret served settings sinkronisasi src stok store tenant toko topology v1 v7 view writes yet",
+   "keywords": "address against amplop answer any app audit auth bind both bound cannot carry cashier certificate client crates created days default delivery envelope error events every full grantable http images invalid jeda kasirmu lanjutkan legacy list listener live loopback memos missing must never opname panel pause penjualan plan port pos post produk rates reference refund refused register required resume retry retur revoked router sales scope scripts secret served settings signed sinkronisasi src stok store tenant toko topology v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {
@@ -2843,7 +2843,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1105,
+   "lines": 1107,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2878,7 +2878,7 @@
     "commands::license (13)",
     "commands::localapi (10)",
     "commands::localapilan (4)",
-    "commands::localapiwebhooks (7)",
+    "commands::localapiwebhooks (9)",
     "commands::localpayment (6)",
     "commands::loyalty (8)",
     "commands::memo (7)",
