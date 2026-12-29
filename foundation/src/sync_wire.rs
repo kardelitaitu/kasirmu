@@ -363,9 +363,11 @@ pub enum SyncHttpError {
     #[error("sync server rejected authentication: token expired (HTTP 401)")]
     AuthExpired,
 
-    /// The server said the token is invalid or missing (HTTP 401 +
-    /// `invalid_token` / `missing_token`). A configuration problem — do NOT
-    /// refresh; surface the error.
+    /// The server said the token is invalid, missing, or revoked
+    /// (HTTP 401 + a structured code other than `token_expired`, e.g.
+    /// `invalid_token` / `missing_token` / `token_revoked`). A
+    /// configuration or revocation problem — do NOT refresh; surface
+    /// the error.
     #[error("sync server rejected authentication: invalid token (HTTP 401)")]
     AuthInvalid,
 
@@ -440,12 +442,52 @@ pub const SYNC_SNAPSHOT_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// so larger than a small ack, far smaller than a snapshot.
 pub const SYNC_MEMO_LIST_MAX_BYTES: usize = 16 * 1024 * 1024;
 
+/// The structured `error` code of a JSON error body, in three states:
+/// `None` means no structured code is present (not JSON, or no `error`
+/// field) and the legacy substring reading applies; `Some(Some(code))`
+/// is the code the server actually sent; `Some(None)` is a structured
+/// body whose `error` value is not a string — a garbled answer that
+/// must fail closed rather than reopen the substring reading prose
+/// could flip. Mirrors the platform-sync transport classifier so the
+/// frozen core client and the canonical engine cannot drift.
+pub(crate) fn structured_error_code(body: &str) -> Option<Option<String>> {
+    let value = serde_json::from_str::<serde_json::Value>(body).ok()?;
+    let code = value.get("error")?;
+    Some(code.as_str().map(str::to_owned))
+}
+
+/// Whether a 403 body is the terminal plan gate (ADR
+/// sync-plan-gating). A structured code decides; only a body with no
+/// structured code (older server / proxy prose) keeps the legacy
+/// substring reading, so a `message` mentioning plan_required can no
+/// longer make an unrelated 403 terminal.
+pub(crate) fn body_is_plan_required(body: &str) -> bool {
+    match structured_error_code(body) {
+        Some(Some(code)) => code == "plan_required",
+        Some(None) => false,
+        None => body.contains("plan_required"),
+    }
+}
+
 /// Classify a 401 response body (ADR sync-auth-hardening P4).
 ///
 /// Servers with structured errors say `token_expired` / `invalid_token` /
-/// `missing_token`. A bare 401 (older server) is treated as stale auth so
-/// the refresh-and-retry behaviour from P1 keeps working.
+/// `missing_token` / `token_revoked`. A structured code decides when
+/// present — any code other than `token_expired` (a revoked credential,
+/// `invalid_admin_key`, a garbled non-string code) is a credential
+/// problem a refresh must not overwrite, and prose mentioning another
+/// code cannot flip the verdict. Bodies with no structured code keep
+/// the legacy substring reading, and a bare 401 (older server) is
+/// treated as stale auth so the refresh-and-retry behaviour from P1
+/// keeps working.
 fn classify_401(body: &str) -> SyncHttpError {
+    if let Some(code) = structured_error_code(body) {
+        return if code.as_deref() == Some("token_expired") {
+            SyncHttpError::AuthExpired
+        } else {
+            SyncHttpError::AuthInvalid
+        };
+    }
     if body.contains("token_expired") {
         SyncHttpError::AuthExpired
     } else if body.contains("invalid_token") || body.contains("missing_token") {
@@ -468,7 +510,7 @@ fn classify_401(body: &str) -> SyncHttpError {
 pub fn classify_http_status(status: u16, body: &str) -> SyncHttpError {
     if status == 401 {
         classify_401(body)
-    } else if status == 403 && body.contains("plan_required") {
+    } else if status == 403 && body_is_plan_required(body) {
         SyncHttpError::PlanRequired
     } else {
         SyncHttpError::Server {

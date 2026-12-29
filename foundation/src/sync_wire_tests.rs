@@ -534,6 +534,58 @@ fn classify_http_status_splits_401_and_plan_gate() {
 }
 
 #[test]
+fn structured_error_code_decides_401_and_plan_classification() {
+    // A revoked credential must never read as stale auth: AuthExpired
+    // invites a refresh/re-mint, which is exactly what revocation ends.
+    for code in ["token_revoked", "invalid_admin_key"] {
+        assert!(
+            matches!(
+                classify_http_status(401, &format!(r#"{{"error":"{code}"}}"#)),
+                SyncHttpError::AuthInvalid
+            ),
+            "{code} must be AuthInvalid, not refreshable"
+        );
+    }
+    // Prose mentioning another code cannot flip the structured verdict.
+    assert!(matches!(
+        classify_http_status(
+            401,
+            r#"{"error":"invalid_token","message":"token_expired: please re-login"}"#
+        ),
+        SyncHttpError::AuthInvalid
+    ));
+    assert!(matches!(
+        classify_http_status(
+            401,
+            r#"{"error":"token_expired","message":"invalid_token"}"#
+        ),
+        SyncHttpError::AuthExpired
+    ));
+    // A garbled structured code fails closed, never substring prose.
+    assert!(matches!(
+        classify_http_status(401, r#"{"error":42,"message":"token_expired"}"#),
+        SyncHttpError::AuthInvalid
+    ));
+    // Prose plan_required cannot make an unrelated 403 terminal.
+    assert!(matches!(
+        classify_http_status(
+            403,
+            r#"{"error":"forbidden","message":"plan_required for other tenants"}"#
+        ),
+        SyncHttpError::Server { status: 403, .. }
+    ));
+    // Legacy unstructured bodies keep the substring reading.
+    assert!(matches!(
+        classify_http_status(401, "token_expired"),
+        SyncHttpError::AuthExpired
+    ));
+    assert!(matches!(
+        classify_http_status(403, "plan_required"),
+        SyncHttpError::PlanRequired
+    ));
+}
+
+#[test]
 fn sync_http_error_messages_are_stable() {
     assert_eq!(
         SyncHttpError::AuthExpired.to_string(),
