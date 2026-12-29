@@ -464,3 +464,44 @@ fn server_config_builds_with_h2_before_http11_and_an_acceptor() {
     // identity without touching key material again.
     let _acceptor = identity.tls_acceptor();
 }
+
+#[test]
+fn stripped_backup_transplants_no_identity_and_regenerates() {
+    // ADR-88 D3 transplant rule, end to end across both lanes: the
+    // backup arm (credential_strip) removes cert + sealed key, the
+    // copy bytes carry neither, and loading the copy mints a NEW
+    // identity — a restored install is a new server.
+    let live = kasirmu_core::migrations::fresh_db();
+    let identity = load_or_create_identity(&live, bind()).unwrap();
+    let (cert_row, key_row) = stored_rows(&live);
+    let cert_row = cert_row.unwrap();
+    let key_row = key_row.unwrap();
+
+    let dir = kasirmu_test_support::tempdir_with_prefix("tls-transplant-");
+    let copy_path = dir.path().join("copy.db");
+    {
+        let mut copy = rusqlite::Connection::open(&copy_path).unwrap();
+        platform_core::database::backup_stripped(&live, &mut copy).unwrap();
+        assert_eq!(stored_rows(&copy), (None, None), "identity rows stripped");
+        let restored = load_or_create_identity(&copy, bind()).unwrap();
+        assert_ne!(
+            restored.fingerprint_sha256(),
+            identity.fingerprint_sha256(),
+            "restored copy presents a new fingerprint"
+        );
+    }
+    let bytes = std::fs::read(&copy_path).unwrap();
+    let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    assert!(
+        !contains(cert_row.as_bytes()),
+        "cert PEM not in backup bytes"
+    );
+    assert!(
+        !contains(key_row.as_bytes()),
+        "sealed key not in backup bytes"
+    );
+    assert!(
+        !contains(b"PRIVATE KEY"),
+        "no key PEM header in backup bytes"
+    );
+}
