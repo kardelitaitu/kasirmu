@@ -38,15 +38,24 @@ the scoped run used that one uncommitted file plus a `ui/dist` link), UI
 twice each: `kasirmu-api` 93.55% / 93.68% lines against floor 92.6;
 `kasirmu-local-api` 86.52% twice identical against floor 93.3, 90.33%
 with the desktop suite included — floor not met on these measures, not
-lowered, canonical workspace pair owed. Residuals: events captured in the
-15 s poll window after an endpoint is disabled can still fan out on
-re-enable (D4 no-backfill needs a watermark migration to close fully);
+lowered, canonical workspace pair owed. Residuals at final verification, since closed: disable-window
+backfill (closed 2026-12-30 by the disabled-interval ledger,
+`7c45f174b`/`cbf4248d0` — fan-out classifies by `occurred_at` against the
+global-DB `webhook_disabled_intervals` windows the registry seam records for
+every disable, operator and `410` alike, licence pause recording none, so
+disable/capture/re-enable inside one poll window backfills nothing and
+pre-disable events park pending however late the tick) and terminal-row
+retention (closed 2026-12-30, `5e3287ad0` — delivered, dead-letter, and
+cancelled rows all prune after 30 days, delivered from delivery and
+dead-letter/cancelled from the transition that parked them, which bounds
+the dead-letter requeue window; pending/delivering rows never prune, and
+an event referenced by a pending row or an in-window dead letter is kept
+however old it is). Remaining:
 the envelope `store_id` can read `"default"` when neither the sale row nor
 a primary location names a store (receiver-distinguishable binding closed by
 the `X-OZ-Store-Id` amendment below; the body stamp itself is unchanged);
 delete-cancel can leave a stale
-delivery row; only delivered rows prune (30 days) — `dead_letter` /
-`cancelled` retention is unimplemented; delivery latency is poll-bound at
+delivery row until the next drain sweep; delivery latency is poll-bound at
 15 s; daemon boot drain is not live-verified in a stock install; the
 Settings webhook panel is visually unverified.
 **Date:** 2026-12-29
@@ -365,7 +374,11 @@ operations reach in-flight work:
 
 - **Disable** parks the endpoint: pending deliveries are not sent, new events are not
   fanned out to it, and events captured while disabled are **not** backfilled on
-  re-enable (the operator reconciles via cursors, D6). Parked deliveries resume on
+  re-enable (the operator reconciles via cursors, D6): fan-out classifies by
+  `occurred_at` against the `webhook_disabled_intervals` ledger, so an event
+  captured inside a disabled window materialises cancelled even when
+  disable/capture/re-enable land inside one poll window, while an event
+  captured before the disable still delivers. Parked deliveries resume on
   re-enable if still inside their age window.
 - **Delete** cancels the endpoint's pending and parked deliveries outright. Event rows
   remain for other endpoints; nothing already queued can send after deletion. This is a

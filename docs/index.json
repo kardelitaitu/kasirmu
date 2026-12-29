@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 753,
+   "lines": 766,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2680,7 +2680,7 @@
     "7. Supersession notes",
     "8. Amendment (2026-12-30) — X-OZ-Store-Id is the authoritative store binding"
    ],
-   "keywords": "address against already amplop apps attempt audit because body bound cancel cannot cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every http inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan read receiver record refund registry resume retry retur row sale sales seats secret section send sinkronisasi src stock stok surface sync table toko transaction v1 v2 void"
+   "keywords": "address against already amplop apps attempt audit because body bound cancel cap capture class closed cloud crates create creation daemon dead default delivery desktop destination disable door endpoint envelope event every global http inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan read receiver record refund registry resume retry retur row sale sales seats secret section send sinkronisasi src stock stok surface sync table toko transaction v1 v2 void window"
   },
   {
    "path": "docs/decisions/README.md",

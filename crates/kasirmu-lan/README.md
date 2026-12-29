@@ -109,6 +109,11 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   drop-oldest, with a `tracing::warn!`.
 - **The handshake runs inside the spawned task**, so the accept loop cannot be
   blocked by a slow peer.
+- **Table leases refuse stale replays.** A same-terminal claim or release
+  stamped strictly before the live lease's `acquired_at` (a queued frame from
+  a prior epoch landing after re-claim) is refused/ignored, leaving holder,
+  cart, and expiry untouched; an equal stamp renews/releases, a newer stamp
+  replaces, and an unparseable stamp keeps the prior behaviour.
 - `#![deny(unsafe_code)]` at the crate root.
 
 ## How to test
