@@ -291,10 +291,13 @@ async fn legacy_and_terminal_jwts_still_work_beside_keys() {
 }
 
 #[tokio::test]
-async fn write_scoped_key_passes_scope_gate_but_admin_factor_still_refuses() {
-    // Interim pin (Slice 5 replaces the admin factor on grantable
-    // routes): inventory:adjust clears the WRITE_KEY_MAP gate, then
-    // the handler's X-Admin-Key factor still refuses without it.
+async fn write_scoped_key_replaces_admin_factor_on_grantable_route() {
+    // Slice 5A (ADR-87 D6): inventory:adjust clears the
+    // WRITE_KEY_MAP gate AND the handler scope arm replaces the
+    // X-Admin-Key factor, so no admin header is needed. The product
+    // does not exist in this fixture, so 404 (not 401) is the proof
+    // authorisation passed; the stocked success path is pinned in
+    // routes::write_auth tests.
     let fake = fake();
     let (app, _secret) = app(Some(fake.verifier.clone()), None);
     let req = Request::builder()
@@ -305,8 +308,8 @@ async fn write_scoped_key_passes_scope_gate_but_admin_factor_still_refuses() {
         .body(Body::from(r#"{"delta":1}"#))
         .unwrap();
     let resp = app.oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(error_code(resp).await, "invalid_admin_key");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(error_code(resp).await, "product not found");
 }
 
 #[tokio::test]
@@ -317,7 +320,7 @@ async fn key_write_audit_event_carries_key_id_jwt_write_does_not() {
         Some(fake.verifier.clone()),
         Some(collector.clone() as Arc<dyn AuditSink>),
     );
-    // Key write (admin factor satisfied; product missing -> 404, the
+    // Key write (scope authorises; product missing -> 404, the
     // audit middleware records refused writes too).
     let req = Request::builder()
         .method("PATCH")

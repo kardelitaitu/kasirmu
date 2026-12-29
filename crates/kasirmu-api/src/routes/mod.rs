@@ -20,3 +20,5 @@ pub mod tokens;
 pub mod topology;
 pub mod users;
 pub mod validate;
+/// ADR-87 D6/D7 handler gate for grantable master-data writes.
+pub mod write_auth;

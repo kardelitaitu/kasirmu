@@ -27,7 +27,7 @@ use modules_currency::repository::CurrencyRepository;
 use crate::AppState;
 use crate::auth::ApiTokenClaims;
 use crate::pg::{self, ExchangeRateDto};
-use crate::routes::tokens::require_admin_write;
+use crate::routes::write_auth::authorize_grantable_write;
 
 /// Convert a [`CoreError`] from the SQLite fallback path into an HTTP
 /// response — same mapping as the tax-rates route (kept local per the
@@ -168,10 +168,15 @@ pub async fn create_rate(
     Extension(claims): Extension<ApiTokenClaims>,
     Json(body): Json<CreateExchangeRateRequest>,
 ) -> Response {
-    // D1 residual (API-4): exchange-rate creation mutates money-relevant
-    // master data — gate on the operator admin key + reject terminal
-    // credentials.
-    if let Err(resp) = require_admin_write(&headers, &claims, state.admin_key.as_deref()) {
+    // ADR-87 D6/D7: `reference:write` scope replaces the admin
+    // factor; legacy keeps it, terminal identity is denied
+    // (see `routes::write_auth`).
+    if let Err(resp) = authorize_grantable_write(
+        &headers,
+        &claims,
+        state.admin_key.as_deref(),
+        &["reference:write"],
+    ) {
         return resp;
     }
 
@@ -269,9 +274,15 @@ pub async fn delete_rate(
     Extension(claims): Extension<ApiTokenClaims>,
     Path(id): Path<String>,
 ) -> Response {
-    // D1 residual (API-4): rate deletion mutates money-relevant master
-    // data — gate on the operator admin key + reject terminal credentials.
-    if let Err(resp) = require_admin_write(&headers, &claims, state.admin_key.as_deref()) {
+    // ADR-87 D6/D7: `reference:write` scope replaces the admin
+    // factor; legacy keeps it, terminal identity is denied
+    // (see `routes::write_auth`).
+    if let Err(resp) = authorize_grantable_write(
+        &headers,
+        &claims,
+        state.admin_key.as_deref(),
+        &["reference:write"],
+    ) {
         return resp;
     }
 
