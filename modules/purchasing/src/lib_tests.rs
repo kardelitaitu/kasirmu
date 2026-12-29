@@ -148,3 +148,167 @@ fn manifest_permissions_and_capabilities_are_exactly_the_declared_surface() {
         ["read:inventory", "read:purchasing", "write:purchasing"]
     );
 }
+
+fn kernel_with_purchasing() -> Kernel {
+    let mut kernel = kernel_with_deps();
+    kernel
+        .register(Box::new(PurchasingModule::new()))
+        .expect("register purchasing");
+    kernel
+}
+
+/// Replay: a second `load_all` (retry after a partial failure, an
+/// accidental double call, or a stray call after start) must neither
+/// fail nor demote a started module back to Loaded. When this stub is
+/// promoted, `on_load` is where event handlers register, so a replay
+/// that re-ran it would double-register receipt handlers.
+#[test]
+fn load_replay_is_idempotent_and_never_demotes_started() {
+    use platform_kernel::ModuleStatus;
+
+    let mut kernel = kernel_with_purchasing();
+    kernel.load_all().expect("first load_all");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Loaded)
+    );
+
+    kernel.load_all().expect("replayed load_all");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Loaded)
+    );
+
+    kernel.start_all().expect("start_all");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+
+    kernel.load_all().expect("load_all replay after start");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started),
+        "a load replay must not demote a started module"
+    );
+}
+
+/// Replay: starting an already-started kernel is refused, and the
+/// refusal leaves the module Started (not half-stopped), so a later
+/// clean stop still works.
+#[test]
+fn start_replay_is_refused_and_leaves_module_started() {
+    use platform_kernel::ModuleStatus;
+
+    let mut kernel = kernel_with_purchasing();
+    kernel.start_all().expect("first start_all");
+    assert!(
+        kernel.start_all().is_err(),
+        "a second start_all must be refused, not silently re-run on_start"
+    );
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+    kernel.stop_all().expect("stop after refused start replay");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Stopped)
+    );
+}
+
+/// Replay/restart: stop is replayable, and a stopped module can be
+/// started again (the shutdown-then-relaunch-in-process cycle) without
+/// re-registering or reloading by hand.
+#[test]
+fn stop_replay_and_restart_cycle() {
+    use platform_kernel::ModuleStatus;
+
+    let mut kernel = kernel_with_purchasing();
+    kernel.start_all().expect("start_all");
+    kernel.stop_all().expect("first stop_all");
+    kernel.stop_all().expect("replayed stop_all");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Stopped)
+    );
+
+    kernel.start_all().expect("restart after stop");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+    kernel.stop_all().expect("final stop_all");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Stopped)
+    );
+}
+
+/// Failure injection/recovery: a load that fails because `inventory`
+/// is missing must name purchasing/inventory, must not poison the
+/// module's status, and must succeed on retry once the dependency is
+/// registered — a failed first boot is recoverable, not terminal.
+#[test]
+fn missing_dependency_failure_recovers_once_dependency_registers() {
+    use platform_kernel::{KernelError, ModuleStatus};
+
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(PurchasingModule::new()))
+        .expect("register purchasing");
+
+    let err = kernel.load_all().expect_err("load without inventory");
+    assert!(
+        matches!(
+            err,
+            KernelError::MissingDependency {
+                module: "purchasing",
+                dep: "inventory"
+            }
+        ),
+        "expected MissingDependency purchasing->inventory, got {err:?}"
+    );
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Registered),
+        "a failed load must not advance or poison the status"
+    );
+
+    kernel
+        .register(Box::new(StubModule("inventory")))
+        .expect("register inventory after failure");
+    kernel.load_all().expect("load retry after recovery");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Loaded)
+    );
+    kernel.start_all().expect("start after recovery");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+}
+
+/// Out-of-order stop: stopping before any start (shutdown racing a
+/// failed/slow boot) must not wedge the module — a later start still
+/// loads and starts it.
+#[test]
+fn stop_before_start_does_not_wedge_later_start() {
+    use platform_kernel::ModuleStatus;
+
+    let mut kernel = kernel_with_purchasing();
+    kernel.stop_all().expect("stop before start");
+    // Only Started/Loaded modules transition to Stopped; a module that
+    // never loaded stays Registered, so the early stop is a no-op for
+    // its status rather than a state it must be rescued from.
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Registered)
+    );
+    kernel.start_all().expect("start after early stop");
+    assert_eq!(
+        kernel.module_status("purchasing"),
+        Some(ModuleStatus::Started)
+    );
+}
