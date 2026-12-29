@@ -467,11 +467,9 @@ async fn hardware_settings_round_trip_and_reload_the_registry() {
 /// drawer) at an address of their choosing by handing the command a
 /// profile it then refuses to persist.
 ///
-/// Deliberately NOT asserted: switching a printer to "none"/"disabled".
-/// `apply_config` only adds and overwrites, and the registry exposes no
-/// unregister for printers or drawers, so a stale `default` binding
-/// survives a disable until restart. That is a defect to fix in the
-/// HAL/startup layer, not behaviour to pin as desired here.
+/// The disable arm is asserted too: switching a printer to
+/// "none"/"disabled" must unbind it and its companion drawer live, while
+/// the sibling kitchen binding survives.
 #[tokio::test]
 async fn hardware_live_reload_registers_only_on_an_accepted_write() {
     let (state, _temp_dir) = settings_state();
@@ -545,11 +543,37 @@ async fn hardware_live_reload_registers_only_on_an_accepted_write() {
     hardware.printer_device_path = "192.0.2.12:9100".into();
     settings_ok(
         "set_hardware_settings_scoped (repoint)",
-        set_hardware_settings_scoped(t, hardware, app.state()).await,
+        set_hardware_settings_scoped(t.clone(), hardware.clone(), app.state()).await,
     );
     assert_eq!(
         bound_serial("default").await.as_deref(),
         Some("192.0.2.12:9100"),
         "an accepted repoint must overwrite the previous binding"
+    );
+
+    // Accepted disable: the main printer and its drawer kick unbind live;
+    // the kitchen printer stays bound.
+    hardware.printer_connection = "disabled".into();
+    settings_ok(
+        "set_hardware_settings_scoped (disable)",
+        set_hardware_settings_scoped(t, hardware, app.state()).await,
+    );
+    assert_eq!(
+        bound_serial("default").await,
+        None,
+        "a disabled printer must not stay bound until restart"
+    );
+    assert!(
+        app.state::<AppState>()
+            .registry
+            .cash_drawer("default")
+            .await
+            .is_none(),
+        "the companion drawer kick unbinds with its printer"
+    );
+    assert_eq!(
+        bound_serial("kitchen").await.as_deref(),
+        Some("192.0.2.11:9100"),
+        "disabling the main printer must not unbind the kitchen printer"
     );
 }

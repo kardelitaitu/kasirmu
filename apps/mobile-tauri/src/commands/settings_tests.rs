@@ -2438,3 +2438,45 @@ fn hardware_base_dir_refuses_non_absolute_parents() {
         std::path::PathBuf::from("/data/app")
     );
 }
+
+/// Tablet twin of the desktop live-reload pin: disabling the main printer
+/// through the real command unbinds it and its companion drawer without a
+/// restart, and the kitchen binding survives.
+#[tokio::test]
+async fn disabling_a_printer_unbinds_it_live_on_tablet() {
+    let conn = migrations::fresh_db();
+    seed_owner_user(&conn);
+    let app = owner_app(store_state(conn));
+
+    let mut hardware = get_hardware_settings_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    hardware.printer_connection = "network".into();
+    hardware.printer_device_path = "192.0.2.10:9100".into();
+    hardware.kitchen_printer_connection = "network".into();
+    hardware.kitchen_printer_device_path = "192.0.2.11:9100".into();
+    set_hardware_settings_scoped("owner-token".into(), hardware.clone(), app.state())
+        .await
+        .unwrap();
+    let registry = app.state::<AppState>().registry.clone();
+    assert!(registry.printer("default").await.is_some());
+    assert!(registry.cash_drawer("default").await.is_some());
+    assert!(registry.printer("kitchen").await.is_some());
+
+    hardware.printer_connection = "disabled".into();
+    set_hardware_settings_scoped("owner-token".into(), hardware, app.state())
+        .await
+        .unwrap();
+    assert!(
+        registry.printer("default").await.is_none(),
+        "a disabled printer must not stay bound until restart"
+    );
+    assert!(
+        registry.cash_drawer("default").await.is_none(),
+        "the companion drawer kick unbinds with its printer"
+    );
+    assert!(
+        registry.printer("kitchen").await.is_some(),
+        "disabling the main printer must not unbind the kitchen printer"
+    );
+}
