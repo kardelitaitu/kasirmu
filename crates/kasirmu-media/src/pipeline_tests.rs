@@ -520,3 +520,48 @@ fn transform_thumbnails_come_from_the_cropped_frame() {
     assert_eq!(variants[1].key, "photo.png_small");
     assert_eq!(variants[1].dimensions, ImageDimensions::new(128, 128));
 }
+
+#[test]
+fn process_forwards_file_name_crop_target_and_format() {
+    // Mutation survivors: process() passing the owner key as the file
+    // name, or dropping the crop target, both passed because the only
+    // process fixture used TrimBorders with no target and asserted
+    // just the variant count and thumbnail dims. The square centre
+    // crop of the 400x300 source proves the target is forwarded, the
+    // keys prove the file name (not the owner key) names the variants,
+    // and the format must be the caller's, on every variant.
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let variants = rt
+        .block_on(pipeline.process(
+            "products/abc",
+            "photo.png",
+            &source_image(),
+            CropMode::CenterCrop,
+            Some(ImageDimensions::new(1, 1)),
+            ImageFormat::Png,
+            Quality::Medium,
+            &[ThumbnailPreset::Small],
+        ))
+        .unwrap();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0].key, "photo.png");
+    assert_eq!(variants[0].dimensions, ImageDimensions::new(300, 300));
+    assert_eq!(variants[1].key, "photo.png_small");
+    assert_eq!(variants[1].dimensions, ImageDimensions::new(128, 128));
+    assert!(variants.iter().all(|v| v.format == ImageFormat::Png));
+
+    // A target-based mode without a target refuses through process()
+    // too, exactly as through transform().
+    let result = rt.block_on(pipeline.process(
+        "products/abc",
+        "photo.png",
+        &source_image(),
+        CropMode::Smart,
+        None,
+        ImageFormat::Png,
+        Quality::Medium,
+        &[],
+    ));
+    assert!(matches!(result, Err(MediaError::InvalidDimensions(_))));
+}
