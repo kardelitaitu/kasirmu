@@ -51,6 +51,11 @@ mod hardware_profile_load;
 mod kds_ticket;
 /// The LAN client's reconnect ladder, kept out of `setup_lan` so it is testable.
 mod lan_backoff;
+/// CRDT delta announcement decisions (announce only batches this store
+/// accepted), kept out of `setup_lan` so they are testable (same reason
+/// as `lan_table_lease`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_crdt;
 /// The LAN client's dial decision (unreadable-key refusal), kept out of
 /// `setup_lan` so it is testable (same reason as `lan_backoff`).
 #[cfg_attr(test, allow(dead_code))]

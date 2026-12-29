@@ -8,6 +8,7 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
+use crate::lan_crdt::{CrdtDeltaOutcome, run_crdt_delta};
 use crate::lan_identity::load_or_create_noise_static;
 use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
 use crate::lan_table_lease::{
@@ -256,6 +257,14 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         kasirmu_lan::LanEvent::Crdt(
                             kasirmu_lan::CrdtSyncEvent::DeltaBroadcast(delta),
                         ) => {
+                            // Announce only a batch this store accepted, like the
+                            // table-lease arm above: the emit used to run
+                            // unconditionally, so a foreign tenant's skipped
+                            // batch and a batch whose apply failed were both
+                            // announced as `sync:crdt-delta-received` even
+                            // though nothing landed in this store (and with no
+                            // AppState at all, nothing could have).
+                            let mut announce = false;
                             if let Some(state) = lan_app_handle.try_state::<AppState>() {
                                 let db = state.db.lock().await;
                                 // LAN-DELTA-APPLIED-TO-EVERY-STORE-01: one batch belongs
@@ -284,29 +293,40 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         .ok()
                                         .flatten(),
                                 );
-                                if !crdt_batch_belongs_to_store(
+                                let belongs = crdt_batch_belongs_to_store(
                                     store_tenant.as_deref(),
                                     delta.batch.iter().map(|item| item.tenant_id.as_str()),
-                                ) {
-                                    tracing::debug!(
-                                        "skipping a replicated CRDT delta for another tenant"
-                                    );
-                                } else {
-                                    // One transaction for the batch, integer priority tier,
-                                    // and a failed write is reported rather than dropped.
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
+                                );
+                                // One transaction for the batch, integer priority tier,
+                                // and a failed write is reported rather than dropped.
+                                // `run_crdt_delta` never applies a foreign batch and
+                                // its outcome decides the announcement.
+                                let store = kasirmu_core::db::Store::new(&db);
+                                let outcome = run_crdt_delta(belongs, || {
+                                    store.apply_crdt_delta_batch(&delta.batch).map(|_| ())
+                                });
+                                match &outcome {
+                                    CrdtDeltaOutcome::Applied => {}
+                                    CrdtDeltaOutcome::SkippedForeignTenant => {
+                                        tracing::debug!(
+                                            "skipping a replicated CRDT delta for another tenant"
+                                        );
+                                    }
+                                    CrdtDeltaOutcome::ApplyFailed(e) => {
                                         tracing::warn!(
                                             error = %e,
                                             "failed to apply a replicated CRDT delta batch"
                                         );
                                     }
                                 }
+                                announce = outcome.should_announce();
                             }
-                            let _ = lan_app_handle.emit(
-                                "sync:crdt-delta-received",
-                                serde_json::to_value(&delta).unwrap_or_default(),
-                            );
+                            if announce {
+                                let _ = lan_app_handle.emit(
+                                    "sync:crdt-delta-received",
+                                    serde_json::to_value(&delta).unwrap_or_default(),
+                                );
+                            }
                         }
                         kasirmu_lan::LanEvent::RawJson(raw) => match classify_raw_lan_event(&raw) {
                             RawLanEvent::CourseFired(val) => {
