@@ -3,8 +3,9 @@
 // The suites in src/__tests__ cover the table, the write paths and the
 // double-tap guards. This file lives with the feature and covers the
 // branches they never reach: reopening the SAME terminal's edit dialog,
-// the reset-overrides write, the binding selectors' store-change arms,
-// retry/empty-state recovery, and the register form's trim/null arms.
+// the reset-overrides write (including its double-failure fallback), the
+// binding selectors' store-change arms, retry/empty-state recovery, and
+// the register form's trim/null arms.
 //
 // Boundary mocks are the API modules plus the workspace/subscription hooks;
 // the popups, selectors and toggles run real.
@@ -494,5 +495,98 @@ describe('TerminalManagementScreen first-time override', () => {
     expect(
       screen.getByRole('button', { name: /reset all overrides/i }),
     ).toBeInTheDocument();
+  });
+});
+
+describe('TerminalManagementScreen reset when the reconciliation read also fails', () => {
+  it('drops confirmed deletes locally so the retry only re-attempts what remains', async () => {
+    const both = [
+      { feature: 'simple-retail', enabled: true, terminalId: 't-1' },
+      { feature: 'kitchen-display', enabled: true, terminalId: 't-1' },
+    ];
+    // First read lists both; the reconciliation re-read after the partial
+    // reset fails too, so the screen cannot learn the remaining list from
+    // the backend and must reconcile from the delete outcomes it saw.
+    api.overrides
+      .mockResolvedValueOnce(both)
+      .mockRejectedValue(new Error('ipc down'));
+    let kitchenAttempts = 0;
+    api.deleteOverride.mockImplementation(
+      (_tok: string, _id: string, feature: string) =>
+        feature === 'kitchen-display' && ++kitchenAttempts === 1
+          ? Promise.reject(new Error('locked'))
+          : Promise.resolve(undefined),
+    );
+    renderScreen();
+    await openEdit();
+    await userEvent.click(
+      await screen.findByRole('button', { name: /reset all overrides/i }),
+    );
+
+    // The failure is reported, and the confirmed delete stops being listed
+    // even though the re-read never answered: keeping it listed would make
+    // every retry re-delete a gone row, fail on its NotFound, and trap the
+    // operator with an override the backend already cleared.
+    await waitFor(() =>
+      expect(document.querySelector('[role="alert"]')).not.toBeNull(),
+    );
+    await waitFor(() => expect(screen.getAllByText('overridden')).toHaveLength(1));
+    const simple = document.querySelector('#toggle-simple-retail') as HTMLInputElement;
+    const kitchen = document.querySelector('#toggle-kitchen-display') as HTMLInputElement;
+    expect(simple.checked).toBe(false);
+    expect(kitchen.checked).toBe(true);
+
+    // The retry deletes only the row that actually remains and clears the
+    // stale alert.
+    await userEvent.click(screen.getByRole('button', { name: /reset all overrides/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /reset all overrides/i })).toBeNull(),
+    );
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    const deleted = api.deleteOverride.mock.calls.map((c: unknown[]) => c[2]);
+    expect(deleted.filter((f: unknown) => f === 'simple-retail')).toHaveLength(1);
+    expect(deleted.filter((f: unknown) => f === 'kitchen-display')).toHaveLength(2);
+  });
+});
+
+describe('TerminalManagementScreen store switch to a store without the instance', () => {
+  it('clears the stale instance selection on a successful read and disarms Bind', async () => {
+    api.getBinding.mockResolvedValue(BOUND);
+    api.locations.mockResolvedValue([
+      { id: 'store-1', name: 'Main', is_primary: true },
+      { id: 'store-2', name: 'Branch', is_primary: false },
+    ]);
+    workspaces.mockImplementation((_tok: string, storeId: string) =>
+      Promise.resolve(
+        storeId === 'store-2'
+          ? [{ instance_id: 'inst-2', name: 'Branch Register', type_key: 'pos' }]
+          : [{ instance_id: 'inst-1', name: 'Register', type_key: 'pos' }],
+      ),
+    );
+    renderScreen();
+    await openEdit();
+    const instance = document.querySelector('#bind-instance') as HTMLSelectElement;
+    await waitFor(() => expect(instance.value).toBe('inst-1'));
+
+    // The new store answers fine but does not offer inst-1: the selection
+    // must not survive into a Bind that pairs store-2 with another store's
+    // instance, and this is a successful read, so no error is shown.
+    const store = document.querySelector('#bind-store') as HTMLSelectElement;
+    fireEvent.change(store, { target: { value: 'store-2' } });
+    await waitFor(() =>
+      expect(Array.from(instance.options).map((o) => o.value)).toContain('inst-2'),
+    );
+    await waitFor(() => expect(instance.value).toBe(''));
+    expect(
+      screen.queryByText(/failed to load this store's workspace instances/i),
+    ).toBeNull();
+    const update = screen.getByRole('button', {
+      name: /update binding/i,
+    }) as HTMLButtonElement;
+    expect(update.disabled).toBe(true);
+
+    // Picking an instance the new store actually offers re-arms the write.
+    fireEvent.change(instance, { target: { value: 'inst-2' } });
+    await waitFor(() => expect(update.disabled).toBe(false));
   });
 });
