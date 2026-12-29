@@ -956,3 +956,31 @@ fn money_ceiling_promotion_application_discount_above_ceiling_refused() {
         "over-ceiling discount must be a field-named Validation, got {err:?}"
     );
 }
+
+/// Stored non-boolean `active` (no CHECK) must refuse, not project a
+/// discount as active on list/get while `get_active_promotions`
+/// (`active = 1`) excludes it.
+#[test]
+fn non_boolean_stored_active_refused_on_promotion_reads() {
+    let store_db = migrations::fresh_db();
+    let store = setup(&store_db);
+    store.create_promotion(&test_promo("p-bool")).unwrap();
+    for bad in [2, -1] {
+        store_db
+            .execute(
+                "UPDATE promotions SET active = ?1 WHERE id = 'p-bool'",
+                [bad],
+            )
+            .unwrap();
+        for err in [
+            store.list_promotions().unwrap_err(),
+            store.get_promotion("p-bool").unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, CoreError::Validation { field, .. } if field == "active"),
+                "stored active={bad} must be a field-named Validation, got {err:?}"
+            );
+        }
+        assert!(store.get_active_promotions().unwrap().is_empty());
+    }
+}

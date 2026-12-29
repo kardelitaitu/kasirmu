@@ -296,18 +296,6 @@
       "reason": "dead_lettered has CHECK IN (0,1); projection safe once CHECK verified, exact helper still preferred"
     },
     {
-      "path": "crates/kasirmu-core/src/db/product_bundles.rs",
-      "kind": "neq0",
-      "detail": "active",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/promotions.rs",
-      "kind": "neq0",
-      "detail": "active",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
       "path": "crates/kasirmu-core/src/db/shifts.rs",
       "kind": "bool-get",
       "detail": "0",

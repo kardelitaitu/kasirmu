@@ -674,6 +674,10 @@ pub(crate) fn exact_stored_is_active<T>((value, is_active): (T, i64)) -> Result<
     exact_bool("is_active", is_active).map(|_| value)
 }
 
+pub(crate) fn exact_stored_active<T>((value, active): (T, i64)) -> Result<T, CoreError> {
+    exact_bool("active", active).map(|_| value)
+}
+
 /// Both product booleans exact, like checkout's `track_serial` lookups.
 pub(crate) fn exact_stored_product<T>((v, a, t): (T, i64, i64)) -> Result<T, CoreError> {
     exact_bool("track_serial", t)?;
