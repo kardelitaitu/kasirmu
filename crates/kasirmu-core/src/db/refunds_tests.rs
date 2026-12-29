@@ -1373,7 +1373,7 @@ fn create_refund_spend_reversal_floors_at_zero() {
 //   2. The sync path refuses it too, for a different reason. When a refund
 //      arrives for a sale this terminal does not have, the applier takes
 //      `credit_refund_effect_without_sale`
-//      (`platform/sync/src/queue/appliers_refund.rs:655`), which credits STOCK
+//      (`platform/sync/src/queue/appliers_refund.rs:682`), which credits STOCK
 //      only — its own doc comment says loyalty and customer spend "have nothing
 //      to attach to, and this arm never fabricates a sale row".
 //
