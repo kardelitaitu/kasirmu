@@ -37,6 +37,24 @@
 //!   that array, anything else means `None` (fail open);
 //! - typed table/kds/crdt events round-trip: re-serialising and
 //!   re-parsing yields the same family and tag (and stations);
+//! - the discover verdict itself, both ways: a line the independent
+//!   reading calls a well-formed discover must be accepted, and one
+//!   with a missing/wrong `op`, a non-bool `want_*`, a non-array or
+//!   mixed-type `station_ids`, or a non-string `device_id` must be
+//!   refused (discarding refusals would let a parser that started
+//!   refusing every valid discover pass forever);
+//! - the typed verdict itself, both ways: a `{"type":"<known tag>"`
+//!   line whose scalar fields all satisfy the variant's schema must
+//!   parse typed (deleting or renaming a variant, or making an
+//!   optional field required, must not silently demote it to
+//!   `RawJson`), and one violating the schema (missing required
+//!   field, wrong-typed field) must fall back to `RawJson` (a
+//!   plausible-default regression must not invent the field);
+//! - scalar payload fidelity: every scalar field present on a typed
+//!   line reappears verbatim in the re-serialisation, and
+//!   re-serialising the re-parse is byte-identical (nested
+//!   `table`/`items`/`batch` payloads are covered by the byte
+//!   idempotence, not field-by-field);
 //! - an accepted discover line's `want_queue` / `want_tables` and
 //!   normalised subscription equal an independent `Value`-based
 //!   reading of the wire fields run through the documented
@@ -95,9 +113,274 @@ fn expected_delivery(subscription: Option<&PeerSubscription>, scope: Option<&Vec
     }
 }
 
+/// Whether a discover line must be accepted, by an independent
+/// reading of the wire shape. `None` when this reading cannot
+/// adjudicate: escaped spellings (a duplicate known key could hide
+/// behind `\uXXXX`), a repeated known key (the struct deserializer
+/// refuses duplicates, `Value` keeps the last), or JSON `Value`
+/// itself refuses (an unknown field may carry a number `Value`
+/// rejects but the struct's ignored-any path accepts).
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn discover_expected_accept(line: &str) -> Option<bool> {
+    if line.contains('\\') {
+        return None;
+    }
+    for key in [
+        "op",
+        "want_queue",
+        "want_tables",
+        "station_ids",
+        "device_id",
+    ] {
+        if line.matches(&format!("\"{key}\"")).count() > 1 {
+            return None;
+        }
+    }
+    let value = serde_json::from_str::<serde_json::Value>(line).ok()?;
+    let Some(object) = value.as_object() else {
+        return Some(false);
+    };
+    if object.get("op").and_then(|op| op.as_str()) != Some("discover") {
+        return Some(false);
+    }
+    for key in ["want_queue", "want_tables"] {
+        match object.get(key) {
+            None | Some(serde_json::Value::Bool(_)) => {}
+            Some(_) => return Some(false),
+        }
+    }
+    match object.get("station_ids") {
+        None => {}
+        Some(serde_json::Value::Array(items)) if items.iter().all(|item| item.is_string()) => {}
+        Some(_) => return Some(false),
+    }
+    match object.get("device_id") {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::String(_)) => {}
+        Some(_) => return Some(false),
+    }
+    Some(true)
+}
+
+/// Scalar field kinds in the typed-event schemas, for the exact
+/// typed-verdict and payload-fidelity oracles.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+#[derive(Clone, Copy)]
+enum FieldKind {
+    /// Required string.
+    ReqStr,
+    /// `Option<String>`: absent, null, or string.
+    OptStr,
+    /// `#[serde(default)] String`: absent or string, never null.
+    DefStr,
+    /// `#[serde(default)] bool`: absent or bool.
+    DefBool,
+    /// `Option<i64>`: absent, null, or integer.
+    OptI64,
+    /// Defaulted `u64`: absent or non-negative integer.
+    DefU64,
+    /// `#[serde(default)] Vec<String>`: absent or string array.
+    Stations,
+}
+
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn kind_ok(kind: FieldKind, value: Option<&serde_json::Value>) -> bool {
+    use serde_json::Value;
+    match (kind, value) {
+        (FieldKind::ReqStr, Some(Value::String(_))) => true,
+        (FieldKind::OptStr, None | Some(Value::Null) | Some(Value::String(_))) => true,
+        (FieldKind::DefStr, None | Some(Value::String(_))) => true,
+        (FieldKind::DefBool, None | Some(Value::Bool(_))) => true,
+        (FieldKind::OptI64, None | Some(Value::Null)) => true,
+        (FieldKind::OptI64, Some(value)) => value.is_i64(),
+        (FieldKind::DefU64, None) => true,
+        (FieldKind::DefU64, Some(value)) => value.is_u64(),
+        (FieldKind::Stations, None) => true,
+        (FieldKind::Stations, Some(Value::Array(items))) => {
+            items.iter().all(|item| item.is_string())
+        }
+        _ => false,
+    }
+}
+
+/// Scalar schema per known tag. Nested payloads (`table`, `items`,
+/// `batch`) are deliberately absent: their inner schemas belong to
+/// `kasirmu-core`, and the verdict oracle below only adjudicates
+/// lines where the nested field is absent/empty or plainly invalid.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn field_spec(tag: &str) -> Option<&'static [(&'static str, FieldKind)]> {
+    use FieldKind::*;
+    Some(match tag {
+        "table.status_changed" => &[("occurred_at", ReqStr)],
+        "table.lock_acquired" => &[
+            ("table_id", ReqStr),
+            ("terminal_id", ReqStr),
+            ("terminal_label", OptStr),
+            ("held_cart_id", OptStr),
+            ("lease_ttl_ms", DefU64),
+            ("acquired_at", ReqStr),
+        ],
+        "table.lock_released" => &[
+            ("table_id", ReqStr),
+            ("terminal_id", ReqStr),
+            ("released_at", ReqStr),
+        ],
+        "table.claim_requested" => &[
+            ("table_id", ReqStr),
+            ("requester_terminal_id", ReqStr),
+            ("requested_at", ReqStr),
+        ],
+        "kds.order_placed" => &[
+            ("kds_order_id", ReqStr),
+            ("sale_id", ReqStr),
+            ("store_id", OptStr),
+            ("stations", Stations),
+            ("display_number", OptI64),
+            ("table_number", OptStr),
+            ("ticket_prefix", DefStr),
+            ("notes", DefStr),
+            ("priority", DefBool),
+            ("occurred_at", ReqStr),
+        ],
+        "kds.line_item_bumped" => &[
+            ("kds_order_id", ReqStr),
+            ("sale_id", ReqStr),
+            ("line_item_id", ReqStr),
+            ("stations", Stations),
+            ("to_status", DefStr),
+            ("bumped_by", OptStr),
+            ("occurred_at", ReqStr),
+        ],
+        "kds.order_ready" => &[
+            ("kds_order_id", ReqStr),
+            ("sale_id", ReqStr),
+            ("stations", Stations),
+            ("display_number", OptI64),
+            ("ready_at", OptStr),
+            ("bumped_by", OptStr),
+            ("occurred_at", ReqStr),
+        ],
+        "kds.order_recalled" => &[
+            ("kds_order_id", ReqStr),
+            ("sale_id", ReqStr),
+            ("line_item_id", OptStr),
+            ("stations", Stations),
+            ("recall_to", ReqStr),
+            ("reason", OptStr),
+            ("occurred_at", ReqStr),
+        ],
+        "crdt.delta_broadcast" => &[("origin_terminal_id", ReqStr), ("occurred_at", ReqStr)],
+        _ => return None,
+    })
+}
+
+/// Nested-payload adjudicability for the typed verdict: `Some(ok)`
+/// when the nested field alone decides (absent/empty/plainly
+/// invalid), `None` when a non-empty nested payload's inner schema
+/// would have to be replicated to judge.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn nested_ok(tag: &str, object: &serde_json::Map<String, serde_json::Value>) -> Option<bool> {
+    use serde_json::Value;
+    match tag {
+        "kds.order_placed" => match object.get("items") {
+            None => Some(true),
+            Some(Value::Array(items)) if items.is_empty() => Some(true),
+            Some(Value::Array(_)) => None,
+            Some(_) => Some(false),
+        },
+        "crdt.delta_broadcast" => match object.get("batch") {
+            Some(Value::Array(items)) if items.is_empty() => Some(true),
+            Some(Value::Array(_)) => None,
+            _ => Some(false),
+        },
+        "table.status_changed" => match object.get("table") {
+            Some(Value::Object(_)) => None,
+            _ => Some(false),
+        },
+        _ => Some(true),
+    }
+}
+
+/// Whether a line must parse as a typed event (`Some(true)`), must
+/// fall back to `RawJson` (`Some(false)`), or cannot be adjudicated
+/// here (`None`: not an exact-prefix known-tag line, escaped or
+/// duplicated keys, or a non-empty nested payload). Only exact
+/// `{"type":"<tag>"` lines are judged — that is the spelling the
+/// producer emits and the fast-path prefix recognises; reordered or
+/// respaced lines are not pinned either way.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn typed_expected(trimmed: &str) -> Option<bool> {
+    if trimmed.contains('\\') {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
+    let object = value.as_object()?;
+    let tag = object.get("type")?.as_str()?;
+    let spec = field_spec(tag)?;
+    if !trimmed.starts_with(&format!("{{\"type\":\"{tag}\"")) {
+        return None;
+    }
+    for key in std::iter::once("type")
+        .chain(spec.iter().map(|(name, _)| *name))
+        .chain(["table", "items", "batch"])
+    {
+        if trimmed.matches(&format!("\"{key}\"")).count() > 1 {
+            return None;
+        }
+    }
+    if !spec
+        .iter()
+        .all(|(name, kind)| kind_ok(*kind, object.get(*name)))
+    {
+        return Some(false);
+    }
+    nested_ok(tag, object)
+}
+
+/// Scalar payload fidelity: every scalar field present on the input
+/// line reappears with the same value in the re-serialisation. A
+/// field dropped to its default, renamed on the wire, or swapped
+/// with a sibling fails here even though the tag round-trips.
+#[cfg(feature = "kasirmu-lan-fuzz")]
+fn check_scalar_fidelity(trimmed: &str, tag: &str, wire: &str) {
+    let Some(spec) = field_spec(tag) else {
+        return;
+    };
+    // An unknown field may carry a number `Value` refuses while the
+    // typed parser's ignored-any path accepted the line; then this
+    // reading cannot judge fidelity.
+    let Ok(input) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+        return;
+    };
+    let Some(input) = input.as_object() else {
+        return;
+    };
+    let output: serde_json::Value =
+        serde_json::from_str(wire).expect("serialised typed event is JSON");
+    let output = output
+        .as_object()
+        .expect("serialised typed event is an object");
+    for (name, _) in spec {
+        if let Some(expected) = input.get(*name) {
+            assert_eq!(
+                output.get(*name),
+                Some(expected),
+                "typed {tag} re-serialisation must preserve {name} verbatim"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "kasirmu-lan-fuzz")]
 fn check_discover(line: &str, scope: Option<&Vec<String>>) {
-    let Some((want_queue, want_tables, subscription)) = fuzz_parse_discover_msg(line) else {
+    let parsed = fuzz_parse_discover_msg(line);
+    if let Some(expected) = discover_expected_accept(line) {
+        assert_eq!(
+            parsed.is_some(),
+            expected,
+            "discover verdict must match the independent wire reading"
+        );
+    }
+    let Some((want_queue, want_tables, subscription)) = parsed else {
         return;
     };
 
@@ -211,6 +494,15 @@ fn check_line(line: &str) {
     let event = LanEvent::parse(line);
     let scope = event_station_scope(line);
 
+    // Exact typed verdict, both ways (see `typed_expected`).
+    if let Some(expected_typed) = typed_expected(trimmed) {
+        assert_eq!(
+            !matches!(event, LanEvent::RawJson(_)),
+            expected_typed,
+            "typed verdict must match the variant schema reading"
+        );
+    }
+
     check_discover(line, scope.as_ref());
 
     // Typed classification: family matches the tag prefix, the raw
@@ -230,8 +522,14 @@ fn check_line(line: &str) {
                 wire.starts_with(&format!("{{\"type\":\"{}\"", table.tag())),
                 "serialised table event must lead with its tag"
             );
+            check_scalar_fidelity(trimmed, table.tag(), &wire);
             match LanEvent::parse(&wire) {
                 LanEvent::Table(again) => {
+                    assert_eq!(
+                        serde_json::to_string(&again).expect("re-parse serialises"),
+                        wire,
+                        "table re-serialisation must be byte-idempotent"
+                    );
                     assert_eq!(again.tag(), table.tag(), "table round-trip changed tag")
                 }
                 _ => panic!("table event did not round-trip as table"),
@@ -255,8 +553,14 @@ fn check_line(line: &str) {
                 wire.starts_with(&format!("{{\"type\":\"{}\"", kds.tag())),
                 "serialised kds event must lead with its tag"
             );
+            check_scalar_fidelity(trimmed, kds.tag(), &wire);
             match LanEvent::parse(&wire) {
                 LanEvent::Kds(again) => {
+                    assert_eq!(
+                        serde_json::to_string(&again).expect("re-parse serialises"),
+                        wire,
+                        "kds re-serialisation must be byte-idempotent"
+                    );
                     assert_eq!(again.tag(), kds.tag(), "kds round-trip changed tag");
                     assert_eq!(
                         again.stations(),
@@ -277,8 +581,14 @@ fn check_line(line: &str) {
                 wire.starts_with(&format!("{{\"type\":\"{}\"", crdt.tag())),
                 "serialised crdt event must lead with its tag"
             );
+            check_scalar_fidelity(trimmed, crdt.tag(), &wire);
             match LanEvent::parse(&wire) {
                 LanEvent::Crdt(again) => {
+                    assert_eq!(
+                        serde_json::to_string(&again).expect("re-parse serialises"),
+                        wire,
+                        "crdt re-serialisation must be byte-idempotent"
+                    );
                     assert_eq!(again.tag(), crdt.tag(), "crdt round-trip changed tag")
                 }
                 _ => panic!("crdt event did not round-trip as crdt"),
