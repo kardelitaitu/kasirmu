@@ -936,3 +936,110 @@ async fn restart_all_replaces_both_and_keeps_loopback_on_lan_failure() {
     servers.stop_all_async().await;
     assert!(servers.loopback.is_none() && servers.lan.is_none());
 }
+
+// ── ADR-88 D7: LAN lifecycle security events ─────────────────────────
+
+/// Collecting sink: write events are irrelevant here, security events
+/// are the subject.
+#[derive(Default)]
+struct SecurityCollector {
+    security: std::sync::Mutex<Vec<kasirmu_api::api_audit::LanSecurityEvent>>,
+}
+
+impl kasirmu_api::api_audit::AuditSink for SecurityCollector {
+    fn record(&self, _event: &kasirmu_api::api_audit::ApiWriteEvent) {}
+
+    fn record_security(&self, event: &kasirmu_api::api_audit::LanSecurityEvent) {
+        self.security.lock().unwrap().push(event.clone());
+    }
+}
+
+impl SecurityCollector {
+    fn take(&self) -> Vec<kasirmu_api::api_audit::LanSecurityEvent> {
+        std::mem::take(&mut *self.security.lock().unwrap())
+    }
+}
+
+/// A successful start records `lan_enabled` with the bind:port it
+/// actually bound — the audit trail answers "when did this register
+/// open itself to the segment, and where".
+#[tokio::test]
+async fn a_successful_lan_start_records_lan_enabled() {
+    let fx = fixture("kasirmu-local-api-lan-audit-enabled").await;
+    let collector = Arc::new(SecurityCollector::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let handle = start_lan_on_listener(
+        fx.api_db.clone(),
+        fx.api_path.clone(),
+        fx.dir.join("images"),
+        fx.secret.clone(),
+        Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>),
+        ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
+        LanConfig {
+            bind: ip(LAN_BIND),
+            port: DEFAULT_LAN_PORT,
+        },
+        listener,
+    )
+    .await
+    .unwrap();
+
+    let events = collector.take();
+    assert_eq!(events.len(), 1, "exactly one lifecycle event: {events:?}");
+    assert_eq!(events[0].kind, "lan_enabled");
+    assert_eq!(events[0].surface, "lan");
+    assert_eq!(events[0].peer_ip, None);
+    assert_eq!(events[0].count, 1);
+    assert_eq!(events[0].first_at, events[0].last_at);
+    assert!(events[0].first_at > 0, "timestamps are unix seconds");
+    assert_eq!(
+        events[0].detail.as_deref(),
+        Some(format!("{LAN_BIND}:{}", handle.port).as_str()),
+        "detail names the bound bind:port and nothing secret"
+    );
+    handle.stop_async().await;
+}
+
+/// A refused start records `lan_start_failed` with the (capped)
+/// reason — fail-closed must not also mean fail-silent in the trail.
+#[tokio::test]
+async fn a_refused_lan_start_records_lan_start_failed() {
+    let fx = fixture("kasirmu-local-api-lan-audit-failed").await;
+    let collector = Arc::new(SecurityCollector::default());
+    let result = start_lan(
+        fx.api_db.clone(),
+        fx.api_path.clone(),
+        fx.dir.join("images"),
+        String::new(),
+        Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>),
+        ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
+        LanConfig {
+            bind: ip(LAN_BIND),
+            port: DEFAULT_LAN_PORT,
+        },
+    )
+    .await;
+    assert!(result.is_err(), "empty secret must refuse the start");
+
+    let events = collector.take();
+    assert_eq!(events.len(), 1, "exactly one lifecycle event: {events:?}");
+    assert_eq!(events[0].kind, "lan_start_failed");
+    assert_eq!(events[0].surface, "lan");
+    assert_eq!(events[0].count, 1);
+    let detail = events[0].detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("empty secret"),
+        "detail carries the refusal reason, got: {detail}"
+    );
+    assert!(detail.chars().count() <= 256, "detail is capped");
+}
+
+/// The detail cap is by chars, not bytes, so a multi-byte error
+/// string truncates on a char boundary instead of panicking.
+#[test]
+fn security_detail_truncates_to_256_chars() {
+    let long = "é".repeat(300);
+    let capped = truncate_security_detail(&long);
+    assert_eq!(capped.chars().count(), 256);
+    assert_eq!(truncate_security_detail("short"), "short");
+}

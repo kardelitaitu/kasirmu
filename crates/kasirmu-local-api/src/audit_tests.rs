@@ -163,6 +163,8 @@ fn a_creation_audits_the_row_it_created() {
         terminal_id: None,
         key_id: Some("key-id-42".to_string()),
         resource_id: Some("sale-created-9".to_string()),
+        peer_ip: Some("192.168.1.77".to_string()),
+        surface: Some("lan".to_string()),
     };
     sink.record(&event);
     let msg = rx.try_recv().expect("the event must be queued");
@@ -186,6 +188,17 @@ fn a_creation_audits_the_row_it_created() {
             assert_eq!(
                 details["key_id"], "key-id-42",
                 "the audit details must name the key id, got: {}",
+                entry.details
+            );
+            // ADR-88 D7: which key, from where, over which surface.
+            assert_eq!(
+                details["peer_ip"], "192.168.1.77",
+                "the audit details must name the peer, got: {}",
+                entry.details
+            );
+            assert_eq!(
+                details["surface"], "lan",
+                "the audit details must name the surface, got: {}",
                 entry.details
             );
         }
@@ -214,6 +227,8 @@ fn write_event(
         terminal_id: None,
         key_id: None,
         resource_id: None,
+        peer_ip: None,
+        surface: None,
     }
 }
 
@@ -886,4 +901,88 @@ fn a_jwt_write_carries_no_key_id_in_details() {
         }
         AuditMsg::Flush(_) => panic!("expected a row, got a flush"),
     }
+}
+
+// ── ADR-88 D7: LAN security events ───────────────────────────────────
+
+/// An aggregated auth-failure burst lands as one `local_api.lan_security`
+/// row carrying count, peer and first/last timestamps — aggregation
+/// throttles the writes, the count means nothing vanished.
+#[test]
+fn a_security_event_lands_as_a_lan_security_row() {
+    let (sink, mut rx) = sink_with_held_receiver("store-1");
+    sink.record_security(&kasirmu_api::api_audit::LanSecurityEvent {
+        kind: "auth_failure".to_string(),
+        peer_ip: Some("192.168.1.99".to_string()),
+        surface: "lan".to_string(),
+        count: 17,
+        first_at: 1_700_000_000,
+        last_at: 1_700_000_240,
+        detail: None,
+    });
+    let msg = rx.try_recv().expect("the security event must be queued");
+    match msg {
+        AuditMsg::Row(AuditRow(entry)) => {
+            assert_eq!(entry.action, "local_api.lan_security");
+            assert_eq!(entry.target_type.as_deref(), Some("lan"));
+            assert_eq!(entry.user_id, "api");
+            assert_eq!(entry.outcome, "failure");
+            let details: serde_json::Value =
+                serde_json::from_str(&entry.details).expect("details are JSON");
+            assert_eq!(details["event"], "auth_failure");
+            assert_eq!(details["peer_ip"], "192.168.1.99");
+            assert_eq!(details["surface"], "lan");
+            assert_eq!(details["count"], 17);
+            assert_eq!(details["first_at"], 1_700_000_000_i64);
+            assert_eq!(details["last_at"], 1_700_000_240_i64);
+            assert_eq!(details["store_id"], "store-1");
+        }
+        AuditMsg::Flush(_) => panic!("expected a row, got a flush"),
+    }
+}
+
+/// Lifecycle kinds are successes; a failed start is a failure. The
+/// outcome must tell the truth either way.
+#[test]
+fn lifecycle_security_outcomes_tell_the_truth() {
+    let (sink, mut rx) = sink_with_held_receiver("store-1");
+    for (kind, detail) in [
+        ("lan_enabled", "192.168.1.50:3100"),
+        ("lan_start_failed", "binding refused"),
+    ] {
+        sink.record_security(&kasirmu_api::api_audit::LanSecurityEvent {
+            kind: kind.to_string(),
+            peer_ip: None,
+            surface: "lan".to_string(),
+            count: 1,
+            first_at: 1_700_000_000,
+            last_at: 1_700_000_000,
+            detail: Some(detail.to_string()),
+        });
+    }
+    let mut outcomes = Vec::new();
+    while let Ok(AuditMsg::Row(AuditRow(entry))) = rx.try_recv() {
+        let details: serde_json::Value =
+            serde_json::from_str(&entry.details).expect("details are JSON");
+        outcomes.push((
+            details["event"].as_str().unwrap_or_default().to_string(),
+            entry.outcome,
+            details["detail"].as_str().unwrap_or_default().to_string(),
+        ));
+    }
+    assert_eq!(
+        outcomes,
+        vec![
+            (
+                "lan_enabled".to_string(),
+                "success".to_string(),
+                "192.168.1.50:3100".to_string()
+            ),
+            (
+                "lan_start_failed".to_string(),
+                "failure".to_string(),
+                "binding refused".to_string()
+            ),
+        ]
+    );
 }

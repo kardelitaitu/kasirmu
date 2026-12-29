@@ -579,6 +579,49 @@ fn serve_lan(
     })
 }
 
+/// Cap a security-event detail at 256 chars (ADR-88 D7). Error
+/// strings may carry paths — acceptable in the merchant-local
+/// `audit_log`, unbounded length is not. Char-counted so a
+/// multi-byte string truncates on a boundary, never mid-char.
+fn truncate_security_detail(detail: &str) -> String {
+    detail.chars().take(256).collect()
+}
+
+/// Record one LAN start attempt in the audit trail (ADR-88 D7):
+/// `lan_enabled` with the bound `bind:port` on success,
+/// `lan_start_failed` with the capped refusal reason on failure.
+/// Called once per attempt from the [`start_lan`] /
+/// `start_lan_on_listener` wrappers, so every `Err` path — empty
+/// secret, config, identity, bind, serve — is covered exactly
+/// once and none can fail silent. No sink, no event: an embedder
+/// that supplied no audit sink has no trail to write to.
+fn record_lan_start(
+    audit: &Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    result: &Result<LanApiHandle, String>,
+) {
+    let Some(sink) = audit else { return };
+    let now = chrono::Utc::now().timestamp();
+    let (kind, detail) = match result {
+        Ok(handle) => {
+            let bind = match handle.bind {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            ("lan_enabled", format!("{bind}:{}", handle.port))
+        }
+        Err(error) => ("lan_start_failed", truncate_security_detail(error)),
+    };
+    sink.record_security(&kasirmu_api::api_audit::LanSecurityEvent {
+        kind: kind.to_string(),
+        peer_ip: None,
+        surface: "lan".to_string(),
+        count: 1,
+        first_at: now,
+        last_at: now,
+        detail: Some(detail),
+    });
+}
+
 /// Start the LAN listener for `config` (ADR-88 D1/D2/D5).
 ///
 /// Fail-closed at every step, in order: empty secret refused,
@@ -596,6 +639,24 @@ fn serve_lan(
 /// see. Loopback is untouched whether this succeeds or fails.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_lan(
+    db: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
+    image_dir: PathBuf,
+    secret: String,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    keys: ApiKeyMount,
+    config: LanConfig,
+) -> Result<LanApiHandle, String> {
+    // ADR-88 D7: the sink is cloned before the mount consumes it,
+    // so the attempt itself — success or refusal — is auditable.
+    let audit_sink = audit.clone();
+    let result = start_lan_inner(db, db_path, image_dir, secret, audit, keys, config).await;
+    record_lan_start(&audit_sink, &result);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_lan_inner(
     db: Arc<Mutex<Connection>>,
     db_path: PathBuf,
     image_dir: PathBuf,
@@ -636,6 +697,30 @@ pub async fn start_lan(
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_lan_on_listener(
+    db: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
+    image_dir: PathBuf,
+    secret: String,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    keys: ApiKeyMount,
+    config: LanConfig,
+    listener: tokio::net::TcpListener,
+) -> Result<LanApiHandle, String> {
+    // Same lifecycle audit as production [`start_lan`] (ADR-88
+    // D7): the seam exists to exercise the production path, and
+    // the trail is part of that path.
+    let audit_sink = audit.clone();
+    let result = start_lan_on_listener_inner(
+        db, db_path, image_dir, secret, audit, keys, config, listener,
+    )
+    .await;
+    record_lan_start(&audit_sink, &result);
+    result
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+async fn start_lan_on_listener_inner(
     db: Arc<Mutex<Connection>>,
     db_path: PathBuf,
     image_dir: PathBuf,

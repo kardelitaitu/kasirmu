@@ -677,6 +677,8 @@ fn audit_event(path: &str, status: u16) -> kasirmu_api::api_audit::ApiWriteEvent
         terminal_id: None,
         key_id: None,
         resource_id: None,
+        peer_ip: None,
+        surface: None,
     }
 }
 
