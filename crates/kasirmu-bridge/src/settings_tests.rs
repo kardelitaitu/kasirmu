@@ -3577,6 +3577,84 @@ async fn s16_user_preferences_own_session_only_no_permission_no_spoof() {
     assert_eq!(after.get("theme").map(String::as_str), Some("dark"));
 }
 
+/// Own-data is not dead-data: resolve_session revalidation is windowed
+/// and skips a token's first resolve, so without a direct live-roster
+/// read a trashed-but-active or deactivated holder's pre-existing
+/// session could still read preferences and WRITE new ones into the
+/// store DB (surfacing on restore). Both doors refuse InvalidSession,
+/// nothing persists, and a live holder keeps working.
+#[tokio::test]
+async fn s16_user_preferences_refuse_trashed_and_deactivated_holders() {
+    let tb = TestBridge::new();
+    let trashed = tb.token_granting(permissions::SALES_VIEW).await;
+    let deactivated = tb.token_granting(permissions::SETTINGS_READ).await;
+    let live = tb.token_granting(permissions::SETTINGS_EDIT).await;
+    let ctx = tb.ctx();
+    let entry = |value: &str| {
+        vec![UserPrefEntry {
+            key: "theme".into(),
+            value: value.into(),
+        }]
+    };
+    for token in [&trashed, &deactivated, &live] {
+        set_user_preferences_scoped(&ctx, token, entry("dark"))
+            .await
+            .unwrap();
+    }
+    let user_id = |token: &str| tb.sessions().read().unwrap()[token].user_id.clone();
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = ?1",
+            [user_id(&trashed)],
+        )
+        .unwrap();
+        db.execute(
+            "UPDATE users SET is_active = 0 WHERE id = ?1",
+            [user_id(&deactivated)],
+        )
+        .unwrap();
+    }
+    for token in [&trashed, &deactivated] {
+        assert!(
+            matches!(
+                get_user_preferences_scoped(&ctx, token).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "dead holder must not read own preferences"
+        );
+        assert!(
+            matches!(
+                set_user_preferences_scoped(&ctx, token, entry("must-not-land")).await,
+                Err(BridgeError::InvalidSession)
+            ),
+            "dead holder must not write own preferences"
+        );
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        assert_eq!(
+            UserPreferences::get_all(&db, &user_id(token))
+                .unwrap()
+                .get("theme")
+                .map(String::as_str),
+            Some("dark"),
+            "refused write must not persist in the store DB"
+        );
+    }
+    set_user_preferences_scoped(&ctx, &live, entry("light"))
+        .await
+        .unwrap();
+    assert_eq!(
+        get_user_preferences_scoped(&ctx, &live)
+            .await
+            .unwrap()
+            .get("theme")
+            .map(String::as_str),
+        Some("light"),
+        "live holder keeps the own-preferences flow"
+    );
+}
+
 /// The generic scoped single-write door: an ordinary key round-trips
 /// through the scoped reader, a secret key already in the store is
 /// redacted on read, and a managed-key write is refused with nothing
