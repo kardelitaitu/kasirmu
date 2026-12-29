@@ -104,28 +104,38 @@ event is raised for a manager — checkout never blocks.
 ## Engineering
 
 <p align="center">
-  <img src="./assets/engineering-stack.svg" width="920" alt="Engineering stack: Tauri v2 shell, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 13,000+ tests, coverage floors, and CI gates">
+  <img src="./assets/engineering-stack.svg" width="920" alt="Engineering stack: Tauri v2 shells, React + TypeScript, Rust core, SQLite on device, PostgreSQL sync — guarded by 18,000+ tests, coverage floors, and CI gates">
 </p>
 
-Native Rust core and Tauri v2 shell, React/TypeScript frontend, SQLite on
-each terminal, PostgreSQL as the cloud sync receiver, and a Go licensing
-server. The engineering detail — architecture, commands, verified figures —
-lives in [`README-technical.md`](./README-technical.md) and
+Native Rust core with Tauri v2 shells for desktop and Android tablet, a
+React/TypeScript frontend, SQLite on each terminal, PostgreSQL as the
+cloud sync receiver, and a Go licensing server. Terminals sell offline
+first and sync when a connection returns; registers on the same LAN can
+also work against each other locally. The engineering detail —
+architecture, commands, verified figures — lives in
+[`README-technical.md`](./README-technical.md) and
 [`docs/architecture/`](./docs/architecture/).
 
-- **13,000+ Rust test functions** and **900+ frontend test files**, with
-  per-crate coverage floors enforced in CI
-  ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json);
-  per-crate floors and measurement protocol in that file).
+- **18,000+ Rust test functions** and **1,000+ frontend test files**, with
+  coverage floors enforced in CI: per-crate for Rust
+  ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json)) and
+  per-file (95%) plus total (96%) for the Go licensing server
+  ([`scripts/go-coverage-floors.json`](./scripts/go-coverage-floors.json)).
+  The floors and their measurement protocols live in those files, not in
+  prose that can drift.
 - **Invariants at the type and database layer:** `Money` is an `i64` of
-  minor units, all writes run in explicit transactions, and pre-commit
-  gates check formatting, schema drift, and staged-crate compilation.
+  minor units, never a float; multi-statement writes run in explicit
+  transactions, and a census gate baselines every write site without
+  transaction evidence so a new one cannot land silently. Pre-commit
+  gates grade the materialized commit tree — formatting, schema drift,
+  staged-crate compilation, and identity, holder-liveness, redirect, and
+  write-transaction censuses.
 - **Lua rule engine** for pricing, happy hours, and local tax rules,
-  loaded at startup from `plugins/`; on-disk changes are refused until
-  restart, never applied live.
-- Built by a solo developer working with AI agents, with the emphasis on
-  exhaustive tests and gates rather than generated volume. Repository
-  statistics are published to the [`stats-badge`](https://github.com/kardelitaitu/kasirmu/blob/stats-badge/stats.json) branch on every push to `main`.
+  loaded at startup from `plugins/`; a changed on-disk plugin set is
+  refused until restart, never applied live.
+- Built by a solo developer working with AI agents in parallel lanes,
+  with the emphasis on exhaustive tests and gates rather than generated
+  volume. Repository statistics are published to the [`stats-badge`](https://github.com/kardelitaitu/kasirmu/blob/stats-badge/stats.json) branch on every push to `main`.
 
 ## Status and roadmap
 
