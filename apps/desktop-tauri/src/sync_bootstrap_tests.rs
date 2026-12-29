@@ -501,3 +501,57 @@ async fn operator_configuration_during_probe_is_never_clobbered() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_unreachable_server_leaves_the_install_unconfigured() {
+    // Port 1 refuses immediately, so the retry budget (3 attempts, 2s apart)
+    // is spent without a connection. Nothing may be persisted: an install
+    // whose dev server is simply not running must stay untouched rather than
+    // get a URL pointing at nothing.
+    let conn = migrations::fresh_db();
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+    auto_provision_local_sync_with_url(db.clone(), "http://127.0.0.1:1").await;
+
+    let conn = db.lock().await;
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap(),
+        None,
+        "no URL is written for an unreachable server"
+    );
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+    assert_eq!(Settings::get_sync_api_key(&conn).unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_legacy_pairing_id_is_a_uuid_persisted_once() {
+    let conn = migrations::fresh_db();
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+
+    let first = legacy_pairing_id(&db).await;
+    assert_eq!(first.len(), 32, "simple UUID: 32 hex characters, no dashes");
+    assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+
+    let second = legacy_pairing_id(&db).await;
+    assert_eq!(
+        first, second,
+        "the second call re-reads the persisted id instead of minting a new one; \
+         a new id every launch would orphan every earlier recipient row"
+    );
+}
+
+#[test]
+fn persist_rolls_back_when_the_settings_table_cannot_take_the_write() {
+    let mut conn = migrations::fresh_db();
+    conn.execute("DROP TABLE settings", []).unwrap();
+    let err = persist_provisioned_sync(&mut conn, LOCAL_SYNC_URL, "jwt-token");
+    assert!(
+        err.is_err(),
+        "a settings write that cannot land must fail loudly"
+    );
+    // The failed transaction is dropped, not committed: SQLite rolls it back,
+    // so a half-provisioned install cannot survive the error.
+    assert!(
+        conn.is_autocommit(),
+        "the failed transaction was rolled back"
+    );
+}

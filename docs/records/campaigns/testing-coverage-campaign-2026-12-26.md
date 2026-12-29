@@ -17532,3 +17532,25 @@ The first draft seeded the sale at 'completed' (the obvious "sold, now undo" rea
 /Volumes/External/kasirmu-tmp/void65.json.
 
 Commit: test(coverage): drive the void-sale door and its three refusals.
+
+## Round 330 - sync bootstrap: the retry budget, the legacy pairing id and the rollback
+
+Goal round 67. sync_bootstrap.rs measured 146/187 (78.1%); its suite already drove the pairing/minting happy path against loopback servers, but three contracts were unpinned: what an unreachable server leaves behind, that the legacy pairing id is stable across launches, and that a failed provision rolls back.
+
+### What landed: 146/187 -> 161/187 (86.1%), 15/15 green (+3 cases, +13 lines)
+
+1. An unreachable server (port 1, refused instantly) spends the whole retry budget (3 attempts, 2s apart) and persists NOTHING: no URL, sync still disabled, no key. An install whose dev server is simply not running must be left untouched rather than pointed at nothing.
+2. The legacy pairing id is a 32-hex simple UUID, and the SECOND call re-reads the persisted value instead of minting a new one - a fresh id every launch would orphan every earlier recipient row.
+3. A settings write that cannot land (settings table dropped) fails loudly, and the transaction is dropped/rolled back rather than committed, so a half-provisioned install cannot survive the error.
+
+### Traps
+
+- auto_provision_local_sync_with_url and legacy_pairing_id take Arc<tokio::sync::Mutex<Connection>>, not the std Mutex the rest of the fixtures use.
+- A failed unchecked/rusqlite transaction is rolled back on DROP, so the assertion is is_autocommit() == true afterwards, not false - my first draft assumed an open transaction would linger.
+- The retry case costs ~4s of wall clock (two sleeps between three attempts); that is the budget, not a flake.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/sb66b.json.
+
+Commit: test(coverage): pin the sync bootstrap retry, pairing-id and rollback contracts.

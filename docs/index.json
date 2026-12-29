@@ -16341,7 +16341,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17535,
+   "lines": 17557,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16693,7 +16693,8 @@
     "Round 326 - the currency doors: the unscoped half was never called",
     "Round 327 - the topology revision adapters (a whole file at 100%)",
     "Round 328 - the weight-scale shim (and a false alarm worth recording)",
-    "Round 329 - the void-sale shim (three tests, a whole door at 91.7%)"
+    "Round 329 - the void-sale shim (three tests, a whole door at 91.7%)",
+    "Round 330 - sync bootstrap: the retry budget, the legacy pairing id and the rollback"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather real retur return sinkronisasi src still stok struk tmp toko v1"
   },
