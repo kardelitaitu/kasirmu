@@ -521,3 +521,99 @@ fn centre_and_smart_crop_round_the_vertical_offset() {
     assert_eq!(smart.to_rgb8().get_pixel(0, 0).0[0], 35);
     assert_eq!(smart.to_rgb8().get_pixel(0, 99).0[0], 134);
 }
+
+// ── Mutation round: alpha background, smart centring, far corners ──
+
+#[test]
+fn trim_borders_keeps_transparent_ring_inside_opaque_border() {
+    use image::{Rgba, RgbaImage};
+
+    // Mutation survivor: treating every fully transparent pixel as
+    // background (dropping the corner-alpha condition) passed,
+    // because every transparent fixture had a transparent corner.
+    // Here the corner is opaque white, so the transparent ring
+    // inside it is a visible boundary against the border colour,
+    // not more border: only the opaque frame trims.
+    let mut img = RgbaImage::from_pixel(100, 100, Rgba([255, 255, 255, 255]));
+    for x in 10..90 {
+        for y in 10..90 {
+            img.put_pixel(x, y, Rgba([255, 255, 255, 0]));
+        }
+    }
+    for x in 30..70 {
+        for y in 30..70 {
+            img.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+        }
+    }
+    let cropped = auto_crop_img(
+        image::DynamicImage::ImageRgba8(img),
+        CropMode::TrimBorders,
+        None,
+    )
+    .unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (80, 80));
+    assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0, [255, 255, 255, 0]);
+    assert_eq!(cropped.to_rgba8().get_pixel(40, 40).0, [255, 0, 0, 255]);
+}
+
+#[test]
+fn smart_crop_centres_horizontally_like_centre_crop() {
+    // The smart bias is vertical only; horizontally the window is
+    // centred exactly as CenterCrop centres it. Every earlier smart
+    // fixture was taller than wide (no horizontal slack), so a
+    // left-aligned smart window would have passed.
+    let img = image::DynamicImage::ImageRgb8(col_colour_image(200, 100));
+    let cropped = auto_crop_img(img, CropMode::Smart, Some(ImageDimensions::new(1, 1))).unwrap();
+    assert_eq!((cropped.width(), cropped.height()), (100, 100));
+    assert_eq!(cropped.to_rgb8().get_pixel(0, 0).0[0], 50);
+    assert_eq!(cropped.to_rgb8().get_pixel(99, 0).0[0], 149);
+}
+
+#[test]
+fn trim_borders_keeps_lone_content_pixel_at_far_corners() {
+    // A single content pixel touching the far edge must survive the
+    // reverse bottom/right scans: the trim keeps exactly that pixel.
+    for (cx, cy) in [(99, 99), (99, 0), (0, 99)] {
+        let mut img = RgbImage::from_pixel(100, 100, Rgb([255, 255, 255]));
+        img.put_pixel(cx, cy, Rgb([0, 200, 0]));
+        let cropped = auto_crop_img(
+            image::DynamicImage::ImageRgb8(img),
+            CropMode::TrimBorders,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (cropped.width(), cropped.height()),
+            (1, 1),
+            "content at ({cx},{cy})"
+        );
+        assert_eq!(
+            cropped.to_rgb8().get_pixel(0, 0).0,
+            [0, 200, 0],
+            "content at ({cx},{cy})"
+        );
+    }
+}
+
+#[test]
+fn auto_crop_refuses_degenerate_target_before_decoding() {
+    // Bounds refusal precedes decode: a degenerate target is
+    // InvalidDimensions even when the bytes are not an image at
+    // all, so absurd requests never reach the decoder. TrimBorders
+    // ignores the target, so its garbage input stays InvalidImage.
+    for mode in [CropMode::CenterCrop, CropMode::Smart] {
+        for target in [ImageDimensions::new(0, 100), ImageDimensions::new(100, 0)] {
+            let result = auto_crop(b"not-an-image", mode, Some(target));
+            assert!(
+                matches!(result, Err(MediaError::InvalidDimensions(_))),
+                "{mode:?} target {target:?} must refuse before decode"
+            );
+        }
+    }
+    let result = auto_crop(
+        b"not-an-image",
+        CropMode::TrimBorders,
+        Some(ImageDimensions::new(0, 0)),
+    );
+    assert!(matches!(result, Err(MediaError::InvalidImage(_))));
+}

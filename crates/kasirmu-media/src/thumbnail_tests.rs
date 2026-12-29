@@ -283,3 +283,50 @@ fn thumbnail_downscale_averages_instead_of_sampling_nearest() {
         }
     }
 }
+
+// ── Mutation round: exact filter pin, refusal before decode ────────
+
+#[test]
+fn thumbnail_downscale_triangle_filter_exact_grey() {
+    // Mutation survivor: FilterType::CatmullRom passed the mid-grey
+    // range pin. The documented filter is Triangle; a 1px
+    // checkerboard downscaled 2x with it averages to this exact set
+    // of greys, which a sharper filter with overshoot does not
+    // reproduce.
+    let img = RgbImage::from_fn(64, 64, |x, y| {
+        if (x + y) % 2 == 0 {
+            image::Rgb([0, 0, 0])
+        } else {
+            image::Rgb([255, 255, 255])
+        }
+    });
+    let frame = image::DynamicImage::ImageRgb8(img);
+    let (thumb, dims) = thumbnail_img(&frame, ImageDimensions::new(32, 32)).unwrap();
+    assert_eq!(dims, ImageDimensions::new(32, 32));
+    let mut values: Vec<u8> = thumb.to_rgb8().pixels().flat_map(|pixel| pixel.0).collect();
+    values.sort_unstable();
+    values.dedup();
+    assert_eq!(values, vec![125, 128, 130]);
+}
+
+#[test]
+fn generate_thumbnail_refuses_bad_box_before_decoding() {
+    // Bounds refusal precedes decode: a zero or over-cap box is
+    // InvalidDimensions even when the bytes are not an image, so
+    // an absurd box never reaches the decoder. A valid box with
+    // garbage bytes stays InvalidImage.
+    for max in [
+        ImageDimensions::new(0, 64),
+        ImageDimensions::new(64, 0),
+        ImageDimensions::new(8193, 64),
+        ImageDimensions::new(64, u32::MAX),
+    ] {
+        let result = generate_thumbnail(b"not-an-image", max);
+        assert!(
+            matches!(result, Err(MediaError::InvalidDimensions(_))),
+            "box {max:?} must refuse before decode"
+        );
+    }
+    let result = generate_thumbnail(b"not-an-image", ImageDimensions::new(64, 64));
+    assert!(matches!(result, Err(MediaError::InvalidImage(_))));
+}

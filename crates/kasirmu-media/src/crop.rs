@@ -48,6 +48,10 @@ pub fn auto_crop(
     mode: CropMode,
     target: Option<ImageDimensions>,
 ) -> Result<(Vec<u8>, ImageDimensions), MediaError> {
+    // Refuse a degenerate target before decoding untrusted bytes:
+    // the bound is known without touching the image.
+    validate_crop_target(mode, target)?;
+
     let img = image::load_from_memory(image_data)
         .map_err(|e| MediaError::InvalidImage(format!("decode: {e}")))?;
 
@@ -89,14 +93,7 @@ pub fn auto_crop_img(
     // The target only matters for the modes that use it. A missing target is
     // refused by the CenterCrop/Smart arms below, so those arms stay
     // reachable rather than dead behind this guard.
-    if matches!(mode, CropMode::CenterCrop | CropMode::Smart)
-        && let Some(t) = target
-        && (t.width == 0 || t.height == 0)
-    {
-        return Err(MediaError::InvalidDimensions(
-            "crop target dimensions must be positive".into(),
-        ));
-    }
+    validate_crop_target(mode, target)?;
 
     let cropped = match mode {
         CropMode::TrimBorders => trim_borders(&img, w, h),
@@ -118,6 +115,22 @@ pub fn auto_crop_img(
     };
 
     Ok(cropped)
+}
+
+/// Refuse a degenerate target for the modes that use one. Shared
+/// by the byte-level entry point (which validates before decoding)
+/// and [`auto_crop_img`]. A missing target is refused by the
+/// CenterCrop/Smart arms, and TrimBorders ignores the target.
+fn validate_crop_target(mode: CropMode, target: Option<ImageDimensions>) -> Result<(), MediaError> {
+    if matches!(mode, CropMode::CenterCrop | CropMode::Smart)
+        && let Some(t) = target
+        && (t.width == 0 || t.height == 0)
+    {
+        return Err(MediaError::InvalidDimensions(
+            "crop target dimensions must be positive".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Crop `img` to the target aspect ratio centred at `vertical_bias`

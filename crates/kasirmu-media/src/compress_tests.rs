@@ -257,3 +257,20 @@ fn compress_img_keeps_non_square_dimensions_in_every_format() {
         }
     }
 }
+
+#[test]
+fn compress_img_zero_frame_refusal_is_invalid_image_variant() {
+    // The zero-frame refusal is an encode failure, so callers see
+    // InvalidImage for every format — not a dimensions error and
+    // not a panic from the encoder.
+    for (w, h) in [(0, 10), (10, 0)] {
+        let img = image::DynamicImage::ImageRgb8(RgbImage::new(w, h));
+        for format in [ImageFormat::Jpeg, ImageFormat::Png, ImageFormat::WebP] {
+            let result = compress_img(&img, format, Quality::Medium);
+            assert!(
+                matches!(result, Err(MediaError::InvalidImage(_))),
+                "{format:?} {w}x{h} must refuse as InvalidImage"
+            );
+        }
+    }
+}
