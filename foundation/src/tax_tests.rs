@@ -452,3 +452,94 @@ fn display_rate_negative_bps_formats_with_sign() {
     small.rate_bps = -100;
     assert_eq!(small.display_rate(), "-1%");
 }
+
+#[test]
+fn display_rate_at_i64_min_bps_does_not_overflow() {
+    // A corrupt stored/wire row can carry any i64 in rate_bps (the
+    // fields are pub and the type deserializes). Formatting it must
+    // state the value, not panic: `i64::MIN.abs()` overflows, so the
+    // magnitude has to come from `unsigned_abs`. A panic here would
+    // take down whatever settings/receipt surface renders the row.
+    let mut rate = TaxRate::new("Corrupt", 0);
+    rate.rate_bps = i64::MIN;
+    assert_eq!(rate.display_rate(), "-92233720368547758.08%");
+}
+
+#[test]
+fn display_rate_above_one_hundred_percent_keeps_major_digits() {
+    // The major part is whole percents with no two-digit cap: a rate
+    // over 100% (10000 bps) must display in full, not wrap modulo
+    // 100 into a plausible-looking smaller rate an operator would
+    // trust while sales price on the real one.
+    assert_eq!(TaxRate::new("Tax", 10_000).display_rate(), "100%");
+    assert_eq!(TaxRate::new("Tax", 12_345).display_rate(), "123.45%");
+}
+
+#[test]
+fn tax_rate_scope_classify_preserves_padded_identity_verbatim() {
+    // A padded stored scope id is never trimmed into the real tier:
+    // the resolver walk fetches candidates by exact SQL equality, so
+    // trimming here would let the assigned-rate path apply a row the
+    // walk can never fetch — the two paths would price differently.
+    // Preserved verbatim, the padded id exact-matches nothing and the
+    // row falls back to the tenant-global rate on every path.
+    assert_eq!(
+        TaxRateScope::classify(Some(" ent-1 "), None),
+        Some(TaxRateScope::LegalEntity(" ent-1 ".into()))
+    );
+    assert_eq!(
+        TaxRateScope::classify(None, Some(" loc-1 ")),
+        Some(TaxRateScope::Location(" loc-1 ".into()))
+    );
+    // A blank column beside a set one is still the ambiguous pair:
+    // the set column must not win by default and claim its tier.
+    assert_eq!(TaxRateScope::classify(Some(""), Some("loc-1")), None);
+    assert_eq!(TaxRateScope::classify(Some("ent-1"), Some("  ")), None);
+}
+
+#[test]
+fn tax_rate_serde_refuses_missing_money_fields() {
+    // No field may silently default on deserialize: a wire/stored row
+    // missing is_inclusive defaulting to false would flip tax from
+    // extracted-out-of-price to added-on-top at checkout, and a
+    // missing rate_bps or is_default invents the rate itself. The
+    // roundtrip test cannot catch a `#[serde(default)]` appearing.
+    for json in [
+        r#"{"id":"r1","name":"VAT","rate_bps":1100,"is_default":true,"created_at":"","updated_at":""}"#,
+        r#"{"id":"r1","name":"VAT","is_default":true,"is_inclusive":false,"created_at":"","updated_at":""}"#,
+        r#"{"id":"r1","name":"VAT","rate_bps":1100,"is_inclusive":false,"created_at":"","updated_at":""}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<TaxRate>(json).is_err(),
+            "missing-field row must refuse: {json}"
+        );
+    }
+}
+
+#[test]
+fn rounding_mode_serde_refuses_unknown_variant() {
+    // An unknown serialized mode must refuse, not deserialize as a
+    // default: silently reading a future/corrupt mode as HalfUp
+    // would round tax differently from what was recorded. (The
+    // settings reader's explicit fallback is from_wire_or_default;
+    // serde is not that door.)
+    assert!(serde_json::from_str::<RoundingMode>(r#""bankers""#).is_err());
+    assert!(serde_json::from_str::<RoundingMode>(r#""half-up""#).is_err());
+}
+
+#[test]
+fn truncate_divide_never_refuses_near_i64_max() {
+    // The overflow refusal is HalfUp-only (its historical
+    // numerator + divisor/2 boundary). Truncate is plain division
+    // and must answer at the top of the range: legacy recorded
+    // sales recomputed under Truncate must not start refusing.
+    assert_eq!(
+        RoundingMode::Truncate.divide(i64::MAX, 2),
+        Some(4_611_686_018_427_387_903)
+    );
+    assert_eq!(RoundingMode::Truncate.divide(i64::MAX, i64::MAX), Some(1));
+    assert_eq!(
+        RoundingMode::Truncate.divide(i64::MIN, 2),
+        Some(-4_611_686_018_427_387_904)
+    );
+}
