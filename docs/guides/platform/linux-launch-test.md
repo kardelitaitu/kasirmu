@@ -361,7 +361,7 @@ ls -lt ~/.local/share/mu.kasir.app/logs/ | head
 # apps/desktop-tauri/src/app_setup.rs:64), plus the crash-telemetry files the panic hook writes
 grep -iE "error|panic|fail|segfault" ~/.local/share/mu.kasir.app/logs/kasirmu.$(date +%Y-%m-%d)-*
 
-# Only when the log directory cannot be created does it fall back to STDOUT — and it says so
+# When the log directory cannot be created — or resolves non-absolute and is refused — it falls back to STDOUT, and it says so
 # on stderr first: "[kasirmu] app log dir unavailable (<error>); logging to stdout only"
 ./kasirmu-app > launch-stdout.txt 2> launch-stderr.txt
 ```

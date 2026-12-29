@@ -897,7 +897,7 @@ Both Tauri apps initialise logging near the top of their `setup` closure
 resolves `app.path().app_log_dir()`, runs the LOG-2 writability pre-flight and
 starts an hourly rolling file sink with 30-day retention; if the directory
 cannot be prepared it reports on stderr and falls back to stdout rather than
-going silent. Where the file is:
+going silent. On desktop a non-absolute `app_log_dir()` resolution (relative, empty, or `.`) is refused outright (`resolve_log_dir`, `apps/desktop-tauri/src/state.rs:1284`) rather than writing rolling logs and crash telemetry under the launch working directory; startup then logs to stdout only, and diagnostics export / crash reporting treat the log directory as unavailable instead of reading or writing launch-directory files. Where the file is:
 
 | Client | Log directory |
 |---|---|
