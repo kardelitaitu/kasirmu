@@ -547,3 +547,85 @@ func TestEnsureFeatureGrantsField_MigrationArms(t *testing.T) {
 		t.Errorf("save failure: err = %v, want failed to add feature_grants field", err)
 	}
 }
+
+// TestFeatureGrants_SerializesOnTenantLockAndKeepsFreshFields: the
+// handler saves the whole subscription record and re-signs from its
+// fields, so it must serialize on the per-tenant lock admin
+// renew/tier-override and tenant-facing renew/pause/resume hold, and
+// re-fetch the subscription under it. Fetching unlocked let a
+// concurrent subscription write (renewal expiry, tier quotas, pause)
+// land between fetch and save and be overwritten by the stale
+// snapshot — and the re-signed payload then enshrined the stale
+// values. Mirrors TestAdminGrantSubscription_SerializesOnTenantLock*.
+func TestFeatureGrants_SerializesOnTenantLockAndKeepsFreshFields(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	subID := grantSubID(t, app, "fg-lock@test.com")
+	seed, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("seed sub lookup: %v", err)
+	}
+	tenantID := seed.GetString("tenant_id")
+	if tenantID == "" {
+		t.Fatal("seed subscription has no tenant_id")
+	}
+
+	unlock := tenantLocks.lock(tenantID)
+	type result struct {
+		code int
+		body string
+	}
+	done := make(chan result, 1)
+	go func() {
+		rec := doJSON(mux, http.MethodPost,
+			"/api/v1/admin/subscriptions/"+subID+"/feature-grants",
+			"Bearer secret-admin-key",
+			`{"grants":{"supports_analytics":true}}`)
+		done <- result{rec.Code, rec.Body.String()}
+	}()
+
+	select {
+	case r := <-done:
+		unlock()
+		t.Fatalf("feature-grants completed (%d: %s) while tenant lock held — not serialized", r.code, r.body)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// A concurrent subscription write lands under the lock (the
+	// shape of a tier-override quota change).
+	fresh, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		unlock()
+		t.Fatalf("fresh sub lookup: %v", err)
+	}
+	fresh.Set("max_stores", 77)
+	if err := app.Save(fresh); err != nil {
+		unlock()
+		t.Fatalf("land concurrent quota edit: %v", err)
+	}
+	unlock()
+
+	select {
+	case r := <-done:
+		if r.code != http.StatusOK {
+			t.Fatalf("expected 200 after lock released, got %d: %s", r.code, r.body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("feature-grants did not complete after tenant lock released")
+	}
+
+	got, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("reload sub: %v", err)
+	}
+	if got.GetInt("max_stores") != 77 {
+		t.Errorf("max_stores = %d, want 77 (fresh quota edit kept, not stale snapshot)", got.GetInt("max_stores"))
+	}
+	if payload := got.GetString("signed_payload"); !strings.Contains(payload, `"max_locations":77`) {
+		t.Errorf("signed_payload does not carry fresh max_locations 77: %s", payload)
+	}
+	if b, _ := json.Marshal(got.Get("feature_grants")); !strings.Contains(string(b), "supports_analytics") {
+		t.Errorf("feature_grants not persisted: %s", b)
+	}
+}
