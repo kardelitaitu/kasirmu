@@ -102,6 +102,8 @@ python3 scripts/release/sign-plugin.py --key plugin-signing-key.pem --print-publ
 python3 scripts/release/sign-plugin.py --key plugin-signing-key.pem --check path/to/plugin
 ```
 
+The algorithm is RSA-2048 PKCS1v15/SHA-256; verification refuses any configured public key below 2048 bits.
+
 **What the signature covers:** the plugin id and version, the **canonicalised**
 declared permission set, and every resolved script's relative path and exact
 bytes. The scripts are included deliberately — a signature over `plugin.toml`
@@ -115,7 +117,8 @@ a valid manifest signature in place.
 | No key configured, no signature | **Refused** — signing is required |
 | No key configured, signature present | **Refused** — an install that never checked must not report "fine" |
 | Key configured, no signature | **Refused** |
-| Key configured, signature valid | Loads |
+| Key configured (RSA, at least 2048 bits), signature valid | Loads |
+| Key configured below 2048 bits | **Refused** — even if the signature verifies; a factorable key proves nothing. Generate a 2048-bit keypair (the signing helper does), re-sign, and configure the new public key |
 | Key configured, contents changed after signing | **Refused** |
 | Dev mode (`KASIRMU_PLUGIN_DEV_MODE=1`), no signature | Loads, with a warning in the log |
 | Dev mode, signature present but invalid/unverifiable | **Refused** — dev mode waives absence, never a bad signature |

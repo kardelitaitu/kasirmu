@@ -26,7 +26,7 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `rotate_secret` / `load_or_create_secret` | Manage the per-install signing secret. |
 | `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
 | `tls_identity` | LAN TLS identity (ADR-88 D3): generate/seal/store, fail-closed load, fingerprint/PEM pairing, rotation; served via the desktop LAN doors below. |
-| `lan` / `lan_doors` | Keys-only LAN TLS listener (ADR-88 Slice 4) with per-peer rate limiting, tier gate and peer/surface audit, plus the door service/lifecycle seams (`LanStatusDto`/`LanCertDto`, boot decision, atomic settings persist); wired by the desktop shell through `commands::local_api_lan` plus boot auto-start, default-off, independent of the loopback toggle. |
+| `lan` / `lan_doors` | Keys-only LAN TLS listener (ADR-88 Slice 4) with per-peer rate limiting, tier gate and peer/surface audit, plus the door service/lifecycle seams (`LanStatusDto`/`LanCertDto`, boot decision, atomic settings persist); wired by the desktop shell through `commands::local_api_lan` plus boot auto-start, default-off, independent of the loopback toggle. `lan_discovery` is the opt-in mDNS advertiser (ADR-88 D8): `_kasirmu-api._tcp`, neutral instance/host, bind address only, TXT exactly `v=1` + `fp` fingerprint prefix, owned by the LAN handle so it advertises only while the listener runs; failure is non-fatal and surfaces in LAN status. |
 | `webhooks` / `webhook_destination` / `webhook_doors` / `webhook_sender` / `webhook_delivery` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap, real signed ping, delivery log and dead-letter requeue (D7/D8), plus the sender/delivery engine (per-send SSRF vetting, timestamped HMAC, fan-out/leases/backoff/dead-letter); the desktop shell spawns the delivery daemon (boot drain, 15 s poll) and hosts the Settings panel, so a stock install delivers while the app runs. Key and webhook doors trim padded store ids as creation bound them and refuse blank/control ones. |
 | `SETTINGS_*` constants | Keys listed below. |
 
@@ -43,6 +43,7 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `local_api.lan_enabled` | `"1"` enables the LAN listener. Default off; started by the desktop shell (Settings LAN panel / boot) independent of `local_api.enabled`. |
 | `local_api.lan_bind` | Entered private-IP bind for the LAN listener (exact bind, fail-closed, no fallback). |
 | `local_api.lan_port` | LAN listen port. Default `3100` (range 1024–65535; refuses the loopback port and 9180). |
+| `local_api.lan_discovery_enabled` | `"1"` enables opt-in mDNS discovery (ADR-88 D8). Default off, independent of `local_api.lan_enabled`; advertisement exists only while the LAN listener runs. |
 
 ## Invariants
 

@@ -2750,7 +2750,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1551,
+   "lines": 1557,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2787,7 +2787,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answer any app attempt audit auth back below bind body boot both bound cannot carries cashier certificate check class client closed contract crates created credential cursor dashboard days default delivery document door enable enabled entered envelope error events every exactly exchange expired fails fields fingerprint fix full gate gated grantable handler header host http identity images install invalid json kasirmu keep legacy limit list listener live loopback may memos missing mode must name naming needs never nothing openapi operations operator opname order panel payment pem pembayaran penjualan permissions ping plan poll port pos post primary private produk push put rates receiver reference refund refused register reports required retry retur revision revoked router row sales scope scripts secret served settings signed sinkronisasi src start still stok store tenant tls toko topology unknown v1 v7 validation verify view writes",
+   "keywords": "above address against amplop answer any app attempt audit auth back below bind body boot both bound cannot carries cashier certificate check class client closed contract crates created credential cursor dashboard days default delivery document door enable entered envelope error events every exactly exchange expired fails fields fingerprint fix full gate gated grantable handler header host http identity images install invalid json kasirmu keep legacy limit list listener live loopback may memos missing mode must name naming needs never nothing openapi operations operator opname order panel payment pem pembayaran penjualan permissions ping plan poll port pos post primary private pro produk push put rates receiver reference refund refused register reports required retry retur revision revoked router row sales scope scripts secret served settings signed sinkronisasi src start still stok store tenant tls toko topology unknown v1 v7 validation verify view writes",
    "audited": "2026-12-09"
   },
   {
@@ -2962,7 +2962,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 366,
+   "lines": 369,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2984,7 +2984,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply because bindings call cart cashier dev diskon entry error every fail field function kasirmu key load loaded log lua mode must name never open pajak pos read refused refuses register scripts signature tax time v1 write",
+   "keywords": "any apply because bindings call cart cashier configured dev diskon entry error fail field function kasirmu key load loaded log lua mode must name never open pajak pos read refused refuses register scripts signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {

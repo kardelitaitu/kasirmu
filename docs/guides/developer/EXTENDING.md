@@ -1274,22 +1274,28 @@ starts broadcasting, and turning discovery on does not start the
 LAN listener: the advertisement exists **only while the LAN
 listener is actually running**, and stops when it stops or when
 discovery is turned off. Enable it in the same Settings → System →
-**Local API** → **LAN access** panel, after LAN access itself is
-enabled and paired as above. It does not relax bind validation: if
+**Local API** → **LAN access** panel. It may be switched on before
+LAN access (intent only — nothing advertises until the listener
+runs); pair as above before relying on it. There is no separate
+discovery tier: it inherits LAN's, because a plan that cannot enable
+LAN never runs the listener it would advertise. It does not relax bind validation: if
 DHCP moves the register off the entered address, LAN access still
 fails closed until the operator updates the address (above), so a
 DHCP reservation remains the right fix and discovery the fallback
 for finding the register afterwards.
 
 While running, the app advertises the service type
-`_kasirmu-api._tcp` under a neutral instance name — no store name,
-terminal id, role, or key material is broadcast. The TXT record
+`_kasirmu-api._tcp` as instance `kasirmu-api` on host
+`kasirmu.local.`, carrying only the bind address (announcements are
+restricted to that interface; other interfaces' addresses are never
+broadcast) — no store name, terminal id, role, or key material is
+broadcast. The TXT record
 carries exactly two entries:
 
 | TXT key | Value | Meaning |
 |---|---|---|
 | `v` | `1` | Discovery protocol version. Ignore advertisements with a version you do not understand. |
-| `fp` | First 16 hex characters of the anchor certificate's SHA-256 fingerprint | Recognition hint only: enough for a client that already pinned the full fingerprint to spot its register (compare hex digits, ignoring the grouping separators Settings displays), not a trust root. |
+| `fp` | First 16 lowercase hex characters of the anchor certificate's SHA-256 fingerprint | Recognition hint only: enough for a client that already pinned the full fingerprint to spot its register (compare case-insensitively, ignoring the grouping separators Settings displays), not a trust root. |
 
 Browse for it from the integration host:
 

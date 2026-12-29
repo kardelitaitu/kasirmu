@@ -39,7 +39,7 @@ namespace, and the manifest says what it is allowed to do.
   directory-loaded plugin must verify against `KASIRMU_PLUGIN_PUBLIC_KEY`;
   unsigned loads only under explicit dev mode (`KASIRMU_PLUGIN_DEV_MODE=1`
   or `SigningPolicy::AllowUnsignedDevMode`), and a present-but-bad
-  signature is refused even then. An empty plugins dir still loads.
+  signature is refused even then. An empty plugins dir still loads. Verification refuses a configured RSA public key below 2048 bits, even when the signature mathematically verifies; permission names have exactly one spelling (`domain:action`) on every surface — manifest, grants file, signed digest, and serde.
 - `#![deny(unsafe_code)]`; there is no `#[allow(unsafe_code)]` anywhere in the
   crate.
 - All `unwrap`/`expect` calls are in tests.

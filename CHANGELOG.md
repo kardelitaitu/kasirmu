@@ -104,6 +104,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Menu-engineering date bounds refuse malformed days**: a bound that is not a real `YYYY-MM-DD` calendar day is a validation error naming the field, instead of a database error or a silent roll into the next month.
 - **Lua sandbox deadline-checks every size-scaled stdlib door** (string transforms/codecs, table range operations, `utf8` scans, `os.date` — the last also budgeted at 65,536 format directives per call), and failed-load rollback is linear in the existing global count instead of quadratic.
 - **Media transforms validate dimensions before decoding**: a degenerate crop target or thumbnail box refuses without decoding the untrusted bytes.
+- **Plugin signing refuses weak RSA keys**: a configured plugin public key below 2048 bits is refused even when the signature verifies, and plugin permission names have one canonical spelling (`domain:action`) on every parser — kebab-case aliases no longer parse anywhere.
+- **Cloud memo and API-key expiry verdicts fail closed**: cloud memo display and the named-API-key live count judge stored expiry as an instant — an unparseable stored expiry no longer counts as live, and an offset spelling is judged by the instant it names, not by text order.
 
 ---
 
