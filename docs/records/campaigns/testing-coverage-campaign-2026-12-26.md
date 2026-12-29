@@ -18685,4 +18685,31 @@ Below them the command shims are decorator-only: `commands/staff.rs` 16 dark for
 **Floor ratchet** (`ba0ced4f9`): `kasirmu-app` 80.0 -> **81.0**, recorded as `_ratchet_app_2026_12_30b` on a two-run pair — 10165/12213 = 83.23% and 10159/12207 = 83.22%. The denominators differ by six lines in **one** file (`commands/local_api_lan.rs`) because a foreign lane was editing it between the runs; all 85 other files are line-identical. `verify-coverage-floors.py --self-test` passes (LADDER OK, 10 shell rungs).
 
 **Foreign collision recorded:** a lane adding LAN discovery fields to `crates/kasirmu-local-api` (`LanRunningFacts.discovery_error/discovery_running`, a fifth `persist_lan_settings` argument) left the shared tree uncompilable twice mid-round; the response was the usual poll — `cargo check -p kasirmu-app --lib --quiet` every 20s until green — then the sweep. The first pair attempt (04:40) died on that break and produced no data.
+### Round 370 — the ranking script corrected, the plateau re-measured, and three fail-closed rollbacks pinned (2026-12-30)
 
+**Measurement defect found and fixed first.** Every per-line ranking this campaign produced read the llvm-cov segment tuple as `[line, count, has_count, ...]`. In the JSON export the tuple is `[line, column, count, has_count, is_region_entry, is_gap_region]` — so the "hit count" we were testing was the **column number**, which is non-zero for every real segment. A ranking built that way calls covered lines dark (and can invert the order entirely). The corrected rule: a line is covered iff some segment on it has `has_count` true **and** `count > 0`, i.e. `s[3] and s[2] > 0`. Everything below is measured with the corrected rule; the campaign's earlier rankings are directionally right (they were cross-checked against `summary.lines`) but their per-line samples must not be trusted.
+
+**Plateau at HEAD** (`app105.json`, full `--lib` sweep, 996 tests: 996 passed / 1 skipped): **10166/12207 = 83.28% over 86 files, 2271 dark lines.**
+
+| File | dark | % | Nature |
+|---|---|---|---|
+| `setup_lan.rs` | 276 | 68.7 | `configure(&mut tauri::App)` |
+| `state.rs` | 188 | 68.0 | `AppState::new`, `tauri_logo_picker`, `start_plugin_watcher` |
+| `setup_daemons.rs` | 172 | 29.0 | `configure` wiring (its two sweeps are tested) |
+| `commands/local_api_lan.rs` | 154 | 48.9 | boot/rollback arms needing a failing listener |
+| `app_setup.rs` | 117 | 22.0 | `configure` / `build_and_manage_state` |
+| `setup_local_api.rs` | 91 | 33.8 | `configure` + daemon loop |
+| `commands/reports.rs` | 51 | 94.1 | continuations/decorators only |
+| `commands/inventory.rs` | 48 | 93.1 | same |
+
+Filtering the dark set down to **statement-like** lines (`let`, `if`, `match`, a call) outside the eight wall files leaves **41 lines** in the whole crate — i.e. everything else dark is a `#[tauri::command]` decorator or a continuation line llvm never counts. Three of those 41 are the already-recorded dead KDS publish arms (`kds.rs:472/:476`), so the reachable residue is ~38 lines.
+
+**Three cases landed** (`d34784222`, campaign evidence pair full-sweep before/after):
+
+* `key_create_revokes_the_minted_key_when_its_store_audit_fails` — blocks `audit_log` inserts in the bound store; the mint in the global db succeeds first, the audit fails, and the command must revoke the just-created key and return `Internal("... key revoked ...")`. Asserts `SELECT COUNT(*) FROM api_keys WHERE revoked_at IS NULL` is 0.
+* `update_audit_failure_reports_the_restore_it_could_not_finish` — the update-door audit failure path restores the prior endpoint; a `BEFORE UPDATE ... WHEN NEW.name = 'seeded hook'` trigger aborts only the restore, so the error must name the restore that could not finish (`webhook update audit failed (..) and restore failed: ..`).
+* `requeue_stands_when_its_audit_cannot_be_written` — revocation asymmetry: the requeue is the operator's recovery, so a blocked audit is logged and the delivery still returns to `pending`, with no fabricated audit row.
+
+Measured: `commands/local_api.rs` 573/592 -> **578/592** (3 closed, 0 newly dark), `commands/local_api_webhooks.rs` 565/588 -> **567/588**; crate 10159 -> **10166** (83.22% -> 83.28%), denominators identical at 12207.
+
+**Trap banked:** webhook ENDPOINT rows live in the GLOBAL db (`create_webhook(&state.db, ..)`) while the audit row lives in the bound store db — a trigger installed beside the audit does not see the endpoint update. The restore trigger must also key on the PRIOR values (the seeded name), because the restore writes the old row back over the new one.
