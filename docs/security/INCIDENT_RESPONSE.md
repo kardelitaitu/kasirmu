@@ -415,11 +415,12 @@ What went well? What could be improved?
 
 > ⚠️ **This section describes an integration that does not exist.** Verified 08-09-26:
 > `incident.report` appears **zero times** in the Rust, TypeScript and Go sources — no
-> constant, no writer, no test. The shipped audit action vocabulary is eight
-> `pub const SECURITY_ACTION_*` entries in
-> `crates/kasirmu-core/src/db/audit_security.rs` (`SECURITY_ACTIONS`, `:82-91`): `login`,
-> `login.failed`, `logout`, `user.create`, `user.update`, `impersonate.start`,
-> `impersonate.stop`, `org.switch`. *(Corrected 2026-10-07: this said "five" and listed
+> constant, no writer, no test. The shipped audit action vocabulary is thirteen
+> `pub const SECURITY_ACTION_*` entries in `foundation/src/audit_security.rs`
+> (`SECURITY_ACTIONS`): the eight session/user actions (`login`, `login.failed`,
+> `logout`, `user.create`, `user.update`, `impersonate.start`, `impersonate.stop`,
+> `org.switch`), four LAN-peer actions (`lan.peer.first_seen`, `lan.peer.approved`,
+> `lan.peer.rejected`, `lan.peer.pin_mismatch`), and `local_api.lan_security` (ADR-88 D7). *(Corrected 2026-10-07: this said "five" and listed
 > five; three were added since 08-09-26. `incident.report` is still absent — re-measured
 > at 0 hits in the Rust sources — so the warning this paragraph makes stands.)*
 >

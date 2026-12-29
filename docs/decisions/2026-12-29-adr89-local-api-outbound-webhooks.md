@@ -2,7 +2,7 @@
 num: 89
 area: api
 title: "ADR-89: Local API outbound webhooks — consented push from the desktop, captured in the mutation transaction"
-status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and webhooks) after ADR-87 Phase 1+2 landed, and the defaults in this record were presented without objection; partially implemented 2026-12-29/30 — registry schema (`webhook_endpoints_local`, global-DB authoritative), sealed `whsec_` secret family, credential stripping, destination shape validation, door service and the D9 tier cap (Pro 5, Premium/Enterprise 20 active endpoints per store, fail-closed) have landed; capture seats, delivery daemon and verification/docs slices have not, so the desktop does not deliver local webhooks yet; the tier default in D9 remains a commercial default the owner may veto
+status: ACCEPTED (2026-12-29) — the owner queued Phase 3 (LAN exposure and webhooks) after ADR-87 Phase 1+2 landed, and the defaults in this record were presented without objection; partially implemented 2026-12-29/30 — registry schema (`webhook_endpoints_local`, global-DB authoritative), sealed `whsec_` secret family, credential stripping, destination shape validation, door service and the D9 tier cap (Pro 5, Premium/Enterprise 20 active endpoints per store, fail-closed) have landed; capture schema (`webhook_events`/`webhook_deliveries`) and originator capture seats landed 2026-12-30 — events accumulate in the store DB with no fan-out, sender or pruning yet; delivery daemon and verification/docs slices have not, so the desktop does not deliver local webhooks yet; the tier default in D9 remains a commercial default the owner may veto
 ---
 
 # ADR-89: Local API outbound webhooks
@@ -12,7 +12,10 @@ Phase 1+2 (scoped read/write integration surface) landed and was verified the sa
 The defaults below were presented as the Phase 3 webhook plan and taken without objection;
 this record is that decision. Implementation is in progress: the registry, sealed-secret
 family, destination validation, door service and tier cap landed 2026-12-29/30; capture
-and delivery have not, so no local webhook fires yet. The one default that is commercial
+schema and originator seats landed 2026-12-30 (events accumulate undelivered, with no
+fan-out, sender or pruning yet) and delivery has not, so no local webhook fires yet.
+Capture runs inside the money mutation's transaction, so a capture failure other than
+the exactly-once conflict rolls the sale/void/refund back with it. The one default that is commercial
 rather than technical — tier gating and endpoint caps in D9 — remains flagged as vetoable
 by the owner; vetoing it changes D9 only.
 **Date:** 2026-12-29

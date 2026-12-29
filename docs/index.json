@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 686,
+   "lines": 689,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2679,7 +2679,7 @@
     "6. Slice sequence",
     "7. Supersession notes"
    ],
-   "keywords": "address already amplop appliers apps attempt audit because body cancel cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every http inventory jeda kasirmu key lan lanjutkan log loopback must never operator opname outbox path pause payload pending penjualan read receiver record refund registry resume retry retur rows sale sales seats secret section send shared sinkronisasi src stock stok store surface sync table toko transaction v1 v2 void"
+   "keywords": "address already amplop apps attempt audit body cancel cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every exactly failure http inventory jeda kasirmu key lan lanjutkan log loopback must never operator opname outbox path pause payload pending penjualan read receiver record refund registry resume retry retur rows sale sales seats secret section send shared sinkronisasi src stock stok store surface sync table toko transaction v1 v2 void"
   },
   {
    "path": "docs/decisions/README.md",
@@ -20495,7 +20495,7 @@
    "path": "docs/security/INCIDENT_RESPONSE.md",
    "class": "claims",
    "title": "kasir.mu Incident Response Plan",
-   "lines": 555,
+   "lines": 556,
    "headings": [
     "kasir.mu Incident Response Plan",
     "Table of Contents",
@@ -20550,7 +20550,7 @@
     "B. Quick Reference Card",
     "C. Version History"
    ],
-   "keywords": "activation admin affected alert api apps artefacts attack backup business cadangan call cardholder cashier ceo checklist cloud compliance crates database days detected developer dss entries exist file full hours initial kasirmu lead legal licence license lisensi logging login lua may min missing months offline operations outcome pci pembayaran pending pengguna pos rate records report responsibility revoke rotation server sinkronisasi slack src status store sync system tenant terminals time toko user v1 v4 verify warning within",
+   "keywords": "admin affected alert api apps artefacts attack backup business cadangan call cardholder cashier ceo checklist cloud compliance database days detected developer dss entries exist file full hours initial kasirmu lan lead legal licence license lisensi logging login lua may min missing months offline operations outcome pci peer pembayaran pending pengguna pos rate records report responsibility revoke rotation server sinkronisasi slack src status store sync system tenant terminals time toko user v1 v4 verify warning within",
    "audited": "2026-12-09"
   },
   {
