@@ -727,6 +727,20 @@ pub const ALL: &[Migration] = &[
         id: "20261230_webhook_events_deliveries.sql",
         sql: include_str!("../migrations/20261230_webhook_events_deliveries.sql"),
     },
+    // ADR-89 D4 residual 1 (2026-12-30): the local outbound-webhook
+    // disabled-interval ledger. The shared registry runs it in every
+    // database file (global, each store, cloud SQLite); it is
+    // authoritative only in the global DB beside the endpoint
+    // registry and stays empty where unused, and the cloud must not
+    // deliver from it. One table and one index: the schema surface
+    // pins move by exactly that. No tenant_id, so the PG twin
+    // regenerates empty with no RLS — DDL presence, not a cloud
+    // surface. Rows carry no URL or secret and never travel or
+    // sync. Appended at the registry tail.
+    Migration {
+        id: "20261230_webhook_disabled_intervals.sql",
+        sql: include_str!("../migrations/20261230_webhook_disabled_intervals.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

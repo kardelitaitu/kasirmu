@@ -883,12 +883,17 @@ fn init_sql_creates_complete_schema_surface() {
     // capture and delivery ledger (authoritative only in a store
     // DB, empty where unused, no tenant_id), with its four named
     // indexes moving the index pin below by exactly four.
+    // 20261230_webhook_disabled_intervals.sql adds
+    // webhook_disabled_intervals (+1, 2026-12-30), the ADR-89 D4
+    // disable-window ledger (authoritative only in the global DB,
+    // empty where unused, no tenant_id), with its one endpoint
+    // index moving the index pin below by exactly one.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        134,
+        135,
         "table surface drifted"
     );
     assert_eq!(
@@ -1010,7 +1015,10 @@ fn init_sql_creates_complete_schema_surface() {
         // idx_webhook_deliveries_endpoint_event (unique) and
         // idx_webhook_deliveries_due, the ADR-89 capture/delivery
         // ledger indexes (+4).
-        210,
+        // 20261230_webhook_disabled_intervals.sql adds 1
+        // (2026-12-30): idx_webhook_disabled_intervals_endpoint,
+        // the ADR-89 D4 fan-out interval lookup (+1).
+        211,
         "index surface drifted"
     );
     assert_eq!(
@@ -1603,14 +1611,16 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // 20261229_webhook_endpoints_local (ADR-89 D4), and
     // webhook_events plus webhook_deliveries from
     // 20261230_webhook_events_deliveries (ADR-89 D3/D4,
-    // 2026-12-30) -- 134, the same surface
+    // 2026-12-30), and webhook_disabled_intervals from
+    // 20261230_webhook_disabled_intervals (ADR-89 D4 residual 1,
+    // 2026-12-30) -- 135, the same surface
     // init_sql_creates_complete_schema_surface pins.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        134,
+        135,
         "table surface must be unchanged after upgrade"
     );
 }

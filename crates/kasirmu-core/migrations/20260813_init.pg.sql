@@ -961,6 +961,11 @@ BEGIN
             ('webhook_events', 'occurred_at', 'TEXT', NULL::text, true),
             ('webhook_events', 'body', 'TEXT', NULL::text, true),
             ('webhook_events', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('webhook_disabled_intervals', 'id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'endpoint_id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'store_id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'disabled_from', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'disabled_until', 'TEXT', NULL::text, false),
             ('exchange_rates', 'id', 'TEXT', NULL::text, true),
             ('exchange_rates', 'from_currency', 'TEXT', NULL::text, true),
             ('exchange_rates', 'to_currency', 'TEXT', NULL::text, true),
@@ -3640,6 +3645,15 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_type_entity
     ON webhook_events(type, entity_id) WHERE type <> 'ping';
 
+CREATE TABLE IF NOT EXISTS webhook_disabled_intervals (
+    id             TEXT PRIMARY KEY,  -- UUID v4
+    endpoint_id    TEXT NOT NULL CHECK (length(endpoint_id) > 0),
+    store_id       TEXT NOT NULL CHECK (length(store_id) > 0),
+    disabled_from  TEXT NOT NULL,
+    disabled_until TEXT,              -- NULL while still disabled
+    CHECK (disabled_until IS NULL OR disabled_until >= disabled_from)
+);
+
 CREATE TABLE IF NOT EXISTS exchange_rates (
     id              TEXT PRIMARY KEY,
     from_currency   TEXT NOT NULL REFERENCES currencies(code),
@@ -5301,6 +5315,9 @@ CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
 
 CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_due
     ON webhook_deliveries(status, next_attempt_at);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_disabled_intervals_endpoint
+    ON webhook_disabled_intervals(endpoint_id, disabled_from);
 
 CREATE INDEX IF NOT EXISTS idx_webhook_endpoints_local_store
     ON webhook_endpoints_local(store_id);
