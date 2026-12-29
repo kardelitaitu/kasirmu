@@ -461,3 +461,141 @@ async fn apply_discounts_a_real_sale_and_the_read_door_sees_the_application() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].promotion_id, promo_id);
 }
+
+// ── The list door: the read the register calls before every sale ──────────
+
+/// The list wrapper answers the store corpus in name order, active and inactive
+/// rows alike (the register filters by date, not the door).
+#[tokio::test]
+async fn promotions_list_answers_the_corpus_in_name_order() {
+    let (app, _temp) = promotions_app(&[("owner-token", "user-owner")]);
+    assert!(
+        list_promotions_scoped("owner-token".into(), app.state())
+            .await
+            .expect("an empty corpus is an empty list, not an error")
+            .is_empty()
+    );
+
+    let mut dormant = create_args("Zeta Dormant");
+    dormant.active = false;
+    create_promotion_scoped("owner-token".into(), dormant, app.state())
+        .await
+        .expect("create the inactive row");
+    create_promotion_scoped("owner-token".into(), create_args("Alpha Live"), app.state())
+        .await
+        .expect("create the active row");
+
+    let listed = list_promotions_scoped("owner-token".into(), app.state())
+        .await
+        .expect("the list door must answer for an owner");
+    let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        vec!["Alpha Live", "Zeta Dormant"],
+        "the corpus is ordered by name, not by insertion"
+    );
+    assert!(
+        !listed[1].active,
+        "the inactive row must still be listed; the door filters nothing"
+    );
+}
+
+/// The gate has TWO accepted grants: sales:process (the register reading rules
+/// before a sale) falls back to promotions:edit only when the first is absent.
+/// A session holding nothing but promotions:edit takes that fallback arm.
+#[tokio::test]
+async fn promotions_list_accepts_a_promotions_edit_session_without_sales_process() {
+    let (app, _temp) = promotions_app(&[("owner-token", "user-owner")]);
+    let state = app.state::<AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO roles (id, name, description, permissions)
+             VALUES ('role-promo-only', 'Promo Only', 'promotions:edit and nothing else', ?1)",
+            rusqlite::params![r#"["promotions:edit"]"#],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active,
+                                created_at, updated_at)
+             VALUES ('user-promo-only', 'user-promo-only', 'hash', 'promo', 'role-promo-only', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    state.session_store.write().unwrap().insert(
+        "promo-only-token".into(),
+        SessionContext::new(
+            "user-promo-only".into(),
+            "role-promo-only".into(),
+            "terminal-1".into(),
+            "store-promotions".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    create_promotion_scoped(
+        "owner-token".into(),
+        create_args("Visible Rule"),
+        app.state(),
+    )
+    .await
+    .expect("seed one row so the answer is non-empty");
+
+    let listed = list_promotions_scoped("promo-only-token".into(), app.state())
+        .await
+        .expect("promotions:edit alone must be enough to read the corpus");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Visible Rule");
+}
+
+/// No grant at all is the refusal, and an unknown token is its own refusal
+/// before the permissions are consulted.
+#[tokio::test]
+async fn promotions_list_refuses_a_session_without_either_grant() {
+    let (app, _temp) = promotions_app(&[("cashier-token", "user-cashier")]);
+    let state = app.state::<AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute(
+            "INSERT INTO roles (id, name, description, permissions)
+             VALUES ('role-desk', 'Desk', 'no sales and no promotions', '[]')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active,
+                                created_at, updated_at)
+             VALUES ('user-desk', 'user-desk', 'hash', 'desk', 'role-desk', 1,
+                     '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    }
+    state.session_store.write().unwrap().insert(
+        "desk-token".into(),
+        SessionContext::new(
+            "user-desk".into(),
+            "role-desk".into(),
+            "terminal-1".into(),
+            "store-promotions".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    assert!(matches!(
+        list_promotions_scoped("desk-token".into(), app.state()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        list_promotions_scoped("ghost-token".into(), app.state()).await,
+        Err(AppError::InvalidSession)
+    ));
+}
