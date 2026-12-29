@@ -761,3 +761,42 @@ fn test_abbreviated_or_grouped_amounts_never_parse_truncated() {
         assert_eq!(extract_amount(text), Some(expected), "{text}");
     }
 }
+
+#[test]
+fn test_obfuscated_reject_phrases_never_parse_as_payment() {
+    // Reject phrases are spelled with ASCII spaces, but a push can
+    // join their words with NBSP/thin space or hide zero-width
+    // format characters inside a word. The payment keyword stays
+    // plain, so without normalisation "transfer\u{00a0}keluar" and
+    // "anda mem\u{200b}bayar" evade the reject list while carrying
+    // "berhasil"/"diterima" and a round figure: money that left (or
+    // never settled) reads as money arriving and can auto-confirm a
+    // pending sale. Refusing is fail-safe: manual confirmation.
+    for text in [
+        "Transfer\u{00a0}keluar Rp 50.000 berhasil",
+        "Transfer ke\u{200b}luar Rp 50.000 berhasil",
+        "Anda\u{2009}membayar Rp 50.000 ke TOKO, transaksi berhasil",
+        "Anda mem\u{200b}bayar Rp 50.000 ke TOKO, transaksi berhasil",
+        "Kamu\u{202f}kirim Rp 50.000 ke BUDI, transfer berhasil",
+        "Pembayaran QRIS Rp 50.000 tidak\u{00a0}diterima",
+        "Pembayaran QRIS Rp 50.000 ga\u{200c}gal",
+        "Top\u{200b}up DANA Rp 50.000 berhasil diterima",
+        "Isi\u{200b}saldo OVO Rp 50.000 berhasil diterima",
+    ] {
+        assert!(
+            parse_notification("id.dana", None, text, 1726400000000).is_none(),
+            "{text:?} must not confirm a payment"
+        );
+    }
+    // A settled incoming payment still parses when its own words
+    // carry the same characters: normalisation must not refuse
+    // money that did arrive.
+    let incoming = parse_notification(
+        "id.dana",
+        None,
+        "QRIS\u{00a0}masuk Rp 50.000 dari BUDI berhasil diterima",
+        1726400000000,
+    )
+    .expect("settled incoming text parses");
+    assert_eq!(incoming.amount_minor, 50_000);
+}

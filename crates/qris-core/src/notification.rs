@@ -243,7 +243,7 @@ pub fn parse_notification(
         Some(t) if !t.trim().is_empty() => format!("{t} | {text}"),
         _ => text.to_string(),
     };
-    let lower_text = combined_text.to_lowercase();
+    let scan_texts = keyword_scan_variants(&combined_text);
 
     // 1. The package must be an exact known payment app AND the text must
     //    carry an incoming-payment keyword. Either alone is forgeable or
@@ -253,15 +253,21 @@ pub fn parse_notification(
     if !is_known_payment_app(package_name) {
         return None;
     }
-    if !PAYMENT_KEYWORDS.iter().any(|k| lower_text.contains(k)) {
+    if !scan_texts
+        .iter()
+        .any(|t| PAYMENT_KEYWORDS.iter().any(|k| t.contains(k)))
+    {
         return None;
     }
 
     // 2. Reject debits, outward transfers, and OTPs
-    if REJECT_KEYWORDS.iter().any(|k| lower_text.contains(k)) {
+    if scan_texts
+        .iter()
+        .any(|t| REJECT_KEYWORDS.iter().any(|k| t.contains(k)))
+    {
         return None;
     }
-    if is_wallet_top_up(&lower_text) {
+    if scan_texts.iter().any(|t| is_wallet_top_up(t)) {
         return None;
     }
 
@@ -285,6 +291,48 @@ pub fn parse_notification(
         raw_text: combined_text,
         timestamp_ms,
     })
+}
+
+/// Lowercased copies of the notification text for keyword scanning.
+///
+/// Keyword phrases are spelled with ASCII spaces, but bank pushes
+/// join words with NBSP and friends, and zero-width format
+/// characters can hide inside a word: scanning the raw lowercased
+/// text let "transfer\u{00a0}keluar" and "anda mem\u{200b}bayar"
+/// evade the reject list while still carrying a plain payment
+/// keyword, so money that left read as money arriving. Two
+/// variants are scanned because a format character is ambiguous:
+/// stripped, it rejoins a split word ("mem\u{200b}bayar" ->
+/// "membayar"); spaced, it separates joined words
+/// ("isi\u{200b}saldo" -> "isi saldo"). Either variant matching a
+/// reject phrase refuses. Unicode whitespace collapses to one
+/// ASCII space in both. Amount and sender extraction keep the
+/// original text -- their guards already treat those characters
+/// as separators, and raw-text identity stays byte-faithful.
+fn keyword_scan_variants(text: &str) -> [String; 2] {
+    let mut stripped = String::with_capacity(text.len());
+    let mut spaced = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(
+            c,
+            '\u{00ad}' | '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
+        ) {
+            push_scan_space(&mut spaced);
+        } else if c.is_whitespace() {
+            push_scan_space(&mut stripped);
+            push_scan_space(&mut spaced);
+        } else {
+            stripped.extend(c.to_lowercase());
+            spaced.extend(c.to_lowercase());
+        }
+    }
+    [stripped, spaced]
+}
+
+fn push_scan_space(out: &mut String) {
+    if !out.is_empty() && !out.ends_with(' ') {
+        out.push(' ');
+    }
 }
 
 fn package_in(pkg: &str, packages: &[&str]) -> bool {
