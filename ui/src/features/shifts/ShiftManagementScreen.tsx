@@ -108,7 +108,18 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
 
   // ── Load data ─────────────────────────────────────────────────────
 
+  // Sequence guard, same shape as usePosShifts: a session switch (or a
+  // write's re-read racing an earlier one) starts a second load while the
+  // first is in flight, and a slower earlier answer landing last would
+  // resurrect the previous session's active shift -- whose Payout/Close
+  // actions would then act on a shift the signed-in session does not own.
+  // The spinner is guarded too: a superseded load must not clear it while
+  // the current load is still reading.
+  const loadSeq = useRef(0);
+
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const stale = () => loadSeq.current !== seq;
     setLoading(true);
     setShiftsUnknown(false);
     try {
@@ -124,6 +135,7 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
         settleRead('shifts', listShiftsScoped(sessionToken)),
         settleRead('active_shift', getActiveShiftScoped(sessionToken)),
       ]);
+      if (stale()) return;
       if (!allShiftsRead.ok) {
         // The list could not be asked. `shiftsUnknown` names that below; the
         // active-shift read still answers on its own and is applied here so the
@@ -153,9 +165,11 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
         setActiveShiftUnknown(true);
       }
     } catch {
-      addToast({ message: requiredLocalized(l10n, 'shift-load-error'), type: 'error' });
+      if (!stale()) {
+        addToast({ message: requiredLocalized(l10n, 'shift-load-error'), type: 'error' });
+      }
     } finally {
-      setLoading(false);
+      if (!stale()) setLoading(false);
     }
   }, [sessionToken, l10n, addToast]);
 
