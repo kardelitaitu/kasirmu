@@ -60,6 +60,12 @@ mod lan_crdt;
 /// `setup_lan` so it is testable (same reason as `lan_backoff`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_dial;
+/// Discovery-snapshot announcement decisions (announce only snapshots
+/// this store applied or attempted to ingest), kept out of `setup_lan` so
+/// they are testable (same reason as `lan_table_status`:
+/// `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_discovery;
 /// The tablet LAN identity loader, kept out of `setup_lan` so it is testable
 /// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]

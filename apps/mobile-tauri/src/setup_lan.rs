@@ -9,6 +9,7 @@
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::lan_crdt::{CrdtDeltaOutcome, run_crdt_delta};
+use crate::lan_discovery::{DiscoveredQueueOutcome, DiscoveredTablesOutcome};
 use crate::lan_identity::load_or_create_noise_static;
 use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
 use crate::lan_table_lease::{
@@ -349,36 +350,75 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             RawLanEvent::Other => {}
                         },
                         kasirmu_lan::LanEvent::Discovery(discovery) => {
+                            // Announce only a snapshot this store applied
+                            // or attempted to ingest, like the CRDT,
+                            // lease, and table-status arms above: the
+                            // emits used to run whenever a snapshot field
+                            // was present, so a missing AppState, a
+                            // failed table apply, a zero-row table
+                            // snapshot, and an empty queue all announced
+                            // a change that never landed. The decisions
+                            // live in `lan_discovery`.
                             if let Some(queue) = discovery.active_queue {
-                                if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                                    let db = state.db.lock().await;
-                                    // Same wire-quantity gate as the placed
-                                    // event above, applied per ticket in
-                                    // `kds_ticket` where it is testable: a
-                                    // snapshot ticket reaches ingest whole,
-                                    // so impossible quantities would land
-                                    // verbatim on the kitchen queue.
-                                    crate::kds_ticket::apply_discovered_queue(&db, &queue.tickets);
+                                let outcome = match lan_app_handle.try_state::<AppState>() {
+                                    Some(state) => {
+                                        let db = state.db.lock().await;
+                                        // Same wire-quantity gate as the placed
+                                        // event above, applied per ticket in
+                                        // `kds_ticket` where it is testable: a
+                                        // snapshot ticket reaches ingest whole,
+                                        // so impossible quantities would land
+                                        // verbatim on the kitchen queue.
+                                        crate::kds_ticket::apply_discovered_queue(
+                                            &db,
+                                            &queue.tickets,
+                                        );
+                                        DiscoveredQueueOutcome::from_snapshot(
+                                            true,
+                                            queue.tickets.len(),
+                                        )
+                                    }
+                                    None => DiscoveredQueueOutcome::from_snapshot(
+                                        false,
+                                        queue.tickets.len(),
+                                    ),
+                                };
+                                if outcome.should_announce() {
+                                    crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                                 }
-                                crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             }
                             if let Some(tables) = discovery.table_states {
-                                if let Some(state) = lan_app_handle.try_state::<AppState>() {
-                                    let db = state.db.lock().await;
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    // LAN-01 follow-up (1): apply the snapshot
-                                    // monotonically (unknown rows created, known
-                                    // rows only when newer) instead of
-                                    // overwriting unconditionally.
-                                    if let Err(e) = store.apply_discovered_tables(&tables) {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "failed to apply a discovered table snapshot"
-                                        );
+                                let outcome = match lan_app_handle.try_state::<AppState>() {
+                                    Some(state) => {
+                                        let db = state.db.lock().await;
+                                        let store = kasirmu_core::db::Store::new(&db);
+                                        // LAN-01 follow-up (1): apply the snapshot
+                                        // monotonically (unknown rows created, known
+                                        // rows only when newer) instead of
+                                        // overwriting unconditionally.
+                                        DiscoveredTablesOutcome::from_apply_result(
+                                            store.apply_discovered_tables(&tables),
+                                        )
                                     }
+                                    None => DiscoveredTablesOutcome::NoAppState,
+                                };
+                                if let DiscoveredTablesOutcome::ApplyFailed(e) = &outcome {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "failed to apply a discovered table snapshot"
+                                    );
                                 }
-                                let _ = lan_app_handle
-                                    .emit("tables:status-changed", serde_json::Value::Null);
+                                if outcome.should_announce() {
+                                    // `tabs:changed` is the floor plan's
+                                    // reload signal. The old announce was
+                                    // a null `tables:status-changed`
+                                    // payload, which the floor-plan
+                                    // listener ignores (it maps a carried
+                                    // row by id), so an applied snapshot
+                                    // never refreshed the floor plan.
+                                    let _ = lan_app_handle
+                                        .emit("tabs:changed", serde_json::Value::Null);
+                                }
                             }
                             if let Some(leases) = discovery.active_leases {
                                 // The snapshot is the desktop tracker's
