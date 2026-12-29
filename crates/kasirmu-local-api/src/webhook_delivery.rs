@@ -594,6 +594,7 @@ async fn send_claimed<S: Sender + 'static>(
             event_type: row.event_type.clone(),
             event_id: row.event_id.clone(),
             delivery_id: row.delivery_id.clone(),
+            store_id: row.endpoint.store_id.clone(),
             body: row.body.clone().into_bytes(),
             secret,
             now,

@@ -34,6 +34,7 @@ fn req(url: &str, class: DestinationClass) -> SendRequest {
         event_type: "sale.completed".to_string(),
         event_id: "evt_1".to_string(),
         delivery_id: "del_1".to_string(),
+        store_id: "store-1".to_string(),
         body: br#"{"id":"evt_1"}"#.to_vec(),
         secret: "whsec_test".to_string(),
         now: now(),
@@ -234,4 +235,62 @@ async fn sender_surfaces_retry_after_on_429() {
             retry_after: Some(Duration::from_secs(120))
         }
     );
+}
+
+#[tokio::test]
+async fn sender_stamps_bound_store_header_when_body_store_is_default() {
+    // ADR-89 residual (2): capture can stamp the canonical body
+    // store_id "default" (no sale-row store, primary location is
+    // the baseline row), and the body is byte-identical across
+    // attempts, so the receiver-distinguishable binding travels
+    // in X-OZ-Store-Id from the endpoint's bound store instead.
+    let body = br#"{"id":"evt_1","type":"sale.completed","store_id":"default","entity_id":"s1","data":{}}"#
+        .to_vec();
+    let sender = ReqwestSender::new(SystemResolver);
+    let mut raws = Vec::new();
+    for attempt in 0..2 {
+        let (port, captured) = receiver(200, "").await;
+        let mut request = req(
+            &format!("http://127.0.0.1:{port}/hook"),
+            DestinationClass::Private,
+        );
+        request.body = body.clone();
+        request.now = now() + chrono::Duration::seconds(attempt * 3600);
+        let out = sender.send(request).await;
+        assert_eq!(out, SendOutcome::Delivered { status: 200 });
+        raws.push(captured.lock().unwrap().clone());
+    }
+    for raw in &raws {
+        assert!(raw.contains("x-oz-store-id: store-1"), "{raw}");
+        assert!(!raw.contains("x-oz-store-id: default"), "{raw}");
+        // Canonical body untouched: still reads "default".
+        assert!(raw.contains(r#""store_id":"default""#), "{raw}");
+    }
+    // Header stable across retries; signature re-stamped per attempt.
+    let sig = |raw: &str| {
+        raw.lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("x-oz-signature:"))
+            .unwrap()
+            .to_string()
+    };
+    assert_ne!(sig(&raws[0]), sig(&raws[1]));
+}
+
+#[tokio::test]
+async fn sender_refuses_unusable_store_id_without_connecting() {
+    // A tampered registry row must not panic the header builder
+    // or smuggle a second header: refuse before any connection.
+    let sender = ReqwestSender::new(SystemResolver);
+    for bad in ["", "store-1\r\nx-evil: 1"] {
+        let mut request = req("http://127.0.0.1:9/hook", DestinationClass::Private);
+        request.store_id = bad.to_string();
+        let out = sender.send(request).await;
+        assert_eq!(
+            out,
+            SendOutcome::Refused {
+                code: "invalid_store_id"
+            },
+            "store_id {bad:?}"
+        );
+    }
 }

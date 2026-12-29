@@ -21,7 +21,13 @@
 //! "<t>.<raw body>")>`, recomputed per attempt so a retry days
 //! later is not a stale replay. The body is the capture-time
 //! canonical bytes, byte-identical on every attempt; the event id
-//! is stable, the delivery id is per endpoint.
+//! is stable, the delivery id is per endpoint. `X-OZ-Store-Id`
+//! carries the endpoint's bound store on every attempt: capture
+//! can stamp the body's `store_id` as `"default"` (no sale-row
+//! store, primary location is the baseline row) and the body
+//! never changes, so the header is the authoritative,
+//! receiver-distinguishable store binding (ADR-89 residual (2)
+//! amendment).
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -61,6 +67,11 @@ pub struct SendRequest {
     pub event_id: String,
     /// Per-endpoint delivery id for `X-OZ-Delivery-Id`.
     pub delivery_id: String,
+    /// The endpoint's bound store id for `X-OZ-Store-Id`: the
+    /// authoritative store binding on every attempt, even when
+    /// the canonical body's capture-time `store_id` reads
+    /// `"default"` (ADR-89 residual (2) amendment).
+    pub store_id: String,
     /// Canonical body bytes, byte-identical across attempts.
     pub body: Vec<u8>,
     /// Plaintext signing secret, opened at send time.
@@ -77,6 +88,7 @@ impl std::fmt::Debug for SendRequest {
             .field("event_type", &self.event_type)
             .field("event_id", &self.event_id)
             .field("delivery_id", &self.delivery_id)
+            .field("store_id", &self.store_id)
             .field("body_len", &self.body.len())
             .finish_non_exhaustive()
     }
@@ -274,6 +286,18 @@ impl<R: Resolver> ReqwestSender<R> {
             Ok(d) => d,
             Err(e) => return SendOutcome::Refused { code: e.code() },
         };
+        // The bound store travels as a header, so it must be a
+        // usable header value: a tampered registry row refuses
+        // here instead of panicking the builder or smuggling a
+        // second header. Creation already identity-validates it.
+        let store_header = match reqwest::header::HeaderValue::from_str(&req.store_id) {
+            Ok(value) if !req.store_id.trim().is_empty() => value,
+            _ => {
+                return SendOutcome::Refused {
+                    code: "invalid_store_id",
+                };
+            }
+        };
         let scheme = if destination.url.starts_with("https://") {
             "https"
         } else {
@@ -335,6 +359,7 @@ impl<R: Resolver> ReqwestSender<R> {
             .header("X-OZ-Event", &req.event_type)
             .header("X-OZ-Event-Id", &req.event_id)
             .header("X-OZ-Delivery-Id", &req.delivery_id)
+            .header("X-OZ-Store-Id", store_header)
             .header("X-OZ-Signature", signature)
             .body(req.body)
             .send()
