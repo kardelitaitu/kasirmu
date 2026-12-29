@@ -283,17 +283,19 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         .unwrap_or_default()
                         .as_millis() as u64;
                     match &event {
-                        crate::lan_server::TableSyncEvent::LockAcquired(lock) => {
-                            if let Ok(mut trk) = uplink_table_leases.write() {
-                                let _ = trk.try_acquire(lock.clone(), now_ms);
+                        crate::lan_server::TableSyncEvent::LockAcquired(_) => {
+                            if let Some(TableLeaseAnnouncement::Acquired(lock)) =
+                                apply_uplink_table_lease(&uplink_table_leases, &event, now_ms)
+                            {
+                                let _ = uplink_app_handle.emit("tables:lock-acquired", &lock);
                             }
-                            let _ = uplink_app_handle.emit("tables:lock-acquired", lock);
                         }
-                        crate::lan_server::TableSyncEvent::LockReleased(rel) => {
-                            if let Ok(mut trk) = uplink_table_leases.write() {
-                                let _ = trk.release(rel);
+                        crate::lan_server::TableSyncEvent::LockReleased(_) => {
+                            if let Some(TableLeaseAnnouncement::Released(rel)) =
+                                apply_uplink_table_lease(&uplink_table_leases, &event, now_ms)
+                            {
+                                let _ = uplink_app_handle.emit("tables:lock-released", &rel);
                             }
-                            let _ = uplink_app_handle.emit("tables:lock-released", rel);
                         }
                         crate::lan_server::TableSyncEvent::ClaimRequested(claim) => {
                             let _ = uplink_app_handle.emit("tables:claim-requested", claim);
@@ -401,6 +403,65 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+/// A table-lease transition the tracker accepted, to announce to the UI.
+#[derive(Debug, PartialEq, Eq)]
+enum TableLeaseAnnouncement {
+    Acquired(crate::lan_server::TableLockAcquired),
+    Released(crate::lan_server::TableLockReleased),
+}
+
+/// Apply one replicated table-lease event to the lease tracker.
+///
+/// Extracted from the uplink closure so the receive arms are testable
+/// without a Tauri app. Only a transition the tracker ACCEPTED is
+/// returned for announcement: the arms used to emit the raw frame
+/// regardless, so a refused acquire (another terminal holds the lease)
+/// showed the refused terminal as holder on the floor plan, and a
+/// foreign release could clear the holder's conflict warning on screen,
+/// while the tracker and the discovery payload kept naming the holder.
+fn apply_uplink_table_lease(
+    tracker: &std::sync::RwLock<crate::lan_server::TableLeaseTracker>,
+    event: &crate::lan_server::TableSyncEvent,
+    now_ms: u64,
+) -> Option<TableLeaseAnnouncement> {
+    let mut trk = match tracker.write() {
+        Ok(trk) => trk,
+        Err(e) => {
+            tracing::warn!(error = %e, "table lease tracker lock poisoned; lease event dropped");
+            return None;
+        }
+    };
+    match event {
+        crate::lan_server::TableSyncEvent::LockAcquired(lock) => {
+            match trk.try_acquire(lock.clone(), now_ms) {
+                Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock.clone())),
+                Err(holder) => {
+                    tracing::warn!(
+                        table_id = %lock.table_id,
+                        holder = %holder.terminal_id,
+                        requester = %lock.terminal_id,
+                        "refusing a replicated table lock held by another terminal"
+                    );
+                    None
+                }
+            }
+        }
+        crate::lan_server::TableSyncEvent::LockReleased(rel) => {
+            if trk.release(rel) {
+                Some(TableLeaseAnnouncement::Released(rel.clone()))
+            } else {
+                tracing::warn!(
+                    table_id = %rel.table_id,
+                    terminal = %rel.terminal_id,
+                    "refusing a replicated table release from a non-holder"
+                );
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Apply one replicated KDS event to one open store database.

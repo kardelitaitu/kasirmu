@@ -811,3 +811,85 @@ fn line_resident_on_two_tickets_kds_snapshot_rebuild_preserves_existing_tickets(
     assert_eq!(guard.tickets.len(), 1);
     assert_eq!(guard.tickets[0].order.id, "kds-line-recall");
 }
+
+fn table_lock_event(terminal_id: &str) -> crate::lan_server::TableSyncEvent {
+    crate::lan_server::TableSyncEvent::LockAcquired(crate::lan_server::TableLockAcquired {
+        table_id: "table-lease-1".to_string(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: None,
+        held_cart_id: None,
+        lease_ttl_ms: 300_000,
+        acquired_at: "2026-12-29T07:00:00Z".to_string(),
+    })
+}
+
+fn table_release_event(terminal_id: &str) -> crate::lan_server::TableSyncEvent {
+    crate::lan_server::TableSyncEvent::LockReleased(crate::lan_server::TableLockReleased {
+        table_id: "table-lease-1".to_string(),
+        terminal_id: terminal_id.to_string(),
+        released_at: "2026-12-29T07:01:00Z".to_string(),
+    })
+}
+
+fn lease_tracker() -> std::sync::RwLock<crate::lan_server::TableLeaseTracker> {
+    std::sync::RwLock::new(crate::lan_server::TableLeaseTracker::new())
+}
+
+#[test]
+fn conflicting_table_lock_is_not_announced_as_acquired() {
+    // The tracker refuses a second terminal's acquire while the first
+    // lease is live, but the uplink arm used to announce the raw frame
+    // to the UI anyway: the floor plan then showed the refused terminal
+    // as the holder while the tracker (and the discovery payload served
+    // to reconnecting peers) still named the first terminal.
+    let tracker = lease_tracker();
+    let now_ms = 1_800_000_000_000;
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-b"), now_ms + 1_000),
+        None,
+        "a refused acquire must not be announced to the UI"
+    );
+    let leases = tracker.read().unwrap().active_leases(now_ms + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].terminal_id, "terminal-a");
+}
+
+#[test]
+fn non_owner_table_release_is_not_announced_as_released() {
+    // The tracker only releases for the holding terminal, but the
+    // uplink arm used to announce every release frame to the UI: a
+    // foreign or stale release could clear the holder's conflict
+    // warning on screen while the lease stayed live in the tracker.
+    // The owner's own release is still announced and clears the lease.
+    let tracker = lease_tracker();
+    let now_ms = 1_800_000_000_000;
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-a"), now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &table_release_event("terminal-b"), now_ms + 1_000),
+        None,
+        "a refused release must not be announced to the UI"
+    );
+    assert_eq!(
+        tracker.read().unwrap().active_leases(now_ms + 1_000).len(),
+        1,
+        "the holder's lease survives a foreign release"
+    );
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_release_event("terminal-a"), now_ms + 2_000),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    assert!(
+        tracker
+            .read()
+            .unwrap()
+            .active_leases(now_ms + 2_000)
+            .is_empty()
+    );
+}
