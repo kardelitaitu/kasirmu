@@ -2008,3 +2008,52 @@ fn handler_refuses_an_empty_sale_without_receipting_it() {
     assert_eq!(inventory_qty(&db, "p1"), 8);
     assert_eq!(stock_summary_qty(&db, "p1"), 8);
 }
+
+/// Same sale_id, different lines: that is not a redelivery, it is
+/// two different sales claiming one identity (or one sale amended
+/// in flight). Settling it as a replay no-op silently keeps the
+/// FIRST deduction and reports success for the second, so stock
+/// drifts by the difference with no error anywhere — the sync
+/// appliers refuse this shape as a conflict for the same reason.
+/// An exact redelivery must still settle as a no-op, and the
+/// refused mismatch must not disturb the original receipt: the
+/// exact redelivery still settles afterwards.
+#[test]
+fn handler_refuses_a_redelivery_with_different_lines() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 2);
+    event.sale_id = "sale-diff-1".into();
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+
+    // Exact redelivery: still a no-op.
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+
+    // Same identity, larger quantity: refuse, deduct nothing more.
+    let mut bigger = sale_event("COFFEE", 3);
+    bigger.sale_id = "sale-diff-1".into();
+    assert!(
+        handler.handle(&bigger).is_err(),
+        "a redelivery carrying different lines must refuse, not settle as a replay"
+    );
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+
+    // Same identity, different SKU: refuse too.
+    let mut other_sku = sale_event("TEA", 2);
+    other_sku.sale_id = "sale-diff-1".into();
+    assert!(handler.handle(&other_sku).is_err());
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+
+    // The original receipt is intact: exact redelivery still settles.
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+}

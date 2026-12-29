@@ -396,20 +396,56 @@ impl EventHandler<SaleCompleted> for InventoryStockHandler {
         // the deduction transaction, so a refused sale rolls its
         // receipt back with the deduction and a retry can settle,
         // while a committed deduction and its receipt land or
-        // vanish together. 0 rows inserted means this sale already
-        // deducted: settle as a no-op.
+        // vanish together. 0 rows inserted means a receipt already
+        // exists for this sale_id; whether it settles as a replay
+        // depends on the lines it names (below).
         let effect_key = format!("inventory-handler:sale:{sale_id}:deduct");
+        // The receipt names the exact deduction it settled — every
+        // line's SKU and quantity, length-prefixed so no SKU spelling
+        // can alias another line set — in the ledger's action column.
+        // A later delivery under the same sale_id is a replay only if
+        // it carries the same lines; different lines under one
+        // identity are two sales claiming one id (or one sale amended
+        // in flight), and settling that as a no-op would silently
+        // keep the first deduction and report success for the
+        // second, drifting stock by the difference. The sync
+        // appliers refuse the same shape as a conflict. Price/tax
+        // fields are not part of the deduction, so a redelivery that
+        // only reprices still reads as a replay.
+        let mut receipt_action = String::from("inventory.sale_completed");
+        for line in &event.line_items {
+            receipt_action.push_str(&format!("|{}:{}={}", line.sku.len(), line.sku, line.qty));
+        }
         let inserted = tx.execute(
             "INSERT OR IGNORE INTO sync_applied_items (item_id, action, effect_key) \
-             VALUES (?1, 'inventory.sale_completed', ?1)",
-            rusqlite::params![effect_key],
+             VALUES (?1, ?2, ?1)",
+            rusqlite::params![effect_key, receipt_action],
         )?;
         if inserted == 0 {
-            info!(
-                sale_id,
-                "inventory handler: SaleCompleted replay ignored — stock already deducted"
-            );
-            return Ok(());
+            let recorded: Option<String> = match tx.query_row(
+                "SELECT action FROM sync_applied_items WHERE effect_key = ?1",
+                rusqlite::params![effect_key],
+                |row| row.get(0),
+            ) {
+                Ok(action) => Some(action),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(e) => return Err(e.into()),
+            };
+            if recorded.as_deref() == Some(receipt_action.as_str()) {
+                info!(
+                    sale_id,
+                    "inventory handler: SaleCompleted replay ignored — stock already deducted"
+                );
+                return Ok(());
+            }
+            // No receipt under this effect key means the INSERT was
+            // ignored for some other constraint (e.g. an item_id
+            // collision naming a different effect): that is not a
+            // replay of this deduction either, so it refuses the
+            // same way rather than settling un-deducted.
+            return Err(anyhow::anyhow!(
+                "inventory handler: SaleCompleted for {sale_id} was already receipted with different lines; refusing to settle a different deduction under the same sale_id"
+            ));
         }
 
         for line in &event.line_items {
