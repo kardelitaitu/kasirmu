@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1040,
+ "count": 1041,
  "docs": [
   {
    "path": "docs/README.md",
@@ -4405,6 +4405,24 @@
    ],
    "keywords": "acceptance active backlog command file files manager never owner records review root specs todo token written",
    "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/plans/_active/plan-boolean-check-migration.md",
+   "class": "in-flight",
+   "title": "Boolean B: CHECK migration slice design",
+   "lines": 119,
+   "headings": [
+    "Boolean B: CHECK migration slice design",
+    "Census facts the design rests on",
+    "Repair ruling (already approved)",
+    "SQLite slice",
+    "PostgreSQL parity",
+    "Sync ingest",
+    "Slice 4: re-bank",
+    "Risks"
+   ],
+   "keywords": "column exact final foreign gate generator indexes keys log name pending priority rebuild rows sinkronisasi table tables",
+   "token": "plan"
   },
   {
    "path": "docs/plans/_active/plan-cli-production-readiness.md",
