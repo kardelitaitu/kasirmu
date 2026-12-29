@@ -484,3 +484,173 @@ async fn wrappers_carry_visible_gate() {
         Err(AppError::PermissionDenied(_))
     ));
 }
+
+#[tokio::test]
+async fn the_registered_wrappers_refuse_a_caller_without_settings_edit() {
+    // The visible gate lives in the WRAPPER (the registration sweep and the
+    // IPC census read it); a suite that only calls the private *_door bodies
+    // leaves the registered surface dark. Every wrapper refuses a reader
+    // before any work, and an unknown token is its own refusal.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let refused = [
+        local_api_create_webhook_scoped(
+            "reader-token".into(),
+            "store-1".into(),
+            "h".into(),
+            "https://example.com/x".into(),
+            "public_https".into(),
+            vec!["ping".into()],
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
+        local_api_update_webhook_scoped(
+            "reader-token".into(),
+            "any".into(),
+            "h".into(),
+            "https://example.com/x".into(),
+            "public_https".into(),
+            vec!["ping".into()],
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
+        local_api_set_webhook_active_scoped(
+            "reader-token".into(),
+            "any".into(),
+            false,
+            None,
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
+        local_api_rotate_webhook_secret_scoped("reader-token".into(), "any".into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_delete_webhook_scoped("reader-token".into(), "any".into(), state.clone())
+            .await
+            .map(|_| ()),
+        local_api_ping_webhook_scoped("reader-token".into(), "any".into(), state.clone())
+            .await
+            .map(|_| ()),
+    ];
+    for result in refused {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+    assert!(matches!(
+        local_api_ping_webhook_scoped("ghost".into(), "any".into(), state.clone()).await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn the_registered_wrappers_round_trip_the_endpoint_lifecycle() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let created = local_api_create_webhook_scoped(
+        "editor-token".into(),
+        "store-1".into(),
+        "wrapped".into(),
+        "https://example.com/hooks?token=query-secret".into(),
+        "public_https".into(),
+        vec!["sale.completed".into()],
+        state.clone(),
+    )
+    .await;
+    if !seeded_row_reaches_a_paid_tier() {
+        // Release: the seeded Free row has a zero cap, so the wrapper must
+        // surface the tier refusal instead of creating a second endpoint.
+        assert!(
+            matches!(created, Err(AppError::Invalid(ref m)) if m.contains("tier")),
+            "{created:?}"
+        );
+        return;
+    }
+    let created = created.unwrap();
+    assert!(created.secret.starts_with("whsec_"));
+    let id = created.endpoint.id.clone();
+    assert_eq!(created.endpoint.name, "wrapped");
+
+    let listed =
+        local_api_list_webhooks_scoped("reader-token".into(), "store-1".into(), state.clone())
+            .await
+            .expect("settings:read lists the endpoint metadata");
+    assert_eq!(listed.len(), 1);
+    assert!(
+        !serde_json::to_string(&listed)
+            .unwrap()
+            .contains(&created.secret)
+    );
+
+    let updated = local_api_update_webhook_scoped(
+        "editor-token".into(),
+        id.clone(),
+        "renamed".into(),
+        "https://hooks.example.org/x".into(),
+        "public_https".into(),
+        vec!["ping".into()],
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.name, "renamed");
+    assert_eq!(updated.host, "hooks.example.org");
+    assert_eq!(updated.event_types, vec!["ping".to_string()]);
+
+    let paused = local_api_set_webhook_active_scoped(
+        "editor-token".into(),
+        id.clone(),
+        false,
+        Some("quiet hours".into()),
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(!paused.active);
+    assert_eq!(paused.pause_reason.as_deref(), Some("quiet hours"));
+
+    let resumed = local_api_set_webhook_active_scoped(
+        "editor-token".into(),
+        id.clone(),
+        true,
+        None,
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(resumed.active);
+    assert!(resumed.pause_reason.is_none());
+
+    let rotated =
+        local_api_rotate_webhook_secret_scoped("editor-token".into(), id.clone(), state.clone())
+            .await
+            .unwrap();
+    assert_ne!(rotated.secret, created.secret);
+    assert_eq!(rotated.endpoint.id, id);
+
+    let ping = local_api_ping_webhook_scoped("editor-token".into(), id.clone(), state.clone())
+        .await
+        .unwrap();
+    assert!(ping.validated && !ping.delivered);
+    assert_eq!(ping.reason, "delivery_engine_not_yet");
+
+    assert!(
+        local_api_delete_webhook_scoped("editor-token".into(), id.clone(), state.clone())
+            .await
+            .unwrap()
+    );
+    // A second delete answers the not-found shape rather than false: the id
+    // no longer names an endpoint at all.
+    let again =
+        local_api_delete_webhook_scoped("editor-token".into(), id.clone(), state.clone()).await;
+    assert!(
+        matches!(again, Err(AppError::Invalid(ref m)) if m.contains("not found")),
+        "{again:?}"
+    );
+}
