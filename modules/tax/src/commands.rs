@@ -231,10 +231,22 @@ fn to_dto(r: kasirmu_core::tax_rate::TaxRate) -> TaxRateDto {
 /// Shared with the bridge authorize gate, which must refuse the
 /// both-set combination with this exact message after its permission
 /// check — one definition, so the two refusal shapes cannot drift.
+///
+/// A garbled single id is refused FIRST, naming its own field:
+/// `TaxRateScope::classify` answers `None` for a blank id exactly as it
+/// does for the both-set combination, so classifying first reported a
+/// blank `location_id` as a `legal_entity_id` mutual-exclusion fault —
+/// a refusal that named the wrong field and the wrong mistake.
 pub fn scoped_scope(
     legal_entity_id: Option<&str>,
     location_id: Option<&str>,
 ) -> Result<kasirmu_core::db::tax::TaxRateScope, CoreError> {
+    if let Some(id) = legal_entity_id {
+        refuse_garbled_id("legal_entity_id", id)?;
+    }
+    if let Some(id) = location_id {
+        refuse_garbled_id("location_id", id)?;
+    }
     kasirmu_core::db::tax::TaxRateScope::classify(legal_entity_id, location_id).ok_or_else(|| {
         CoreError::Validation {
             field: "legal_entity_id",

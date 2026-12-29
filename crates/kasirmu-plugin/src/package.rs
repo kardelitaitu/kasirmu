@@ -417,7 +417,10 @@ impl KasirpkArchive {
 
             // Reject traversal / absolute / drive-prefixed entry names at parse
             // time so a malicious archive fails closed (PLG-01).
-            let name = sanitise_entry_name(file.name())?;
+            let raw_name = file
+                .name()
+                .map_err(|e| PluginError::Archive(e.to_string()))?;
+            let name = sanitise_entry_name(&raw_name)?;
 
             // Ambiguous identity is refused, not resolved per door: a
             // second entry whose normalised name repeats an earlier one
@@ -540,7 +543,18 @@ impl KasirpkArchive {
             let mut data = Vec::new();
             file.take(MAX_ENTRY_UNCOMPRESSED_SIZE + 1)
                 .read_to_end(&mut data)
-                .map_err(|e| PluginError::Archive(e.to_string()))?;
+                .map_err(|e| {
+                    // zip 9 refuses a stream expanding past its declared
+                    // size during the read itself; surface that as the
+                    // same named cap refusal the post-read check gives.
+                    if e.to_string().contains("larger than its declared") {
+                        PluginError::Archive(format!(
+                            "entry {name} exceeds maximum uncompressed size ({MAX_ENTRY_UNCOMPRESSED_SIZE} bytes)"
+                        ))
+                    } else {
+                        PluginError::Archive(e.to_string())
+                    }
+                })?;
             if data.len() as u64 > MAX_ENTRY_UNCOMPRESSED_SIZE {
                 return Err(PluginError::Archive(format!(
                     "entry '{name}' exceeds maximum uncompressed size ({MAX_ENTRY_UNCOMPRESSED_SIZE} bytes)"

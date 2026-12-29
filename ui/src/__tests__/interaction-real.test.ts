@@ -87,19 +87,31 @@ describe('interaction utilities (real implementation)', () => {
   });
 
   it('treats a storage that refuses to be read as the defaults', () => {
-    // jsdom exposes localStorage's methods as OWN properties, so the prototype
-    // spy this case used to install never intercepted the call at all.
-    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(() => {
+    // Spy on BOTH storage shapes, as useKdsOffline/topologyExport do: an
+    // instance-only spy is silently ignored when localStorage is jsdom's
+    // Storage instance (methods on the prototype), while the plain-object
+    // memory store test-setup.ts installs on some Node versions is only
+    // reachable through the instance. Exactly one spy intercepts, so their
+    // call counts add -- and the count assertion below is what stops this
+    // case passing vacuously when neither does.
+    const refuse = () => {
       throw new Error('storage denied');
-    });
+    };
+    const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+      ? vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse)
+      : null;
+    const getItem = vi.spyOn(localStorage, 'getItem').mockImplementation(refuse);
     try {
       // A private-mode WebView throws on getItem; the module must still answer
       // (sound + vibration default ON) rather than propagating into a tap handler.
       expect(isInteractionSoundEnabled()).toBe(true);
       expect(isInteractionVibrationEnabled()).toBe(true);
       expect(() => triggerInteraction('add-to-cart')).not.toThrow();
+      // Both preference reads really were refused.
+      expect(getItem.mock.calls.length + (protoSpy?.mock.calls.length ?? 0)).toBeGreaterThan(1);
     } finally {
       getItem.mockRestore();
+      protoSpy?.mockRestore();
     }
   });
 

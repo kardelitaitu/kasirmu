@@ -857,7 +857,7 @@ async fn slice22d_mark_reviewed_round_trip_counts_cursor_and_reaches_zero() {
             "2026-01-01T10:00:00.000Z"
         );
         assert_eq!(marked.reviewed_through_id, "a-2");
-        assert!(!marked.id.is_empty());
+        assert_ne!(marked.id, "");
         assert!(marked.reviewed_at.ends_with('Z'), "{}", marked.reviewed_at);
         let after = after.expect("status after mark");
         let cp = after.checkpoint.expect("the checkpoint just written");

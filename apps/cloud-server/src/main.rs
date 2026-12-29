@@ -627,16 +627,35 @@ async fn serve(
 
 /// [`serve`] with the shutdown future injected, so tests can drive a real
 /// bind/serve/shutdown cycle without sending the test process a signal.
+///
+/// Production binds every interface: the cloud server runs in a container
+/// whose port the compose profile / platform publishes, and the door
+/// limits below are what bound that exposure. The address choice stays
+/// here, in the production entry point — [`serve_on`] takes it as a
+/// parameter so tests can bind loopback only.
 async fn serve_with_shutdown(
     app: Router,
     config: config::CloudServerConfig,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let bind_addr = format!("0.0.0.0:{}", config.port)
+        .parse::<std::net::SocketAddr>()
+        .map_err(|e| format!("invalid bind address: {e}"))?;
+    serve_on(app, config, bind_addr, shutdown).await
+}
+
+/// [`serve_with_shutdown`] on an explicit bind address.
+async fn serve_on(
+    app: Router,
+    config: config::CloudServerConfig,
+    bind_addr: std::net::SocketAddr,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let port = config.port;
 
     // RUST-07: a port bind failure (e.g. port already in use) is a recoverable
     // operational error and now propagates to main instead of panicking.
-    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+    let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .map_err(|e| format!("failed to bind port {port}: {e}"))?;
     info!(port, "kasir.mu cloud server listening");
