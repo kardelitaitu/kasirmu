@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1043,
+ "count": 1045,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2648,10 +2648,44 @@
    "keywords": "admin auth both census cloud daily door grantable image images inventory kasirmu list mint mount never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src status stock stok store sync terminal tokens toko v1 view"
   },
   {
+   "path": "docs/decisions/2026-12-29-adr88-local-api-lan-exposure.md",
+   "class": "claims",
+   "title": "ADR-88: Local API LAN exposure",
+   "lines": 547,
+   "headings": [
+    "ADR-88: Local API LAN exposure",
+    "1. Context",
+    "2. Threat analysis",
+    "3. Decision",
+    "4. Alternatives rejected",
+    "5. Consequences and residuals",
+    "6. Slice sequence",
+    "7. Supersession and amendment notes"
+   ],
+   "keywords": "address admin already any audit auth bind cashier certificate channel client cloud crates credential default discovery door empty every exists fail fingerprint host http identity integration kasir kasirmu key legacy lib limits listener loopback mode mount must named network never nothing peer port pos psk public rate read record refused register rotation route scope scoped settings shop src surface tenant terminal test tls token unchanged v1 write"
+  },
+  {
+   "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
+   "class": "claims",
+   "title": "ADR-89: Local API outbound webhooks",
+   "lines": 681,
+   "headings": [
+    "ADR-89: Local API outbound webhooks",
+    "1. Context",
+    "2. Threat analysis",
+    "3. Decision",
+    "4. Alternatives rejected",
+    "5. Consequences",
+    "6. Slice sequence",
+    "7. Supersession notes"
+   ],
+   "keywords": "address already amplop appliers apps attempt audit because body cancel cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every exactly http inventory jeda kasirmu key lan lanjutkan log loopback must never operator opname outbox path pause payload pending penjualan read receiver record refund registry resume retry retur rows sale sales seats secret section send sinkronisasi src stock stok store surface sync table toko transaction v1 v2 void"
+  },
+  {
    "path": "docs/decisions/README.md",
    "class": "claims",
    "title": "Architectural Decision Records",
-   "lines": 276,
+   "lines": 278,
    "headings": [
     "Architectural Decision Records",
     "Numbered ADRs",
@@ -2660,7 +2694,7 @@
     "Trial & Billing Path — Cross-Reference",
     "Conventions"
    ],
-   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented index key kuota langganan migration option owner payment pembayaran phase plan quota read refund retur row ruling scope scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v2 v3",
+   "keywords": "accepted amplop cloud command currency custom dev envelope every file files gate implemented index jeda key kuota langganan migration option owner pause penjualan phase plan quota read refund retur row ruling sale scope scoped shipped sideload sideloading sinkronisasi status subscription sync table tier todo topology v1 v2 v3",
    "audited": "2026-12-08"
   },
   {
@@ -6559,7 +6593,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 872,
+   "lines": 874,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
