@@ -2414,8 +2414,8 @@ fn create_and_update_refuse_a_control_or_blank_username() {
 
 /// A stored `is_active` outside {0, 1} must refuse on every core
 /// staff projection door, never read as active: writers land a bool
-/// and the schema has no CHECK, so a 2 / -1 row is legacy/mirrored
-/// material. Reading any nonzero as active (rusqlite bool) lets the
+/// and the 20261229 CHECK refuses such a row at write, so a 2 / -1 row
+/// is tampered/restored material. Reading any nonzero as active (rusqlite bool) lets the
 /// login door (`get_user_by_username` + `!user.is_active`) mint a
 /// session and presents `pin_hash` for an account the exact-match
 /// liveness gate (`user_is_live`, quota and last-owner counts,
@@ -2425,6 +2425,10 @@ fn create_and_update_refuse_a_control_or_blank_username() {
 fn staff_projections_refuse_stored_non_boolean_is_active() {
     let conn = fresh();
     seed_roles(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for (id, username, is_active, deleted_at) in [
         ("user-two", "two", 2_i64, None),
         ("user-negative", "negative", -1_i64, None),
@@ -2442,6 +2446,8 @@ fn staff_projections_refuse_stored_non_boolean_is_active() {
         )
         .unwrap();
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     let s = store(&conn);
     // The exact-match gates already treat these rows as inactive.
     assert!(!s.user_is_live("user-two").unwrap());

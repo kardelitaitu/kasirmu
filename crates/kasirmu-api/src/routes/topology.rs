@@ -836,7 +836,11 @@ fn topology_revision_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Topol
         node_count: row.get(9)?,
         wire_count: row.get(10)?,
         contract_schema_version: row.get(11)?,
-        pinned: row.get::<_, i64>(12)? != 0,
+        pinned: foundation::boolean::exact("pinned", row.get(12)?).map_err(|e| {
+            rusqlite::Error::ToSqlConversionFailure(
+                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
+            )
+        })?,
         published_at: row.get(13)?,
         published_by: row.get(14)?,
         tenant_id: row.get(15)?,

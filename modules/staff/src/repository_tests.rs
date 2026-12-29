@@ -100,8 +100,8 @@ fn the_repository_is_scoped_to_its_own_namespace() {
 }
 
 /// A stored `is_active` outside {0, 1} must refuse, never project as
-/// active: writers land a bool and the schema has no CHECK, so a 2 / -1
-/// row is legacy/mirrored material. The exact-match (`is_active = 1`)
+/// active: writers land a bool and the 20261229 CHECK refuses such a
+/// row at write, so a 2 / -1 row is tampered/restored material. The exact-match (`is_active = 1`)
 /// liveness/quota gates read it as inactive, while this projection
 /// carries `pin_hash` — reading any nonzero as active presents a
 /// non-live account as live (core twin fixed in 937c5c2bd).
@@ -111,6 +111,10 @@ fn get_user_refuses_non_boolean_is_active() {
     seed_role(&conn, "role-1", "admin", "[]");
     seed_user(&conn, "u-1", "alice", "role-1");
     let repo = StaffRepository::new(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute("UPDATE users SET is_active = ?1 WHERE id = 'u-1'", [bad])
             .unwrap();
@@ -120,4 +124,6 @@ fn get_user_refuses_non_boolean_is_active() {
             "stored is_active={bad} must refuse as Validation, got {err:?}"
         );
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
 }

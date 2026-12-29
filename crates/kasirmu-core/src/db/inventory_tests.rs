@@ -2484,7 +2484,7 @@ fn set_workspace_inventory_locations_refuses_inexact_identities_and_keeps_bindin
     assert_eq!(after[0].1, loc_b);
 }
 
-/// Stored location `is_active` outside {0, 1} (no schema CHECK): list
+/// Stored location `is_active` outside {0, 1} (CHECKed 20261229): list
 /// projected it inactive (`== 1`, like quota/name-unique) while
 /// deactivate treated it as active (only `== 0` refused). Both doors
 /// must refuse the corrupt value instead of disagreeing.
@@ -2494,6 +2494,10 @@ fn non_boolean_location_is_active_refuses_on_list_and_deactivate() {
     let s = store(&conn);
     let id = s
         .create_inventory_location("Back Room", "store", "")
+        .unwrap();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
         .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
@@ -2519,6 +2523,8 @@ fn non_boolean_location_is_active_refuses_on_list_and_deactivate() {
             .unwrap();
         assert_eq!(stored, bad, "refused deactivate must not rewrite the row");
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     conn.execute(
         "UPDATE inventory_locations SET is_active = 1 WHERE id = ?1",
         rusqlite::params![id],

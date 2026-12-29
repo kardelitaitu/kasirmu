@@ -90,8 +90,8 @@ fn user_from_row(row: &rusqlite::Row) -> rusqlite::Result<(User, i64)> {
 }
 
 /// Stored rows project exact booleans only: writers land a bool and
-/// the schema has no CHECK, so an `is_active` outside {0, 1} is
-/// legacy/mirrored material whose projection (`pin_hash` included,
+/// the 20261229 CHECK refuses such a row at write, so an `is_active`
+/// outside {0, 1} is tampered/restored material whose projection (`pin_hash` included,
 /// and the login door behind `get_user_by_username`) must refuse —
 /// the `is_active = 1` liveness/quota gates treat it as inactive.
 fn exact_stored_user((user, is_active): (User, i64)) -> Result<User, CoreError> {

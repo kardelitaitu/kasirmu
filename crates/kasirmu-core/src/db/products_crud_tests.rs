@@ -1065,6 +1065,10 @@ fn non_boolean_product_is_active_refuses_on_projection_doors() {
     )
     .unwrap();
     let s = Store::new(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE products SET is_active = ?1 WHERE sku = 'DRINK-001'",
@@ -1110,6 +1114,8 @@ fn non_boolean_product_is_active_refuses_on_projection_doors() {
             .unwrap();
         assert_eq!(stored, bad, "refusal must not rewrite the row");
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     // Exact booleans still project, both ways.
     for (stored, active) in [(1_i64, true), (0, false)] {
         conn.execute(
@@ -1128,7 +1134,7 @@ fn non_boolean_product_is_active_refuses_on_projection_doors() {
     }
 }
 
-/// Stored `track_serial` outside {0, 1} (no schema CHECK) must refuse
+/// Stored `track_serial` outside {0, 1} (CHECKed 20261229) must refuse
 /// on the single/batch lookups checkout uses to demand serial capture,
 /// never read as tracking via `!= 0`.
 #[test]
@@ -1136,6 +1142,10 @@ fn non_boolean_track_serial_refuses_on_lookups() {
     let conn = fresh();
     seed(&conn);
     let s = Store::new(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE products SET track_serial = ?1",
@@ -1153,6 +1163,8 @@ fn non_boolean_track_serial_refuses_on_lookups() {
             );
         }
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     conn.execute("UPDATE products SET track_serial = 1", [])
         .unwrap();
     assert_eq!(s.get_product_track_serial("DRINK-001").unwrap(), Some(true));
@@ -1164,7 +1176,7 @@ fn non_boolean_track_serial_refuses_on_lookups() {
     );
 }
 
-/// Stored `track_serial` outside {0, 1} (no schema CHECK) must refuse on
+/// Stored `track_serial` outside {0, 1} (CHECKed 20261229) must refuse on
 /// every product projection door, never project as serial-tracking:
 /// checkout's single/batch lookups already refuse it (exact_bool), so a
 /// listing projecting `true` via `!= 0` disagreed with the door that
@@ -1179,6 +1191,10 @@ fn non_boolean_track_serial_refuses_on_projection_doors() {
     )
     .unwrap();
     let s = Store::new(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE products SET track_serial = ?1 WHERE sku = 'DRINK-001'",
@@ -1224,6 +1240,8 @@ fn non_boolean_track_serial_refuses_on_projection_doors() {
             .unwrap();
         assert_eq!(stored, bad, "refusal must not rewrite the row");
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     for (stored, tracking) in [(1_i64, true), (0, false)] {
         conn.execute(
             "UPDATE products SET track_serial = ?1 WHERE sku = 'DRINK-001'",

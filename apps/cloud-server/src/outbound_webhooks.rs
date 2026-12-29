@@ -235,13 +235,21 @@ fn row_to_endpoint(
             Vec::new()
         }
     };
+    // Exact boolean, fail-closed: the CHECK refuses a corrupt
+    // `active` at write, so one here is tampered material; warn
+    // and deliver nothing rather than project 2/-1 as subscribed.
+    let active = foundation::boolean::exact("active", active).unwrap_or_else(|e| {
+        tracing::warn!(endpoint_id = %id, error = %e,
+            "endpoint active flag is corrupt; treating as inactive until repaired");
+        false
+    });
     EndpointRow {
         id,
         tenant_id,
         url,
         secret,
         events,
-        active: active != 0,
+        active,
         created_at,
         updated_at,
     }

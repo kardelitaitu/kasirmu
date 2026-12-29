@@ -431,8 +431,8 @@ fn read_terminal(
     row.map(exact_stored_terminal).transpose()
 }
 
-/// Exact booleans only: no schema CHECK, so `is_active` outside {0, 1}
-/// is legacy/mirrored material the `= 1` bootstrap never registers;
+/// Exact booleans only: CHECKed since 20261229, so `is_active` outside
+/// {0, 1} is tampered/restored material the `= 1` bootstrap never registers;
 /// projecting it active would let driver-sync register it anyway.
 fn exact_stored_terminal((t, v): (EdcTerminalConfig, i64)) -> Result<EdcTerminalConfig, CoreError> {
     match v {

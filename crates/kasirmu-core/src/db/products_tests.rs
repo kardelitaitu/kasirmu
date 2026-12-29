@@ -4105,6 +4105,10 @@ fn non_boolean_variant_is_active_refuses_on_projection_doors() {
         updated_at: "2025-01-01T00:00:00.000Z".into(),
     })
     .unwrap();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE product_variants SET is_active = ?1 WHERE sku = 'PARENT-001-SMALL'",
@@ -4130,6 +4134,8 @@ fn non_boolean_variant_is_active_refuses_on_projection_doors() {
             .unwrap();
         assert_eq!(stored, bad, "refusal must not rewrite the row");
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     // Exact booleans still project, both ways.
     for (stored, active) in [(1_i64, true), (0, false)] {
         conn.execute(

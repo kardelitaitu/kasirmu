@@ -338,7 +338,7 @@ fn store_seed_product_cat(conn: &Connection) {
 /// Stored `is_active` outside {0, 1} must refuse on the list door,
 /// never read as active: the matcher filters on the projected bool,
 /// so a 2 / -1 legacy/mirrored row would reroute lines as a live
-/// rule (no schema CHECK guards the column).
+/// rule (CHECKed since 20261229; planted past it).
 #[test]
 fn kds_non_boolean_is_active_refuses_on_projection_doors() {
     let conn = seeded_conn();
@@ -348,6 +348,10 @@ fn kds_non_boolean_is_active_refuses_on_projection_doors() {
             "resto-1",
             &[input(1, KdsRuleMatcher::Sku, "BURGER", "station-grill")],
         )
+        .unwrap();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
         .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
@@ -369,6 +373,8 @@ fn kds_non_boolean_is_active_refuses_on_projection_doors() {
             .unwrap();
         assert_eq!(stored, bad, "refusal must not rewrite the row");
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     for (stored, active) in [(0_i64, false), (1, true)] {
         conn.execute(
             "UPDATE kds_routing_rules SET is_active = ?1 WHERE id = ?2",

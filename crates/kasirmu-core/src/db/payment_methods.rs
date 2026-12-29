@@ -209,7 +209,7 @@ impl crate::db::Store<'_> {
                  WHERE scope_type = ?1 AND scope_id = ?2
                  ORDER BY label, rail_code",
             )?;
-            // Exact bool: stored 2/-1 (no CHECK) must refuse, not enable a hidden rail.
+            // Exact bool: stored 2/-1 (CHECKed since 20261229, so tampered/restored) must refuse, not enable a hidden rail.
             let rows = stmt
                 .query_map(params![scope_type, scope_id], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get(3)?))

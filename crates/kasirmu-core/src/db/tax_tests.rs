@@ -2322,7 +2322,7 @@ fn ensure_active_tax_rate_ids_batched_validation_parity() {
     );
 }
 
-/// Stored `is_default`/`is_inclusive` outside {0, 1} (no schema CHECK)
+/// Stored `is_default`/`is_inclusive` outside {0, 1} (CHECKed 20261229)
 /// must refuse on every core read door, never project as true through
 /// rusqlite bool conversion (`i != 0`): `is_inclusive` decides whether
 /// tax is extracted from or added to the price, so a corrupt 2/-1
@@ -2333,6 +2333,10 @@ fn non_boolean_tax_flags_refuse_on_core_read_doors() {
     let conn = fresh();
     let s = store(&conn);
     let rate = s.create_tax_rate("VAT", 1100, true, false).unwrap();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for field in ["is_default", "is_inclusive"] {
         for bad in [2_i64, -1] {
             conn.execute(
@@ -2365,6 +2369,8 @@ fn non_boolean_tax_flags_refuse_on_core_read_doors() {
             }
         }
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     conn.execute(
         "UPDATE tax_rates SET is_default = 1, is_inclusive = 0 WHERE id = ?1",
         rusqlite::params![rate.id],

@@ -344,7 +344,7 @@ fn duplicate_config_keys_are_refused_rather_than_last_wins() {
         .expect("same key in sibling objects is legal");
 }
 
-/// Stored `is_active` outside {0, 1} (no schema CHECK) must refuse on
+/// Stored `is_active` outside {0, 1} (CHECKed 20261229) must refuse on
 /// get/list, never project active: `list_active_payment_gateways` gates
 /// on `= 1`, so a 2 / -1 row read as enabled with decrypted credentials
 /// through get/list while the active door excluded it.
@@ -362,6 +362,10 @@ fn non_boolean_gateway_is_active_refuses_on_get_and_list() {
             },
             "2026-10-01T10:00:00Z",
         )
+        .unwrap();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
         .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
@@ -387,6 +391,8 @@ fn non_boolean_gateway_is_active_refuses_on_get_and_list() {
                 .is_empty()
         );
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     conn.execute("UPDATE payment_gateways SET is_active = 0", [])
         .unwrap();
     assert!(

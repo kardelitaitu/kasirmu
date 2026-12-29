@@ -1795,3 +1795,55 @@ fn transport_clients_refuse_redirects_and_proxies() {
         "no plain Client::new() may appear in the transport"
     );
 }
+
+#[test]
+fn snapshot_boolean_number_refuses_by_field_name() {
+    // Boolean B: an older/corrupt peer sending 2/-1 for a boolean
+    // column refuses naming the field, never reaching the schema
+    // CHECK as an unnamed constraint error at write time.
+    for (label, json, field) in [
+        (
+            "product is_active 2",
+            r#"{"id":"p-1","sku":"SKU-1","name":"Widget","price_minor":100,
+                "currency":"IDR","track_serial":true,"is_active":2}"#,
+            "is_active",
+        ),
+        (
+            "product track_serial -1",
+            r#"{"id":"p-1","sku":"SKU-1","name":"Widget","price_minor":100,
+                "currency":"IDR","track_serial":-1,"is_active":true}"#,
+            "track_serial",
+        ),
+        (
+            "tax is_default 2",
+            r#"{"id":"t-1","name":"VAT","rate_bps":1100,
+                "is_default":2,"is_inclusive":false}"#,
+            "is_default",
+        ),
+        (
+            "tax is_inclusive -1",
+            r#"{"id":"t-1","name":"VAT","rate_bps":1100,
+                "is_default":true,"is_inclusive":-1}"#,
+            "is_inclusive",
+        ),
+        (
+            "user is_active 2",
+            r#"{"id":"u-1","username":"alice","display_name":"Alice",
+                "role_id":"role-staff","is_active":2}"#,
+            "is_active",
+        ),
+    ] {
+        let err = match label {
+            l if l.starts_with("product") => {
+                serde_json::from_str::<SnapshotProduct>(json).unwrap_err()
+            }
+            l if l.starts_with("tax") => serde_json::from_str::<SnapshotTaxRate>(json).unwrap_err(),
+            _ => serde_json::from_str::<SnapshotUser>(json).unwrap_err(),
+        }
+        .to_string();
+        assert!(
+            err.contains(&format!("{field}: expected boolean")),
+            "{label} must refuse naming {field}, got: {err}"
+        );
+    }
+}

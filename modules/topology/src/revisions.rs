@@ -66,7 +66,11 @@ fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TopologyRevisionS
         change_note: r.get(1)?,
         published_at: r.get(2)?,
         published_by: r.get(3)?,
-        pinned: r.get::<_, i64>(4)? != 0,
+        pinned: foundation::boolean::exact("pinned", r.get(4)?).map_err(|e| {
+            rusqlite::Error::ToSqlConversionFailure(
+                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
+            )
+        })?,
         node_count: r.get(5)?,
         wire_count: r.get(6)?,
         workspace_creations: r.get(7)?,

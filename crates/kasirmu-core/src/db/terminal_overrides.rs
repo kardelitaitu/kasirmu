@@ -152,7 +152,7 @@ impl Store<'_> {
         Ok(TerminalFeatureOverride {
             terminal_id: row.get("terminal_id")?,
             feature: row.get("feature")?,
-            enabled: row.get::<_, i64>("enabled")? != 0,
+            enabled: super::exact_bool_row("enabled", row.get("enabled")?)?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })

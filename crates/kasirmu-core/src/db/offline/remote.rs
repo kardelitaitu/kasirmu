@@ -123,7 +123,7 @@ impl Store<'_> {
                 payload: row.get(2)?,
                 attempts: row.get(3)?,
                 last_error: row.get(4)?,
-                dead_lettered: row.get::<_, i64>(5)? != 0,
+                dead_lettered: crate::db::exact_bool_row("dead_lettered", row.get(5)?)?,
             })
         })?;
         rows.map(|row| row.map_err(CoreError::from)).collect()

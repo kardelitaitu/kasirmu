@@ -25,6 +25,13 @@ use crate::error::CoreError;
 // tab — they want the server to be the new source of truth, and the
 // local cache to match.
 
+// Boolean B: a peer sending a number (2/-1) for a boolean column
+// refuses by field name, never as an unnamed CHECK error at write.
+foundation::exact_bool_deserializer!(de_track_serial, "track_serial");
+foundation::exact_bool_deserializer!(de_is_active, "is_active");
+foundation::exact_bool_deserializer!(de_is_default, "is_default");
+foundation::exact_bool_deserializer!(de_is_inclusive, "is_inclusive");
+
 /// Highest snapshot schema version this build understands.
 ///
 /// Mirrors `platform_sync::transport::SNAPSHOT_SCHEMA_VERSION`; bump both together.
@@ -94,6 +101,7 @@ pub(crate) struct SnapshotProduct {
     /// (`20260813_init.sql:450`), always emitted by both snapshot
     /// producers, and the upsert overwrites the stored flag, so a
     /// defaulted `false` would silently drop serial tracking.
+    #[serde(deserialize_with = "de_track_serial")]
     track_serial: bool,
     /// Store scoping for the soft-scoping layer (migration 069/117).
     ///
@@ -123,6 +131,7 @@ pub(crate) struct SnapshotProduct {
     /// (`20260813_init.sql:457`), always emitted by both producers, and
     /// defaulting to `true` would resurrect a retired product as sellable
     /// on import, which overwrites the stored flag.
+    #[serde(deserialize_with = "de_is_active")]
     is_active: bool,
 }
 
@@ -147,8 +156,10 @@ pub(crate) struct SnapshotTaxRate {
     /// does not reach them — no server version could omit them. Defaulting to
     /// `false` is a MONEY bug rather than an absence: `is_inclusive = false` means
     /// "tax added on top", and the upsert overwrites the stored value with it.
+    #[serde(deserialize_with = "de_is_default")]
     is_default: bool,
     /// Whether tax is included in the displayed price. Required — see `is_default`.
+    #[serde(deserialize_with = "de_is_inclusive")]
     is_inclusive: bool,
     /// ISO-8601 creation timestamp.
     created_at: Option<String>,
@@ -228,6 +239,7 @@ pub(crate) struct SnapshotUser {
     /// (`20260813_init.sql:978`), always emitted by both producers, and
     /// defaulting to `true` would re-enable a disabled operator on
     /// import, which overwrites the stored flag.
+    #[serde(deserialize_with = "de_is_active")]
     pub(crate) is_active: bool,
     /// ISO-8601 creation timestamp.
     pub(crate) created_at: Option<String>,

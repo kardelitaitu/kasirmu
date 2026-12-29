@@ -1465,6 +1465,10 @@ fn non_boolean_holder_is_active_refuses_on_role_holders() {
     store(&conn).seed_default_roles().unwrap();
     insert_authored_role(&conn, "[]");
     insert_user_with_role(&conn, "holder", AUTHORED);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE users SET is_active = ?1 WHERE id = 'holder'",
@@ -1477,6 +1481,8 @@ fn non_boolean_holder_is_active_refuses_on_role_holders() {
             "stored is_active={bad} must refuse, got {err:?}"
         );
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     conn.execute("UPDATE users SET is_active = 0 WHERE id = 'holder'", [])
         .unwrap();
     let (holders, _) = store(&conn).role_holders(AUTHORED, 50).unwrap();

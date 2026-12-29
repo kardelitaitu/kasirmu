@@ -4608,8 +4608,9 @@ async fn scoped_update_staff_refuses_a_blank_or_control_username() {
     }
 }
 
-/// A stored `is_active` outside {0, 1} must never walk the reactivation
-/// door past the staff quota: the quota census counts `is_active = 1`
+/// A stored `is_active` outside {0, 1} (the 20261229 CHECK refuses
+/// such a row at write, so this is tampered/restored material) must
+/// never walk the reactivation door past the staff quota: the quota census counts `is_active = 1`
 /// only, so a 2 / -1 row is outside the counted set, and flipping it to
 /// 1 grows that set exactly like reactivating an inactive member. The
 /// update must refuse and leave the stored value untouched — reading
@@ -4621,6 +4622,10 @@ async fn scoped_update_staff_refuses_non_boolean_is_active_reactivation() {
     seed_global_users(&conn);
     // Free tier allows one counted staff member; the seeded cashier is
     // that member, so any reactivation here is over quota.
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     conn.execute_batch(
         "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
             ('user-legacy', 'legacy', 'hash', 'Legacy', 'role-lite', 2, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
@@ -4667,4 +4672,8 @@ async fn scoped_update_staff_refuses_non_boolean_is_active_reactivation() {
             .unwrap();
         assert_eq!(stored, bad, "refused reactivation must not rewrite the row");
     }
+    ctx.lock_global()
+        .await
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
 }
