@@ -31,7 +31,7 @@
 //! RLS posture: tenant_id stamped from birth, RLS_EXEMPT like slice 5
 //! (desktop-local writes; parent legal_entities still exempt).
 
-use crate::error::CoreError;
+use crate::{error::CoreError, regional::ConfigScope};
 use rusqlite::OptionalExtension;
 use rusqlite::params;
 use serde::Serialize;
@@ -93,7 +93,7 @@ pub struct EffectivePaymentRail {
     pub is_enabled: bool,
     /// Who answered: the market default (legal entity) or the site
     /// (location) override.
-    pub scope: crate::regional::ConfigScope,
+    pub scope: ConfigScope,
     /// Per-rail market metadata (JSON object). Never credentials.
     pub parameters: String,
 }
@@ -202,34 +202,34 @@ impl crate::db::Store<'_> {
             return Ok(Vec::new());
         };
 
-        let load =
-            |scope_type: &str, scope_id: &str| -> Result<Vec<EffectivePaymentRail>, CoreError> {
-                let mut stmt = self.conn.prepare(
-                    "SELECT rail_code, label, is_enabled, parameters
+        let load = |scope_type: &str, scope_id: &str, scope| {
+            let mut stmt = self.conn.prepare(
+                "SELECT rail_code, label, is_enabled, parameters
                  FROM local_payment_methods
                  WHERE scope_type = ?1 AND scope_id = ?2
                  ORDER BY label, rail_code",
-                )?;
-                let rows = stmt
-                    .query_map(params![scope_type, scope_id], |row| {
-                        Ok(EffectivePaymentRail {
-                            rail_code: row.get(0)?,
-                            label: row.get(1)?,
-                            is_enabled: row.get::<_, i64>(2)? != 0,
-                            scope: if scope_type == "legal_entity" {
-                                crate::regional::ConfigScope::LegalEntity
-                            } else {
-                                crate::regional::ConfigScope::Location
-                            },
-                            parameters: row.get(3)?,
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(rows)
-            };
+            )?;
+            // Exact bool: stored 2/-1 (no CHECK) must refuse, not enable a hidden rail.
+            let rows = stmt
+                .query_map(params![scope_type, scope_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?, row.get(3)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows.into_iter()
+                .map(|(rail_code, label, is_enabled, parameters)| {
+                    Ok(EffectivePaymentRail {
+                        rail_code,
+                        label,
+                        is_enabled: super::exact_bool("is_enabled", is_enabled)?,
+                        scope,
+                        parameters,
+                    })
+                })
+                .collect::<Result<Vec<_>, CoreError>>()
+        };
 
-        let entity_rows = load("legal_entity", &entity_id)?;
-        let location_rows = load("location", location_id)?;
+        let entity_rows = load("legal_entity", &entity_id, ConfigScope::LegalEntity)?;
+        let location_rows = load("location", location_id, ConfigScope::Location)?;
 
         // Entity rows are the market defaults; location rows win per rail.
         let mut by_rail: std::collections::HashMap<String, EffectivePaymentRail> = entity_rows

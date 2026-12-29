@@ -571,3 +571,45 @@ fn the_tier_match_ignores_case() {
     // now "granted", so the normalised code resolves to no refusal.
     assert_eq!(Store::tier_withholds_tender("  QRIS ", &tier("free")), None);
 }
+
+#[test]
+fn non_boolean_is_enabled_refuses_instead_of_enabling_the_rail() {
+    // No schema CHECK on is_enabled: a stored 2/-1 (restore/sync plant)
+    // read `!= 0` here, so checkout admitted the tender, while the
+    // regional profile gates `is_enabled = 1` and hid the rail. The
+    // money door must refuse the corrupt flag, not enable the rail.
+    for stored in [2_i64, -1] {
+        let store_db = migrations::fresh_db();
+        let store = store(&store_db);
+        seed_entity(&store, "ent-1");
+        seed_location(&store, "loc-1", Some("ent-1"));
+        store
+            .conn
+            .execute(
+                "INSERT INTO local_payment_methods
+                     (id, tenant_id, scope_type, scope_id, rail_code, label,
+                      is_enabled, parameters, created_at, updated_at)
+                 VALUES ('pm-1', 'default', 'location', 'loc-1', 'qris', 'QRIS',
+                         ?1, '{}', ?2, ?2)",
+                params![stored, NOW],
+            )
+            .unwrap();
+        let err = store
+            .local_payment_methods_for_location("loc-1")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_enabled",
+                    ..
+                }
+            ),
+            "stored {stored}: {err:?}"
+        );
+        assert!(
+            store.refuse_unoffered_tender("loc-1", "qris").is_err(),
+            "stored {stored} must not admit the tender"
+        );
+    }
+}
