@@ -144,45 +144,69 @@ async fn low15_simulate_scoped_parses_defaults_and_explicit_package() {
         .await;
     let ctx = tb.ctx();
 
-    // Defaults: package falls back to com.bca, explicit timestamp is kept.
-    let dto = simulate_qris_notification_scoped(
-        &ctx,
-        &token,
-        low15_sim_args(
-            None,
-            None,
-            "QRIS Masuk: Rp 75.000 dari BUDI 15/09 10:00:00",
-            Some(1_726_400_000_000),
-        ),
-    )
-    .await
-    .unwrap()
-    .expect("default-package BCA notification must parse");
-    assert_eq!(dto.provider, "BCA");
-    assert_eq!(dto.package_name, "com.bca");
-    assert_eq!(dto.amount_minor, 75_000);
-    assert_eq!(dto.amount_formatted, "Rp 75.000");
-    assert_eq!(dto.sender_name.as_deref(), Some("BUDI"));
-    assert_eq!(dto.timestamp_ms, 1_726_400_000_000);
+    // Simulation is a debug-only door (`ensure_simulation_allowed` is
+    // passed `cfg!(debug_assertions)`): it emits the same payment event
+    // as a real bank push, so release must refuse it outright. Fork at
+    // runtime on the same predicate and pin the refusal in release --
+    // asserting only the debug arm turned the release-profile CI job red.
+    if cfg!(debug_assertions) {
+        // Defaults: package falls back to com.bca, explicit timestamp is kept.
+        let dto = simulate_qris_notification_scoped(
+            &ctx,
+            &token,
+            low15_sim_args(
+                None,
+                None,
+                "QRIS Masuk: Rp 75.000 dari BUDI 15/09 10:00:00",
+                Some(1_726_400_000_000),
+            ),
+        )
+        .await
+        .unwrap()
+        .expect("default-package BCA notification must parse");
+        assert_eq!(dto.provider, "BCA");
+        assert_eq!(dto.package_name, "com.bca");
+        assert_eq!(dto.amount_minor, 75_000);
+        assert_eq!(dto.amount_formatted, "Rp 75.000");
+        assert_eq!(dto.sender_name.as_deref(), Some("BUDI"));
+        assert_eq!(dto.timestamp_ms, 1_726_400_000_000);
 
-    // Explicit package + title, no timestamp: stamped with system time.
-    let dto = simulate_qris_notification_scoped(
-        &ctx,
-        &token,
-        low15_sim_args(
-            Some("id.bmri.livin"),
-            Some("Livin' by Mandiri"),
-            "Pembayaran QRIS masuk sebesar Rp 50.000 berhasil diterima.",
-            None,
-        ),
-    )
-    .await
-    .unwrap()
-    .expect("explicit Mandiri notification must parse");
-    assert_eq!(dto.provider, "Mandiri");
-    assert_eq!(dto.package_name, "id.bmri.livin");
-    assert_eq!(dto.amount_minor, 50_000);
-    assert!(dto.timestamp_ms > 0, "missing timestamp must be stamped");
+        // Explicit package + title, no timestamp: stamped with system time.
+        let dto = simulate_qris_notification_scoped(
+            &ctx,
+            &token,
+            low15_sim_args(
+                Some("id.bmri.livin"),
+                Some("Livin' by Mandiri"),
+                "Pembayaran QRIS masuk sebesar Rp 50.000 berhasil diterima.",
+                None,
+            ),
+        )
+        .await
+        .unwrap()
+        .expect("explicit Mandiri notification must parse");
+        assert_eq!(dto.provider, "Mandiri");
+        assert_eq!(dto.package_name, "id.bmri.livin");
+        assert_eq!(dto.amount_minor, 50_000);
+        assert!(dto.timestamp_ms > 0, "missing timestamp must be stamped");
+    } else {
+        let err = simulate_qris_notification_scoped(
+            &ctx,
+            &token,
+            low15_sim_args(
+                None,
+                None,
+                "QRIS Masuk: Rp 75.000 dari BUDI 15/09 10:00:00",
+                Some(1_726_400_000_000),
+            ),
+        )
+        .await
+        .expect_err("simulation must be refused in a release build");
+        assert!(
+            matches!(&err, BridgeError::Invalid(message) if message.contains("simulation is disabled in release builds")),
+            "got {err:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -197,44 +221,68 @@ async fn low15_simulate_scoped_refuses_untrusted_or_unparseable() {
     let ctx = tb.ctx();
     let valid_text = "QRIS Masuk: Rp 75.000 dari BUDI";
 
-    // Spoofed package: a prefix lookalike must never inherit BCA trust.
-    let parsed = simulate_qris_notification_scoped(
-        &ctx,
-        &token,
-        low15_sim_args(Some("com.bca.evil"), None, valid_text, Some(1)),
-    )
-    .await
-    .unwrap();
-    assert!(
-        parsed.is_none(),
-        "spoofed package must not parse as payment"
-    );
-
-    // Outgoing-debit wording from the real bank package is not a payment.
-    let parsed = simulate_qris_notification_scoped(
-        &ctx,
-        &token,
-        low15_sim_args(
-            Some("com.bca"),
-            None,
-            "Transfer keluar QRIS Rp 75.000 berhasil",
-            Some(1),
-        ),
-    )
-    .await
-    .unwrap();
-    assert!(parsed.is_none(), "debit notification must not parse");
-
-    // Zero amount and empty text carry no payment to confirm.
-    for text in ["QRIS Masuk: Rp 0 dari BUDI", "", "promo cashback menanti"] {
+    // Same debug-only simulation door as the sibling case: in release
+    // every simulate call is refused before parsing, which is a stronger
+    // refusal than the parse-level `None` the debug arm pins. The authz
+    // tail below is common to both profiles (authz runs first).
+    if cfg!(debug_assertions) {
+        // Spoofed package: a prefix lookalike must never inherit BCA trust.
         let parsed = simulate_qris_notification_scoped(
             &ctx,
             &token,
-            low15_sim_args(None, None, text, Some(1)),
+            low15_sim_args(Some("com.bca.evil"), None, valid_text, Some(1)),
         )
         .await
         .unwrap();
-        assert!(parsed.is_none(), "{text:?} must not parse as payment");
+        assert!(
+            parsed.is_none(),
+            "spoofed package must not parse as payment"
+        );
+
+        // Outgoing-debit wording from the real bank package is not a payment.
+        let parsed = simulate_qris_notification_scoped(
+            &ctx,
+            &token,
+            low15_sim_args(
+                Some("com.bca"),
+                None,
+                "Transfer keluar QRIS Rp 75.000 berhasil",
+                Some(1),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(parsed.is_none(), "debit notification must not parse");
+
+        // Zero amount and empty text carry no payment to confirm.
+        for text in ["QRIS Masuk: Rp 0 dari BUDI", "", "promo cashback menanti"] {
+            let parsed = simulate_qris_notification_scoped(
+                &ctx,
+                &token,
+                low15_sim_args(None, None, text, Some(1)),
+            )
+            .await
+            .unwrap();
+            assert!(parsed.is_none(), "{text:?} must not parse as payment");
+        }
+    } else {
+        for (package, text) in [
+            (Some("com.bca.evil"), valid_text),
+            (Some("com.bca"), "Transfer keluar QRIS Rp 75.000 berhasil"),
+            (None, valid_text),
+        ] {
+            let err = simulate_qris_notification_scoped(
+                &ctx,
+                &token,
+                low15_sim_args(package, None, text, Some(1)),
+            )
+            .await
+            .expect_err("simulation must be refused in a release build");
+            assert!(
+                matches!(&err, BridgeError::Invalid(message) if message.contains("simulation is disabled in release builds")),
+                "got {err:?}"
+            );
+        }
     }
 
     // Authz runs before parsing: unknown session and wrong permission

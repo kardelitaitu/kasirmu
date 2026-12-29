@@ -211,7 +211,7 @@ export default function ShiftBar({ onShiftChange }: ShiftBarProps) {
       // `list_inventory_transactions_for_shift` filters on
       // `staff_id = ?1 AND location_id = ?2 AND created_at >= ?3`
       // (crates/kasirmu-core/src/db/inventory.rs:973), so the bridge fills staff_id from
-      // the SESSION (inventory.rs:572) -- this read is "MY movements at THIS location
+      // the SESSION (crates/kasirmu-bridge/src/inventory.rs:572) -- this read is "MY movements at THIS location
       // since I clocked in", not "the location's movements". The summary copy below says
       // so, because a second cashier on the same location is outside it.
       const filtered = await listInventoryTransactionsForShift(

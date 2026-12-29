@@ -56,7 +56,7 @@ fn get_recipe_ingredients_returns_empty_for_simple_product() {
     let store = Store::new(&conn);
     let ingredients = store.get_recipe_ingredients("salad").unwrap();
 
-    assert!(ingredients.is_empty());
+    assert_eq!(ingredients, []);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn get_recipe_ingredients_returns_empty_for_unknown_product() {
     let store = Store::new(&conn);
     let ingredients = store.get_recipe_ingredients("nonexistent").unwrap();
 
-    assert!(ingredients.is_empty());
+    assert_eq!(ingredients, []);
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn get_recipe_ingredients_cascade_on_parent_delete() {
 
     let store = Store::new(&conn);
     let ingredients = store.get_recipe_ingredients("burger").unwrap();
-    assert!(ingredients.is_empty());
+    assert_eq!(ingredients, []);
 }
 
 #[test]
@@ -412,10 +412,10 @@ fn set_recipe_clears_when_empty() {
 
     let store = Store::new(&conn);
     let details = store.set_recipe("burger", &[]).unwrap();
-    assert!(details.is_empty());
+    assert_eq!(details, []);
 
     let raw = store.get_recipe_ingredients("burger").unwrap();
-    assert!(raw.is_empty());
+    assert_eq!(raw, []);
 }
 
 #[test]
@@ -521,7 +521,7 @@ fn delete_recipe_removes_all_rows() {
     assert_eq!(deleted, 3);
 
     let ingredients = store.get_recipe_ingredients("burger").unwrap();
-    assert!(ingredients.is_empty());
+    assert_eq!(ingredients, []);
 }
 
 #[test]

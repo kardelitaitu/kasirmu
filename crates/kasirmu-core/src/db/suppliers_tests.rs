@@ -23,7 +23,7 @@ fn seed(conn: &Connection) {
 fn list_empty() {
     let conn = fresh();
     let list = store(&conn).list_suppliers().unwrap();
-    assert!(list.is_empty());
+    assert_eq!(list, []);
 }
 
 #[test]
@@ -320,7 +320,7 @@ fn supplier_create_with_all_fields() {
     assert_eq!(supplier.payment_terms, "Net 30");
     assert_eq!(supplier.notes, "Preferred partner");
     assert_eq!(supplier.status, "active");
-    assert!(!supplier.created_at.is_empty());
+    assert_ne!(supplier.created_at, "");
 }
 
 #[test]

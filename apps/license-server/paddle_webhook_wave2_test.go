@@ -9,6 +9,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -518,9 +520,41 @@ func TestPaddleUpdateGraceDowngradeStateGuards(t *testing.T) {
 	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("interval-drift update: got %d, want 500", rec.Code)
 	}
+	checkPaddleCancelGraceArms(t, app, se)
+	// subscription.updated reporting canceled (not past_due): grace
+	// ends at the paid period end, with no offline dunning extension.
+	provisionForEvents(t, app, se, "sub_guard_002")
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.updated", "evt_guard_updcx", "sub_guard_002", "canceled")); rec.Code != http.StatusOK {
+		t.Fatalf("updated/canceled: %d %s", rec.Code, rec.Body.String())
+	}
+	subRec, _ := app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_guard_002")
+	if subRec.GetString("status") != "grace_period" ||
+		!subRec.GetDateTime("grace_until").Time().Equal(subRec.GetDateTime("expires_at").Time()) {
+		t.Errorf("updated/canceled = status %q grace %v expires %v, want grace_period ending at expiry",
+			subRec.GetString("status"), subRec.GetDateTime("grace_until").Time(), subRec.GetDateTime("expires_at").Time())
+	}
+	// subscription.payment_refunded for an unknown subscription acks.
+	if rec := sendPaddleEvent(t, se, subEventBody("subscription.payment_refunded", "evt_guard_srf", "sub_ghost_002", "active")); rec.Code != http.StatusOK {
+		t.Errorf("payment_refunded unknown: got %d, want 200 ack", rec.Code)
+	}
+	if err := paddleUpdate(app, paddleEvent{Data: json.RawMessage(`"x"`)}); err == nil {
+		t.Error("paddleUpdate with undecodable payload must error")
+	}
+	// Refund transaction with no subscription_id acknowledges and
+	// downgrades nothing.
+	body = `{"event_id":"evt_guard_rf","event_type":"transaction.refunded","data":{"id":"txn_guard_rf","status":"refunded","custom_data":{"email":"lc@example.com"},"totals":{"grand_total":999}}}`
+	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
+		t.Errorf("refund without subscription: got %d, want 200 ack", rec.Code)
+	}
+}
+
+// checkPaddleCancelGraceArms pins cancel/grace monotonicity and
+// terminal-record guards for sub_guard_001.
+func checkPaddleCancelGraceArms(t *testing.T, app *tests.TestApp, se *core.ServeEvent) {
+	t.Helper()
 	// Canceled with only a billing-period end: grace runs to that end.
 	ends := time.Now().UTC().AddDate(0, 2, 0).Truncate(time.Second)
-	body = fmt.Sprintf(`{"event_id":"evt_guard_can","event_type":"subscription.canceled","data":{"id":"sub_guard_001","status":"canceled","current_billing_period":{"starts_at":%q,"ends_at":%q},"items":[{"price":{"id":"pri_test_pro"}}]}}`,
+	body := fmt.Sprintf(`{"event_id":"evt_guard_can","event_type":"subscription.canceled","data":{"id":"sub_guard_001","status":"canceled","current_billing_period":{"starts_at":%q,"ends_at":%q},"items":[{"price":{"id":"pri_test_pro"}}]}}`,
 		time.Now().UTC().Format(time.RFC3339), ends.Format(time.RFC3339))
 	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
 		t.Fatalf("cancel with period end: %d %s", rec.Code, rec.Body.String())
@@ -558,31 +592,6 @@ func TestPaddleUpdateGraceDowngradeStateGuards(t *testing.T) {
 	// Resume for an unknown subscription acknowledges.
 	if rec := sendPaddleEvent(t, se, subEventBody("subscription.resumed", "evt_guard_res", "sub_ghost_001", "active")); rec.Code != http.StatusOK {
 		t.Errorf("resume unknown: got %d, want 200 ack", rec.Code)
-	}
-	// subscription.updated reporting canceled (not past_due): grace
-	// ends at the paid period end, with no offline dunning extension.
-	provisionForEvents(t, app, se, "sub_guard_002")
-	if rec := sendPaddleEvent(t, se, subEventBody("subscription.updated", "evt_guard_updcx", "sub_guard_002", "canceled")); rec.Code != http.StatusOK {
-		t.Fatalf("updated/canceled: %d %s", rec.Code, rec.Body.String())
-	}
-	subRec, _ = app.FindFirstRecordByData("subscriptions", "paddle_sub_id", "sub_guard_002")
-	if subRec.GetString("status") != "grace_period" ||
-		!subRec.GetDateTime("grace_until").Time().Equal(subRec.GetDateTime("expires_at").Time()) {
-		t.Errorf("updated/canceled = status %q grace %v expires %v, want grace_period ending at expiry",
-			subRec.GetString("status"), subRec.GetDateTime("grace_until").Time(), subRec.GetDateTime("expires_at").Time())
-	}
-	// subscription.payment_refunded for an unknown subscription acks.
-	if rec := sendPaddleEvent(t, se, subEventBody("subscription.payment_refunded", "evt_guard_srf", "sub_ghost_002", "active")); rec.Code != http.StatusOK {
-		t.Errorf("payment_refunded unknown: got %d, want 200 ack", rec.Code)
-	}
-	if err := paddleUpdate(app, paddleEvent{Data: json.RawMessage(`"x"`)}); err == nil {
-		t.Error("paddleUpdate with undecodable payload must error")
-	}
-	// Refund transaction with no subscription_id acknowledges and
-	// downgrades nothing.
-	body = `{"event_id":"evt_guard_rf","event_type":"transaction.refunded","data":{"id":"txn_guard_rf","status":"refunded","custom_data":{"email":"lc@example.com"},"totals":{"grand_total":999}}}`
-	if rec := sendPaddleEvent(t, se, body); rec.Code != http.StatusOK {
-		t.Errorf("refund without subscription: got %d, want 200 ack", rec.Code)
 	}
 }
 

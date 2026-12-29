@@ -230,7 +230,7 @@ async fn a_sale_booked_by_a_scoped_token_is_stored_under_that_tenant() {
     let ctx = ctx();
     let (status, id) = sale(&ctx.app, TENANT_A, "write-1", "COFFEE", 350).await;
     assert_eq!(status, StatusCode::CREATED);
-    assert!(!id.is_empty());
+    assert_ne!(id, "");
 
     let db = ctx.db.lock().await;
     let header: String = db
@@ -416,8 +416,10 @@ async fn a_non_positive_line_quantity_is_refused_at_the_cloud_door() {
 /// F09 (round 110): the neighbour of the qty door — a NEGATIVE unit price is
 /// refused with a named rule, not stored. Measured before this pin: the store's
 /// negative-value rejection answers 400 "sale line total must be non-negative,
-/// got -100", which is the same boundary the core validators own; the door must
-/// keep answering a validation error (not 500 and not a created sale).
+/// got -100". The foundation cart now refuses a negative line price at
+/// construction, so the door answers 422 — the same validation vocabulary as
+/// the empty-lines, qty, and blank-SKU arms — and must keep answering a
+/// validation error (not 500 and not a created sale).
 #[tokio::test]
 async fn a_negative_unit_price_is_refused_at_the_cloud_door() {
     let ctx = ctx();
@@ -438,8 +440,8 @@ async fn a_negative_unit_price_is_refused_at_the_cloud_door() {
         .expect("the door must answer a negative price, not drop the connection");
     assert_eq!(
         res.status(),
-        StatusCode::BAD_REQUEST,
-        "a negative unit price must be a 400 validation error"
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "a negative unit price must be a 422 validation error"
     );
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8_lossy(&bytes);

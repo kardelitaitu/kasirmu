@@ -83,6 +83,34 @@ LISTS = (
 STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 
+def _string_step(ch: str, escaped: bool) -> tuple[bool, bool]:
+    """Advance string-literal state over ch: (still_in_string, escaped)."""
+    if escaped:
+        return True, False
+    if ch == "\\":
+        return True, True
+    return ch != '"', False
+
+
+def _skip_block_comment(text: str, i: int, out: list[str]) -> int:
+    """Skip the nested /* */ comment at i, keeping its newlines in out."""
+    n = len(text)
+    depth = 1
+    i += 2
+    while i < n and depth:
+        if text[i : i + 2] == "/*":
+            depth += 1
+            i += 2
+        elif text[i : i + 2] == "*/":
+            depth -= 1
+            i += 2
+        else:
+            if text[i] == "\n":
+                out.append("\n")
+            i += 1
+    return i
+
+
 def strip_comments(text: str) -> str:
     """Remove // and /* */ comments, respecting string literals.
 
@@ -99,12 +127,7 @@ def strip_comments(text: str) -> str:
         two = text[i : i + 2]
         if in_string:
             out.append(ch)
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
+            in_string, escaped = _string_step(ch, escaped)
             i += 1
         elif ch == '"':
             in_string = True
@@ -114,19 +137,7 @@ def strip_comments(text: str) -> str:
             while i < n and text[i] != "\n":
                 i += 1
         elif two == "/*":
-            depth = 1
-            i += 2
-            while i < n and depth:
-                if text[i : i + 2] == "/*":
-                    depth += 1
-                    i += 2
-                elif text[i : i + 2] == "*/":
-                    depth -= 1
-                    i += 2
-                else:
-                    if text[i] == "\n":
-                        out.append("\n")
-                    i += 1
+            i = _skip_block_comment(text, i, out)
         else:
             out.append(ch)
             i += 1

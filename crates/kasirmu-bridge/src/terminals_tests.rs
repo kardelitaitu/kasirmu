@@ -428,7 +428,7 @@ async fn owner_can_register_terminal() {
     }
     assert!(result.is_ok(), "owner should register a terminal");
     let registered = result.unwrap();
-    assert!(!registered.id.is_empty());
+    assert_ne!(registered.id, "");
 }
 
 #[tokio::test]
@@ -488,7 +488,7 @@ async fn owner_can_list_terminal_overrides() {
     // Need a terminal_id — use an empty string to test the endpoint exists.
     let result = list_terminal_overrides_scoped(&ctx, "tok", "any-terminal".into()).await;
     assert!(result.is_ok());
-    assert!(result.unwrap().is_empty());
+    assert_eq!(result.unwrap(), []);
 }
 
 #[tokio::test]
