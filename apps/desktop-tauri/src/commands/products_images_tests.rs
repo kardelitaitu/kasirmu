@@ -5,6 +5,7 @@
 //! can inject one and the set door's ingest is reachable from MockRuntime.
 
 use super::*;
+use tauri::Manager as _;
 
 use kasirmu_core::Store;
 

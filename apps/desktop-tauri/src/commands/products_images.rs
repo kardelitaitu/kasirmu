@@ -34,7 +34,7 @@
 
 use std::path::PathBuf;
 
-use tauri::{Manager, State};
+use tauri::State;
 
 use crate::{error::AppError, state::AppState};
 
@@ -120,22 +120,11 @@ pub async fn products_list_images_scoped(
         .map_err(Into::into)
 }
 
-/// Resolve the filesystem path for the content-addressed image file.
-///
-/// The tauri seam of the ingest pipeline (S8): `app_cache_dir()` can only be
-/// resolved through the `Manager` trait on the live handle, so this helper
-/// stays in the shell. The bridge pipeline is root-agnostic and reproduces
-/// this exact layout — `<image_root>/images/{hash16}.webp` — from the
-/// injected root; retained as the layout record for non-bridge callers.
-#[allow(dead_code)] // retained by the Wave-A S8 extraction contract (tauri seam)
-fn resolve_image_path(app_handle: &tauri::AppHandle, hash16: &str) -> Result<PathBuf, AppError> {
-    let cache_dir = app_handle
-        .path()
-        .app_cache_dir()
-        .map_err(|e| AppError::Internal(format!("resolving app cache dir: {e}")))?;
-    image_path_under(cache_dir, hash16)
-}
-
+/// The shell-side layout record for the content-addressed image file
+/// (`<root>/images/{hash16}.webp`). Production callers reach the file
+/// through the bridge pipeline, so this is test-only: the suite pins the
+/// path shape the bridge reproduces.
+#[cfg(test)]
 fn image_path_under(cache_dir: PathBuf, hash16: &str) -> Result<PathBuf, AppError> {
     let hash = kasirmu_core::db::Hash16::parse(hash16)?;
     Ok(cache_dir.join("images").join(format!("{hash}.webp")))
