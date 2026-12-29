@@ -12,9 +12,19 @@
 //! read-only) for scripts that need the clock. A plain nil assert on `os`
 //! panics on every input (fuzz crash 20260811-041231, minimized to the
 //! 4-byte input `loca`; the same stale assert bit this copy of the target
-//! until round 171). The post-load check below asserts the real contract:
-//! os is either nil or the restricted table, and every other dangerous
-//! global is nil.
+//! until round 171).
+//!
+//! The post-load contract check runs ONLY when the load FAILED. A
+//! successful script may legitimately shadow a removed name with its
+//! own value (`io = 1`, `os = nil`): that grants no capability, so
+//! asserting the name is still nil/restricted after a successful load
+//! false-crashes on such inputs (pinned in kasirmu-lua as
+//! `shadowed_dangerous_globals_grant_no_capability_and_failed_load_restores_contract`;
+//! corpus seeds `shadow-io` / `shadow-os-nil`). A failed load, by
+//! contrast, is atomic in `load_str` — globals are restored to their
+//! pre-load state — so after an error the exact contract must hold:
+//! restricted os table, every dangerous global nil. That arm catches
+//! restore/sandbox-construction regressions without punishing shadowing.
 //
 // # Safety
 //
@@ -44,18 +54,18 @@ fuzz_target!(|data: &[u8]| {
         // - Block dangerous globals (io, loadfile, dofile, require, etc.)
         // - Keep only the restricted os table (date/time/clock, read-only)
         // - Abort infinite loops via 100K instruction limit
-        let _ = lua.load_str(s);
+        let load_result = lua.load_str(s);
 
-        // Test that the sandbox is still intact after loading potentially
-        // malicious code. Only check if input is short enough to have
-        // loaded successfully and not exceeded the instruction limit.
+        // After a FAILED load the atomic restore must leave the sandbox
+        // contract exact (see the module note on shadowing). Only check
+        // short inputs, matching the historical gate.
         //
         // The contract (pinned in kasirmu-lua as
         // `sandbox_contract_survives_the_fuzz_crash_input`):
         //   - os       → restricted table: date/time/clock present,
-        //                execute/remove/rename/exit nil (or nil itself)
+        //                execute/remove/rename/exit nil
         //   - everything else below → nil
-        if s.len() < 500 {
+        if load_result.is_err() && s.len() < 500 {
             let globals = lua.inner().globals();
             let os_val: mlua::Value = globals.get("os").unwrap_or(mlua::Value::Nil);
             match &os_val {
@@ -75,10 +85,7 @@ fuzz_target!(|data: &[u8]| {
                         );
                     }
                 }
-                _ => assert!(
-                    matches!(os_val, mlua::Value::Nil),
-                    "os should be a restricted table or nil after malicious input"
-                ),
+                _ => panic!("os should be restored to the restricted table after a failed load"),
             }
 
             let dangerous = [
@@ -95,6 +102,9 @@ fuzz_target!(|data: &[u8]| {
                 "collectgarbage",
                 "module",
                 "load",
+                "print",
+                "warn",
+                "coroutine",
             ];
             for name in &dangerous {
                 let val: mlua::Value = match globals.get(*name) {
