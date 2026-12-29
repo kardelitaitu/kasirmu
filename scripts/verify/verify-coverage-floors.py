@@ -33,6 +33,17 @@ it.  The workspace member list is derived from the root Cargo.toml globs and eac
 member's [package].name, never hand-listed, so adding a crate cannot slip past
 the gate.
 
+The report itself is validated before it is graded, because it is an input,
+not a trusted measurement: exactly one `data` object with a non-empty
+`files` list, every entry carrying a filename and integer `summary.lines`
+counts with `0 <= covered <= count`, and no file listed twice. Anything
+else -- NaN or infinite counts, covered above count, a duplicated covered
+file, a second `data` object -- refuses with exit 1 rather than grading
+"ok" or crashing; a `0/0` file stays legitimate and a crate of only `0/0`
+files reads as unmeasured. The shell-shim manifest is held to the same
+standard: a missing/empty `domains` list or a non-plain module name fails
+the gate instead of silently excluding nothing.
+
 How the report it grades must be produced.  The full protocol lives in
 scripts/coverage-floors.json under _measurement_protocol, beside the floors it
 protects; the short form: sequential runs only (a concurrent llvm-cov run in
@@ -50,7 +61,7 @@ Run:
     python scripts/verify/verify-coverage-floors.py --self-test        # prove both directions
 Exit 0 = every workspace package has a floor or an exemption, and every named crate
 is at or above its floor; 1 = a crate below, missing, a package unaccounted for, or
-the report unreadable.
+the report unreadable or malformed.
 """
 from __future__ import annotations
 

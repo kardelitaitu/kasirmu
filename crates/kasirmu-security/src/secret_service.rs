@@ -85,7 +85,7 @@ pub(crate) fn get_secret(
     let bytes = backend.get_secret_item(item, &session)?;
     let secret = String::from_utf8(bytes)
         .map_err(|e| SecurityError::KeyUnavailable(format!("secret is not valid UTF-8: {e}")))?;
-    Ok(Some(secret))
+    Ok(crate::blank_secret_as_absent(Some(secret)))
 }
 
 /// Write `value` under `name`, replacing any existing item.
@@ -102,6 +102,9 @@ pub(crate) fn set_secret(
     name: &str,
     value: &str,
 ) -> Result<(), SecurityError> {
+    // Before the delete-then-create overwrite: a refused blank write
+    // must not delete the existing item on its way to failing.
+    crate::refuse_blank_secret_value(name, value)?;
     for item in backend.search_items(&attributes(name))? {
         backend.delete_item(&item)?;
     }

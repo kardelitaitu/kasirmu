@@ -989,3 +989,56 @@ fn s25d_shift_report_dto_carries_every_breakdown_field() {
     assert_eq!(json["receivableCashMinor"], 300);
     assert_eq!(json["cashRefundsMinor"], 40);
 }
+
+#[tokio::test]
+async fn active_shift_read_never_leaks_another_users_open_shift() {
+    // Gate-debt justification pin: `get_active_shift_scoped` names no
+    // permission on either shell, which is only sound if the session
+    // identity scopes the row. The existing pins read the active shift
+    // for a session with no shift open anywhere in the store, so a body
+    // that returned the store's first open shift would pass them while
+    // handing one cashier another's float and sales totals. Here a real
+    // open shift exists first, then other sessions ask.
+    let bridge = TestBridge::new();
+    let opener = bridge.token_granting(permissions::SHIFTS_OPEN).await;
+    let opened = open_shift_scoped(
+        &bridge.ctx(),
+        &opener,
+        &OpenShiftScopedArgs {
+            terminal_id: None,
+            opening_balance_minor: 777_001,
+        },
+    )
+    .await
+    .unwrap();
+
+    // A different user in the same store with no shift permission at
+    // all: ungated must still mean own-only, never the opener's money.
+    let bystander = bridge.token_granting(permissions::PRODUCTS_READ).await;
+    assert!(
+        get_active_shift_scoped(&bridge.ctx(), &bystander)
+            .await
+            .unwrap()
+            .is_none(),
+        "another user's open shift must not leak through the ungated active read"
+    );
+
+    // Even a shifts:view_any holder gets identity scoping here, not
+    // permission scoping: cross-shift visibility belongs to list/get.
+    let manager = bridge.token_granting(permissions::SHIFTS_VIEW_ANY).await;
+    assert!(
+        get_active_shift_scoped(&bridge.ctx(), &manager)
+            .await
+            .unwrap()
+            .is_none(),
+        "the active read answers for the session user, not for a permission"
+    );
+
+    let own = get_active_shift_scoped(&bridge.ctx(), &opener)
+        .await
+        .unwrap()
+        .expect("the opener still reads their own active shift");
+    assert_eq!(own.id, opened.id);
+    assert_eq!(own.user_id, opened.user_id);
+    assert_eq!(own.opening_balance_minor, 777_001);
+}

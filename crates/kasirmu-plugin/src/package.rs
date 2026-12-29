@@ -23,7 +23,7 @@ next: none | perf: N/A
 //! # Ok(())
 //! # }
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -48,6 +48,26 @@ const MAX_TOTAL_UNCOMPRESSED_SIZE: u64 = 64 * 1024 * 1024; // 64 MiB
 /// defends against zip-bomb archives (PLG-06).
 const MAX_COMPRESSION_RATIO: u64 = 100;
 
+/// `true` for a character that only appears in the decomposed (NFD)
+/// spelling of a name: a generic combining mark, or a conjoining
+/// Hangul jamo. The composed (NFC) spelling of the same name uses a
+/// single precomposed character instead and contains none of these.
+fn is_decomposed_form_char(c: char) -> bool {
+    matches!(c,
+        // Combining diacritical marks and their supplements — the
+        // marks Latin/Greek/Cyrillic/Vietnamese precomposed letters
+        // decompose into.
+        '\u{300}'..='\u{36f}'
+        | '\u{1ab0}'..='\u{1aff}'
+        | '\u{1dc0}'..='\u{1dff}'
+        | '\u{20d0}'..='\u{20ff}'
+        | '\u{fe20}'..='\u{fe2f}'
+        // Conjoining Hangul jamo: a syllable name decomposed.
+        | '\u{1100}'..='\u{11ff}'
+        | '\u{a960}'..='\u{a97f}'
+        | '\u{d7b0}'..='\u{d7ff}')
+}
+
 /// Validate an archive entry name and return its forward-slash normalised form.
 ///
 /// Rejects absolute paths, Windows drive/UNC prefixes, empty or `.` components,
@@ -71,6 +91,22 @@ pub(crate) fn sanitise_entry_name(name: &str) -> Result<String, PluginError> {
     if normalised.len() >= 2 && normalised.as_bytes()[1] == b':' {
         return Err(PluginError::Archive(format!(
             "entry name '{name}' contains a drive prefix — rejected"
+        )));
+    }
+    // Decomposed (NFD) names are refused, composed (NFC) names stay
+    // legal: in-memory identity is byte-exact, but APFS lookup is
+    // normalisation-insensitive, so a composed entry beside its
+    // decomposed twin (`caf\u{e9}.lua` / `cafe\u{301}.lua`) is two
+    // keys here and one file on disk, where `extract_to` iterates a
+    // HashMap and the surviving copy is run-dependent while
+    // `read_entry` answers each name with its own bytes. Refusing
+    // the decomposed spelling outright means no such twin can exist;
+    // the author recomposes the name and the archive is unambiguous
+    // on every filesystem.
+    if normalised.chars().any(is_decomposed_form_char) {
+        return Err(PluginError::Archive(format!(
+            "entry name '{name}' is in decomposed (NFD) form with combining \
+             marks — rejected; use the composed (NFC) name"
         )));
     }
     for component in normalised.split('/') {
@@ -258,6 +294,12 @@ impl KasirpkArchive {
         let mut filename_index: HashMap<String, String> = HashMap::new();
         let mut manifest_found = false;
         let mut total_uncompressed: u64 = 0;
+        // Case-folded identity tracking (see the refusal below):
+        // folded full paths, plus the first exact basename seen per
+        // folded flattened script/migration basename.
+        let mut folded_paths: HashSet<String> = HashSet::new();
+        let mut flattened_scripts: HashMap<String, String> = HashMap::new();
+        let mut flattened_migrations: HashMap<String, String> = HashMap::new();
 
         for i in 0..archive.len() {
             if i >= MAX_ARCHIVE_ENTRIES {
@@ -281,6 +323,102 @@ impl KasirpkArchive {
                 .name()
                 .map_err(|e| PluginError::Archive(e.to_string()))?;
             let name = sanitise_entry_name(&raw_name)?;
+
+            // Ambiguous identity is refused, not resolved per door: a
+            // second entry whose normalised name repeats an earlier one
+            // (e.g. `scripts\\a.lua` after `scripts/a.lua`) would list
+            // twice in `entries` while `entry_contents` kept only the
+            // last copy, and a second `manifest.json` anywhere would
+            // make `manifest()` answer with the last copy while
+            // `read_entry("manifest.json")` can answer with the first.
+            // (Exact central-directory duplicates never reach here:
+            // the zip reader collapses them last-wins, so every door
+            // already agrees on the surviving copy.)
+            if entry_contents.contains_key(&name) {
+                return Err(PluginError::Archive(format!(
+                    "duplicate entry name '{name}' — rejected"
+                )));
+            }
+            if manifest_found && last_component(&name) == "manifest.json" {
+                return Err(PluginError::Archive(format!(
+                    "duplicate manifest.json entry '{name}' — rejected"
+                )));
+            }
+
+            // Case-folded identity is refused for the same reason:
+            // in-memory identity is byte-exact, but extraction targets
+            // case-insensitive filesystems (default APFS/NTFS), where
+            // `Manifest.json` beside `manifest.json` (or
+            // `scripts/A.lua` beside `scripts/a.lua`) is one file on
+            // disk and `extract_to` iterates a HashMap, so which copy
+            // survives extraction is run-dependent while `manifest()`
+            // and `read_entry` keep answering with their own copy.
+            // Manifest identity is basename-based in this parser, so
+            // a nested lookalike basename is a second manifest under
+            // the same folding. Flattened scripts/migrations get the
+            // basename form: exact duplicate basenames keep the
+            // documented first-wins rule (every door agrees on the
+            // winner), but a case-variant pair resolves to different
+            // bytes per name yet flattens to one file on disk, the
+            // second write silently overwriting the first.
+            let folded = name.to_lowercase();
+            if folded_paths.contains(&folded) {
+                return Err(PluginError::Archive(format!(
+                    "duplicate entry name '{name}' under case folding — rejected"
+                )));
+            }
+            // A file/directory ancestor collision (`scripts` beside
+            // `scripts/a.lua`) is refused for the same reason: one
+            // path cannot be a regular file and a directory at once,
+            // so `extract_to` — HashMap-ordered — leaves a
+            // run-dependent half-extracted plugin when the second
+            // write fails, while the flattening extractor succeeds.
+            // Checked on the folded path, so `Scripts` beside
+            // `scripts/a.lua` (one collision on a case-insensitive
+            // filesystem) is refused too. A mere string prefix
+            // (`scripts.lua`) is not an ancestor and stays legal.
+            let ancestor_collision = folded
+                .match_indices('/')
+                .any(|(i, _)| folded_paths.contains(&folded[..i]))
+                || folded_paths.iter().any(|seen| {
+                    seen.len() > folded.len()
+                        && seen.starts_with(folded.as_str())
+                        && seen.as_bytes()[folded.len()] == b'/'
+                });
+            if ancestor_collision {
+                return Err(PluginError::Archive(format!(
+                    "entry name '{name}' has a file/directory ancestor \
+                     collision with another entry — rejected"
+                )));
+            }
+            folded_paths.insert(folded);
+            let filename = last_component(&name);
+            if filename != "manifest.json" && filename.eq_ignore_ascii_case("manifest.json") {
+                return Err(PluginError::Archive(format!(
+                    "manifest lookalike entry '{name}' — rejected"
+                )));
+            }
+            let flattened = if filename.ends_with(".lua") {
+                Some(&mut flattened_scripts)
+            } else if filename.ends_with(".sql") {
+                Some(&mut flattened_migrations)
+            } else {
+                None
+            };
+            if let Some(seen) = flattened {
+                let folded_filename = filename.to_lowercase();
+                match seen.get(&folded_filename).cloned() {
+                    Some(first) if first != filename => {
+                        return Err(PluginError::Archive(format!(
+                            "duplicate flattened entry name '{name}' under case folding — rejected"
+                        )));
+                    }
+                    Some(_) => {}
+                    None => {
+                        seen.insert(folded_filename, filename.to_string());
+                    }
+                }
+            }
 
             // Resource limits (PLG-06): compressed size, uncompressed size, and
             // compression ratio are all checked BEFORE buffering, so a zip-bomb

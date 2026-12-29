@@ -93,6 +93,12 @@
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank signing key from env means absent; value itself untrimmed)"
     },
     {
+      "path": "crates/kasirmu-security/src/lib.rs",
+      "fn": "blank_secret_as_absent",
+      "params": "secret",
+      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank stored secret reads as absent on every keyring backend; a padded secret passes verbatim, so the trimming foundation seam must not touch key material)"
+    },
+    {
       "path": "crates/kasirmu-security/src/machine_id.rs",
       "fn": "parse_machine_id_file",
       "params": "content",

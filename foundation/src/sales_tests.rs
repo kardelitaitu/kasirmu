@@ -336,3 +336,131 @@ fn complete_sale_sync_payload_stays_thin_when_identity_unprovable() {
     let payload = sale.complete_sale_sync_payload("USD");
     assert!(payload.get("discount_minor").is_none());
 }
+
+// ── Sale::transition_to exhaustive matrix + twin parity ───────
+//
+// `Sale::transition_to` and `SaleStatus::can_transition_to` are two
+// surfaces over one DAG: the enum guard is what the DB writers check
+// (core sales_crud, api pg sales, modules-sales void), the method is
+// what checkout drives. They must agree on every pair, a refused
+// transition must leave the sale untouched, and the error must name
+// the true from/to — a swapped error would misdirect every operator
+// log and sync-quarantine record built from it.
+
+#[test]
+fn sale_transition_matrix_is_exhaustive_and_matches_enum_guard() {
+    let all = [
+        SaleStatus::Pending,
+        SaleStatus::Active,
+        SaleStatus::Completed,
+        SaleStatus::Voided,
+    ];
+    for from in all {
+        for to in all {
+            let mut sale = Sale::from_cart(&cart_with_two_lines()).unwrap();
+            sale.status = from;
+            let result = sale.transition_to(to);
+            assert_eq!(
+                result.is_ok(),
+                SaleStatus::can_transition_to(from, to),
+                "transition_to({from:?} -> {to:?}) disagrees with enum guard"
+            );
+            match result {
+                Ok(()) => assert_eq!(sale.status, to, "{from:?} -> {to:?}"),
+                Err(err) => {
+                    assert_eq!(
+                        sale.status, from,
+                        "refused {from:?} -> {to:?} must not move the sale"
+                    );
+                    assert_eq!(
+                        err,
+                        InvalidTransition { from, to },
+                        "error must name the attempted {from:?} -> {to:?}"
+                    );
+                }
+            }
+            assert_eq!(sale.is_terminal(), sale.status.is_terminal());
+        }
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(256))]
+
+    /// Any sequence of attempted transitions, however adversarial:
+    /// at most two ever succeed (Pending→Active→terminal), a terminal
+    /// status never changes again, and the sale never returns to
+    /// Pending once it has left it.
+    #[test]
+    fn sale_transition_sequences_never_resurrect_or_overrun(
+        targets in proptest::collection::vec(0usize..4, 0..32),
+    ) {
+        let all = [
+            SaleStatus::Pending,
+            SaleStatus::Active,
+            SaleStatus::Completed,
+            SaleStatus::Voided,
+        ];
+        let mut sale = Sale::from_cart(&cart_with_two_lines()).unwrap();
+        let mut successes = 0usize;
+        let mut left_pending = false;
+        for idx in targets {
+            let before = sale.status;
+            if sale.transition_to(all[idx]).is_ok() {
+                successes += 1;
+                proptest::prop_assert!(
+                    !before.is_terminal(),
+                    "terminal {before:?} transitioned to {:?}",
+                    sale.status
+                );
+            } else {
+                proptest::prop_assert_eq!(sale.status, before);
+            }
+            if before != SaleStatus::Pending {
+                left_pending = true;
+            }
+            if left_pending {
+                proptest::prop_assert_ne!(sale.status, SaleStatus::Pending);
+            }
+        }
+        proptest::prop_assert!(successes <= 2, "{successes} successes");
+    }
+}
+
+// ── Refund stamping invariant ─────────────────────────────────
+//
+// Every line of a refund must carry the refund's id: a line left
+// unattached (or carrying a stale preset id) would persist as an
+// orphan or join to the wrong refund, breaking refund totals and
+// stock-credit reconciliation downstream.
+
+#[test]
+fn refund_new_stamps_every_line_and_overwrites_preset_ids() {
+    let mut preset = RefundLine::new("sl-1", "COFFEE", 1, Money::zero(usd()), Money::zero(usd()));
+    preset.refund_id = "stale-refund".to_string();
+    let lines = vec![
+        preset,
+        RefundLine::new("sl-2", "CAKE", 1, Money::zero(usd()), Money::zero(usd())),
+        RefundLine::new("sl-3", "TEA", 2, Money::zero(usd()), Money::zero(usd())),
+    ];
+    // A fresh line starts unattached; only Refund::new attaches it.
+    assert_eq!(lines[1].refund_id, "");
+
+    let refund = Refund::new(
+        "sale-1",
+        Money::zero(usd()),
+        "damaged",
+        "note",
+        "staff-1",
+        lines,
+    );
+    assert_eq!(refund.lines.len(), 3);
+    for line in &refund.lines {
+        assert_eq!(line.refund_id, refund.id);
+    }
+    // Line identities stay distinct after stamping.
+    let mut ids: Vec<&str> = refund.lines.iter().map(|l| l.id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 3);
+}

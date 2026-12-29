@@ -83,11 +83,11 @@ impl SyncConfig {
         }
         let server_url = crate::settings::Settings::get_sync_server_url(store.conn())?;
         let server_url = match server_url {
-            Some(u) if !u.is_empty() => u,
+            Some(u) if !u.trim().is_empty() => u,
             _ => return Ok(None),
         };
-        let api_key =
-            crate::settings::Settings::get_sync_api_key(store.conn())?.filter(|k| !k.is_empty());
+        let api_key = crate::settings::Settings::get_sync_api_key(store.conn())?
+            .filter(|k| !k.trim().is_empty());
         Ok(Some(Self {
             server_url,
             api_key,

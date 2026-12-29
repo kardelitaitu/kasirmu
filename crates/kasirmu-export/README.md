@@ -42,6 +42,22 @@ custom-report SQL builder, and the `Store` inherent methods.
   `http_client()` constructor (COR-31).
 - `sync-http` feature mirrors core's: the cloud destinations need
   reqwest.
+- Snowflake completion is HTTP 200 only: a 202 (statement still
+  executing), any other non-200, or a post-dispatch transport error
+  stops at the first non-completing batch and returns a failed result
+  whose `rows_exported` is the confirmed prefix from earlier batches
+  (never 0-discarded, never counted as exported). The outcome of the
+  stopped batch is unknown — check the warehouse/statement before
+  retrying, or the retry duplicates the confirmed prefix. Auth-step
+  transport errors remain errors, since nothing was inserted.
+- BigQuery sends the whole bundle in one `insertAll` request, so a
+  post-dispatch transport error is an unknown outcome for every row:
+  it returns a failed result with `rows_exported: 0` (no response
+  confirmed any row), never a bare error. Every row carries a
+  deterministic `insertId` (hash of the row's canonical JSON plus its
+  position), so retrying the same bundle deduplicates instead of
+  landing rows twice; a regenerated bundle is a new snapshot with new
+  ids. Auth-step transport errors remain errors.
 
 ## How to test
 

@@ -545,6 +545,11 @@ auth-revoked-exporting = Mengekspor…
 auth-revoked-export-aria = Ekspor semua data toko lokal ke paket terenkripsi
 auth-revoked-export-success = Data berhasil diekspor!
 auth-revoked-export-error = Ekspor gagal: { $message }
+auth-revoked-export-password-label = Kata sandi ekspor
+auth-revoked-export-password-confirm-label = Konfirmasi kata sandi ekspor
+auth-revoked-export-password-hint = Minimal 8 karakter. Kata sandi ini diperlukan untuk mengimpor paket.
+auth-revoked-export-password-length = Kata sandi minimal 8 karakter
+auth-revoked-export-password-match = Kata sandi tidak cocok
 
 ## Create Owner PIN (first-run setup)
 auth-create-pin-title = Buat PIN Pemilik

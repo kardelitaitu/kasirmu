@@ -6,7 +6,7 @@ findings: MSL-4 FIXED here — earn_points and redeem_points now maintain custom
 next: none | perf: projection UPDATE is one indexed row per mutation
 */
 
-use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::error::CoreError;
 use crate::loyalty::{LoyaltyAccount, LoyaltyAccountWithDetails, LoyaltyTier, LoyaltyTransaction};
@@ -23,6 +23,32 @@ fn parse_currency(code: &str) -> Currency {
 
 /// Fixed conversion: 100 points = 100 minor units ($1.00).
 const POINTS_TO_MINOR_RATIO: i64 = 1;
+
+/// The loyalty account for a customer on an explicit connection, so the
+/// transactional earn path and the `Store` read doors share one SELECT
+/// and one row mapper.
+fn loyalty_account_on_conn(
+    conn: &rusqlite::Connection,
+    customer_id: &str,
+) -> Result<Option<LoyaltyAccount>, CoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, customer_id, MAX(points, 0) AS points, MAX(lifetime_points, 0) AS lifetime_points, tier_id, updated_at, created_at
+         FROM loyalty_accounts WHERE customer_id = ?1",
+    )?;
+    Ok(stmt
+        .query_row(params![customer_id], |row| {
+            Ok(LoyaltyAccount {
+                id: row.get("id")?,
+                customer_id: row.get("customer_id")?,
+                points: row.get("points")?,
+                lifetime_points: row.get("lifetime_points")?,
+                tier_id: row.get("tier_id")?,
+                updated_at: row.get("updated_at")?,
+                created_at: row.get("created_at")?,
+            })
+        })
+        .optional()?)
+}
 
 /// Points computation lives in `foundation::loyalty` (pure fixed-point
 /// math, no store access); re-exported so the earn path and its tests
@@ -74,6 +100,36 @@ pub(super) fn validate_tier_config(
     Ok(())
 }
 
+/// Refuse a blank, missing, or erased customer for a door that would
+/// create, credit, spend, or indebt an account: erasure forfeits the
+/// balance, so new value on the tombstone resurrects what erasure took.
+pub(crate) fn require_unerased(
+    conn: &Connection,
+    customer_id: &str,
+    action: &str,
+) -> Result<(), CoreError> {
+    let erased: Option<bool> = conn
+        .query_row(
+            "SELECT erased_at IS NOT NULL FROM customers WHERE id = ?1",
+            params![customer_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if customer_id.trim().is_empty() || erased.is_none() {
+        return Err(CoreError::NotFound {
+            entity: "customer",
+            id: customer_id.to_owned(),
+        });
+    }
+    if erased == Some(true) {
+        return Err(CoreError::Validation {
+            field: "customer_id",
+            message: format!("this customer has been erased and cannot {action}"),
+        });
+    }
+    Ok(())
+}
+
 impl Store<'_> {
     /// Get or create a loyalty account for a customer.
     /// If the account already exists, it is returned as-is.
@@ -82,23 +138,7 @@ impl Store<'_> {
         &self,
         customer_id: &str,
     ) -> Result<LoyaltyAccount, CoreError> {
-        // Check if customer exists.
-        let customer_exists: bool = self
-            .conn
-            .query_row(
-                "SELECT 1 FROM customers WHERE id = ?1",
-                params![customer_id],
-                |_| Ok(true),
-            )
-            .optional()?
-            .unwrap_or(false);
-
-        if !customer_exists {
-            return Err(CoreError::NotFound {
-                entity: "customer",
-                id: customer_id.to_owned(),
-            });
-        }
+        require_unerased(self.conn, customer_id, "have a loyalty account")?;
 
         // INSERT OR IGNORE makes creation atomic with respect to the
         // UNIQUE(customer_id) constraint. A concurrent caller may win the
@@ -151,26 +191,12 @@ impl Store<'_> {
         &self,
         customer_id: &str,
     ) -> Result<Option<LoyaltyAccount>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
-             FROM loyalty_accounts WHERE customer_id = ?1",
-        )?;
-        let result = stmt.query_row(params![customer_id], |row| {
-            Ok(LoyaltyAccount {
-                id: row.get("id")?,
-                customer_id: row.get("customer_id")?,
-                points: row.get("points")?,
-                lifetime_points: row.get("lifetime_points")?,
-                tier_id: row.get("tier_id")?,
-                updated_at: row.get("updated_at")?,
-                created_at: row.get("created_at")?,
-            })
-        });
-        match result {
-            Ok(a) => Ok(Some(a)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
+        // A blank identity is no identity: never resolve a stored
+        // blank-keyed account to a caller who presented nothing.
+        if customer_id.trim().is_empty() {
+            return Ok(None);
         }
+        loyalty_account_on_conn(self.conn, customer_id)
     }
 
     /// Get full loyalty account details for a customer (with tier info and recent transactions).
@@ -197,7 +223,7 @@ impl Store<'_> {
 
         let points_to_next_tier = next_tier
             .as_ref()
-            .map_or(0, |t| t.min_points - account.lifetime_points);
+            .map_or(0, |t| t.min_points.saturating_sub(account.lifetime_points));
 
         let mut stmt = self.conn.prepare(
             "SELECT id, account_id, sale_id, points, txn_type, description, created_at
@@ -231,7 +257,7 @@ impl Store<'_> {
     /// List all loyalty accounts with details for management.
     pub fn list_loyalty_accounts(&self) -> Result<Vec<LoyaltyAccountWithDetails>, CoreError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
+            "SELECT id, customer_id, MAX(points, 0) AS points, MAX(lifetime_points, 0) AS lifetime_points, tier_id, updated_at, created_at
              FROM loyalty_accounts ORDER BY lifetime_points DESC",
         )?;
         let accounts: Vec<LoyaltyAccount> = stmt
@@ -269,7 +295,7 @@ impl Store<'_> {
 
             let points_to_next_tier = next_tier
                 .as_ref()
-                .map_or(0, |t| t.min_points - account.lifetime_points);
+                .map_or(0, |t| t.min_points.saturating_sub(account.lifetime_points));
 
             let mut txn_stmt = self.conn.prepare(
                 "SELECT id, account_id, sale_id, points, txn_type, description, created_at
@@ -394,6 +420,9 @@ impl Store<'_> {
                 id: customer_id.to_owned(),
             });
         };
+        // Erasure forfeited the balance: no fresh redemption, and no
+        // idempotent replay handing the discount value back out.
+        require_unerased(self.conn, customer_id, "redeem loyalty points")?;
 
         if points <= 0 {
             return Err(CoreError::Validation {
@@ -644,21 +673,10 @@ pub(crate) fn earn_points_with_conn(
     sale_id: &str,
     total_minor: i64,
 ) -> Result<Option<LoyaltyTransaction>, CoreError> {
-    // The account must belong to a real customer.
-    let customer_exists: bool = conn
-        .query_row(
-            "SELECT 1 FROM customers WHERE id = ?1",
-            params![customer_id],
-            |_| Ok(true),
-        )
-        .optional()?
-        .unwrap_or(false);
-    if !customer_exists {
-        return Err(CoreError::NotFound {
-            entity: "customer",
-            id: customer_id.to_owned(),
-        });
-    }
+    // Earning after erasure (a late-finalized sale, the standalone door
+    // on a pre-erasure sale) would mint fresh redeemable value onto the
+    // tombstone; refuse like get-or-create does.
+    require_unerased(conn, customer_id, "earn loyalty points")?;
 
     // Get-or-create the account. INSERT OR IGNORE is atomic with respect
     // to the UNIQUE(customer_id) constraint; concurrent callers then read
@@ -669,22 +687,11 @@ pub(crate) fn earn_points_with_conn(
          VALUES (?1, ?2, 'tier-bronze', ?3, ?4)",
         params![uuid::Uuid::now_v7().to_string(), customer_id, now, now],
     )?;
-    let account: LoyaltyAccount = conn.query_row(
-        "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
-         FROM loyalty_accounts WHERE customer_id = ?1",
-        params![customer_id],
-        |row| {
-            Ok(LoyaltyAccount {
-                id: row.get("id")?,
-                customer_id: row.get("customer_id")?,
-                points: row.get("points")?,
-                lifetime_points: row.get("lifetime_points")?,
-                tier_id: row.get("tier_id")?,
-                updated_at: row.get("updated_at")?,
-                created_at: row.get("created_at")?,
-            })
-        },
-    )?;
+    let account = loyalty_account_on_conn(conn, customer_id)?.ok_or_else(|| {
+        CoreError::Internal(format!(
+            "loyalty account for {customer_id} vanished after insert"
+        ))
+    })?;
 
     // Replay guard: return the original award, never a second one.
     if let Some(existing) = fetch_earn_txn(conn, &account.id, sale_id)? {
@@ -745,8 +752,8 @@ pub(crate) fn earn_points_with_conn(
     }
 
     conn.execute(
-        "UPDATE loyalty_accounts SET points = points + ?1, lifetime_points = lifetime_points + ?1,
-         tier_id = (SELECT id FROM loyalty_tiers WHERE min_points <= lifetime_points + ?1
+        "UPDATE loyalty_accounts SET points = MAX(points, 0) + ?1, lifetime_points = MAX(lifetime_points, 0) + ?1,
+         tier_id = (SELECT id FROM loyalty_tiers WHERE min_points <= MAX(lifetime_points, 0) + ?1
                     ORDER BY min_points DESC LIMIT 1),
          updated_at = ?2 WHERE id = ?3",
         params![points, now, account.id],

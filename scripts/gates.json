@@ -648,7 +648,7 @@
       "id": "docker-persistence",
       "label": "Docker volume persistence",
       "status": "advisory",
-      "_note": "Wired 2026-10-24 (local matrix only, SELF-TEST only). scripts/verify/verify-docker-persistence.sh had NO proof form and NO runner until then: no --self-test, no companion test, no measured mutation, no note explaining the absence. Measured that round: zero hits for the name in check.sh and in every live workflow; the only path that reaches it is verify-docker-all.sh:102 (STAGE 1), which --self-test exits before at :83-86. So its 'Persistence verified' line had never been produced by CI, while docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md:2203 asserted it 'runs the volume contract in CI'. The full run needs a daemon and two image builds; the self-test grades the three verdicts every run depends on (the survived() substring test, the collection-completeness verdict, and fail() actually exiting) plus the structural fact that the block sits above the first docker call. Unchanged since: the volume contract itself still runs nowhere in CI.",
+      "_note": "Wired 2026-10-24 (local matrix only, SELF-TEST only). scripts/verify/verify-docker-persistence.sh had NO proof form and NO runner until then: no --self-test, no companion test, no measured mutation, no note explaining the absence. Measured that round: zero hits for the name in check.sh and in every live workflow; the only path that reaches it is verify-docker-all.sh:102 (STAGE 1), which --self-test exits before at :83-86. So its 'Persistence verified' line had never been produced by CI, while docs/records/superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md:2203 asserted it 'runs the volume contract in CI'. The full run needs a daemon and two image builds; the self-test grades the three verdicts every run depends on (the survived() substring test, the collection-completeness verdict, and fail() actually exiting) plus the structural fact that the block sits above the first docker call. Unchanged since: the volume contract itself still runs nowhere in CI.",
       "runners": {
         "check.sh": [
           "docker persistence self-test"
@@ -1077,6 +1077,14 @@
     },
     {
       "id": "identity-helpers",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 14,
+          "folded_label": "Identity helpers"
+        }
+      ],
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
@@ -1099,6 +1107,14 @@
     },
     {
       "id": "redirect-policy",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 16,
+          "folded_label": "Redirect policy"
+        }
+      ],
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
@@ -1223,7 +1239,7 @@
           "pg receipt self-test"
         ]
       },
-      "_note": "Added 2026-09-27 with P0-2. verify-pg-tests-ran.py is the only reader of nextest's <flakyFailure> -- the shape in which a retry-rescued failure is recorded while the report's own totals still say failures=\"0\", which is why a rerun-until-green suite can look clean. Its VERDICT has run per JUnit file in cargo-nextest since that step landed; its SELF-TEST ran in neither dev-ci.yml nor check.sh, so a regression inside the checker would have stayed invisible while every grade it produced still looked authoritative. That is not hypothetical: adding this step found the self-test RED -- the tree had grown to 88 skip arms across 16 files in 3 crates while ARM_BASELINE still read 84, so the census guard's own expectation had been firing on stale numbers (growth came from the kasirmu-api pg.rs split, whose pg_tests.rs alone holds 15). ARM_BASELINE moved 84 -> 88 in the same commit, per the contract at its own comment; ARM_FLOOR stayed at 65 deliberately, because raising a floor to track a bigger census erodes the headroom that absorbs a legitimate arm conversion. Same principle as auditor-selftests: a checker that cannot run is indistinguishable from a checker that found nothing. Census 2026-12-28: ARM_BASELINE 177 across 33 files (wrapped eprintln! arms now counted); ARM_FLOOR stays 65.",
+      "_note": "Added 2026-09-27 with P0-2. verify-pg-tests-ran.py is the only reader of nextest's <flakyFailure> -- the shape in which a retry-rescued failure is recorded while the report's own totals still say failures=\"0\", which is why a rerun-until-green suite can look clean. Its VERDICT has run per JUnit file in cargo-nextest since that step landed; its SELF-TEST ran in neither dev-ci.yml nor check.sh, so a regression inside the checker would have stayed invisible while every grade it produced still looked authoritative. That is not hypothetical: adding this step found the self-test RED -- the tree had grown to 88 skip arms across 16 files in 3 crates while ARM_BASELINE still read 84, so the census guard's own expectation had been firing on stale numbers (growth came from the kasirmu-api pg.rs split, whose pg_tests.rs alone holds 15). ARM_BASELINE moved 84 -> 88 in the same commit, per the contract at its own comment; ARM_FLOOR stayed at 65 deliberately, because raising a floor to track a bigger census erodes the headroom that absorbs a legitimate arm conversion. Same principle as auditor-selftests: a checker that cannot run is indistinguishable from a checker that found nothing. Census 2026-12-28: ARM_BASELINE 177 across 33 files (wrapped eprintln! arms now counted); ARM_FLOOR stays 65. Census 2026-12-29: ARM_BASELINE 179 across 33 files (+2 in crates/kasirmu-api/src/pg/sales_tests.rs from 449a7fb0f, the foreign-parent sale/refund line PG cases); ARM_FLOOR stays 65.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "static-gates",
@@ -2717,6 +2733,14 @@
     },
     {
       "id": "core-size-ratchet",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 13,
+          "folded_label": "Core size ratchet"
+        }
+      ],
       "label": "Core size ratchet",
       "status": "required",
       "self_test": "python3 scripts/verify/verify-core-size.py --self-test",
@@ -2737,6 +2761,13 @@
     },
     {
       "id": "shell-size-ratchet",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 12
+        }
+      ],
       "label": "Shell size ratchet",
       "status": "required",
       "self_test": "python3 scripts/verify/verify-shell-size.py --self-test",
@@ -3173,7 +3204,7 @@
         ]
       },
       "self_test": "python3 scripts/verify/verify-ui-coverage-floors.py --self-test",
-      "_note": "Added 2026-10-28 (round 64). ui/vite.config.ts has emitted\ncoverage/ui/coverage-summary.json for months and NOTHING consulted it: a grep for a\nconsumer returned only the two scripts that GENERATE the report. That is the exact shape\nscripts/coverage-floors.json already names as the defect it was created to close --\n\"A report nobody reads cannot fire.\"\n\nThe target numbers that did exist were stale in the safe direction.\ndocs/records/benchmarks/coverage-report-2026-07-20.md set Lines >= 50%, Branches >= 40%,\nFunctions >= 50%. Nothing enforced them, and the code now sits at 85.65 / 75.77 / 79.29 --\na threshold the code clears by 35 points is a comment, not a threshold. This gate replaces\nthem with a ratchet (each floor 2 points below the measured value), the same rule the Rust\nfloors use, so a regression fires and nobody is asked to fund work they have not agreed to.\n\nSTABILITY WAS MEASURED BEFORE THE FLOOR WAS CHOSEN, not assumed: two consecutive full runs\non 2026-10-28 produced identical percentages in all four metrics (delta 0.00), so the report\nis deterministic and a two-point margin cannot fire on run-to-run noise.\n\nA SEPARATE CHECKER, not a mode of verify-coverage-floors.py: that one reads a cargo-llvm-cov\nreport keyed by CRATE and grades line coverage only (rustc does not report statements /\nfunctions / branches this way); this reads vitest v8 coverage-summary.json, keyed by metric\nacross four dimensions. Same reasoning that keeps check-client-type-drift.py separate from\ncheck-api-surface.py.\n\nFALSIFIED: dropping branches to 70.0 in the real summary json reddens it with exit 1 and\nnames exactly that one metric (measured this round); restoring returns exit 0. The four\nself-test cases include an exact-floor pass (the floor is inclusive) and an absent metric,\nwhich must REFUSE rather than grade clean -- an absent number must never read as a passing\none.\n\nWHAT IT DOES NOT CLAIM: it grades the AGGREGATE, not per-file coverage, so one feature could\nfall to zero while the total holds. perFile floors would need a measured per-file baseline\nnobody has agreed to fund. It also cannot see e2e-only flows (login, payments, shifts) that\nPlaywright covers and vitest does not.",
+      "_note": "Added 2026-10-28 (round 64). ui/vite.config.ts has emitted\ncoverage/ui/coverage-summary.json for months and NOTHING consulted it: a grep for a\nconsumer returned only the two scripts that GENERATE the report. That is the exact shape\nscripts/coverage-floors.json already names as the defect it was created to close --\n\"A report nobody reads cannot fire.\"\n\nThe target numbers that did exist were stale in the safe direction.\ndocs/records/benchmarks/coverage-report-2026-07-20.md set Lines >= 50%, Branches >= 40%,\nFunctions >= 50%. Nothing enforced them, and the code now sits at 85.65 / 75.77 / 79.29 --\na threshold the code clears by 35 points is a comment, not a threshold. This gate replaces\nthem with a ratchet (each floor 2 points below the measured value), the same rule the Rust\nfloors use, so a regression fires and nobody is asked to fund work they have not agreed to.\n\nSTABILITY WAS MEASURED BEFORE THE FLOOR WAS CHOSEN, not assumed: two consecutive full runs\non 2026-10-28 produced identical percentages in all four metrics (delta 0.00), so the report\nis deterministic and a two-point margin cannot fire on run-to-run noise.\n\nA SEPARATE CHECKER, not a mode of verify-coverage-floors.py: that one reads a cargo-llvm-cov\nreport keyed by CRATE and grades line coverage only (rustc does not report statements /\nfunctions / branches this way); this reads vitest v8 coverage-summary.json, keyed by metric\nacross four dimensions. Same reasoning that keeps check-client-type-drift.py separate from\ncheck-api-surface.py.\n\nFALSIFIED: dropping branches to 70.0 in the real summary json reddens it with exit 1 and\nnames exactly that one metric (measured this round); restoring returns exit 0. The four\nself-test cases include an exact-floor pass (the floor is inclusive) and an absent metric,\nwhich must REFUSE rather than grade clean -- an absent number must never read as a passing\none.\n\nWHAT IT DOES NOT CLAIM: it grades the AGGREGATE, not per-file coverage, so one feature could\nfall to zero while the total holds. perFile floors would need a measured per-file baseline\nnobody has agreed to fund. It also cannot see e2e-only flows (login, payments, shifts) that\nPlaywright covers and vitest does not.\n\nCurrent behaviour (2026-12-28, b27d3e4bd): the gate grades the aggregate plus declared ui_area_floors areas, and a malformed coverage summary or floors manifest (NaN/Infinity/string/bool/out-of-range pct or floor, covered above total, non-integer counts, pct inconsistent with covered/total, alias-duplicated or ui/src-escaping file) refuses with exit 2 instead of grading; the self-test is 60 cases, superseding the four-case and aggregate-only notes above. Amended 2026-12-29: a per-file 0/0 block may carry pct 0, 100 or Unknown -- one full vitest run emitted pct=0 for 64 blocks across 16 files (App.tsx, main.tsx, vite-env.d.ts among them) while 111 other 0/0 blocks in the same report carried pct=100, so the b27d3e4bd pct==100 assumption refused a real report with exit 2. Counts 0/0 contribute nothing to any summed area, so the spelling cannot fabricate or dilute a pass; an aggregate or area metric with a zero denominator still refuses, Unknown on a measured block still refuses, and any other 0/0 pct still refuses. The self-test is 70 cases.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "ui-test",
@@ -3296,6 +3327,14 @@
     },
     {
       "id": "write-transactions",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 15,
+          "folded_label": "Write transactions"
+        }
+      ],
       "label": "Write transactions",
       "status": "required",
       "runners": {
@@ -3472,7 +3511,7 @@
         {
           "surface": "pre-commit",
           "section": "Rust compile: affected crates",
-          "order": 12
+          "order": 17
         },
         {
           "surface": "pre-push",

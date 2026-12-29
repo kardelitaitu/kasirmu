@@ -55,6 +55,11 @@ impl<'a> LoyaltyRepository<'a> {
         &self,
         customer_id: &str,
     ) -> Result<Option<LoyaltyAccount>, LoyaltyError> {
+        // A blank identity is no identity: never resolve a stored
+        // blank-keyed row to a caller who presented nothing.
+        if customer_id.trim().is_empty() {
+            return Ok(None);
+        }
         let rows = self.ns.own().query_try(
             "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
              FROM loyalty_accounts WHERE customer_id = ?1",
@@ -63,8 +68,8 @@ impl<'a> LoyaltyRepository<'a> {
                 Ok(LoyaltyAccount {
                     id: row.get(0)?,
                     customer_id: row.get(1)?,
-                    points: row.get(2)?,
-                    lifetime_points: row.get(3)?,
+                    points: row.get::<_, i64>(2)?.max(0),
+                    lifetime_points: row.get::<_, i64>(3)?.max(0),
                     tier_id: row.get(4)?,
                     updated_at: row.get(5)?,
                     created_at: row.get(6)?,
@@ -79,6 +84,11 @@ impl<'a> LoyaltyRepository<'a> {
         &self,
         card_number: &str,
     ) -> Result<Option<GiftCard>, LoyaltyError> {
+        // The card number is the bearer credential: a blank number must
+        // never resolve a stored blank-numbered card's balance.
+        if card_number.trim().is_empty() {
+            return Ok(None);
+        }
         // namespace: cross-vertical read gift_cards granted (loyalty redeems gift cards but giftcards owns the table; Phase 4 replaces this with a store read API)
         let rows = self.ns.read(GIFTCARDS)?.query_try(
             "SELECT id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, created_by, updated_at
@@ -88,8 +98,8 @@ impl<'a> LoyaltyRepository<'a> {
                 Ok(GiftCard {
                     id: row.get(0)?,
                     card_number: row.get(1)?,
-                    initial_balance_minor: row.get(2)?,
-                    current_balance_minor: row.get(3)?,
+                    initial_balance_minor: row.get::<_, i64>(2)?.max(0),
+                    current_balance_minor: row.get::<_, i64>(3)?.max(0),
                     currency: row.get(4)?,
                     status: row.get(5)?,
                     issued_to: row.get(6)?,

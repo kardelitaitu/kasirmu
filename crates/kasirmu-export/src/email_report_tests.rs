@@ -1545,6 +1545,8 @@ fn smtp_password_configured_false_for_ill_typed_or_empty_stored_password() {
     for blob in [
         r#"{"password":12345}"#,
         r#"{"password":""}"#,
+        r#"{"password":"   "}"#,
+        r#"{"password":"\t\n"}"#,
         r#"{"password":null}"#,
         r#"{"host":"smtp.old.com"}"#,
         "not json",
@@ -1555,4 +1557,112 @@ fn smtp_password_configured_false_for_ill_typed_or_empty_stored_password() {
             "blob {blob} must read as not configured"
         );
     }
+}
+
+/// Twin of the blank-credential configured-boolean: a whitespace-only
+/// stored username/password is no credential, so the keep-on-blank merge
+/// must not carry it forward on a null save — carrying it poisons every
+/// later save (the sender reads a blank username as absent but a blank
+/// password as present, so the pair refuses as half-configured forever,
+/// while `smtp_password_configured` already reports false). A padded
+/// real value is still a credential and carries verbatim.
+#[test]
+fn merge_blank_stored_optional_fields_are_not_carried() {
+    let stored = r#"{"host":"smtp.old.com","port":587,"username":"   ","password":"\t","from":"reports@mystore.com","use_tls":true}"#;
+    let merged = merge_smtp_password_json(
+        r#"{"host":"smtp.new.com","port":465,"username":null,"password":null,"from":"changed@mystore.com","use_tls":false}"#,
+        Some(stored),
+    )
+    .unwrap();
+    let parsed: SmtpConfig = serde_json::from_str(&merged).unwrap();
+    assert!(
+        parsed.username.is_none(),
+        "a whitespace-only stored username must not be carried: {merged}"
+    );
+    assert!(
+        parsed.password.is_none(),
+        "a whitespace-only stored password must not be carried: {merged}"
+    );
+
+    // Counter-pin: padding around a real value is part of the stored
+    // credential and carries exactly as stored.
+    let padded = r#"{"host":"smtp.old.com","port":587,"username":" relay ","password":" secret ","from":"reports@mystore.com","use_tls":true}"#;
+    let merged = merge_smtp_password_json(
+        r#"{"host":"smtp.new.com","port":465,"username":null,"password":null,"from":"changed@mystore.com","use_tls":false}"#,
+        Some(padded),
+    )
+    .unwrap();
+    let parsed: SmtpConfig = serde_json::from_str(&merged).unwrap();
+    assert_eq!(parsed.username.as_deref(), Some(" relay "));
+    assert_eq!(parsed.password.as_deref(), Some(" secret "));
+}
+
+/// A supplied whitespace-only optional field is the clear signal spelled
+/// with spaces, exactly like the empty string: it must clear the stored
+/// value, never replace it — and a blank supplied password must not be
+/// encrypted into a ciphertext that then reads as configured.
+#[test]
+fn merge_supplied_blank_optional_fields_clear_not_encrypt() {
+    let s = FakeSettings::default();
+    save_smtp_config_json(
+        &s,
+        r#"{"host":"smtp.old.com","port":587,"username":"relay-account","password":"stored-secret","from":"reports@mystore.com","use_tls":true}"#,
+    )
+    .unwrap();
+    assert!(smtp_password_configured(&s).unwrap());
+
+    save_smtp_config_json(
+        &s,
+        r#"{"host":"smtp.old.com","port":587,"username":"  ","password":"   ","from":"reports@mystore.com","use_tls":true}"#,
+    )
+    .unwrap();
+    let cleared = get_smtp_config(&s).unwrap().unwrap();
+    assert!(
+        cleared.username.is_none(),
+        "a supplied blank username is a clear, not a credential"
+    );
+    assert!(
+        cleared.password.is_none(),
+        "a supplied blank password is a clear, not a credential"
+    );
+    assert!(
+        !smtp_password_configured(&s).unwrap(),
+        "a blank supplied password must not encrypt into a configured secret"
+    );
+}
+
+/// The read door agrees with the configured-boolean: blank stored
+/// credentials (legacy plaintext or ciphertext of blanks) read absent,
+/// padded real values read verbatim.
+#[test]
+fn get_smtp_config_blank_credentials_read_absent_padded_preserved() {
+    let s = FakeSettings::default();
+    s.set_setting(
+        SMTP_CONFIG_SETTINGS_KEY,
+        r#"{"host":"smtp.old.com","port":587,"username":"   ","password":"  ","from":"a@b.com","use_tls":true}"#,
+    )
+    .unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
+    assert!(loaded.username.is_none(), "blank username reads absent");
+    assert!(loaded.password.is_none(), "blank password reads absent");
+
+    let sealed_blank = kasirmu_crypto::encrypt_smtp_at_rest("   ").unwrap();
+    let blob = format!(
+        r#"{{"host":"smtp.old.com","port":587,"username":"ops","password":"{sealed_blank}","from":"a@b.com","use_tls":true}}"#
+    );
+    s.set_setting(SMTP_CONFIG_SETTINGS_KEY, &blob).unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
+    assert!(
+        loaded.password.is_none(),
+        "ciphertext of a blank password still reads absent"
+    );
+
+    s.set_setting(
+        SMTP_CONFIG_SETTINGS_KEY,
+        r#"{"host":"smtp.old.com","port":587,"username":" ops ","password":" pass ","from":"a@b.com","use_tls":true}"#,
+    )
+    .unwrap();
+    let loaded = get_smtp_config(&s).unwrap().unwrap();
+    assert_eq!(loaded.username.as_deref(), Some(" ops "));
+    assert_eq!(loaded.password.as_deref(), Some(" pass "));
 }

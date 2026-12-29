@@ -663,3 +663,60 @@ fn invalid_transition_message_uses_the_stored_status_spelling() {
         "the Debug spelling must not leak into the message, got: {msg}"
     );
 }
+
+/// A negative `unit_price` under a positive `line_total` is not a discount:
+/// no till can charge it, yet `validate_sale_money` sign-checked qty,
+/// line_total and tax_amount while `validate_sale_charges` only capped
+/// unit_price at the +/- ceiling — so the import door (`create_sale` /
+/// `create_sale_in_tx`) stored the negative price verbatim for receipts and
+/// per-unit reports to read back. The CLI kasirpkg arm grew its own guard;
+/// the durable refusal belongs in the shared core validation every door
+/// passes. A zero unit price (a comped item) stays legal.
+#[test]
+fn create_sale_refuses_a_negative_unit_price_and_stores_nothing() {
+    let conn = migrations::fresh_db();
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new("COFFEE"), 2, price(350)))
+        .unwrap();
+    let mut sale = Sale::from_cart(&cart).unwrap();
+    sale.lines[0].unit_price = price(-100);
+    assert!(sale.lines[0].line_total.minor_units > 0);
+
+    let err = store(&conn)
+        .create_sale(&sale)
+        .expect_err("a negative unit price must be refused");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "unit_price",
+                ..
+            }
+        ),
+        "expected a unit_price validation error, got {err:?}"
+    );
+    let stored: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0, "the refused sale must not be stored");
+
+    // The settlement doors call only `validate_sale_charges`, so the guard
+    // must live where they pass too, not only behind `create_sale`.
+    let err =
+        validate_sale_charges(&sale).expect_err("the shared charge validation must refuse it too");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "unit_price",
+                ..
+            }
+        ),
+        "expected a unit_price validation error, got {err:?}"
+    );
+
+    sale.lines[0].unit_price = price(0);
+    store(&conn)
+        .create_sale(&sale)
+        .expect("a zero unit price is a comped item and stays legal");
+}

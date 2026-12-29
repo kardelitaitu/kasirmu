@@ -104,11 +104,23 @@ async fn pre_session_picker_doors_answer_only_under_a_minted_ticket() {
         "list_workspaces",
         list_workspaces(app.state(), ticket.clone(), WS_STORE.into()).await,
     );
+    // The baseline seeds FIVE instances (store-pos, restaurant-pos,
+    // warehouse, admin, kds) under a Free subscription whose
+    // allowed_types_json is [store-pos, restaurant-pos, admin]. The
+    // picker applies that entitlement, so warehouse/kds must NOT list
+    // here even though they exist in the store: pin the exact id set,
+    // not just the count, so a same-size wrong set (e.g. warehouse in,
+    // restaurant-pos out) also fails.
+    let mut listed_ids = ids(&listed);
+    listed_ids.sort();
     assert_eq!(
-        listed.len(),
-        5,
-        "the provisioned baseline seeds five instances: {:?}",
-        ids(&listed)
+        listed_ids,
+        vec![
+            "default-admin".to_string(),
+            "default-restaurant-pos".to_string(),
+            "default-store-pos".to_string(),
+        ],
+        "the picker applies the Free entitlement, so only store-pos / restaurant-pos / admin list"
     );
     assert!(ids(&listed).contains(&WS_INSTANCE.to_string()));
 

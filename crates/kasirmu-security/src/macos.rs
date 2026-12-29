@@ -156,7 +156,7 @@ impl Keyring for MacOsKeychain {
                 let s = String::from_utf8(bytes).map_err(|e| {
                     SecurityError::KeyUnavailable(format!("keychain password not valid UTF-8: {e}"))
                 })?;
-                Ok(Some(s))
+                Ok(crate::blank_secret_as_absent(Some(s)))
             }
             Err(e) if status_means_item_not_found(e.code()) => Ok(None),
             Err(e) => Err(SecurityError::KeyUnavailable(format!(
@@ -166,6 +166,7 @@ impl Keyring for MacOsKeychain {
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        crate::refuse_blank_secret_value(name, value)?;
         self.backend
             .set_generic_password(SERVICE, name, value.as_bytes())
             .map_err(|e| SecurityError::KeyUnavailable(format!("set_generic_password failed: {e}")))

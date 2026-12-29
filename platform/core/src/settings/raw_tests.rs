@@ -1541,6 +1541,86 @@ fn origin_lww_older_stamp_loses_and_newer_stamp_wins() {
     );
 }
 
+/// The stamped funnel is an untrusted lane like `set_with_policy`:
+/// a filtering policy must gate the typed VALUE, not only the key. Both sync callers
+/// pre-validate today, so this pins the funnel contract itself —
+/// a caller that forgets must not plant a negative
+/// `credit.max_limit` (reads as NO ceiling), a garbage
+/// `currency.default`, or an unknown `tax.rounding_mode` under a
+/// winning stamp, and an admitted typed value stores canonicalised.
+#[test]
+fn origin_lww_stamped_write_gates_typed_values_like_the_unstamped_funnel() {
+    let conn = fresh_stamped();
+    seed_stamped(
+        &conn,
+        keys::CREDIT_MAX_LIMIT,
+        "50000",
+        Some(T_MID),
+        Some("term-a"),
+    );
+    // `credit.*` is peer-hazard under RemoteSync, so its typed arm
+    // is asked under PortablePackage, the filtering lane that
+    // admits the key; currency/tax are admitted by RemoteSync.
+    for (policy, key, value) in [
+        (IngestPolicy::PortablePackage, keys::CREDIT_MAX_LIMIT, "-1"),
+        (
+            IngestPolicy::RemoteSync,
+            keys::DEFAULT_CURRENCY,
+            "not-a-currency",
+        ),
+        (
+            IngestPolicy::RemoteSync,
+            keys::TAX_ROUNDING_MODE,
+            "round-half-even-ish",
+        ),
+    ] {
+        let landed =
+            Settings::set_with_policy_and_stamp(&conn, key, value, policy, T_NEW, "term-b")
+                .unwrap();
+        assert!(
+            !landed,
+            "typed garbage for {key} must be refused, winning stamp or not"
+        );
+    }
+    assert_eq!(
+        Settings::get(&conn, keys::CREDIT_MAX_LIMIT)
+            .unwrap()
+            .as_deref(),
+        Some("50000"),
+        "a refused typed write keeps the existing value"
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::CREDIT_MAX_LIMIT).unwrap(),
+        Some((T_MID.to_string(), "term-a".to_string())),
+        "a refused typed write must not advance the stored stamp"
+    );
+    assert_eq!(Settings::get(&conn, keys::DEFAULT_CURRENCY).unwrap(), None);
+    assert_eq!(Settings::get(&conn, keys::TAX_ROUNDING_MODE).unwrap(), None);
+
+    // Not a deleted arm: a valid typed value still lands under its
+    // winning stamp, canonicalised as the typed reader parses it.
+    let landed = Settings::set_with_policy_and_stamp(
+        &conn,
+        keys::CREDIT_MAX_LIMIT,
+        " 25000 ",
+        IngestPolicy::PortablePackage,
+        T_NEW,
+        "term-b",
+    )
+    .unwrap();
+    assert!(landed, "a valid typed value must land");
+    assert_eq!(
+        Settings::get(&conn, keys::CREDIT_MAX_LIMIT)
+            .unwrap()
+            .as_deref(),
+        Some("25000")
+    );
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::CREDIT_MAX_LIMIT).unwrap(),
+        Some((T_NEW.to_string(), "term-b".to_string()))
+    );
+}
+
 /// Equal instants from DIFFERENT terminals resolve by terminal id
 /// alone, in both directions — this is the deterministic tie-break
 /// two tills editing in the same millisecond converge on.

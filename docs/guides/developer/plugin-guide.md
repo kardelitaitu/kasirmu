@@ -193,6 +193,7 @@ Lua scripts run in a hardened sandbox:
   the outermost invocation unwinds and each subsequent instruction
   errors again. Nested invocations share the outermost counter and the
   tightest deadline.
+- **C-call work budgets**: stdlib calls that execute no Lua instructions are budgeted before they start, because neither the instruction hook nor the deadline can interrupt them mid-call. Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) refuses estimated matcher work over 4,000,000 steps; `table.sort` refuses estimated comparison work over 512,000,000 (and refuses an array metatable or a non-Lua comparator/element `__lt` outright); `table.move` refuses ranges over 1,000,000 elements. These refusals are ordinary catchable Lua errors — a plugin may `pcall` and fall back. `string.format`, `string.rep`, and `table.concat` carry no work budget (their output is memory-bounded) but check the invocation deadline before running, as do all the guarded doors; a deadline breach remains uncatchable in effect, poisoning the invocation until it unwinds.
 - **Memory limit**: the Lua VM is capped at 10 MiB (prevents memory exhaustion)
 - **Hook caps**: one plugin may register at most 128 hooks via
   `oz.register_hook` (across all events) and 128 callbacks via `oz.on`;
@@ -293,6 +294,8 @@ one (`drivers/scale.rs`, `drivers/edc/`), which is what the "v1.0" heading conce
 | `EdcTerminal` | `traits/edc.rs:99` | Card-present payment terminal. `authorize` and `capture` are **separate** because a terminal can hold a funds authorisation without taking the money; `sale` covers the common case in one call |
 | `ProtocolCodec` | `drivers/edc/protocol/mod.rs:71` | **PLANNED — do not implement against it.** Encodes/decodes a vendor-specific EDC protocol, and every method currently returns `HalError::Unsupported` until a real vendor protocol lands |
 
+Printer status is tri-state. A driver with no status channel reports the default `PaperStatus::Unknown`: `is_ready()` is false, but it is not a proven fault (`has_fault()` is false), so callers may warn and still print — never fabricate paper-ok. `cover_open`/`drawer_open` false means "no open reported", not proven closed; an open drawer is neither a print fault nor a readiness blocker, and never conflates with cover state. The default `cut()` refuses with `HalError::Unsupported` rather than claiming a cut that did not happen. `PrinterKickCashDrawer`'s pin is a selector — `0` = pin 2, `1` = pin 5 — and any other value (including the physical pin number `2`) refuses with `HalError::Unsupported` and kicks nothing, rather than falling through to pin 5.
+
 ### Implementing a Custom Driver
 
 See `crates/kasirmu-hal/examples/custom_barcode_scanner.rs` for a complete,
@@ -315,7 +318,7 @@ Key requirements:
 - Manifests are validated: kebab-case plugin IDs, strict SemVer, recognised
   permissions only, unique IDs, and script paths confined to the plugin
   directory (no `..`, absolute paths, or symlink escapes)
-- `.kasirpkg` archives are parsed with path-traversal and zip-bomb protections
+- `.kasirpkg` archives are parsed with path-traversal and zip-bomb protections, and entry identity is unambiguous or the archive is refused at open: a second entry repeating an earlier normalised name, any second `manifest.json` at any depth, full paths colliding under case folding, a case-variant manifest lookalike (`Manifest.json`, refused even alone), `.lua`/`.sql` basenames differing only by case across directories (flattening would overwrite on a case-insensitive filesystem), decomposed (NFD) entry names — recompose to NFC, as macOS tooling often emits NFD — and file/directory ancestor pairs (`scripts` beside `scripts/<name>.lua`, checked case-folded). Exact duplicate central-directory entries still collapse last-wins in the zip reader, exact duplicate flattened basenames keep first-wins, and a mere string prefix (`scripts.lua`) stays legal
 
 ## Creating a Plugin
 

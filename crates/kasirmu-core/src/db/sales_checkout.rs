@@ -881,7 +881,7 @@ impl Store<'_> {
         )?;
 
         for line in &sale.lines {
-            insert_sale_line(&tx, line, "default")?;
+            insert_sale_line(&tx, line, &sale.id, "default")?;
         }
 
         // ── TRANSACTIONAL OUTBOX (main checkout path) ───────────────────

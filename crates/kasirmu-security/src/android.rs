@@ -82,10 +82,13 @@ impl AndroidKeyring {
 
 impl Keyring for AndroidKeyring {
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError> {
-        self.backend.get_secret(name)
+        Ok(crate::blank_secret_as_absent(
+            self.backend.get_secret(name)?,
+        ))
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        crate::refuse_blank_secret_value(name, value)?;
         self.backend.set_secret(name, value)
     }
 

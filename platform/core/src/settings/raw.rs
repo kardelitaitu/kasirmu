@@ -165,6 +165,41 @@ impl Settings {
         }
     }
 
+    /// The typed-value gate both policy funnels share, returning the
+    /// canonical value to store or `None` for a warn-and-skip refusal.
+    /// One definition on purpose: the stamped funnel once checked the
+    /// key, bounds and capacity but not the typed VALUE, so the gate
+    /// `set_with_policy` gained did not cover its twin. `TrustedLocal`
+    /// is unchanged; hazard keys never reach here (callers ask
+    /// `admits` first, keeping that refusal's semantics and ordering).
+    /// The gate's terminal-identity check is asked with a
+    /// pseudo-terminal: neither funnel mints a delta-ledger origin,
+    /// and an empty stamp terminal is the legitimate unpaired-till
+    /// LWW identity (the sync door refuses an empty payload terminal
+    /// upstream, before it ever reaches the stamped funnel).
+    fn policy_gated_value(
+        policy: &impl IngestPolicyKind,
+        key: &str,
+        value: &str,
+    ) -> Option<String> {
+        if policy.is_trusted_local() {
+            return Some(value.to_string());
+        }
+        match Self::validated_value(key, value, "ingest-policy") {
+            Ok(canonical) => Some(canonical),
+            Err(_) => {
+                // The gate error embeds the value; warn key + policy
+                // only, like every other refusal in these funnels.
+                tracing::warn!(
+                    key,
+                    policy = policy.label(),
+                    "settings value refused by the typed-value gate (skipped, batch continues)"
+                );
+                None
+            }
+        }
+    }
+
     /// Insert or update a setting under an explicit [`IngestPolicy`]
     /// and origin stamp (G3.3): the write lands only if
     /// `(created_at, terminal_id)` sorts after the stamp stored for
@@ -181,6 +216,10 @@ impl Settings {
     /// `created_at` must be normalised to the UTC millisecond shape
     /// (`%Y-%m-%dT%H:%M:%fZ`) every producer here emits, so the
     /// lexicographic row-value comparison is the chronological one.
+    /// For a filtering policy the typed VALUE is gated exactly as in
+    /// [`Settings::set_with_policy`] (shared `policy_gated_value`):
+    /// a typed refusal is `Ok(false)`, writes nothing, and does not
+    /// advance the stored stamp.
     pub fn set_with_policy_and_stamp(
         conn: &Connection,
         key: &str,
@@ -197,6 +236,10 @@ impl Settings {
             );
             return Ok(false);
         }
+        let Some(canonical) = Self::policy_gated_value(&policy, key, value) else {
+            return Ok(false);
+        };
+        let value = canonical.as_str();
         if !policy.is_trusted_local() {
             if let Some(message) = settings_bounds_refusal(key, value) {
                 tracing::warn!(
@@ -294,6 +337,21 @@ impl Settings {
     ///
     /// Returns `true` when the row was written, `false` when the policy
     /// refused it. The warn line names the key and the policy, never the value.
+    ///
+    /// For a filtering policy the typed VALUE is gated too, through
+    /// [`Settings::validated_value`] — the same gate the local tracked
+    /// funnel and the sync receiving door apply. Without it the package
+    /// doors admitted values every other door refuses (a negative
+    /// `credit.max_limit` reading as NO ceiling, a garbage
+    /// `currency.default` re-denominating the store): the CLI import
+    /// was fixed door-locally first (CLI-IMPORT-TYPED-SETTINGS-01),
+    /// its bridge twin still planted them, so the gate now lives in
+    /// this funnel and every untrusted lane inherits it. An admitted
+    /// row stores the gate's canonical value; a typed refusal is
+    /// `Ok(false)` like a policy refusal. Hazard keys are never asked
+    /// (the policy refusal above keeps its semantics and ordering),
+    /// and `TrustedLocal` is unchanged. The terminal id is only the
+    /// gate's non-empty identity check — this funnel stamps no origin.
     pub fn set_with_policy(
         conn: &Connection,
         key: &str,
@@ -308,6 +366,10 @@ impl Settings {
             );
             return Ok(false);
         }
+        let Some(canonical) = Self::policy_gated_value(&policy, key, value) else {
+            return Ok(false);
+        };
+        let value = canonical.as_str();
         if !policy.is_trusted_local() {
             if let Some(message) = settings_bounds_refusal(key, value) {
                 tracing::warn!(

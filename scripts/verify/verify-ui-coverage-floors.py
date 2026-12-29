@@ -48,6 +48,25 @@ per-file percentages. A prefix matching no counted file, or an area whose metric
 has a zero denominator, is a refusal (exit 2): a stale directory name must not
 grade as a pass. The aggregate floors stay in force.
 
+A malformed report or manifest refuses (exit 2), never grades: json.loads
+accepts the NaN/Infinity literals and `pct < floor` is False for NaN, so a
+hand-edited NaN pct (or a NaN floor) graded clean; string/bool/>100 pcts,
+covered above total, negative/bool/float/string counts, a pct inconsistent
+with its own covered/total, and a duplicated file under an alias path each
+fabricated or diluted a passing number, while null/list shapes died as bare
+tracebacks. Every graded number is therefore type- and range-checked, pct is
+cross-checked against covered/total (vitest truncates pct to two decimals, so
+the tolerance is 0.01), and per-file paths must be unique after normalisation.
+The one pct that cannot be cross-checked is a per-file 0/0 block: it carries
+no denominator, contributes nothing to any summed area, and the producer
+spells its pct three ways -- 100 (istanbul percent()), 0 (measured
+2026-12-29: 64 blocks across 16 files in one full vitest run, App.tsx among
+them, while 111 other 0/0 blocks in the same report carried 100), and the
+string "Unknown" (the blank-summary spelling in @vitest/istanbul-lib-coverage).
+All three are accepted for an exact 0/0 and nothing else is; an aggregate or
+area metric with a zero denominator still refuses, because that floor would
+otherwise pass unmeasured.
+
 Exit codes follow the house law: 0 = graded and every metric at or above its
 floor, 1 = a metric below its floor, 2 = an input would not open or parse (a
 refusal is not a verdict, and a missing report is not a 0% report).
@@ -83,6 +102,7 @@ import contextlib
 import io
 import json
 import math
+import posixpath
 import shutil
 import sys
 import tempfile
@@ -132,38 +152,157 @@ class _FixtureDir:
         return False
 
 
+def _pct_value(value: object, label: str) -> float:
+    """A percentage/floor: a real JSON number in [0, 100], never coerced.
+
+    bool is an int subclass and float() would happily coerce "99"/True, so
+    both are refused by type; NaN/Infinity (which json.loads accepts) and
+    out-of-range values refuse by range -- `nan < floor` is False, which is
+    exactly how a NaN pct or floor used to grade clean.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) or not 0.0 <= value <= 100.0:
+        raise ValueError(f"{label} must be a number in [0, 100] (got {value!r})")
+    return float(value)
+
+
+def _validate_metric_block(block: object, label: str,
+                           require_denominator: bool = False) -> None:
+    """One {covered, total, pct} block, checked against itself.
+
+    Counts are exact ints (type, not isinstance: bool) with
+    0 <= covered <= total; pct must agree with covered/total within the
+    two-decimal truncation vitest applies. A per-file 0/0 block is
+    legitimate and its pct is producer spelling, not a measurement --
+    100, 0, or "Unknown" (see the module docstring for the 2026-12-29
+    measurement); any other pct on a 0/0 block still refuses. An aggregate
+    metric with a zero denominator is unmeasured under every spelling.
+    """
+    if not isinstance(block, dict):
+        raise ValueError(f"{label} is not an object")
+    for key in ("covered", "total", "pct"):
+        if key not in block:
+            raise ValueError(f"{label} has no {key}")
+    covered, total = block["covered"], block["total"]
+    if type(covered) is not int or type(total) is not int \
+            or not 0 <= covered <= total:
+        raise ValueError(
+            f"{label} counts must be integers with 0 <= covered <= total "
+            f"(got covered={covered!r}, total={total!r})")
+    if "skipped" in block and (type(block["skipped"]) is not int
+                               or block["skipped"] < 0):
+        raise ValueError(f"{label} skipped must be a non-negative integer "
+                         f"(got {block['skipped']!r})")
+    if total == 0 and not require_denominator:
+        # Exact 0/0 (covered <= total above pins covered to 0): the block
+        # adds 0 to every covered/total sum, so its pct cannot fabricate
+        # or dilute a pass -- it is whichever spelling the producer used.
+        # Type-checked, not equality-checked alone: False == 0 would
+        # otherwise slip a bool through. Any other value (50, "0", null,
+        # NaN) is not a producer shape and still refuses.
+        raw_pct = block["pct"]
+        if raw_pct == "Unknown" or (type(raw_pct) in (int, float)
+                                    and raw_pct in (0, 100)):
+            return
+        raise ValueError(
+            f"{label}.pct is {raw_pct!r} for a 0/0 block "
+            f"(producers emit 0, 100 or 'Unknown')")
+    pct = _pct_value(block["pct"], f"{label}.pct")
+    if total == 0:
+        raise ValueError(f"{label} has a zero denominator; the metric is unmeasured")
+    elif abs(pct - covered / total * 100.0) > 0.01 + 1e-9:
+        raise ValueError(
+            f"{label}.pct {pct} disagrees with covered/total "
+            f"{covered}/{total} ({covered / total * 100.0:.2f}%)")
+
+
+def _validate_summary(summary: object) -> dict:
+    """The total block plus every per-file entry under ui/src/, validated.
+
+    Entries outside ui/src/ are not this gate's business and stay ignored;
+    an entry under ui/src/ that is malformed, or the same file listed twice
+    under alias roots (or a ./ segment), refuses instead of being silently
+    skipped or diluting an area.
+    """
+    if not isinstance(summary, dict):
+        raise ValueError("coverage-summary.json is not an object")
+    total = summary.get("total")
+    if not isinstance(total, dict):
+        raise ValueError("coverage-summary.json has no total block")
+    for m in METRICS:
+        _validate_metric_block(total.get(m), f"total.{m}", require_denominator=True)
+    seen: set[str] = set()
+    for key, block in summary.items():
+        if key == "total":
+            continue
+        if not isinstance(key, str):
+            raise ValueError(f"report entry key is not a path string: {key!r}")
+        rel = _relative_src_path(key)
+        if rel is None:
+            continue
+        norm = posixpath.normpath(rel)
+        if norm in ("", ".", "..") or norm.startswith("../"):
+            raise ValueError(f"report entry {key} escapes ui/src/")
+        if norm in seen:
+            raise ValueError(f"report lists ui/src/{norm} more than once")
+        seen.add(norm)
+        if not isinstance(block, dict):
+            raise ValueError(f"report entry {key} is not an object")
+        for m in METRICS:
+            _validate_metric_block(block.get(m), f"report entry {key} {m}")
+    return total
+
+
+def _validate_floors(floors: dict, area_floors: dict | None) -> None:
+    """Floor values handed to grade()/suggestions() obey the same range law
+    as the manifest loaders enforce, so a NaN floor cannot grade clean."""
+    for m in METRICS:
+        if m in floors:
+            _pct_value(floors[m], f"ui_floors.{m}")
+    for name, spec in (area_floors or {}).items():
+        for m in METRICS:
+            _pct_value(spec["floors"][m], f"ui_area_floors[{name}].{m}")
+
+
 def load_floors(path: Path) -> dict[str, float]:
     """The ui_floors map. A missing or malformed key is a refusal, not a zero floor."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    floors = data.get("ui_floors")
+    floors = data.get("ui_floors") if isinstance(data, dict) else None
     if not isinstance(floors, dict) or not floors:
         raise ValueError(f"{path} has no ui_floors map")
-    return {k: float(v) for k, v in floors.items()}
+    if set(floors) != set(METRICS):
+        raise ValueError(
+            f"{path} ui_floors must floor exactly {list(METRICS)} "
+            f"(got {sorted(floors)})")
+    return {m: _pct_value(floors[m], f"{path} ui_floors.{m}") for m in METRICS}
 
 
 def _area_prefixes(path: Path, name: str, spec: dict) -> list[str]:
     """The entry's prefixes (default: the area name), validated non-empty."""
     prefixes = spec.get("prefixes", [name])
     if (not isinstance(prefixes, list) or not prefixes
-            or not all(isinstance(p, str) and p.strip("/") for p in prefixes)):
+            or not all(isinstance(p, str) and p.strip("/")
+                       and p == p.strip() and "\\" not in p
+                       and all(seg not in ("", ".", "..")
+                               for seg in p.strip("/").split("/"))
+                       for p in prefixes)):
         raise ValueError(f"{path}: ui_area_floors[{name}] has an invalid prefixes list")
     return [p.strip("/") for p in prefixes]
 
 
 def _area_floor_values(path: Path, name: str, spec: dict) -> dict[str, float]:
     """One numeric floor per metric; a missing or non-numeric one refuses."""
-    floors: dict[str, float] = {}
-    for m in METRICS:
-        value = spec.get(m)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ValueError(f"{path}: ui_area_floors[{name}] has no numeric floor for {m}")
-        floors[m] = float(value)
-    return floors
+    return {m: _pct_value(spec.get(m), f"{path}: ui_area_floors[{name}].{m}")
+            for m in METRICS}
 
 
 def _parse_area_entry(path: Path, name: str, spec: object) -> dict:
     if not isinstance(spec, dict):
         raise ValueError(f"{path}: ui_area_floors[{name}] must be an object")
+    if set(spec) - set(METRICS) - {"prefixes"}:
+        raise ValueError(
+            f"{path}: ui_area_floors[{name}] has unknown keys "
+            f"{sorted(set(spec) - set(METRICS) - {'prefixes'})}")
     return {
         "prefixes": _area_prefixes(path, name, spec),
         "floors": _area_floor_values(path, name, spec),
@@ -192,7 +331,7 @@ def load_area_floors(path: Path) -> dict[str, dict]:
     nested under the other) because a file must belong to at most one area.
     """
     data = json.loads(path.read_text(encoding="utf-8"))
-    areas = data.get("ui_area_floors")
+    areas = data.get("ui_area_floors") if isinstance(data, dict) else None
     if not isinstance(areas, dict) or not areas:
         raise ValueError(f"{path} has no ui_area_floors map")
     out = {name: _parse_area_entry(path, name, spec) for name, spec in areas.items()}
@@ -201,17 +340,9 @@ def load_area_floors(path: Path) -> dict[str, dict]:
 
 
 def measured(summary: dict) -> dict[str, float]:
-    """total.pct per metric."""
-    total = summary.get("total")
-    if not isinstance(total, dict):
-        raise ValueError("coverage-summary.json has no total block")
-    out = {}
-    for m in METRICS:
-        block = total.get(m)
-        if not isinstance(block, dict) or "pct" not in block:
-            raise ValueError(f"missing total.{m}.pct")
-        out[m] = float(block["pct"])
-    return out
+    """total.pct per metric, after the whole summary validates."""
+    total = _validate_summary(summary)
+    return {m: float(total[m]["pct"]) for m in METRICS}
 
 
 def _relative_src_path(key: str) -> str | None:
@@ -264,6 +395,7 @@ def _area_percentages(
 
 def area_metrics(summary: dict, prefixes: list[str]) -> dict[str, float]:
     """Summed covered/total percentage per metric over the files matching `prefixes`."""
+    _validate_summary(summary)
     per, matched = _accumulate_area(summary, prefixes)
     if matched == 0:
         raise ValueError(f"no report files match area prefixes {prefixes}")
@@ -283,6 +415,7 @@ def grade(summary: dict, floors: dict[str, float],
     prefix matching no counted file, a zero denominator); those are refusals, not
     findings.
     """
+    _validate_floors(floors, area_floors)
     got = measured(summary)
     findings = []
     for m in METRICS:
@@ -322,6 +455,7 @@ def suggestions(summary: dict, floors: dict[str, float],
     A metric the manifest does not floor is a ValueError, the same refusal
     grade() gives: an unfloored metric cannot be suggested up either.
     """
+    _validate_floors(floors, area_floors)
     out: list[tuple] = []
     got = measured(summary)
     for m in METRICS:
@@ -348,6 +482,7 @@ def suggestions_pair(summary_a: dict, summary_b: dict, floors: dict[str, float],
     raised on a single run's figure ratchets on noise. The proposal is computed
     from the per-metric minimum, like the Rust grader's --suggest --also.
     """
+    _validate_floors(floors, area_floors)
     out: list[tuple] = []
     ga_a = measured(summary_a)
     ga_b = measured(summary_b)
@@ -371,8 +506,10 @@ def suggestions_pair(summary_a: dict, summary_b: dict, floors: dict[str, float],
 
 
 def _summary(pct: dict[str, float]) -> dict:
-    """A minimal coverage-summary.json for the self-test."""
-    return {"total": {m: {"pct": pct[m]} for m in METRICS}}
+    """A minimal coverage-summary.json for the self-test, counts included:
+    pct alone is exactly the hand-editable shape the gate now refuses."""
+    return {"total": {m: {"total": 10000, "covered": round(pct[m] * 100),
+                          "skipped": 0, "pct": pct[m]} for m in METRICS}}
 
 
 def _self_test_aggregate(floors: dict[str, float], above: dict[str, float]) -> int:
@@ -519,6 +656,142 @@ def _self_test_suggest(floors: dict[str, float], above: dict[str, float]) -> int
 
 
 
+def _self_test_malformed_reports(floors: dict[str, float],
+                                 above: dict[str, float]) -> int:
+    """Malformed report/floor shapes refuse, never grade ok or traceback."""
+    failures = 0
+    area_floors = {"features/demo": {"prefixes": ["features/demo"],
+                                     "floors": {m: 50.0 for m in METRICS}}}
+    # -- malformed shapes refuse, never grade ok or traceback ---------------
+    # json.loads accepts NaN/Infinity and `nan < floor` is False, so a NaN
+    # pct (or floor) graded clean; string/bool/>100 pcts, covered above
+    # total, bool/float/string counts, a pct inconsistent with its counts,
+    # and an alias-duplicated file each fabricated/diluted a pass, while
+    # null/list shapes crashed. Every shape below must raise ValueError.
+    def _valid():
+        return _with_area(_summary(above), "features/demo/a.ts", 60, 100)
+    _area_key = "/r/ui/src/features/demo/a.ts"
+    _bad = []
+    def _case(label, mut):
+        summary = _valid()
+        mut(summary)
+        _bad.append((label, summary))
+    for _label, _val in (("NaN", float("nan")), ("Infinity", float("inf")),
+                         ("string", "99"), ("bool", True), ("over-100", 150),
+                         ("negative", -5), ("null", None)):
+        _case(f"total pct {_label}",
+              lambda s, v=_val: s["total"]["lines"].update(pct=v))
+    _case("total pct inconsistent with counts",
+          lambda s: s["total"]["lines"].update(pct=100.0, covered=0))
+    _case("total covered above total",
+          lambda s: s["total"]["lines"].update(covered=100000))
+    _case("total counts missing",
+          lambda s: s["total"]["lines"].pop("covered"))
+    _case("total zero denominator",
+          lambda s: s["total"]["lines"].update(covered=0, total=0, pct=100.0))
+    _case("area covered above total",
+          lambda s: [s[_area_key][m].update(covered=1000) for m in METRICS])
+    def _neg_pair(s):
+        for m in METRICS:
+            s[_area_key][m].update(covered=0, pct=0.0)
+        s["/r/ui/src/features/demo/b.ts"] = {
+            m: {"covered": -900, "total": -1000, "pct": 90.0} for m in METRICS}
+    _case("area negative-pair dilution", _neg_pair)
+    for _label, _cov, _tot in (("bool", True, True), ("float", 60.9, 100.0),
+                               ("string", "60", "100"),
+                               ("Infinity", float("inf"), 100),
+                               ("null", None, 100)):
+        _case(f"area {_label} counts",
+              lambda s, c=_cov, t=_tot: [s[_area_key][m].update(covered=c, total=t)
+                                         for m in METRICS])
+    _case("area entry not an object",
+          lambda s: s.update({"/r/ui/src/features/demo/bad.ts": 0}))
+    _case("duplicate file under alias root",
+          lambda s: s.update({"ui/src/features/demo/a.ts": s[_area_key]}))
+    _case("duplicate file under ./ segment",
+          lambda s: s.update({"/r/ui/src/features/demo/./a.ts": s[_area_key]}))
+    _case("area pct inconsistent with counts",
+          lambda s: [s[_area_key][m].update(pct=0.0) for m in METRICS])
+    # The 0/0 acceptance is exact-shape only: a pct no producer emits, a
+    # stringified number, and a bool (False == 0) all still refuse, as does
+    # "Unknown" on a block that HAS a denominator to cross-check.
+    for _label, _val in (("50", 50), ("string 0", "0"), ("bool", False),
+                         ("null", None)):
+        _case(f"area 0/0 pct {_label}",
+              lambda s, v=_val: [s[_area_key][m].update(covered=0, total=0, pct=v)
+                                 for m in METRICS])
+    _case("area pct Unknown with a denominator",
+          lambda s: [s[_area_key][m].update(pct="Unknown") for m in METRICS])
+    # The aggregate never gets the per-file 0/0 spellings: unmeasured is
+    # unmeasured at pct 0 and "Unknown" exactly as at pct 100 (above).
+    for _label, _val in (("0", 0), ("Unknown", "Unknown")):
+        _case(f"total zero denominator pct {_label}",
+              lambda s, v=_val: s["total"]["lines"].update(covered=0, total=0, pct=v))
+    for _label, _bad_summary in _bad:
+        try:
+            grade(_bad_summary, floors, area_floors)
+            print(f"FAIL self-test: malformed report ({_label}) graded clean",
+                  file=sys.stderr)
+            failures += 1
+        except ValueError:
+            pass
+    try:
+        grade([1], floors, area_floors)
+        print("FAIL self-test: a non-object summary graded clean", file=sys.stderr)
+        failures += 1
+    except ValueError:
+        pass
+    try:
+        grade(_valid(), dict(floors, lines=float("nan")), area_floors)
+        print("FAIL self-test: a NaN floor graded clean", file=sys.stderr)
+        failures += 1
+    except ValueError:
+        pass
+    # legitimate shapes stay legitimate: a per-file 0/0 beside measured
+    # files, and vitest's two-decimal pct truncation (196/198 -> 98.98).
+    _empty = _valid()
+    _empty["/r/ui/src/features/demo/empty.ts"] = {
+        m: {"covered": 0, "total": 0, "pct": 100.0} for m in METRICS}
+    code, findings = grade(_empty, floors, area_floors)
+    if code != 0:
+        print(f"FAIL self-test: a 0/0 file beside measured files was rejected: {findings}",
+              file=sys.stderr)
+        failures += 1
+    # The measured full-run shape (2026-12-29): App.tsx and 15 other files
+    # carry 0/0 at pct=0 while sibling 0/0 blocks carry pct=100. Beside
+    # measured files it must grade on the measured sums alone -- the 0/0
+    # file neither refuses the report nor moves the area number.
+    for _spelling in (0, "Unknown"):
+        _zero_pct = _valid()
+        _zero_pct["/r/ui/src/features/demo/empty.ts"] = {
+            m: {"covered": 0, "total": 0, "pct": _spelling} for m in METRICS}
+        code, findings = grade(_zero_pct, floors, area_floors)
+        if code != 0:
+            print(f"FAIL self-test: a 0/0 file at pct={_spelling!r} beside measured "
+                  f"files was rejected: {findings}", file=sys.stderr)
+            failures += 1
+    # But an area whose ONLY file is 0/0 (pct=0 spelling) has no measured
+    # denominator: accepting the spelling must not pass its floor vacuously.
+    _only_zero = _summary(above)
+    _only_zero["/r/ui/src/features/demo/empty.ts"] = {
+        m: {"covered": 0, "total": 0, "pct": 0} for m in METRICS}
+    try:
+        grade(_only_zero, floors, area_floors)
+        print("FAIL self-test: an area of only 0/0 pct=0 files graded clean",
+              file=sys.stderr)
+        failures += 1
+    except ValueError:
+        pass
+    _trunc = _valid()
+    _trunc["total"]["lines"] = {"covered": 196, "total": 198, "pct": 98.98}
+    code, findings = grade(_trunc, floors, area_floors)
+    if code != 0:
+        print(f"FAIL self-test: truncated pct 98.98 for 196/198 was rejected: {findings}",
+              file=sys.stderr)
+        failures += 1
+    return failures
+
+
 def _grouped_summary(above: dict[str, float], b_total: int) -> dict:
     """Aggregate above its floors, grouped area a=100/100 plus b=0/b_total."""
     summary = _summary(above)
@@ -550,8 +823,11 @@ def _self_test_load_floors(tmp: str) -> int:
     # on 2026-11-06. A body of `return {}` would have passed every metric vacuously.
     failures = 0
     good = Path(tmp) / "floors.json"
-    good.write_text(json.dumps({"ui_floors": {"lines": 85.7, "branches": 76}}), encoding="utf-8")
-    if load_floors(good) != {"lines": 85.7, "branches": 76.0}:
+    good.write_text(json.dumps({"ui_floors": {"lines": 85.7, "statements": 83.1,
+                                              "functions": 80.7, "branches": 76}}),
+                    encoding="utf-8")
+    if load_floors(good) != {"lines": 85.7, "statements": 83.1,
+                             "functions": 80.7, "branches": 76.0}:
         print(f"FAIL self-test: load_floors() misread a ui_floors manifest: {load_floors(good)}", file=sys.stderr)
         failures += 1
     # A manifest with no ui_floors map must refuse, not read as "no metric is gated".
@@ -623,12 +899,81 @@ def _self_test_load_area_refusals(tmp: str) -> int:
     return failures
 
 
+def _self_test_malformed_floors(tmp: str) -> int:
+    """Malformed floor values refuse, never grade clean or crash."""
+    failures = 0
+    _full_area = {"lines": 80, "statements": 80, "functions": 80, "branches": 80}
+    # Malformed floor VALUES refuse too: NaN/bool/string/negative floors
+    # graded clean (a NaN floor compares False against everything), a
+    # missing metric crashed main()'s table with KeyError, and a
+    # non-object manifest crashed with AttributeError.
+    _full = {"lines": 50, "statements": 50, "functions": 50, "branches": 50}
+    for label, body in (
+        ("ui NaN", {"ui_floors": dict(_full, lines=float("nan"))}),
+        ("ui Infinity", {"ui_floors": dict(_full, lines=float("inf"))}),
+        ("ui bool", {"ui_floors": dict(_full, lines=True)}),
+        ("ui string", {"ui_floors": dict(_full, lines="50")}),
+        ("ui over-100", {"ui_floors": dict(_full, lines=150)}),
+        ("ui negative", {"ui_floors": dict(_full, lines=-50)}),
+        ("ui null", {"ui_floors": dict(_full, lines=None)}),
+        ("ui missing metric", {"ui_floors": {"lines": 50}}),
+        ("ui extra metric", {"ui_floors": dict(_full, bogus=0)}),
+    ):
+        bad = Path(tmp) / f"floor-{label.replace(' ', '-')}.json"
+        bad.write_text(json.dumps(body), encoding="utf-8")
+        try:
+            load_floors(bad)
+            print(f"FAIL self-test: a malformed ui_floors manifest ({label}) graded clean",
+                  file=sys.stderr)
+            failures += 1
+        except ValueError:
+            pass
+    not_obj = Path(tmp) / "not-obj.json"
+    not_obj.write_text("[1]", encoding="utf-8")
+    for loader in (load_floors, load_area_floors):
+        try:
+            loader(not_obj)
+            print(f"FAIL self-test: {loader.__name__} accepted a non-object manifest",
+                  file=sys.stderr)
+            failures += 1
+        except ValueError:
+            pass
+    for label, spec in (
+        ("area NaN", dict(_full_area, lines=float("nan"))),
+        ("area negative", dict(_full_area, lines=-50)),
+        ("area over-100", dict(_full_area, lines=150)),
+        ("area dotdot prefix", dict(_full_area, prefixes=["../demo"])),
+    ):
+        bad = Path(tmp) / f"floor-{label.replace(' ', '-')}.json"
+        bad.write_text(json.dumps({"ui_area_floors": {"features/demo": spec}}),
+                       encoding="utf-8")
+        try:
+            load_area_floors(bad)
+            print(f"FAIL self-test: a malformed area manifest ({label}) graded clean",
+                  file=sys.stderr)
+            failures += 1
+        except ValueError:
+            pass
+    bad = Path(tmp) / "floor-area-unknown-key.json"
+    bad.write_text(json.dumps({"ui_area_floors": {"features/demo":
+                               dict(_full_area, bogus=0)}}), encoding="utf-8")
+    try:
+        load_area_floors(bad)
+        print("FAIL self-test: an area manifest with an unknown key graded clean",
+              file=sys.stderr)
+        failures += 1
+    except ValueError:
+        pass
+    return failures
+
+
 def _self_test_loaders() -> int:
     """load_floors()/load_area_floors() read real manifests, refuse malformed."""
     with _FixtureDir(parent_dir=fixture_root()) as tmp:
         failures = _self_test_load_floors(tmp)
         failures += _self_test_load_area_good(tmp)
         failures += _self_test_load_area_refusals(tmp)
+        failures += _self_test_malformed_floors(tmp)
     return failures
 
 
@@ -649,7 +994,8 @@ def _ui_shell_case(files: dict, argv=None) -> tuple[int, str]:
 
 def _sum_with_area(total_pct: dict, area_cov: int, area_tot: int) -> str:
     return json.dumps({
-        "total": {m: {"pct": total_pct[m]} for m in METRICS},
+        "total": {m: {"total": 100, "covered": int(total_pct[m]),
+                      "skipped": 0, "pct": total_pct[m]} for m in METRICS},
         "/r/ui/src/features/demo/a.ts": {
             m: {"covered": area_cov, "total": area_tot,
                 "pct": (area_cov / area_tot * 100) if area_tot else 0}
@@ -694,7 +1040,9 @@ def _self_test_shell() -> int:
         ("an area absent from the report must refuse rc 2",
          {"scripts/coverage-floors.json": floors_doc,
           "coverage/ui/coverage-summary.json":
-              json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})},
+              json.dumps({"total": {m: {"total": 100, "covered": 60,
+                                        "skipped": 0, "pct": 60.0}
+                                    for m in METRICS}})},
          2, "no report files match"),
     ]
     shell = 0
@@ -715,16 +1063,19 @@ def self_test() -> int:
     failures = _self_test_aggregate(floors, above)
     failures += _self_test_areas(floors, above)
     failures += _self_test_suggest(floors, above)
+    failures += _self_test_malformed_reports(floors, above)
     failures += _self_test_loaders()
     if failures:
         print(f"self-test: {failures} FAILURE(S)", file=sys.stderr)
         return 1
-    print("self-test: OK (19 cases -- real measurement passes, one shortfall fires, an exact"
+    print("self-test: OK (70 cases -- real measurement passes, one shortfall fires, an exact"
           " floor passes, an absent metric refuses, a zeroed area fails while the aggregate"
           " holds, a grouped area is weighted by lines, --suggest proposes only raises (a"
           " pair at measured-2 earns nothing, a below-floor metric earns nothing), and"
           " load_floors()/load_area_floors() read real manifests while refusing malformed"
-          " ones)")
+          " ones, and malformed report/floor shapes -- NaN/Infinity/string/bool/>100"
+          " pcts and floors, covered above total, bool/float/string counts, inconsistent"
+          " pct, alias-duplicated files -- refuse instead of grading ok or crashing)")
     return _self_test_shell()
 
 
@@ -837,7 +1188,9 @@ def _shell_ladder_body() -> int:
     sum_low = _sum_with_area(
         {m: (40.0 if m == "branches" else 60.0) for m in METRICS}, 60, 100)
     sum_zero_area = _sum_with_area({m: 60.0 for m in METRICS}, 0, 100)
-    sum_total_only = json.dumps({"total": {m: {"pct": 60.0} for m in METRICS}})
+    sum_total_only = json.dumps({"total": {m: {"total": 100, "covered": 60,
+                                               "skipped": 0, "pct": 60.0}
+                                           for m in METRICS}})
     summary = "coverage/ui/coverage-summary.json"
     floors_file = "scripts/coverage-floors.json"
     # Rungs 1-4, then the special rungs 5-7, then 8-11: order is preserved.

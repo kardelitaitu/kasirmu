@@ -12,7 +12,9 @@
 //!     from the store's primary location and fails closed when there is no
 //!     linked legal entity.
 //!
-//! Read: `settings:read`. Layout write: `settings:edit` + the ADR #47
+//! Read: `settings:read`, plus the ADR #47 location-resource gate on
+//! any workspace layer or terminal-bound location the caller names.
+//! Layout write: `settings:edit` + the ADR #47
 //! location-resource gate (the workspace layer is keyed by the session's
 //! primary location id). Content write: `settings:edit` + a location
 //! resource check against that same primary location.
@@ -25,6 +27,7 @@
 use kasirmu_core::db::assignments::ScopeType;
 use kasirmu_core::db::receipt_formats::{EffectiveReceiptFormat, ReceiptContent, ReceiptLayout};
 use kasirmu_core::{Store, permissions};
+use rusqlite::OptionalExtension;
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -55,6 +58,40 @@ pub async fn get_receipt_format_scoped(
     let (session, conn) = ctx.resolve_scope(session_token)?;
     ctx.require_session_permission(&session, permissions::SETTINGS_READ)
         .await?;
+    // ADR #47: naming a workspace layer or a terminal bound to a
+    // location reads that location's format (the terminal also selects
+    // its bound location's entity content), so each named location
+    // must be covered by the caller's assignment — `settings:read`
+    // alone does not authorise a sibling location.
+    let mut named_locations: Vec<String> = Vec::new();
+    if let Some(workspace_id) = workspace_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        named_locations.push(workspace_id.to_string());
+    }
+    if let Some(terminal_id) = terminal_id.as_deref().filter(|id| !id.trim().is_empty()) {
+        let guard = lock_store_db(&conn)?;
+        let bound: Option<Option<String>> = guard
+            .query_row(
+                "SELECT bound_location_id FROM terminals WHERE id = ?1",
+                rusqlite::params![terminal_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| BridgeError::Internal(format!("terminal bound location: {e}")))?;
+        if let Some(Some(location_id)) = bound
+            && !named_locations.contains(&location_id)
+        {
+            named_locations.push(location_id);
+        }
+    }
+    for location_id in &named_locations {
+        ctx.require_permission_for_session_resource(
+            &session,
+            permissions::SETTINGS_READ,
+            ScopeType::Location,
+            location_id,
+        )
+        .await?;
+    }
     let conn = lock_store_db(&conn)?;
     let store = Store::new(&conn);
     Ok(store.effective_receipt_format(terminal_id.as_deref(), workspace_id.as_deref())?)

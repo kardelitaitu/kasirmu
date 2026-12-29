@@ -30,6 +30,30 @@ value cap and no untrusted lane reaches that door. The generic
 caller-named `set_setting` IPC door was deleted (`1244da16d`); writes
 go through the scoped/typed doors this record governs.
 
+**Amendment 2026-12-29 — the policy funnel gates the typed value
+(`33640cd58`).** `Settings::set_with_policy` under a filtering policy
+(`PortablePackage`, `RemoteSync`) now also runs
+`Settings::validated_value` on every key the policy admits: the
+canonical value is what the bounds/capacity checks and the write see,
+and a typed refusal is the same warn-and-skip `Ok(false)` as a policy
+refusal (key and policy named, never the value; the batch continues).
+Policy-refused hazard keys are never asked, so their refusal semantics
+and ordering are unchanged, and `TrustedLocal` is unchanged. This
+closes the bridge package-import twin of the CLI typed-settings gap:
+the CLI import's door-local ask is now defence in depth with identical
+semantics rather than the only barrier, and every untrusted lane
+inherits the gate from the funnel instead of re-asking at its door.
+
+**Amendment 2026-12-29 (stamped twin) — the stamped funnel gates it too
+(`a45fe36e5`).** That amendment covered `set_with_policy` only; its
+stamped twin `Settings::set_with_policy_and_stamp` checked the key,
+bounds and capacity but not the typed value, so the sync receiving
+door still admitted values the readers cannot use. Both funnels now
+share one `policy_gated_value` definition: under a filtering policy a
+typed refusal is `Ok(false)`, writes nothing, and does not advance
+the stored stamp; `TrustedLocal` is unchanged and hazard keys still
+refuse at `admits` first, keeping that ordering.
+
 ## Context
 
 Settings rows reach the `settings` table from four lanes: the app itself, the `.ozpkg` package lane (CLI

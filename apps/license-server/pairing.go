@@ -291,6 +291,17 @@ func handlePairingClaim(app core.App) func(e *core.RequestEvent) error {
 			tenant = webTenant
 		}
 
+		// Claim registers a sync terminal and hands its device secret to
+		// the tablet, so it is a credential-issuing door: a non-active
+		// account is refused on both auth branches (a web session issued
+		// before suspension still resolves; an admin key can name any
+		// tenant), exactly as desktop-link and exchange consume refuse.
+		// Checked before the code is reserved, so a reactivated account
+		// can still claim the same code inside its TTL.
+		if tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
+		}
+
 		code := strings.TrimSpace(req.Code)
 		if len(normalizePairingCode(code)) != 8 {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "valid 8-character pairing code required"})
@@ -346,6 +357,19 @@ func handlePairingPoll(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusOK, map[string]any{
 				"status": "pending",
 			})
+		}
+
+		// Poll is the delivery door for the sync-terminal device
+		// secret claim registered, so tenant status is re-checked
+		// here, not only at claim: a suspension landing between
+		// claim and poll (inside the session TTL) must not still
+		// hand over the credential, exactly as desktop-link consume
+		// and exchange consume refuse at delivery. The session is
+		// left intact, so a tenant reactivated inside the TTL can
+		// still poll the same token.
+		tenant, err := app.FindRecordById("tenants", session.TenantID)
+		if err != nil || tenant.GetString("status") != "active" {
+			return e.JSON(http.StatusForbidden, map[string]any{"error": "this account is not active"})
 		}
 
 		return e.JSON(http.StatusOK, map[string]any{

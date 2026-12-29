@@ -128,7 +128,7 @@ pub fn key_rotation_status(keyring: &dyn Keyring) -> Result<KeyRotationStatus, B
         has_key: keyring
             .get_secret(ENCRYPTION_KEY_NAME)
             .map_err(keyring_error)?
-            .is_some(),
+            .is_some_and(|secret| !secret.trim().is_empty()),
         created_at,
         age_days,
     })

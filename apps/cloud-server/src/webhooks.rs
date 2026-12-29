@@ -333,10 +333,17 @@ fn plan_for_subscription_event(
 /// `stripe_customers` mapping for events that carry only a customer id
 /// (`invoice.paid`, `customer.subscription.deleted`, …). Returns `None` when
 /// the tenant cannot be determined.
+///
+/// Resolution is read-only. When metadata names both tenant and customer,
+/// the second element carries the `(customer, tenant)` mapping the caller
+/// should record — but only after the ordering guard accepts the event:
+/// recording it here would let a stale event for a previous tenant remap
+/// a reassigned customer back, and every later customer-only event would
+/// then grant or downgrade the wrong tenant.
 async fn resolve_subscription_tenant(
     state: &CloudServerState,
     object: &serde_json::Value,
-) -> Result<Option<String>, (StatusCode, String)> {
+) -> Result<(Option<String>, Option<(String, String)>), (StatusCode, String)> {
     // 1. Metadata: data.object.metadata.tenant_id. A blank tenant is
     // not an identity: it must not receive a plan or poison the
     // customer mapping, so it falls through to the mapping lookup. A
@@ -349,76 +356,15 @@ async fn resolve_subscription_tenant(
         .map(str::trim)
         .filter(|tenant| !tenant.is_empty())
     {
-        // Also (re)record the customer mapping while we have it — later
-        // events (invoice.paid, deleted) carry only the customer id.
-        // A blank customer id records nothing.
-        if let Some(customer) = object
+        // Hand the caller the mapping to record once the ordering
+        // guard accepts this event (see the fn doc). A blank customer
+        // id records nothing.
+        let pending_mapping = object
             .get("customer")
             .and_then(|v| v.as_str())
             .filter(|customer| !customer.trim().is_empty())
-        {
-            if let Some(pool) = &state.pg {
-                // The tenant is known here (from metadata), so the mapping
-                // write runs as `oz_app` scoped to the tenant (RLS-enforced).
-                let mut client = pool.get().await.map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("failed to record stripe customer mapping: {e}"),
-                    )
-                })?;
-                let tx = client.transaction().await.map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("failed to record stripe customer mapping: {e}"),
-                    )
-                })?;
-                // RLS: scope to the tenant (LOCAL — auto-resets on commit).
-                tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant])
-                    .await
-                    .map_err(|e| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("failed to record stripe customer mapping: {e}"),
-                        )
-                    })?;
-                tx.execute(
-                    "INSERT INTO stripe_customers (stripe_customer_id, tenant_id, updated_at)
-                     VALUES ($1, $2, $3)
-                     ON CONFLICT (stripe_customer_id) DO UPDATE SET
-                        tenant_id = excluded.tenant_id,
-                        updated_at = excluded.updated_at",
-                    &[
-                        &customer,
-                        &tenant,
-                        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-                    ],
-                )
-                .await
-                .map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("failed to record stripe customer mapping: {e}"),
-                    )
-                })?;
-                tx.commit().await.map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("failed to record stripe customer mapping: {e}"),
-                    )
-                })?;
-            } else {
-                let conn = state.db.lock().await;
-                kasirmu_core::Store::new(&conn)
-                    .set_stripe_customer(customer, tenant)
-                    .map_err(|e| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            format!("failed to record stripe customer mapping: {e}"),
-                        )
-                    })?;
-            }
-        }
-        return Ok(Some(tenant.to_owned()));
+            .map(|customer| (customer.to_owned(), tenant.to_owned()));
+        return Ok((Some(tenant.to_owned()), pending_mapping));
     }
 
     // 2. Mapping table via the customer id (blank names no customer).
@@ -506,10 +452,87 @@ async fn resolve_subscription_tenant(
                     )
                 })?
         };
-        return Ok(tenant);
+        return Ok((tenant, None));
     }
 
-    Ok(None)
+    Ok((None, None))
+}
+
+/// Record the `stripe_customers` mapping a metadata-carrying event
+/// named, so later customer-only events (`invoice.paid`,
+/// `customer.subscription.deleted`) resolve to the same tenant.
+///
+/// Called only after the ordering guard accepts the event: a stale
+/// event must not remap a reassigned customer to its previous tenant.
+/// A write failure is a 500 (Stripe retries) rather than a silent
+/// resolve, because a lost mapping strands every later customer-only
+/// event for this customer as unresolvable.
+async fn record_stripe_customer_mapping(
+    state: &CloudServerState,
+    customer: &str,
+    tenant: &str,
+) -> Result<(), (StatusCode, String)> {
+    if let Some(pool) = &state.pg {
+        // The tenant is known here (from metadata), so the mapping
+        // write runs as `oz_app` scoped to the tenant (RLS-enforced).
+        let mut client = pool.get().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to record stripe customer mapping: {e}"),
+            )
+        })?;
+        let tx = client.transaction().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to record stripe customer mapping: {e}"),
+            )
+        })?;
+        // RLS: scope to the tenant (LOCAL — auto-resets on commit).
+        tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant])
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to record stripe customer mapping: {e}"),
+                )
+            })?;
+        tx.execute(
+            "INSERT INTO stripe_customers (stripe_customer_id, tenant_id, updated_at)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (stripe_customer_id) DO UPDATE SET
+                tenant_id = excluded.tenant_id,
+                updated_at = excluded.updated_at",
+            &[
+                &customer,
+                &tenant,
+                &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            ],
+        )
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to record stripe customer mapping: {e}"),
+            )
+        })?;
+        tx.commit().await.map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to record stripe customer mapping: {e}"),
+            )
+        })?;
+    } else {
+        let conn = state.db.lock().await;
+        kasirmu_core::Store::new(&conn)
+            .set_stripe_customer(customer, tenant)
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("failed to record stripe customer mapping: {e}"),
+                )
+            })?;
+    }
+    Ok(())
 }
 
 /// Handle a subscription lifecycle event by setting the tenant's sync plan.
@@ -521,7 +544,9 @@ async fn handle_subscription_event(
     state: &CloudServerState,
     event: &StripeEvent,
 ) -> Result<axum::Json<serde_json::Value>, (StatusCode, String)> {
-    let tenant_id = match resolve_subscription_tenant(state, &event.data.object).await? {
+    let (tenant_id, pending_mapping) =
+        resolve_subscription_tenant(state, &event.data.object).await?;
+    let tenant_id = match tenant_id {
         Some(t) => t,
         None => {
             tracing::warn!(event_type = %event.r#type, "subscription event with unresolvable tenant — ignoring");
@@ -538,11 +563,21 @@ async fn handle_subscription_event(
     // Ordering guard: a distinct older event redelivered after a newer
     // one is not a duplicate id, so the dedup gate cannot stop it from
     // resurrecting a cancelled tenant or downgrading a resubscribed
-    // one. Only plan-changing events participate: an unchanged event
-    // (checkout completion, incomplete, wrong price) must not advance
-    // the watermark past a grant created in the same purchase flow.
-    if let (Some(plan), Some(created)) = (plan, event.created)
-        && subscription_event_is_stale(state, &tenant_id, created, plan).await?
+    // one. Only plan-changing events ADVANCE the watermark: an
+    // unchanged event (checkout completion, incomplete, wrong price)
+    // must not advance it past a grant created in the same purchase
+    // flow. Unchanged events are still CHECKED against it (with the
+    // downgrade's tie semantics), because they carry a side effect of
+    // their own — the customer mapping — and a stale one must not
+    // remap a reassigned customer back to its previous tenant.
+    if let Some(created) = event.created
+        && subscription_event_is_stale(
+            state,
+            &tenant_id,
+            created,
+            plan.unwrap_or(kasirmu_core::TenantPlan::Free),
+        )
+        .await?
     {
         tracing::warn!(
             event_type = %event.r#type,
@@ -558,6 +593,15 @@ async fn handle_subscription_event(
             "reason": "stale_event",
             "event_type": event.r#type,
         })));
+    }
+
+    // The event is current: record the customer mapping it named, so
+    // later customer-only events resolve to this tenant. Before the
+    // plan write, so a mapping failure 500s (Stripe retries the whole
+    // event) instead of granting a plan whose customer can never be
+    // resolved again.
+    if let Some((customer, tenant)) = pending_mapping {
+        record_stripe_customer_mapping(state, &customer, &tenant).await?;
     }
 
     let Some(plan) = plan else {

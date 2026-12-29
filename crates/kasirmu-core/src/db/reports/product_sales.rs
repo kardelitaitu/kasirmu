@@ -431,8 +431,8 @@ impl Store<'_> {
         Ok(rows)
     }
 
-    /// Stock-turnover snapshot for a date range: units sold over the period vs
-    /// stock on hand, plus the catalog size.
+    /// Stock-turnover snapshot: units sold net of refunded units (returned
+    /// units are back on the shelf, as in inventory_trend) vs stock on hand.
     ///
     /// `location_id` narrows the stock half to one inventory location. An EMPTY
     /// id means every location, which is what the analytics Inventory card asks
@@ -451,12 +451,12 @@ impl Store<'_> {
         let tz = self.tz_modifier();
         let row = self.conn.query_row(
             "SELECT
-                (SELECT COALESCE(SUM(sl.qty), 0) FROM sale_lines sl
+                (SELECT COALESCE(SUM(sl.qty - COALESCE(rq.q, 0)), 0) FROM sale_lines sl
                  JOIN sales s ON sl.sale_id = s.id
-                 WHERE s.status = 'completed' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2)
-                    AS units_sold,
-                (SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) FROM stock_summary
-                 WHERE ?3 = '' OR location_id = ?3) AS stock_on_hand,
+                 LEFT JOIN (SELECT sale_line_id, SUM(qty) AS q FROM refund_lines
+                            GROUP BY sale_line_id) rq ON rq.sale_line_id = sl.id
+                 WHERE s.status = 'completed' AND DATE(s.created_at, ?4) BETWEEN ?1 AND ?2) AS units_sold,
+                (SELECT COALESCE(SUM(COALESCE(qty, 0)), 0) FROM stock_summary WHERE ?3 = '' OR location_id = ?3) AS stock_on_hand,
                 (SELECT COUNT(*) FROM products) AS sku_count",
             params![start_date, end_date, location_id, tz],
             |row| {

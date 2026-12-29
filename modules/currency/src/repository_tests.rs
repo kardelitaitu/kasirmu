@@ -826,3 +826,258 @@ fn list_latest_exchange_rates_empty_table() {
     let repo = CurrencyRepository::new(&conn);
     assert_eq!(repo.list_latest_exchange_rates().unwrap(), []);
 }
+
+// ── Mutation-strength pins (manual mutant survivors) ────────────────
+
+#[test]
+fn bounded_list_clamps_limit_and_default_list_caps_at_500() {
+    // Survivors: clamp(1,1000) lower/upper bounds and the 500 default
+    // cap were all unpinned — no test ever exceeded them.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    for i in 0..1005_i64 {
+        let date = format!(
+            "{:04}-{:02}-{:02}",
+            2000 + i / 360,
+            (i / 30) % 12 + 1,
+            i % 30 + 1
+        );
+        conn.execute(
+            "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+             VALUES (?1, 'USD', 'EUR', 900000, 'manual', ?2)",
+            rusqlite::params![format!("bulk-{i}"), date],
+        )
+        .unwrap();
+    }
+    let repo = CurrencyRepository::new(&conn);
+    let one = repo.list_exchange_rates_bounded(0).unwrap();
+    assert_eq!(one.len(), 1, "limit 0 clamps up to 1, not an empty page");
+    assert_eq!(
+        repo.list_exchange_rates_bounded(5000).unwrap().len(),
+        1000,
+        "limit above the ceiling clamps down to 1000"
+    );
+    assert_eq!(
+        repo.list_exchange_rates().unwrap().len(),
+        500,
+        "default listing caps at DEFAULT_MAX_EXCHANGE_RATES"
+    );
+}
+
+#[test]
+fn create_and_upsert_normalize_lowercase_codes() {
+    // Survivor: removing to_uppercase() passed every test, because the
+    // whitespace tests only ever fed already-uppercase codes. A stored
+    // lowercase row is invisible to the canonical uppercase lookup.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    let row = repo
+        .create_exchange_rate("usd", "eur", 920_000, "ecb", "2026-06-28")
+        .unwrap();
+    assert_eq!(row.from_currency, "USD");
+    assert_eq!(row.to_currency, "EUR");
+    let row = repo
+        .upsert_exchange_rate("usd", "eur", 930_000, "ecb", "2026-06-29")
+        .unwrap();
+    assert_eq!(row.from_currency, "USD");
+    assert_eq!(row.to_currency, "EUR");
+    let found = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-07-01")
+        .unwrap()
+        .expect("normalized row must be findable by canonical code");
+    assert_eq!(found.id, row.id);
+}
+
+#[test]
+fn delete_removes_only_the_named_row_and_notfound_names_it() {
+    // Survivors: a delete-all mutant and a renamed NotFound entity both
+    // passed — the old tests deleted the only row and matched only the
+    // error variant.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    let eur = repo
+        .create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-06-28")
+        .unwrap();
+    let jpy = repo
+        .create_exchange_rate("USD", "JPY", 149_500_000, "ecb", "2026-06-28")
+        .unwrap();
+    repo.delete_exchange_rate(&eur.id).unwrap();
+    let rates = repo.list_exchange_rates().unwrap();
+    assert_eq!(rates.len(), 1, "only the named row is deleted");
+    assert_eq!(rates[0].id, jpy.id, "the sibling row survives");
+    let err = repo.delete_exchange_rate("missing-id").unwrap_err();
+    match err {
+        CurrencyError::NotFound { entity, id } => {
+            assert_eq!(entity, "exchange_rate");
+            assert_eq!(id, "missing-id");
+        }
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+    assert_eq!(
+        repo.list_exchange_rates().unwrap().len(),
+        1,
+        "a refused delete removes nothing"
+    );
+}
+
+#[test]
+fn list_latest_exchange_rates_ordered_by_pair() {
+    // Survivor: reversing the outer ORDER BY passed, because the old
+    // tests located rows with find() instead of pinning the sequence
+    // consumers render.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "JPY", 149_500_000, "ecb", "2026-06-28")
+        .unwrap();
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-06-28")
+        .unwrap();
+    repo.create_exchange_rate("EUR", "USD", 1_080_000, "ecb", "2026-06-28")
+        .unwrap();
+    let rows = repo.list_latest_exchange_rates().unwrap();
+    let pairs: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| (r.from_currency.as_str(), r.to_currency.as_str()))
+        .collect();
+    assert_eq!(pairs, [("EUR", "USD"), ("USD", "EUR"), ("USD", "JPY")]);
+}
+
+#[test]
+fn unknown_currency_twins_name_the_offending_field() {
+    // Survivor: create checking the from-code twice passed, because only
+    // create-unknown-from and upsert-unknown-to were pinned. Pin the
+    // other two corners: the error kind must be Validation naming the
+    // field, not a raw FK storage failure.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    let repo = CurrencyRepository::new(&conn);
+    let err = repo
+        .create_exchange_rate("USD", "ZZZ", 920_000, "manual", "2026-01-01")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CurrencyError::Validation {
+            field: "to_currency",
+            ..
+        }
+    ));
+    let err = repo
+        .upsert_exchange_rate("XXX", "USD", 920_000, "manual", "2026-01-01")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CurrencyError::Validation {
+            field: "from_currency",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn non_positive_rate_validation_names_the_rate_field() {
+    // Survivor: renaming the validation field passed, because the zero /
+    // negative tests asserted only is_err().
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    for err in [
+        repo.create_exchange_rate("USD", "EUR", 0, "manual", "2026-01-01")
+            .unwrap_err(),
+        repo.upsert_exchange_rate("USD", "EUR", -1, "manual", "2026-01-01")
+            .unwrap_err(),
+    ] {
+        assert!(matches!(
+            err,
+            CurrencyError::Validation {
+                field: "rate_millionths",
+                ..
+            }
+        ));
+    }
+}
+
+// ── Normalization twins: write/read must agree ──────────────────────
+
+#[test]
+fn same_currency_pair_after_normalization_is_refused() {
+    // The bridge refuses USD->USD by exact string compare, but the
+    // repository normalizes case, so USD->usd used to persist a
+    // same-currency rate that latest-rate selection could then apply
+    // instead of the identity rate.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    let repo = CurrencyRepository::new(&conn);
+    for err in [
+        repo.create_exchange_rate("USD", "usd", 920_000, "manual", "2026-01-01")
+            .unwrap_err(),
+        repo.upsert_exchange_rate("usd", " USD ", 920_000, "manual", "2026-01-01")
+            .unwrap_err(),
+    ] {
+        assert!(matches!(
+            err,
+            CurrencyError::Validation {
+                field: "to_currency",
+                ..
+            }
+        ));
+    }
+    assert!(repo.list_exchange_rates().unwrap().is_empty());
+}
+
+#[test]
+fn source_and_effective_date_are_stored_trimmed() {
+    // Currency codes were trimmed before storage but source and
+    // effective_date were stored verbatim: a padded date evades the
+    // (from,to,effective_date) uniqueness rule and sorts before every
+    // clean date, so latest-rate selection can pick the wrong row.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    let row = repo
+        .create_exchange_rate("USD", "EUR", 920_000, " ecb ", " 2026-06-28 ")
+        .unwrap();
+    assert_eq!(row.source, "ecb");
+    assert_eq!(row.effective_date, "2026-06-28");
+    assert!(
+        repo.create_exchange_rate("USD", "EUR", 930_000, "ecb", "2026-06-28")
+            .is_err(),
+        "padded and clean spellings of one date are the same row"
+    );
+    let row = repo
+        .upsert_exchange_rate("USD", "EUR", 940_000, " ecb ", " 2026-06-29 ")
+        .unwrap();
+    assert_eq!(row.source, "ecb");
+    assert_eq!(row.effective_date, "2026-06-29");
+}
+
+#[test]
+fn pair_lookups_normalize_currency_codes() {
+    // Writes accept and normalize lowercase/padded codes, but the pair
+    // lookups compared verbatim, so the same spelling that created a
+    // rate could not read it back.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    let row = repo
+        .create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-06-28")
+        .unwrap();
+    let found = repo
+        .get_latest_exchange_rate(" usd ", "eur", "2026-07-01")
+        .unwrap()
+        .expect("lookup must normalize like the write path");
+    assert_eq!(found.id, row.id);
+    let pair = repo.list_exchange_rates_for_pair("usd", " eur ").unwrap();
+    assert_eq!(pair.len(), 1);
+    assert_eq!(pair[0].id, row.id);
+}

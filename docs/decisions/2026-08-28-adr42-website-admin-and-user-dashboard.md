@@ -301,7 +301,7 @@ The login flow (`ozpos.my.id/login` → `AuthForm.tsx`) is updated to:
 
 ### Phase 2/3 — Dashboard SPAs + API (Implemented)
 
-18. **User dashboard API** (`apps/license-server/web_dashboard.go`): `GET /api/v1/web/usage` (device/subscription counts + entitlement limits), `GET /api/v1/web/devices` (tenant machines) — session-authed like `/me`.
+18. **User dashboard API** (`apps/license-server/web_dashboard.go`): `GET /api/v1/web/usage` (device/subscription counts + entitlement limits), `GET /api/v1/web/devices` (tenant machines), `POST /api/v1/web/devices/{id}/revoke` (self-service device revoke) — session-authed like `/me`. Revoke answers unknown and cross-tenant device ids identically (`404 {"error":"device not found"}`, no existence oracle); only a genuine not-found is 404 — lookup/save database failures answer `500 {"error":"revoke failed"}`. Revokes are serialized per tenant, so repeat/concurrent revokes return the same RFC3339 `revoked_at` the device list renders (`""` when not revoked); the success log masks the tenant email.
 19. **Admin dashboard API** (`apps/license-server/admin_dashboard.go`): `GET /api/v1/admin/tenants`, `GET /tenants/{id}` (detail + devices), `POST /tenants/{id}/activate`, `/renew` (+N days), `/revoke`, `/tier-override` (with reason), `GET /api/v1/admin/health`. Auth: `OZ_ADMIN_KEY` bearer OR a web session of the admin tenant (`OZ_ADMIN_EMAIL`).
 20. **CORS**: default allowlist now includes `dashboard.ozpos.my.id` and `admin.ozpos.my.id`.
 21. **Worker** (`website/worker.ts`): `/__oz/session` endpoint returns the JWT from the httpOnly cookie (same-origin) so the SPAs can authenticate; dashboard/admin hostnames serve real SPAs from ASSETS (path-rewritten).

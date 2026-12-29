@@ -49,10 +49,10 @@ end
 
 - Native memory limit enforced at **10 MiB** via `lua.set_memory_limit`.
 - Instruction limit enforced at **100,000 instructions** via `lua.set_hook`.
-- Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) is work-budgeted: a guard estimates matcher work from subject length and pattern quantifier/back-reference count and refuses exponential-backtracking pairs as a catchable Lua error, since one pattern C call cannot be interrupted by the instruction hook or deadline. The guard also checks the invocation deadline before each call. Ordinary patterns (anchored prefixes, captures, plain find) are unaffected.
-- `table.sort` is work-budgeted the same way: a guard estimates comparison work from the array length and longest string element (default string comparison memcmps the common prefix, so alternating two strings that differ only after a 1 MB prefix measured about 2.3 s in one uninterruptible C call) and refuses over-budget sorts as a catchable Lua error, checking the invocation deadline first. An array metatable, or a non-Lua comparator or element `__lt`, refuses the same way because the estimate cannot be honest about those shapes. Ordinary sorts of plain arrays are unaffected.
+- Pattern matching (`string.find`/`match`/`gmatch`/`gsub`, including method syntax) is work-budgeted: a guard estimates matcher work from subject length and pattern quantifier/back-reference count and refuses pairs estimated over **4,000,000** matcher steps as a catchable Lua error, since one pattern C call cannot be interrupted by the instruction hook or deadline. The guard also checks the invocation deadline before each call. Ordinary patterns (anchored prefixes, captures, plain find) are unaffected.
+- `table.sort` is work-budgeted the same way: a guard estimates comparison work from the array length and longest string element (default string comparison memcmps the common prefix, so alternating two strings that differ only after a 1 MB prefix measured about 2.3 s in one uninterruptible C call) and refuses sorts estimated over **512,000,000** comparison-work units as a catchable Lua error, checking the invocation deadline first. An array metatable, or a non-Lua comparator or element `__lt`, refuses the same way because the estimate cannot be honest about those shapes. Ordinary sorts of plain arrays are unaffected.
 - `string.format`, `string.rep`, and `table.concat` are linear in an output the memory cap bounds (Lua caps `format` width/precision itself), so they carry no work budget; their doors check the invocation deadline before delegating, so a loop of them cannot outrun the deadline between instruction-hook firings.
-- `table.move` is range-budgeted: it copies element by element in C, nils included, over a range no memory cap bounds (about 310 ms for 10M nils measured), so ranges over the sandbox budget refuse as a catchable Lua error, with the invocation deadline checked first.
+- `table.move` is range-budgeted: it copies element by element in C, nils included, over a range no memory cap bounds (about 310 ms for 10M nils measured), so ranges over **1,000,000 elements** refuse as a catchable Lua error, with the invocation deadline checked first.
 - Fifteen globals are set to **nil** by the sandbox: `io`, `loadfile`, `dofile`, `require`,
   `package`, `debug`, `rawget`, `rawset`, `rawequal`, `rawlen`, `collectgarbage`, `module`, `load`,
   `print`, `warn` (ungated stdout/stderr channels; plugin output goes through the
@@ -78,8 +78,10 @@ cargo test -p kasirmu-lua
 
 ## Re-verified 2026-12-09
 
+**Re-anchored 2026-12-28:** the sandbox now nils **fifteen** globals (`print`/`warn` joined the removal list after this stamp) and the module doc lists them all, resolving the FLAGGED item below; the `lib.rs` anchors below are current as of that date. The dated findings stand as written.
+
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
-**thirteen**. The two missing ones are `rawequal` and `rawlen`, both in the removal array at
+**thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
 `crates/kasirmu-lua/src/lib.rs:819` and `:820`, between `rawset` and `collectgarbage`. A reader
 auditing this sandbox from the page would have concluded that the raw-comparison and raw-length
 builtins were reachable from a merchant's script.
@@ -96,7 +98,7 @@ scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
 `loyalty_bonus.lua`, `min_order.lua`, `tax_overrides.lua`, `validate_order.lua`) beside the nested
 `example-discount/` directory; the restricted `os` table still keeps `date`/`time`/`clock` and drops
-`execute`/`remove`/`rename`/`exit` (`crates/kasirmu-lua/src/lib.rs:20-21`).
+`execute`/`remove`/`rename`/`exit` (`crates/kasirmu-lua/src/lib.rs:24-25`).
 
 **FLAGGED, not patched (code):** the crate's own module doc lists nine removed globals and omits
 `rawequal`, `rawlen`, `collectgarbage`, `module` and `load` — the same under-report this page had,

@@ -27,39 +27,56 @@
 //!
 //! Self-write (`user_id == session.user_id`) is allowed without any grant: a
 //! cashier owns their own face. Writing someone ELSE's avatar requires
-//! `staff:update`, which is the manager path the staff drawer uses. There is
-//! deliberately no third case — a caller who is neither the subject nor a
-//! staff editor is denied.
+//! `staff:update` AND H3 staff reach over the target — the same reach
+//! `update_staff_scoped` enforces, so a branch manager cannot deface or
+//! clear another branch's avatar. There is deliberately no third case.
 
 use std::path::Path;
 
-use kasirmu_core::db::Store;
-use kasirmu_core::permissions;
-use kasirmu_core::session::SessionContext;
+use kasirmu_core::{CoreError, db::Store, permissions, session::SessionContext};
 
-use crate::ctx::BridgeCtx;
-use crate::error::BridgeError;
-use crate::products_images::ingest_to_store;
+use crate::{ctx::BridgeCtx, error::BridgeError};
+use crate::{products_images::ingest_to_store, staff::enforce_staff_scope_policy};
 
 /// Gate a write to `user_id`'s avatar.
 ///
 /// Returns `Ok(())` for a self-write, otherwise enforces `staff:update`
-/// scope-aware against the global identity DB.
+/// scope-aware plus H3 staff reach over the target (global identity DB).
 ///
 /// # Errors
 ///
 /// Returns [`BridgeError::PermissionDenied`] when the caller is neither the
-/// subject nor a holder of `staff:update`.
+/// subject nor a holder of `staff:update`, and a `NotFound` core error when
+/// the target is absent or trashed.
 async fn require_avatar_write(
     ctx: &BridgeCtx<'_>,
     session: &SessionContext,
     user_id: &str,
 ) -> Result<(), BridgeError> {
-    if session.user_id == user_id {
-        return Ok(());
+    if session.user_id != user_id {
+        ctx.require_session_permission(session, permissions::STAFF_UPDATE)
+            .await?;
     }
-    ctx.require_session_permission(session, permissions::STAFF_UPDATE)
-        .await
+    let db = ctx.lock_global().await;
+    if session.user_id != user_id {
+        enforce_staff_scope_policy(&Store::new(&db), &session.user_id, Some(user_id), None)?;
+    }
+    // The target must be on the live roster, on BOTH arms: a trashed
+    // account answers NotFound here exactly as `update_staff_scoped`
+    // answers it (its write carries `deleted_at IS NULL`), so neither a
+    // manager nor a pre-trash session can keep writing the tombstoned
+    // identity row -- a photo set while trashed would surface on restore,
+    // and a clear would destroy the hash the restore should keep. Checked
+    // in the gate, before the ingest, for the same ordering reason the
+    // permission check lives here. A merely deactivated target stays
+    // writable, as it stays editable through `update_staff_scoped`.
+    let live_sql = "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL)";
+    let live: bool = db.query_row(live_sql, [user_id], |row| row.get(0))?;
+    let not_found = || CoreError::NotFound {
+        entity: "user",
+        id: user_id.into(),
+    };
+    live.then_some(()).ok_or_else(|| not_found().into())
 }
 
 /// Set `user_id`'s avatar from the image at `source_path`.
@@ -78,8 +95,8 @@ async fn require_avatar_write(
 ///
 /// Returns [`BridgeError::InvalidSession`] for an unknown/expired token,
 /// [`BridgeError::PermissionDenied`] when the caller is neither the subject
-/// nor a `staff:update` holder, [`BridgeError::Invalid`] for an empty path or
-/// an image the pipeline rejects, and [`BridgeError::Core`] /
+/// nor a `staff:update` holder within staff reach of the target,
+/// [`BridgeError::Invalid`] for an empty path or an image the pipeline rejects, and [`BridgeError::Core`] /
 /// [`BridgeError::Internal`] on store or filesystem failures.
 pub async fn set_avatar_scoped(
     ctx: &BridgeCtx<'_>,
@@ -88,11 +105,9 @@ pub async fn set_avatar_scoped(
     source_path: &str,
     image_root: &Path,
 ) -> Result<String, BridgeError> {
-    let session = ctx.resolve_session(session_token)?;
-    require_avatar_write(ctx, &session, user_id).await?;
+    require_avatar_write(ctx, &ctx.resolve_session(session_token)?, user_id).await?;
 
     let ingested = ingest_to_store(source_path, image_root).await?;
-    let hash16 = ingested.hash16;
 
     // The GLOBAL identity DB, not the per-store one: `users.avatar` is an
     // identity column, and `update_staff_scoped` / `get_staff_profile_scoped`
@@ -103,15 +118,15 @@ pub async fn set_avatar_scoped(
     // transcode, and everything below stays free of `.await`.
     let db = ctx.lock_global().await;
     let store = Store::new(&db);
-    store.set_user_avatar(user_id, Some(hash16.as_str()))?;
+    store.set_user_avatar(user_id, Some(&ingested.hash16))?;
 
     // Enqueue for the cloud push scheduler (spec 0046b §3.6). The bytes are
     // already transcoded + content-hashed; only the pending-upload bookkeeping
     // happens here, so the picker never waits on the network.
-    store.enqueue_image_push(&hash16, ingested.byte_len as i64)?;
+    store.enqueue_image_push(&ingested.hash16, ingested.byte_len as i64)?;
 
-    tracing::info!(user_id, hash = %hash16, "avatar set");
-    Ok(hash16)
+    tracing::info!(user_id, hash = %ingested.hash16, "avatar set");
+    Ok(ingested.hash16)
 }
 
 /// Clear `user_id`'s avatar back to the initials fallback.
@@ -130,12 +145,9 @@ pub async fn clear_avatar_scoped(
     session_token: &str,
     user_id: &str,
 ) -> Result<(), BridgeError> {
-    let session = ctx.resolve_session(session_token)?;
-    require_avatar_write(ctx, &session, user_id).await?;
+    require_avatar_write(ctx, &ctx.resolve_session(session_token)?, user_id).await?;
 
-    let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    store.set_user_avatar(user_id, None)?;
+    Store::new(&*ctx.lock_global().await).set_user_avatar(user_id, None)?;
 
     tracing::info!(user_id, "avatar cleared");
     Ok(())
@@ -165,8 +177,9 @@ pub async fn get_own_avatar_scoped(
     let session = ctx.resolve_session(session_token)?;
 
     let db = ctx.lock_global().await;
-    let store = Store::new(&db);
-    store.get_user_avatar(&session.user_id).map_err(Into::into)
+    Store::new(&db)
+        .get_user_avatar(&session.user_id)
+        .map_err(Into::into)
 }
 
 #[cfg(test)]

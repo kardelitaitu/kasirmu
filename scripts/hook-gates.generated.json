@@ -94,11 +94,40 @@
         ]
       },
       {
+        "section": "Drift gates: cheap census checks",
+        "gates": [
+          {
+            "id": "shell-size-ratchet",
+            "order": 12
+          },
+          {
+            "id": "core-size-ratchet",
+            "order": 13,
+            "folded_label": "Core size ratchet"
+          },
+          {
+            "id": "identity-helpers",
+            "order": 14,
+            "folded_label": "Identity helpers"
+          },
+          {
+            "id": "write-transactions",
+            "order": 15,
+            "folded_label": "Write transactions"
+          },
+          {
+            "id": "redirect-policy",
+            "order": 16,
+            "folded_label": "Redirect policy"
+          }
+        ]
+      },
+      {
         "section": "Rust compile: affected crates",
         "gates": [
           {
             "id": "rust-compile",
-            "order": 12
+            "order": 17
           }
         ]
       }

@@ -138,3 +138,65 @@ fn get_tax_rate_resolves_the_named_row_among_active_rates() {
         "unknown id must not resolve to another active rate"
     );
 }
+
+/// `get_tax_rate` and `list_tax_rates` project every stored column
+/// onto its own field: a row seeded with distinct created/updated
+/// stamps and both flags set reads back exactly, through both
+/// doors. Mutation-proven: swapping the created/updated column
+/// indices in either query previously survived (every earlier
+/// fixture carried equal or default stamps).
+#[test]
+fn get_and_list_project_every_column_unswapped() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO tax_rates
+             (id, name, rate_bps, is_default, is_inclusive, is_active,
+              created_at, updated_at)
+         VALUES ('t-full', 'Full', 825, 1, 1, 1,
+                 '2026-01-02T03:04:05Z', '2026-11-12T13:14:15Z')",
+        [],
+    )
+    .unwrap();
+    let repo = TaxRepository::new(&conn);
+
+    let expected = (
+        "t-full",
+        "Full",
+        825,
+        true,
+        true,
+        "2026-01-02T03:04:05Z",
+        "2026-11-12T13:14:15Z",
+    );
+    let got = repo.get_tax_rate("t-full").unwrap().unwrap();
+    assert_eq!(
+        (
+            got.id.as_str(),
+            got.name.as_str(),
+            got.rate_bps,
+            got.is_default,
+            got.is_inclusive,
+            got.created_at.as_str(),
+            got.updated_at.as_str(),
+        ),
+        expected,
+        "get_tax_rate must project every column unswapped"
+    );
+
+    let listed = repo.list_tax_rates().unwrap();
+    assert_eq!(listed.len(), 1);
+    let row = &listed[0];
+    assert_eq!(
+        (
+            row.id.as_str(),
+            row.name.as_str(),
+            row.rate_bps,
+            row.is_default,
+            row.is_inclusive,
+            row.created_at.as_str(),
+            row.updated_at.as_str(),
+        ),
+        expected,
+        "list_tax_rates must project every column unswapped"
+    );
+}

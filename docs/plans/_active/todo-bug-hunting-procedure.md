@@ -1681,8 +1681,8 @@ uncommitted lines in `docs/records/findings/audit-open-findings.md`.
 
 **What it found on its first bare run.** Two real defects, both in the tools that run the gates, and both naming the PRE-REPAIR coordinate that `d93441485` re-anchored.
 <!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
-`scripts/check.sh:405` cited `docs/records/audits/2026-08-31-glm-5.3f-crates-audit.md:2203`, a path that is a 66-line stub at HEAD.
-The stub's own audit stamp records the split into part-1 and part-2, and `docs/records/audits/2026-08-31-glm-5.3f-crates-audit-part-2.md:184` is the line that carries the stale claim; its `CORRECTED 2026-10-24` paragraph, two lines below, says the volume contract never ran in CI at all.
+`scripts/check.sh:405` cited `docs/records/superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md:2203`, a path that is a 66-line stub at HEAD.
+The stub's own audit stamp records the split into part-1 and part-2, and `docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit-part-2.md:184` is the line that carries the stale claim; its `CORRECTED 2026-10-24` paragraph, two lines below, says the volume contract never ran in CI at all.
 <!-- dead-ref: ok: the coordinate the gate FOUND; `d93441485` replaced the citation itself -->
 `scripts/verify-debt-markers.py:165` cited `docs/records/journal/JOURNAL.md:1961`, the 58-line index of the record.
 The entry that quotes the `(TODO 3f)` marker is `docs/records/journal/JOURNAL-part-1.md:1978`.

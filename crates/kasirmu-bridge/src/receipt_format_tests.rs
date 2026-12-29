@@ -671,3 +671,66 @@ async fn s33c_content_write_without_a_primary_location_names_it() {
         other => panic!("expected Invalid(no primary location), got {other:?}"),
     }
 }
+
+/// ADR #47 on the read door: `settings:read` alone does not authorise
+/// naming a sibling location's workspace layer (or a terminal bound to
+/// that sibling, whose entity content the read would surface). The
+/// covering location reads normally; the sibling reads are denied.
+#[tokio::test]
+async fn read_denies_sibling_workspace_and_sibling_bound_terminal() {
+    let conn = crate::testing::temp_conn();
+    seed_owner(&conn);
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner', 'role-owner', 'global', 'all', 'all', 'location', 'default')",
+        [],
+    )
+    .unwrap();
+    let bridge = flow_state(conn);
+    owner_session(&bridge, "owner-tok");
+    {
+        let store_conn = bridge.db_manager().open_store("default").unwrap();
+        let guard = store_conn.lock().unwrap();
+        guard
+            .execute_batch(
+                "INSERT INTO locations (id, name, tenant_id, is_primary)
+                    VALUES ('sibling-location', 'Sibling Store', 'default', 0);
+                 INSERT INTO receipt_formats (id, tenant_id, scope_type, scope_id, config, paper_width_mm, created_at, updated_at)
+                    VALUES ('rf-sibling', 'default', 'workspace', 'sibling-location',
+                            '{\"footer_note\":\"sibling secret\"}', 80,
+                            '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+                 INSERT INTO terminals (id, name, device_id, bound_location_id)
+                    VALUES ('term-sibling', 'Sibling Till', 'device-sibling', 'sibling-location');",
+            )
+            .unwrap();
+    }
+
+    // Control: the assignment covers 'default', so that read answers.
+    get_receipt_format_scoped(&bridge.ctx(), None, Some("default".into()), "owner-tok")
+        .await
+        .unwrap();
+
+    let sibling_workspace = get_receipt_format_scoped(
+        &bridge.ctx(),
+        None,
+        Some("sibling-location".into()),
+        "owner-tok",
+    )
+    .await;
+    assert!(
+        matches!(sibling_workspace, Err(BridgeError::PermissionDenied(_))),
+        "a sibling workspace layer must deny: {sibling_workspace:?}"
+    );
+
+    let sibling_terminal = get_receipt_format_scoped(
+        &bridge.ctx(),
+        Some("term-sibling".into()),
+        None,
+        "owner-tok",
+    )
+    .await;
+    assert!(
+        matches!(sibling_terminal, Err(BridgeError::PermissionDenied(_))),
+        "a sibling-bound terminal must deny: {sibling_terminal:?}"
+    );
+}

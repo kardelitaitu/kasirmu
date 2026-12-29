@@ -1399,3 +1399,90 @@ fn category_row_preserves_assignment_order() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].tax_rate_ids, vec![second.id, first.id]);
 }
+
+/// The DTO projection carries the rate's display string and its
+/// timestamps onto their own fields: a seeded row with distinct
+/// created/updated stamps lists with exactly those stamps (not
+/// swapped), and the display rate is the exact percentage for the
+/// stored bps, on the list path and the create path alike.
+/// Mutation-proven: emptying `display_rate` in `to_dto` and
+/// swapping `created_at`/`updated_at` there both previously
+/// survived (no run_* fixture asserted either field).
+#[test]
+fn dto_projects_display_rate_and_timestamps_unswapped() {
+    let conn = temp_conn();
+    conn.execute(
+        "INSERT INTO tax_rates
+             (id, name, rate_bps, is_default, is_inclusive, is_active,
+              created_at, updated_at)
+         VALUES ('t-stamps', 'Stamped', 825, 0, 1, 1,
+                 '2026-01-02T03:04:05Z', '2026-11-12T13:14:15Z')",
+        [],
+    )
+    .unwrap();
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    let row = rows.iter().find(|r| r.id == "t-stamps").unwrap();
+    assert_eq!(
+        (
+            row.rate_bps,
+            row.display_rate.as_str(),
+            row.created_at.as_str(),
+            row.updated_at.as_str(),
+        ),
+        (825, "8.25%", "2026-01-02T03:04:05Z", "2026-11-12T13:14:15Z"),
+        "listed DTO must project bps, display rate and stamps unswapped"
+    );
+
+    let created = run_create_tax_rate(&conn, &create_args("Small", 150)).unwrap();
+    assert_eq!(created.display_rate, "1.50%");
+}
+
+/// Category rows follow the category list order (the order
+/// `list_categories` returns), with unassigned categories omitted:
+/// two assigned neighbours list in category order, each carrying
+/// exactly its own rate. Mutation-proven: reversing the projected
+/// rows previously survived (every earlier fixture listed at most
+/// one assigned category).
+#[test]
+fn category_rows_follow_category_list_order() {
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+    store
+        .create_category("cat-a", "Alpha", "#000000", "tag")
+        .unwrap();
+    store
+        .create_category("cat-b", "Beta", "#000000", "tag")
+        .unwrap();
+    let rate_a = run_create_tax_rate(&conn, &create_args("Rate A", 500)).unwrap();
+    let rate_b = run_create_tax_rate(&conn, &create_args("Rate B", 700)).unwrap();
+    for (category_id, rate_id) in [("cat-a", &rate_a.id), ("cat-b", &rate_b.id)] {
+        run_set_category_tax_rates(
+            &conn,
+            &SetCategoryTaxRatesArgs {
+                category_id: category_id.into(),
+                tax_rate_ids: vec![rate_id.clone()],
+            },
+        )
+        .unwrap();
+    }
+
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    let projected: Vec<(&str, Vec<&str>)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r.category_id.as_str(),
+                r.tax_rate_ids.iter().map(String::as_str).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        projected,
+        vec![
+            ("cat-a", vec![rate_a.id.as_str()]),
+            ("cat-b", vec![rate_b.id.as_str()]),
+        ],
+        "category rows must keep category list order, rates attached"
+    );
+}

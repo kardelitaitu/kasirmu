@@ -199,3 +199,35 @@ async fn set_feature_refuses_a_key_the_registry_does_not_know() {
         "the refusal must name the unknown key: got {message}"
     );
 }
+
+// ── session-only read verdict (2026-12-29 gate-debt audit) ───────────────
+//
+// `list_all_features_scoped` stays deliberately session-only, with
+// `health::version_scoped` the last two rows of that class. The data is
+// the compiled feature registry plus enabled flags: no tenant records, no
+// credential values. Its unscoped twin `list_all_features` and
+// `setup::get_enabled_features` must stay reachable pre-login (boot route
+// gating in the app shells, the Feature Toggle ambient fallback), and
+// `health::version` likewise (licence-activation and session-lock
+// screens), so a permission gate on the scoped form alone would disclose
+// nothing less while breaking the settings fan-out for low-privilege
+// sessions. The writes beside it (`set_feature`, `set_features_bulk`)
+// already require SETTINGS_EDIT in the bridge. What must hold is the
+// session leg itself: a bogus token is refused at the tablet door, and a
+// live session reads exactly what the ambient door reports.
+#[tokio::test]
+async fn list_all_features_scoped_refuses_bogus_and_agrees_for_live_session() {
+    let (app, _temp) = owner_app();
+    assert!(
+        list_all_features_scoped("ghost-token".into(), app.state())
+            .await
+            .is_err(),
+        "a bogus session token must not read the feature registry"
+    );
+    let scoped = list_all_features_scoped("owner-token".into(), app.state())
+        .await
+        .unwrap();
+    let ambient = list_all_features(app.state()).await.unwrap();
+    assert!(!scoped.features.is_empty());
+    assert_eq!(scoped.features, ambient.features);
+}

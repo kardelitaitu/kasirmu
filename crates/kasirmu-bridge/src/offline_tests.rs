@@ -624,29 +624,53 @@ async fn off15_remote_failure_list_and_requeue_transitions() {
     );
 }
 
-/// The session-only reads (count, summary, remote-failure list) stay
-/// open to a session without SYNC_MANAGE, while every payload or
-/// write door refuses it — the Wave 5 split, pinned from both sides.
+/// The count/summary reads gate on SALES_PROCESS | SETTINGS_READ |
+/// SYNC_MANAGE: no preset except Owner holds SYNC_MANAGE, so that key
+/// alone would lock out the manager/settings and status-bar callers,
+/// while sales (Staff) and settings (Manager/Admin/Auditor) cover
+/// every preset audience. A session holding none of the three is
+/// refused; the remote-failure list stays session-only in the bridge
+/// (both shells gate their wrappers on SYNC_MANAGE).
 #[tokio::test]
-async fn off15_session_only_reads_open_while_payload_doors_refuse() {
+async fn off15_count_summary_gate_any_of_sales_settings_sync() {
     let bridge = crate::testing::TestBridge::new();
     let reader = bridge.token_granting(permissions::PRODUCTS_READ).await;
     let ctx = bridge.ctx();
 
-    assert_eq!(
-        pending_offline_count_scoped(&ctx, &reader).await.unwrap(),
-        0
-    );
-    let summary = offline_queue_status_summary_scoped(&ctx, &reader)
-        .await
-        .unwrap();
-    assert_eq!(summary.pending_count, 0);
+    assert!(matches!(
+        pending_offline_count_scoped(&ctx, &reader).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        offline_queue_status_summary_scoped(&ctx, &reader).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
     assert!(
         list_remote_failures_scoped(&ctx, &reader)
             .await
             .unwrap()
             .is_empty()
     );
+
+    for permission in [
+        permissions::SALES_PROCESS,
+        permissions::SETTINGS_READ,
+        permissions::SYNC_MANAGE,
+    ] {
+        let token = bridge.token_granting(permission).await;
+        assert_eq!(
+            pending_offline_count_scoped(&ctx, &token).await.unwrap(),
+            0,
+            "{permission} must read the pending count"
+        );
+        let summary = offline_queue_status_summary_scoped(&ctx, &token)
+            .await
+            .unwrap();
+        assert_eq!(
+            summary.pending_count, 0,
+            "{permission} must read the summary"
+        );
+    }
 }
 
 /// Every scoped door refuses a bogus session as InvalidSession,

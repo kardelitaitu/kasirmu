@@ -4470,3 +4470,57 @@ fn refund_line_totals_fold_refuses_overflow() {
         other => panic!("expected field-named Validation, got {other:?}"),
     }
 }
+
+/// A refund line whose caller-supplied `refund_id` names a DIFFERENT
+/// sale's refund must not escape the cumulative quantity bound: that
+/// bound joins refund_lines through refunds.sale_id, so a line filed
+/// under a foreign refund is invisible to it, and a zero-total refund
+/// of the full sold quantity could repeat forever, minting stock each
+/// time while the money bound sees 0. `Refund::new` stamps the lines,
+/// but the fields are pub and deserialisable, so the seam must file
+/// each line under its own header, never the caller's claim.
+#[test]
+fn refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound() {
+    let conn = fresh();
+    seed_legacy_quantity_sale(&conn);
+    conn.execute_batch(
+        "INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at)
+         VALUES ('other-sale-1', 0, 'USD', 0, 'completed',
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO refunds (id, sale_id, total_minor, currency, reason, note, processed_by, created_at)
+         VALUES ('foreign-refund-1', 'other-sale-1', 0, 'USD', 'other', '', 'user-1',
+                 '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let s = store(&conn);
+
+    let mut first = legacy_refund(10, 0);
+    first.lines[0].refund_id = "foreign-refund-1".into();
+    let first_id = first.id.clone();
+    s.create_refund(&first).unwrap();
+    assert_eq!(get_stock_at(&conn, "TEA2", DEFAULT_LOC), 10);
+    let filed_under: String = conn
+        .query_row(
+            "SELECT refund_id FROM refund_lines WHERE sale_line_id = 'legx-sl-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        filed_under, first_id,
+        "the line must be filed under its own refund header, not the caller's claim"
+    );
+
+    let mut second = legacy_refund(10, 0);
+    second.lines[0].refund_id = "foreign-refund-1".into();
+    let err = s.create_refund(&second).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.qty"),
+        "the repeat full-quantity refund must hit the cumulative qty bound, got: {err:?}"
+    );
+    assert_eq!(
+        get_stock_at(&conn, "TEA2", DEFAULT_LOC),
+        10,
+        "no second stock credit may mint units past the 10 sold"
+    );
+}

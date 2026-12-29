@@ -1246,3 +1246,313 @@ fn archive_entry_with_lying_size_header_is_rejected_on_actual_stream() {
         "refusal must name the entry and the uncompressed cap, got: {err}"
     );
 }
+
+#[test]
+fn archive_with_ambiguous_entry_identity_is_rejected() {
+    // A zip central directory may repeat a name. Accepting that leaves
+    // the archive ambiguous: `entries`/`scripts()` list both copies,
+    // `entry_contents` keeps only the last, and a second manifest
+    // makes `manifest()` answer with the last copy
+    // while `read_entry("manifest.json")` can answer with the first —
+    // a validator and an extractor would read different plugins.
+    // The parser must refuse ambiguous identity instead of picking
+    // different winners per door.
+    //
+    // Exact central-directory duplicates are collapsed last-wins by
+    // the zip reader before this parser sees them (every door agrees
+    // on the survivor); the cases below are the ambiguities that do
+    // reach this parser with both copies visible.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+    let other = br#"{"id":"other","name":"Other","version":"9.9.9"}"#;
+
+    let backslash_dup = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("scripts/a.lua", b"-- first"),
+        ("scripts\\a.lua", b"-- second"),
+    ]);
+
+    let nested_manifest =
+        build_kasirpkg(&[("manifest.json", benign), ("sub/manifest.json", other)]);
+
+    for (label, bytes) in [
+        ("backslash-normalised duplicate", backslash_dup),
+        ("second nested manifest", nested_manifest),
+    ] {
+        let err = KasirpkArchive::from_bytes(&bytes, "ambiguous.kasirpkg")
+            .expect_err("ambiguous archive must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate") || err.contains("manifest"),
+            "{label}: refusal must name the ambiguity, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn archive_with_case_folded_entry_identity_is_rejected() {
+    // Entry identity in memory is byte-exact, but extraction targets
+    // case-insensitive filesystems (default APFS/NTFS): two entries
+    // whose paths differ only by case are distinct keys here yet the
+    // same file on disk, where `extract_to` iterates a HashMap — so
+    // which copy survives extraction is run-dependent while
+    // `manifest()`/`read_entry` keep answering with their own copy.
+    // A validator and an installer would read different plugins.
+    // The same applies to a manifest lookalike basename: manifest
+    // identity in this parser is basename-based (a nested
+    // `manifest.json` counts), so `sub/Manifest.json` beside the real
+    // manifest is a second manifest under case-folded identity.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+    let other = br#"{"id":"other","name":"Other","version":"9.9.9"}"#;
+
+    let cases: [(&str, Vec<u8>); 4] = [
+        (
+            "case-variant manifest beside manifest",
+            build_kasirpkg(&[("manifest.json", benign), ("Manifest.json", other)]),
+        ),
+        (
+            "case-variant script path",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/A.lua", b"-- first"),
+                ("scripts/a.lua", b"-- second"),
+            ]),
+        ),
+        (
+            "case-variant directory, same script",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("Scripts/a.lua", b"-- first"),
+                ("scripts/a.lua", b"-- second"),
+            ]),
+        ),
+        (
+            "nested manifest lookalike",
+            build_kasirpkg(&[("manifest.json", benign), ("sub/Manifest.json", other)]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "case-fold.kasirpkg")
+            .expect_err("case-folded ambiguous archive must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate") || err.contains("manifest"),
+            "{label}: refusal must name the ambiguity, got: {err}"
+        );
+    }
+
+    // Positive controls: case differences that collide nowhere stay
+    // legal — distinct files under a case-merged directory, and
+    // same-folded basenames of non-flattened files in distinct dirs.
+    let merged_dirs = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("Scripts/a.lua", b"-- a"),
+        ("scripts/b.lua", b"-- b"),
+        ("x/Config.yaml", b"one"),
+        ("y/config.yaml", b"two"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&merged_dirs, "merged.kasirpkg")
+        .expect("non-colliding case differences must stay legal");
+    assert_eq!(archive.len(), 5);
+}
+
+#[test]
+fn archive_with_case_folded_flattened_script_or_migration_is_rejected() {
+    // `extract_scripts_and_migrations` flattens to the basename.
+    // Exact duplicate basenames are the documented first-wins rule
+    // (O-M52) and extract writes the same winning bytes twice, so
+    // every door agrees. A case-variant pair (`a/Run.lua`,
+    // `b/run.lua`) is different: `read_entry` resolves each name to
+    // its own bytes, but both flatten to one file on a
+    // case-insensitive filesystem, so the second write silently
+    // overwrites the first while `scripts()` lists both.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+
+    let cases: [(&str, Vec<u8>); 2] = [
+        (
+            "case-variant flattened script",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/Run.lua", b"-- first"),
+                ("b/run.lua", b"-- second"),
+            ]),
+        ),
+        (
+            "case-variant flattened migration",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/001_Init.sql", b"CREATE TABLE a (id);"),
+                ("b/001_init.sql", b"CREATE TABLE b (id);"),
+            ]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "flatten-case.kasirpkg")
+            .expect_err("case-folded flattened archive must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate"),
+            "{label}: refusal must name the duplication, got: {err}"
+        );
+    }
+
+    // The exact-duplicate basename rule is untouched: still accepted,
+    // first entry in archive order still answers the bare name.
+    let exact_dup = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("a/run.lua", b"-- first"),
+        ("b/run.lua", b"-- second"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&exact_dup, "exact-dup.kasirpkg")
+        .expect("exact duplicate basename keeps the first-wins rule");
+    assert_eq!(archive.read_entry("run.lua"), Some(&b"-- first"[..]));
+}
+
+#[test]
+fn archive_with_decomposed_entry_identity_is_rejected() {
+    // Twin of the case-folding hole, one layer down: entry identity
+    // in memory is byte-exact, but APFS lookup is normalisation-
+    // insensitive, so a precomposed (NFC) `caf\u{e9}.lua` and its
+    // decomposed (NFD) twin `cafe\u{301}.lua` are distinct keys here
+    // yet one file on disk. `extract_to` iterates a HashMap, so
+    // which copy survives extraction is run-dependent while
+    // `read_entry` answers each name with its own bytes — a
+    // validator and an installer would read different scripts. The
+    // same holds for a Hangul syllable beside its conjoining-jamo
+    // decomposition. Entry names must therefore arrive in composed
+    // form: a combining-mark (or jamo) sequence is refused outright,
+    // so no decomposed twin can exist beside a composed entry.
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+
+    let cases: [(&str, Vec<u8>); 4] = [
+        (
+            "NFC script beside its NFD twin",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/caf\u{e9}.lua", b"-- composed"),
+                ("scripts/cafe\u{301}.lua", b"-- decomposed"),
+            ]),
+        ),
+        (
+            "NFD flattened script beside NFC basename",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/caf\u{e9}.lua", b"-- composed"),
+                ("b/cafe\u{301}.lua", b"-- decomposed"),
+            ]),
+        ),
+        (
+            "Hangul syllable beside jamo decomposition",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/\u{ac00}.lua", b"-- syllable"),
+                ("scripts/\u{1100}\u{1161}.lua", b"-- jamo"),
+            ]),
+        ),
+        (
+            "decomposed entry with no twin",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/cafe\u{301}.lua", b"-- decomposed"),
+            ]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "decomposed.kasirpkg")
+            .expect_err("decomposed entry identity must refuse")
+            .to_string();
+        assert!(
+            err.contains("decomposed") || err.contains("combining"),
+            "{label}: refusal must name the decomposed form, got: {err}"
+        );
+    }
+
+    // Positive controls: composed names stay legal, an accented name
+    // beside its unaccented neighbour is a distinct file on every
+    // filesystem, and a Hangul syllable name is composed form.
+    let composed = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("scripts/caf\u{e9}.lua", b"-- composed"),
+        ("scripts/cafe.lua", b"-- plain"),
+        ("scripts/\u{ac00}.lua", b"-- syllable"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&composed, "composed.kasirpkg")
+        .expect("composed entry names must stay legal");
+    assert_eq!(archive.len(), 4);
+}
+
+#[test]
+fn archive_with_file_directory_ancestor_collision_is_rejected() {
+    // An entry that is also a directory ancestor of another entry
+    // (`scripts` beside `scripts/a.lua`) cannot be extracted: one
+    // path must be a regular file and a directory at once.
+    // `extract_to` iterates a HashMap, so which write lands first —
+    // and therefore how much of the plugin is left half-extracted
+    // when the second write fails — is run-dependent, while
+    // `extract_scripts_and_migrations` (flattening) succeeds. The
+    // doors disagree, so the parser refuses the collision, under
+    // case folding too (`Scripts` beside `scripts/a.lua` is the
+    // same collision on a case-insensitive filesystem).
+    let benign = br#"{"id":"benign","name":"Benign","version":"1.0.0"}"#;
+
+    let cases: [(&str, Vec<u8>); 4] = [
+        (
+            "file before its descendant",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts", b"not a directory"),
+                ("scripts/a.lua", b"-- a"),
+            ]),
+        ),
+        (
+            "descendant before its file ancestor",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("scripts/a.lua", b"-- a"),
+                ("scripts", b"not a directory"),
+            ]),
+        ),
+        (
+            "case-folded ancestor",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("Scripts", b"not a directory"),
+                ("scripts/a.lua", b"-- a"),
+            ]),
+        ),
+        (
+            "deep ancestor",
+            build_kasirpkg(&[
+                ("manifest.json", benign),
+                ("a/b/c.lua", b"-- c"),
+                ("a/b", b"not a directory"),
+            ]),
+        ),
+    ];
+
+    for (label, bytes) in cases {
+        let err = KasirpkArchive::from_bytes(&bytes, "ancestor.kasirpkg")
+            .expect_err("file/directory ancestor collision must refuse")
+            .to_string();
+        assert!(
+            err.contains("ancestor"),
+            "{label}: refusal must name the ancestor collision, got: {err}"
+        );
+    }
+
+    // Positive controls: siblings under one directory, and a file
+    // whose name merely shares a string prefix with a directory
+    // (`scripts.lua` is not an ancestor of `scripts/a.lua`).
+    let siblings = build_kasirpkg(&[
+        ("manifest.json", benign),
+        ("scripts.lua", b"-- top"),
+        ("scripts/a.lua", b"-- a"),
+        ("scripts/b.lua", b"-- b"),
+        ("scripts2/c.lua", b"-- c"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&siblings, "siblings.kasirpkg")
+        .expect("sibling entries must stay legal");
+    assert_eq!(archive.len(), 5);
+}

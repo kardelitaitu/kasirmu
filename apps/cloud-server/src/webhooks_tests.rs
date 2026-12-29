@@ -796,6 +796,104 @@ async fn stale_subscription_events_never_move_the_plan_backwards() {
 }
 
 #[tokio::test]
+async fn stale_subscription_event_must_not_rewrite_the_customer_mapping() {
+    // The ordering guard refuses a stale event's PLAN change, but the
+    // customer->tenant mapping is written during tenant resolution,
+    // before that guard runs. A distinct older event for the previous
+    // tenant, delivered after the Stripe customer was reassigned to a
+    // new tenant, must not remap the customer back: every later
+    // customer-only event (invoice.paid, subscription.deleted) would
+    // then grant or downgrade the wrong tenant.
+    let state = test_state_with_stripe("whsec_sub_test");
+    {
+        let conn = state.db.try_lock().unwrap();
+        let store = kasirmu_core::Store::new(&conn);
+        store
+            .set_tenant_plan("tenant-a", kasirmu_core::TenantPlan::Pro)
+            .unwrap();
+        store.set_stripe_customer("cus_123", "tenant-a").unwrap();
+    }
+    // Tenant A's subscription is deleted at t=2000.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        2000,
+        serde_json::json!({ "id": "sub_abc", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "free");
+
+    // The same Stripe customer is reassigned: tenant B subscribes at
+    // t=3000, which records the mapping for tenant B and grants Pro.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.created",
+        3000,
+        serde_json::json!({
+            "id": "sub_xyz",
+            "customer": "cus_123",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-b" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["plan"], "pro");
+    assert_eq!(
+        tenant_plan(&state, "tenant-b"),
+        Some(kasirmu_core::TenantPlan::Pro)
+    );
+
+    // A distinct tenant-A event created at t=1000 arrives late. Its
+    // plan change is stale and refused; its mapping write must be
+    // refused with it.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.updated",
+        1000,
+        serde_json::json!({
+            "id": "sub_abc",
+            "customer": "cus_123",
+            "status": "active",
+            "metadata": { "tenant_id": "tenant-a" },
+            "items": { "data": [{ "price": { "id": "price_pro_test" } }] },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "stale events are acknowledged");
+    assert_eq!(json["plan"], "unchanged");
+    {
+        let conn = state.db.try_lock().unwrap();
+        assert_eq!(
+            kasirmu_core::Store::new(&conn)
+                .get_tenant_for_stripe_customer("cus_123")
+                .unwrap()
+                .as_deref(),
+            Some("tenant-b"),
+            "a stale event must not remap the customer to the old tenant"
+        );
+    }
+
+    // A later customer-only deletion therefore still lands on tenant B.
+    let (status, json) = post_stripe_subscription_at(
+        &state,
+        "customer.subscription.deleted",
+        4000,
+        serde_json::json!({ "id": "sub_xyz", "customer": "cus_123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["tenant_id"], "tenant-b");
+    assert_eq!(json["plan"], "free");
+    assert_eq!(
+        tenant_plan(&state, "tenant-b"),
+        Some(kasirmu_core::TenantPlan::Free)
+    );
+}
+
+#[tokio::test]
 async fn same_second_grant_does_not_override_a_cancellation() {
     // `created` is second-granular: an active update and a deletion can
     // share a timestamp, and delivery order between them is arbitrary.
@@ -1386,13 +1484,17 @@ async fn pg_integration_webhooks_read_write_postgres() {
         "status": "active",
         "metadata": { "tenant_id": tenant },
     });
-    let resolved = resolve_subscription_tenant(&state, &with_metadata)
+    let (resolved, pending) = resolve_subscription_tenant(&state, &with_metadata)
         .await
         .expect("metadata resolve");
     assert_eq!(resolved.as_deref(), Some(tenant.as_str()));
+    let (customer, mapped_tenant) = pending.expect("metadata names a mapping to record");
+    record_stripe_customer_mapping(&state, &customer, &mapped_tenant)
+        .await
+        .expect("record mapping");
 
     let customer_only = serde_json::json!({ "customer": with_metadata["customer"] });
-    let resolved = resolve_subscription_tenant(&state, &customer_only)
+    let (resolved, _) = resolve_subscription_tenant(&state, &customer_only)
         .await
         .expect("mapping resolve");
     assert_eq!(resolved.as_deref(), Some(tenant.as_str()));
@@ -2698,13 +2800,10 @@ fn dead_pg_state() -> CloudServerState {
 #[tokio::test]
 async fn subscription_mapping_write_with_dead_pg_is_500() {
     let state = dead_pg_state();
-    let object = serde_json::json!({
-        "customer": "cus_dead_pg_write",
-        "metadata": { "tenant_id": "t-dead-pg-write" },
-    });
-    let (status, message) = resolve_subscription_tenant(&state, &object)
-        .await
-        .expect_err("an unreachable mapping store must not resolve silently");
+    let (status, message) =
+        record_stripe_customer_mapping(&state, "cus_dead_pg_write", "t-dead-pg-write")
+            .await
+            .expect_err("an unreachable mapping store must not record silently");
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(
         message.contains("failed to record stripe customer mapping"),
@@ -2802,13 +2901,10 @@ async fn subscription_mapping_write_failure_sqlite_is_500() {
         conn.execute("DROP TABLE stripe_customers", [])
             .expect("drop stripe_customers");
     }
-    let object = serde_json::json!({
-        "customer": "cus_sqlite_fail_write",
-        "metadata": { "tenant_id": "t-sqlite-fail" },
-    });
-    let (status, message) = resolve_subscription_tenant(&state, &object)
-        .await
-        .expect_err("a broken mapping write must not resolve silently");
+    let (status, message) =
+        record_stripe_customer_mapping(&state, "cus_sqlite_fail_write", "t-sqlite-fail")
+            .await
+            .expect_err("a broken mapping write must not record silently");
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(
         message.contains("failed to record stripe customer mapping"),
@@ -2969,13 +3065,10 @@ async fn pg_integration_webhook_pg_failures_are_500_not_silent() {
             .await
             .expect("drop stripe_customers");
     }
-    let write_object = serde_json::json!({
-        "customer": "cus_pg_fail_write",
-        "metadata": { "tenant_id": "t-pg-fail" },
-    });
-    let (status, message) = resolve_subscription_tenant(&state, &write_object)
-        .await
-        .expect_err("a failed mapping write must not resolve silently");
+    let (status, message) =
+        record_stripe_customer_mapping(&state, "cus_pg_fail_write", "t-pg-fail")
+            .await
+            .expect_err("a failed mapping write must not record silently");
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(
         message.contains("failed to record stripe customer mapping"),
@@ -3320,7 +3413,10 @@ async fn blank_subscription_identities_never_resolve_or_record() {
         "metadata": { "tenant_id": "   " },
     });
     assert_eq!(
-        resolve_subscription_tenant(&state, &object).await.unwrap(),
+        resolve_subscription_tenant(&state, &object)
+            .await
+            .unwrap()
+            .0,
         Some("t-real-tenant".to_owned()),
         "blank metadata tenant falls through to the customer mapping"
     );
@@ -3339,7 +3435,7 @@ async fn blank_subscription_identities_never_resolve_or_record() {
     let object = serde_json::json!({ "metadata": { "tenant_id": "" } });
     assert_eq!(
         resolve_subscription_tenant(&state, &object).await.unwrap(),
-        None
+        (None, None)
     );
 
     // Blank customer records no mapping and resolves to nobody;
@@ -3347,7 +3443,7 @@ async fn blank_subscription_identities_never_resolve_or_record() {
     let object = serde_json::json!({ "customer": "  " });
     assert_eq!(
         resolve_subscription_tenant(&state, &object).await.unwrap(),
-        None
+        (None, None)
     );
     let object = serde_json::json!({
         "customer": "",
@@ -3355,7 +3451,8 @@ async fn blank_subscription_identities_never_resolve_or_record() {
     });
     assert_eq!(
         resolve_subscription_tenant(&state, &object).await.unwrap(),
-        Some("t-blank-customer".to_owned())
+        (Some("t-blank-customer".to_owned()), None),
+        "a blank customer names no mapping to record"
     );
     {
         let conn = state.db.lock().await;
@@ -3375,11 +3472,16 @@ async fn padded_metadata_tenant_resolves_and_records_trimmed() {
         "customer": "cus_padded_meta",
         "metadata": { "tenant_id": "  t-padded-tenant  " },
     });
+    let (resolved, pending) = resolve_subscription_tenant(&state, &object).await.unwrap();
     assert_eq!(
-        resolve_subscription_tenant(&state, &object).await.unwrap(),
+        resolved,
         Some("t-padded-tenant".to_owned()),
         "padded metadata tenant must resolve trimmed"
     );
+    let (customer, tenant) = pending.expect("metadata names a mapping to record");
+    record_stripe_customer_mapping(&state, &customer, &tenant)
+        .await
+        .unwrap();
     let conn = state.db.lock().await;
     assert_eq!(
         kasirmu_core::Store::new(&conn)

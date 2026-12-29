@@ -212,6 +212,11 @@ impl Store<'_> {
         {
             return Ok(existing);
         }
+        // An erased customer cannot take on new debt: the tombstone is
+        // kept for the ledger, and a receivable against it (raised
+        // directly or by a credit checkout settlement) is uncollectable
+        // by construction. Existing debts above stay returnable.
+        super::loyalty::require_unerased(self.conn, &input.customer_id, "owe a receivable")?;
         // M9 / RECEIVABLE-CURRENCY-FROM-CALLER-01: the denomination is DERIVED
         // (sale row -> store default), never taken from the request. Before this,
         // the INSERT stored `input.amount.currency` verbatim, so a caller could

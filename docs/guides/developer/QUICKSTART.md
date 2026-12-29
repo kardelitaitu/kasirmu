@@ -155,12 +155,13 @@ cd ui && npm run typecheck
 ```
 
 `AGENTS.md` makes formatting and `cargo clippy -- -D warnings` mandatory — as policy, on you.
-The commit path will not do either one for you. **The pre-commit hook runs nine steps**: line-ending
+The commit path will not do either one for you. **The pre-commit hook runs ten steps**: line-ending
 normalization, bundle parity, FTL dedupe, migration column types, PG schema drift, the Go gate, FTL
-orphans, a **check-only** Rust format over the files you staged, and a `cargo check` over the crates
-you staged (`grep -c '^# ──' .githooks/pre-commit` → 9; step 8 is
+orphans, a **check-only** Rust format over the files you staged, the cheap drift census gates
+(size ratchets, identity helpers, write transactions, redirect policy), and a `cargo check` over the crates
+you staged (`grep -c '^# ──' .githooks/pre-commit` → 10; step 8 is
 `# ── Rust format: staged files only`, and it runs `rustfmt --check --edition 2024` over staged
-`.rs` files — never `-w`, so it never rewrites your tree; step 9 is
+`.rs` files — never `-w`, so it never rewrites your tree; step 10 is
 `# ── Rust compile: affected crates`, added 2026-12-14 after `HEAD` sat unbuildable for 207
 commits). A whole-workspace `cargo fmt --all`
 step did live there until **2026-09-13, when it was removed** — and the reason it was removed is
@@ -244,7 +245,7 @@ bash scripts/check.sh   # several minutes on a clean tree; faster on a focused s
 
 For the full sub-step list and what each gate catches, see `.agents/skills/onboarding-guide/SKILL.md#first-time-setup` (canonical verbose source). Use the one-liner before opening a PR to catch 90% of issues locally before CI.
 
-If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/dev/lint-i18n.sh` once — it fails-closed on Fluent key duplicates + byte-identical `.id.ftl` files.
+If you only want the i18n quality gate as a quick pre-flight, run `bash scripts/dev/lint-i18n.sh` once — it fails-closed on Fluent key duplicates, byte-identical `.id.ftl` files, bare `{placeholder}`s in message values (mentions in `#` comment lines are exempt), and `<Localized>` vars/attrs mismatches (longer tag names such as `<LocalizedErrorBoundary>` are not message sites).
 
 ## Project structure (at a glance)
 

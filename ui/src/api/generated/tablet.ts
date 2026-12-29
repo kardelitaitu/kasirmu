@@ -22,7 +22,17 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Currency info. */
 	currencyInfo: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyInfo>("currency_info", { code }, options),
-	/**  List currencies resolved from a session token. ADR #7. */
+	/**
+	 *  List currencies resolved from a session token. ADR #7.
+	 * 
+	 *  Requires `SALES_PROCESS` (payment UI, Staff) or `SETTINGS_READ`
+	 *  (settings screens, Manager/Admin/Auditor): every preset holds at
+	 *  least one, so no legitimate caller loses the catalogue, and a
+	 *  session holding neither no longer reads it on session alone. The
+	 *  bridge twin is ungated (`ungated-ok: documented split`), so the
+	 *  gate is enforced here rather than via delegation, mirroring the
+	 *  desktop wrapper.
+	 */
 	listCurrenciesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyDto[]>("list_currencies_scoped", { sessionToken }, options),
 	/**  Get default currency. */
 	getDefaultCurrency: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_default_currency", undefined, options),
@@ -1586,9 +1596,9 @@ export const commands = {
 	 *  bound does not exist in `kasirmu-core`:
 	 * 
 	 *  * `Store::list_sales_with_history_cap(&self, days: Option<i64>)
-	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:494`)
+	 *    -> Result<(Vec<Sale>, bool), CoreError>` (`crates/kasirmu-core/src/db/sales_crud.rs:504`)
 	 *    builds its clause from a `FROM …` fragment and forwards to the private
-	 *    `list_sales_sql` (`:538`), which appends no LIMIT. Its callers are
+	 *    `list_sales_sql` (`:548`), which appends no LIMIT. Its callers are
 	 *    `crates/kasirmu-bridge/src/history.rs:66` (the DESKTOP path, now the
 	 *    bounded form), this file at `:140`, and `crates/kasirmu-core/src/db/sales_tests.rs:178,187`.
 	 *    Five call sites, so adding `Option<u64>` bounds is feasible here — but it
@@ -1596,7 +1606,7 @@ export const commands = {
 	 *    the same sibling method (`…_paged`) rather than a param change.
 	 *  * The precedent to mirror already exists: `Store::list_sales_for_customer`
 	 *    runs a real `ORDER BY created_at DESC LIMIT ?2 OFFSET ?3`
-	 *    (`crates/kasirmu-core/src/db/sales_crud.rs:633`).
+	 *    (`crates/kasirmu-core/src/db/sales_crud.rs:652`).
 	 * 
 	 *  What bounds the read TODAY is the tier's history window
 	 *  (`sales_history_days()`: Free 3 months, Plus 1 year, Pro 5 years), which
@@ -1856,44 +1866,18 @@ export const commands = {
 	/**
 	 *  Manually enqueue a transaction for later sync resolved from a session token. ADR #7.
 	 * 
-	 *  # ADR #49 NOT APPLIED, deliberately — refused twice over
-	 * 
-	 *  Refused 2026-09-16 on two independent grounds.
-	 * 
-	 *  1. **Case 2, not case 1.** The door resolves a session (`resolve_scope`
-	 *     below) and names **no** permission, so it is on the debt ledger
-	 *     (`registration_gate_debt.generated.rs:170`). Its body already matches the
-	 *     bridge twin, so a delegation would flip the ledger row to `Gated` and
-	 *     **erase debt** rather than pay it (§1).
-	 *  2. **An added enforcement block.** The twin runs three statements this shell
-	 *     has never executed — `TenantSubscription::load` against the global db,
-	 *     then `verify_signature()` and `enforce_pos_writable()`
-	 *     (`crates/kasirmu-bridge/src/offline.rs:233-236`). §4 forbids adding a statement
-	 *     inside an extraction as plainly as removing one, and this one can start
-	 *     refusing enqueues the shell accepts.
-	 * 
-	 *  Ground 2 is a **parity gap rather than a policy question** — the desktop
-	 *  shell already delegated this module, so the bridge's checks *are* desktop's
-	 *  shipped behaviour. Whether an offline-first tablet should verify a cloud
-	 *  subscription before queueing a sale it cannot yet send is an owner ruling;
-	 *  it is not an extraction, and it must land in its own commit together with the
-	 *  ledger row it pays.
+	 *  Requires `SYNC_MANAGE`. Tablet-native rather than delegated: the bridge
+	 *  twin also loads the tenant subscription and enforces POS-writable
+	 *  before queueing, which this shell has never done — whether an
+	 *  offline-first tablet should verify a cloud subscription before
+	 *  queueing a sale it cannot yet send is an owner ruling, not an
+	 *  extraction.
 	 */
 	enqueueOfflineScoped: (sessionToken: string, args: EnqueueOfflineArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize>("enqueue_offline_scoped", { sessionToken, args }, options),
 	/**
 	 *  List all pending (unsynced) offline queue items, oldest first resolved from a session token. ADR #7.
 	 * 
-	 *  # ADR #49 NOT APPLIED, deliberately
-	 * 
-	 *  Refused 2026-09-16 — **case 2**. The body is already statement-identical to
-	 *  [`kasirmu_bridge::offline::list_pending_offline_scoped`], so this looks portable
-	 *  and is not: the door resolves a session via `resolve_scope` and names **no**
-	 *  permission, so it sits on the debt ledger
-	 *  (`registration_gate_debt.generated.rs:174`). Delegating would flip the row to
-	 *  `Gated` and **erase debt** rather than pay it (§1), because the ledger
-	 *  classifier reads this shell's own source and would no longer see the
-	 *  `resolve_scope` call. Gating the command is an owner ruling, not an
-	 *  extraction.
+	 *  Requires `SYNC_MANAGE`, like its queue-mutating neighbours.
 	 */
 	listPendingOfflineScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OfflineQueueItemDto_Serialize[]>("list_pending_offline_scoped", { sessionToken }, options),
 	/**
@@ -1915,20 +1899,19 @@ export const commands = {
 	 *  screen's read failed with "Command offline_queue_status_summary_scoped
 	 *  not found" twice per visit and the section rendered its empty state —
 	 *  measured by the device walk's IPC recorder. Tablet-native, like its
-	 *  neighbours here: it resolves the session through `resolve_scope` and
-	 *  reads the STORE database.
+	 *  neighbours here: it reads the STORE database, any-of gated on
+	 *  `SYNC_MANAGE`|`SALES_PROCESS`|`SETTINGS_READ`
+	 *  (`require_queue_read_permission`) because the StatusBar polls it for
+	 *  every register session.
 	 */
 	offlineQueueStatusSummaryScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<OfflineQueueSummaryDto_Serialize>("offline_queue_status_summary_scoped", { sessionToken }, options),
 	/**
 	 *  Get the count of pending offline items resolved from a session token. ADR #7.
 	 * 
-	 *  # ADR #49 NOT APPLIED, deliberately
-	 * 
-	 *  Refused 2026-09-16 — **case 2**, on the same ground as
-	 *  [`list_pending_offline_scoped`]: the body already matches its twin, but the
-	 *  door resolves a session and names no permission
-	 *  (`registration_gate_debt.generated.rs:182`), so delegating would erase a real
-	 *  ledger row instead of paying it (§1).
+	 *  Any-of gated on `SYNC_MANAGE`|`SALES_PROCESS`|`SETTINGS_READ`
+	 *  (`require_queue_read_permission`): the offline-queue screen and the
+	 *  updater safety gate read it from settings/register sessions that do
+	 *  not hold `sync:manage`.
 	 */
 	pendingOfflineCountScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("pending_offline_count_scoped", { sessionToken }, options),
 	/**
@@ -1945,11 +1928,9 @@ export const commands = {
 	 * 
 	 *  Refused 2026-09-16 on the storage source, which was the one real difference.
 	 *  **That divergence is FIXED (C59): Phase 3 now writes the STORE database.** The
-	 *  delegation is still not made, for the reason the gate file gives — this body names
-	 *  its permission through the shell's own `require_permission_for_session` rather than
-	 *  the bridge's `ctx.require_session_permission`, and delegating would flip the
-	 *  registration-gate row from debt to `Gated`, paying debt by moving the body rather
-	 *  than by gating it (§1).
+	 *  delegation is still not made: this body is already gated on
+	 *  `SYNC_MANAGE` through the shell's own `require_permission_for_session`,
+	 *  so delegating would be a body move with no gate-debt row left to pay.
 	 * 
 	 *  # The live bug this body carried
 	 * 
@@ -1977,9 +1958,9 @@ export const commands = {
 	 *  Refused 2026-09-16. The body is otherwise statement-identical to
 	 *  [`kasirmu_bridge::offline::delete_offline_item_scoped`]: same gate
 	 *  (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
-	 *  shell logs `"offline queue item deleted"` (line 491 here) where the bridge logs
+	 *  shell logs `"offline queue item deleted"` (line 444 here) where the bridge logs
 	 *  `"offline queue item deleted (scoped)"`
-	 *  (`crates/kasirmu-bridge/src/offline.rs:287`). §4 pins log text byte-identical, and
+	 *  (`crates/kasirmu-bridge/src/offline.rs:309`). §4 pins log text byte-identical, and
 	 *  the `resolve_boot_store` refusal set that precedent.
 	 * 
 	 *  This is a **decision rather than work**: reconcile the `(scoped)` suffix on
@@ -1996,19 +1977,13 @@ export const commands = {
 	 *  bridge's own helper — and the gate matches, so nothing but the log text
 	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 	 *  against `"dead-lettered remote item requeued (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/offline.rs:309`). §4 pins log text byte-identical.
+	 *  (`crates/kasirmu-bridge/src/offline.rs:331`). §4 pins log text byte-identical.
 	 */
 	requeueRemoteFailureScoped: (sessionToken: string, args: RequeueRemoteFailureArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { sessionToken, args }, options),
 	/**
 	 *  List retained remote-application failures (dead-letter discovery) resolved from a session token. ADR #7.
 	 * 
-	 *  # ADR #49 NOT APPLIED, deliberately
-	 * 
-	 *  List retained remote-application failures (dead-letter discovery) resolved from a session token. ADR #7.
-	 * 
-	 *  Requires `SYNC_MANAGE` — a manager-only view. Gating this pays the
-	 *  debt-ledger row rather than erasing it (§1): the door's body already
-	 *  matches its bridge twin, so adding the gate is the narrowest repair.
+	 *  Requires `SYNC_MANAGE` — a manager-only view.
 	 */
 	listRemoteFailuresScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteSyncFailureDto[]>("list_remote_failures_scoped", { sessionToken }, options),
 	/**  Link this device to the account that signs in with Google. */

@@ -1567,3 +1567,21 @@ async fn s28e_with_keyring_cancellation_lets_the_worker_finish_quietly() {
     .expect("a later keyring call still runs after a cancellation");
     assert!(!status.has_key);
 }
+
+/// Blank is unconfigured for the rotation status too: a
+/// whitespace-only stored secret is no key, however it got there —
+/// reporting `has_key` would tell the operator encryption is armed
+/// over blank material. A padded real secret still counts.
+#[test]
+fn blank_stored_secret_reads_as_no_key() {
+    // Seeded through the scripted fake, not set_secret: blank writes are
+    // refused on every backend now, so a blank entry can only be legacy
+    // state the read door must still treat as unconfigured.
+    let blank = ScriptedKeyring::status(Ok(None), Ok(Some("   ".into())));
+    assert!(
+        !key_rotation_status(&blank).unwrap().has_key,
+        "whitespace-only secret is unconfigured"
+    );
+    let padded = ScriptedKeyring::status(Ok(None), Ok(Some(" pad ".into())));
+    assert!(key_rotation_status(&padded).unwrap().has_key);
+}

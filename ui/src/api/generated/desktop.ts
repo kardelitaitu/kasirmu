@@ -22,7 +22,16 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	/**  Currency info. */
 	currencyInfo: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyInfo>("currency_info", { code }, options),
-	/**  List currencies resolved from a session token. ADR #7. */
+	/**
+	 *  List currencies resolved from a session token. ADR #7.
+	 * 
+	 *  Requires `SALES_PROCESS` (payment UI, Staff) or `SETTINGS_READ`
+	 *  (settings screens, Manager/Admin/Auditor): every preset holds at
+	 *  least one, so no legitimate caller loses the catalogue, and a
+	 *  session holding neither no longer reads it on session alone. The
+	 *  bridge twin is ungated (`ungated-ok: documented split`), so the
+	 *  gate is enforced here rather than via delegation.
+	 */
 	listCurrenciesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<CurrencyDto[]>("list_currencies_scoped", { sessionToken }, options),
 	/**  Get default currency. */
 	getDefaultCurrency: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_default_currency", undefined, options),
@@ -2072,7 +2081,10 @@ export const commands = {
 	 *  ADR #5: Filters results by subscription tier entitlement.
 	 */
 	listWorkspacesScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize[]>("list_workspaces_scoped", { sessionToken }, options),
-	/**  Get a single workspace instance. `is_default` reflects the session user. ADR #7. */
+	/**
+	 *  Get a single workspace instance in the session store and assignment
+	 *  scope. `is_default` reflects the session user. ADR #7.
+	 */
 	getWorkspaceInstanceScoped: (sessionToken: string, instanceId: string, options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceDto_Serialize>("get_workspace_instance_scoped", { sessionToken, instanceId }, options),
 	/**
 	 *  Create a new workspace instance (admin). Permission from session. ADR #7.

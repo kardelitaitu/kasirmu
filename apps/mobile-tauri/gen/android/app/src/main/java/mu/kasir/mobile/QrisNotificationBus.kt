@@ -27,6 +27,14 @@ object QrisNotificationBus {
         return { listeners.remove(listener) }
     }
 
+    // Synchronized so the dedupe check, insert and eviction are one
+    // atomic step: without it two threads posting the identical
+    // notification concurrently can both pass the check and deliver
+    // twice, which is exactly the double-confirm this bus exists to
+    // prevent. Listeners are invoked under the lock; the production
+    // listener only hops to the UI thread, and the monitor is
+    // reentrant if a listener posts back into the bus.
+    @Synchronized
     fun post(event: ParsedQrisPayment) {
         if (event.timestamp > System.currentTimeMillis() + MAX_FUTURE_SKEW_MS) {
             return

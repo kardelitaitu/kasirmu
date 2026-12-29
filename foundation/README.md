@@ -48,7 +48,11 @@ wired at the bottom of each production file. Property tests are the
 - **Cart totals conserve.** `subtotal == total + discount_amount`; a persisted
   negative fixed discount reads as no fixed discount in both `total` and
   `discount_amount`, and the fixed-discount cap is floored at zero so it can
-  never raise a payable.
+  never raise a payable. A persisted line with `qty <= 0` or a negative unit or
+  overridden price (reachable only by deserializing past the doors; zero is a
+  legitimate comped line) fails closed: `CartLine::total`, `Cart::total`, and
+  `discount_amount` all return `None` rather than computing a negative payable
+  or discount.
 - **No IO in this tier.** A change that adds a driver, a runtime or a platform
   call breaks the boundary the whole workspace depends on.
 - `#![deny(unsafe_code)]` at the crate root.

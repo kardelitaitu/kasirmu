@@ -76,6 +76,11 @@ Business code never imports a specific driver — only traits via `DriverRegistr
 | `MockCustomerDisplay` | `drivers/mock.rs` | Programmable mock |
 | `MockEdcTerminal` | `drivers/mock.rs` | Programmable mock |
 
+## Scanner frames and raw printing
+
+- Barcode frames are capped at 1024 bytes on every transport. An oversize USB HID frame is refused whole — prefix and tail alike — and keys are dropped until its Enter terminator, across poll deadlines; an exactly-at-cap code is served whole once its terminator arrives, and is held rather than flushed on a deadline before that proof. Serial/Bluetooth frames that trim to nothing, are not valid UTF-8, or carry an interior control character other than tab (the HID data separator) are discarded and scanning continues with the bytes behind them.
+- `ReceiptPrinter::print_raw` sends exact ESC/POS bytes only in drivers that override it (USB, serial/Bluetooth-SPP, TCP, Android Bluetooth, mock). The trait default refuses with `HalError::Unsupported` rather than lossy-decoding into `print_receipt`, so a driver without raw support can never report a cut or drawer kick that did not happen.
+
 ## ESC/POS & receipt formatting
 
 All printer drivers share a single ESC/POS module at `drivers::escpos`:

@@ -2017,3 +2017,230 @@ fn update_tier_threshold_and_colour_boundaries_leave_tier_unchanged() {
     assert_eq!(updated.points_per_unit, 12);
     assert_eq!(updated.colour, "#AABBCC");
 }
+
+#[test]
+fn blank_customer_id_never_resolves_stored_blank_keyed_account() {
+    let conn = fresh();
+    for (customer, account, points) in [
+        ("", "acct-blank", 700),
+        ("   ", "acct-space", 800),
+        ("cust-real", "acct-real", 900),
+    ] {
+        seed_customer(&conn, customer, "Seeded");
+        conn.execute(
+            "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+             VALUES (?1, ?2, ?3, ?3, NULL)",
+            params![account, customer, points],
+        )
+        .unwrap();
+    }
+    let s = store(&conn);
+    assert!(
+        s.get_loyalty_account("").unwrap().is_none(),
+        "blank id resolved a stored account"
+    );
+    assert!(
+        s.get_loyalty_account("   ").unwrap().is_none(),
+        "whitespace id resolved a stored account"
+    );
+    assert!(matches!(
+        s.redeem_points("", 100, "sale-blank"),
+        Err(CoreError::NotFound { entity, .. }) if entity == "loyalty_account"
+    ));
+    let real = s.get_loyalty_account("cust-real").unwrap().unwrap();
+    assert_eq!(real.account.id, "acct-real");
+    assert_eq!(real.account.points, 900);
+    assert!(
+        s.get_loyalty_account(" cust-real ").unwrap().is_none(),
+        "lookup must stay exact-match"
+    );
+}
+
+#[test]
+fn stored_negative_points_never_project_or_swallow_an_earn() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-neg", "Negative");
+    seed_customer(&conn, "cust-min", "Minimum");
+    for (account, customer, points, lifetime) in [
+        ("acct-neg", "cust-neg", -500, -500),
+        ("acct-min", "cust-min", i64::MIN, i64::MIN),
+    ] {
+        conn.execute(
+            "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id)
+             VALUES (?1, ?2, ?3, ?4, NULL)",
+            params![account, customer, points, lifetime],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "UPDATE customers SET loyalty_points = -500 WHERE id = 'cust-neg'",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    // A stored negative is corrupt stored value (every writer floors at
+    // zero): it must project as zero spendable, never as a negative
+    // balance, and tier math must not overflow on an extreme lifetime.
+    let details = s.get_loyalty_account("cust-neg").unwrap().unwrap();
+    assert_eq!(details.account.points, 0);
+    assert_eq!(details.account.lifetime_points, 0);
+    assert!(details.points_to_next_tier >= 0);
+    let extreme = s.get_loyalty_account("cust-min").unwrap().unwrap();
+    assert_eq!(extreme.account.points, 0);
+    assert_eq!(extreme.account.lifetime_points, 0);
+    assert!(extreme.points_to_next_tier >= 0);
+    assert!(
+        s.list_loyalty_accounts()
+            .unwrap()
+            .iter()
+            .all(|a| a.account.points >= 0 && a.account.lifetime_points >= 0),
+        "list projection carried a negative balance"
+    );
+    // Spending from a negative balance stays refused.
+    seed_sale_for_customer(&conn, "sale-neg", Some("cust-neg"), 1000);
+    assert!(matches!(
+        s.redeem_points("cust-neg", 1, "sale-neg"),
+        Err(CoreError::Validation { field, .. }) if field == "points"
+    ));
+    // Earning must credit in full, not be swallowed offsetting the
+    // corrupt negative, and the CRM projection follows the floored sum.
+    let txn = s.earn_points("cust-neg", "sale-neg", 1000).unwrap();
+    assert_eq!(txn.points, 100);
+    let after = s.get_loyalty_account("cust-neg").unwrap().unwrap();
+    assert_eq!(after.account.points, 100);
+    assert_eq!(after.account.lifetime_points, 100);
+    let projected: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-neg'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(projected, 100);
+}
+
+#[test]
+fn blank_customer_id_never_creates_or_earns_into_a_loyalty_account() {
+    let conn = fresh();
+    seed_customer(&conn, "", "Blank");
+    seed_customer(&conn, "   ", "Spaces");
+    seed_sale_for_customer(&conn, "sale-blank-earn", Some(""), 1000);
+    let s = store(&conn);
+    for blank in ["", "   "] {
+        assert!(
+            matches!(
+                s.get_or_create_loyalty_account(blank),
+                Err(CoreError::NotFound { entity, .. }) if entity == "customer"
+            ),
+            "blank get_or_create must refuse as no customer"
+        );
+    }
+    assert!(matches!(
+        s.earn_points("", "sale-blank-earn", 1000),
+        Err(CoreError::NotFound { entity, .. }) if entity == "customer"
+    ));
+    let accounts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(accounts, 0, "blank identity created a loyalty account");
+    let txns: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(txns, 0, "blank identity earned points");
+}
+
+/// Erasure forfeits the points balance (owner ruling 2026-12-26). Earning
+/// after erasure — a sale finalized late, or the standalone earn door on a
+/// pre-erasure sale that never awarded — must not mint a fresh redeemable
+/// balance onto the tombstone: that resurrects exactly what erasure took,
+/// as stored value anyone holding the customer id could then redeem.
+#[test]
+fn earn_points_refuses_an_erased_customer() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+    let s = store(&conn);
+    s.erase_customer("cust-1").unwrap();
+
+    let err = s.earn_points("cust-1", "sale-1", 1000).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "customer_id"),
+        "earning for an erased customer is a typed refusal: {err:?}"
+    );
+    let accounts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(accounts, 0, "erased earn created a loyalty account");
+    let txns: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_transactions", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(txns, 0, "erased earn wrote a loyalty transaction");
+    let projected: i64 = conn
+        .query_row(
+            "SELECT loyalty_points FROM customers WHERE id = 'cust-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(projected, 0, "tombstone carries a points balance");
+}
+
+/// Erasure forfeits the balance; get-or-create must not resurrect a
+/// loyalty account on the tombstone (fresh row when none existed, or
+/// the forfeited account handed back as usable when one did).
+#[test]
+fn get_or_create_refuses_an_erased_customer() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_customer(&conn, "cust-2", "Bob");
+    let s = store(&conn);
+    s.get_or_create_loyalty_account("cust-2").unwrap();
+    s.erase_customer("cust-1").unwrap();
+    s.erase_customer("cust-2").unwrap();
+    for id in ["cust-1", "cust-2"] {
+        let err = s.get_or_create_loyalty_account(id).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "customer_id"),
+            "get-or-create for erased {id} is a typed refusal: {err:?}"
+        );
+    }
+    let accounts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM loyalty_accounts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(accounts, 1, "erased get-or-create minted an account");
+}
+
+/// Erasure forfeits the balance, so redeeming for an erased customer must
+/// refuse outright — including the idempotent replay of a pre-erasure
+/// redemption, which otherwise hands the discount value back out as if
+/// the forfeited points were still spendable.
+#[test]
+fn redeem_points_refuses_an_erased_customer() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-1", "Alice");
+    seed_sale_for_customer(&conn, "sale-1", Some("cust-1"), 1000);
+    seed_sale_for_customer(&conn, "sale-2", Some("cust-1"), 1000);
+    let s = store(&conn);
+    s.earn_points("cust-1", "sale-1", 1000).unwrap();
+    s.redeem_points("cust-1", 50, "sale-1").unwrap();
+    s.erase_customer("cust-1").unwrap();
+    for sale in ["sale-1", "sale-2"] {
+        let err = s.redeem_points("cust-1", 50, sale).unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "customer_id"),
+            "redeem for erased customer on {sale} is a typed refusal: {err:?}"
+        );
+    }
+    let redeems: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM loyalty_transactions WHERE txn_type = 'redeem'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(redeems, 1, "erased redeem wrote a second redemption");
+}

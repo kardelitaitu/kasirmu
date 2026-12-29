@@ -678,20 +678,12 @@ fn decode_import_row<T: serde::de::DeserializeOwned>(
 /// sale line carries no snapshot, so a package with `cost_minor: -100000` makes
 /// every unit sold look fantastically profitable — permanently, because the row
 /// is imported. Refuse the row by name instead.
-fn check_imported_product_money(
-    sku: &str,
-    price_minor: i64,
-    cost_minor: i64,
-) -> Result<(), BridgeError> {
-    if price_minor < 0 {
-        return Err(BridgeError::Invalid(format!(
-            "package product {sku} carries a negative price ({price_minor}); the catalog refuses a negative price"
-        )));
-    }
-    if cost_minor < 0 {
-        return Err(BridgeError::Invalid(format!(
-            "package product {sku} carries a negative cost ({cost_minor}); the catalog refuses a negative cost"
-        )));
+/// IMPORT-CUSTOMER-BALANCE-SIGN-01: refuse a hand-edited negative customer
+/// balance (export reads floored, so it is never real), like product money.
+fn refuse_negative(k: &str, id: &str, a: (&str, i64), b: (&str, i64)) -> Result<(), BridgeError> {
+    if let Some((label, value)) = [a, b].into_iter().find(|(_, v)| *v < 0) {
+        let msg = format!("package {k} {id} carries negative {label} ({value})");
+        return Err(BridgeError::Invalid(msg));
     }
     Ok(())
 }
@@ -892,16 +884,22 @@ fn preflight_import_package(
     }
     if let Some(customers) = payload.customers.as_deref() {
         for (row, val) in customers.iter().enumerate() {
-            let _: kasirmu_core::Customer = decode_import_row(val.clone(), "customers", row + 1)?;
+            let cust: kasirmu_core::Customer =
+                decode_import_row(val.clone(), "customers", row + 1)?;
+            let (l, t) = (cust.loyalty_points, cust.total_spent_minor);
+            refuse_negative(
+                "customer",
+                &cust.id,
+                ("loyalty points", l),
+                ("total spent", t),
+            )?;
         }
     }
     for (row, val) in payload.products.iter().enumerate() {
         let product: kasirmu_core::Product = decode_import_row(val.clone(), "products", row + 1)?;
-        check_imported_product_money(
-            &product.sku.to_string(),
-            product.price.minor_units,
-            product.cost_minor,
-        )?;
+        let (p, c) = (product.price.minor_units, product.cost_minor);
+        let sku = product.sku.to_string();
+        refuse_negative("product", &sku, ("price", p), ("cost", c))?;
     }
     // IMPORT-ROLE-ESCALATION-01: the role-authority refusal is a gate like
     // the others, so the preview reports it instead of previewing clean a
@@ -1038,7 +1036,8 @@ fn import_products(
             // An older package (or Product::new) carries an empty
             // price_updated_at; the row is being created now, so stamp it with
             // the import time instead of the empty sentinel.
-            check_imported_product_money(&sku_str, product.price.minor_units, product.cost_minor)?;
+            let (p, c) = (product.price.minor_units, product.cost_minor);
+            refuse_negative("product", &sku_str, ("price", p), ("cost", c))?;
             let price_updated_at = if product.price_updated_at.is_empty() {
                 now.to_owned()
             } else {
@@ -1352,7 +1351,12 @@ fn import_settings(
     // collapsed here: `Ok(false)` is a REFUSAL (nothing was written, the
     // accessor already warned with key + policy and never the value, the batch
     // continues), `Err` is a real SQL failure and aborts the import, and only
-    // `Ok(true)` counts as imported.
+    // `Ok(true)` counts as imported. The funnel also gates the typed VALUE
+    // for filtering policies (`Settings::validated_value`, canonicalising
+    // what it admits), so this door cannot plant a negative
+    // `credit.max_limit` or a garbage `currency.default` the way it could
+    // before the gate moved into the funnel (bridge twin of
+    // CLI-IMPORT-TYPED-SETTINGS-01).
     let mut settings_imported = 0;
     let mut settings_refused = 0;
     if let Some(settings) = settings

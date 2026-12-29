@@ -64,7 +64,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 55 | security | [ADR #55: One Server Origin — the compiled list, the fallback pair and the allowlists that must agree with it](../decisions/2026-09-19-adr55-server-origin-model.md) | Implemented (2026-09-19) — resolver, literal collapse, drift gate, attestation (endpoint and client) and the boot-time cascade are all shipped |
 | 56 | topology | [ADR #56: First-Run Provisioning — identity-first onboarding, one provisioning transaction, and the retirement of the mu…](../decisions/2026-09-21-adr56-first-run-provisioning.md) | Partially implemented (2026-09-21; status re-audited 2026-09-22; §2.3 amended 2026-09-23) — §2.1, §2.2, §2.5, §2.6, §5 Q2 tablet licence gate, and the local tier of §2.3/§2.4 are IMPLEMENTED; only §2.3's identify leg for the linked tier is NOT |
 | 57 | security | [ADR #57: Client Tamper Resistance Without Play Integrity — signature pinning, a bounded grace ceiling, and server-side…](../decisions/2026-09-21-adr57-client-tamper-resistance.md) | Proposed (2026-09-21) — §2.1 (client reporting + server classification, verified on a real device), §2.2's verdict rule, §2.3's grace ceiling, §2.5's per-device renewal refusal, §2.6's sentinel guard, §Q4's escalation fold, §Q-B's pin store and §2.4's notification AND dashboard rows for the fingerprint + device-quota signals are implemented; §2.4's product/staff/location quota signals are implemented in apps/cloud-server/src/quota_detector.rs |
-| 58 | licensing | [ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State](../decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md) | Implemented, with one residual (2026-09-21; status re-audited 2026-09-22, re-verified 2026-10-11) — the Revoked state, the session lock, the export twin command, the ride-along, the per-device renewal refusal, and the §2.3/§2.5 Rust-side pre-expiry re-auth session obligation in create_session are IMPLEMENTED; and the 2026-09-22 qualifier that "the export twin has NO UI caller, so §2.6's promise is not reachable" is NO LONGER TRUE — ui/src/features/auth/RevokedScreen.tsx:54 calls exportDataWithoutSession, which AppShell.tsx:579 and TabletAppShell.tsx:449 render when the subscription state is revoked. §2.6 is reachable in the product |
+| 58 | licensing | [ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State](../decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md) | Implemented, with one residual (2026-09-21; status re-audited 2026-09-22, re-verified 2026-10-11) — the Revoked state, the session lock, the export twin command, the ride-along, the per-device renewal refusal, and the §2.3/§2.5 Rust-side pre-expiry re-auth session obligation in create_session are IMPLEMENTED; and the 2026-09-22 qualifier that "the export twin has NO UI caller, so §2.6's promise is not reachable" is NO LONGER TRUE — ui/src/features/auth/RevokedScreen.tsx:84 calls exportDataWithoutSession, which AppShell.tsx:547 and TabletAppShell.tsx:449 render when the subscription state is revoked. §2.6 is reachable in the product |
 | 59 | topology | [ADR #59: Regional Topology and Modular Delivery — market scope on the Legal Entity, residency on the Organization, and…](../decisions/2026-09-21-adr59-regional-topology-and-modular-delivery.md) | Proposed (2026-09-21) — the region field, admin route and audit trail are IMPLEMENTED; topology and modules are not |
 | 60 | frontend-architecture | [ADR-60: Orientation & Adaptive Layout Strategy — the hybrid ladder (shell media queries, container queries, a declared…](../decisions/2026-09-21-adr60-orientation-and-adaptive-layout-strategy.md) | Implemented (2026-09-21) — all four tiers landed and gated; 7 sheets migrated |
 | 61 | architecture | [ADR-61: Architecture Boundary Rule Tiers — a named rule for re-export-only edges and a governed expiry](../decisions/2026-09-28-adr61-architecture-boundary-rule-tiers.md) | Implemented (2026-09-28) — the core-type-shim rule, the quarter-renewal invariant and the baseline re-tier, the currency edge closure and all seven type-shim edges closed and the baseline emptied (0 tracked findings); the deadline that made the seven shims is sequenced, not done |
@@ -138,14 +138,11 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [ADR #7 Conditional Scoping — the Fallback Class](adr7-conditional-scoping-fallback-class.md) | — |
 | theming | [Retail POS Theming Audit — 2026-07-28](audits/2026-07/2026-07-28-retail-pos-theming-audit.md) | — |
 | ui | [Retail POS UX Audit — 2026-07-29](audits/2026-07/2026-07-29-retail-pos-ux-audit.md) | — |
-| sync | [Unify Auth & Sync to Northflank](audits/2026-08/2026-08-15-unify-auth-and-sync.md) | Archived (2026-08-31) — implemented; live procedure is docs/operations/runbook.md |
 | architecture | [GLM-5.3 Tauri App Review — Journal](audits/2026-08/2026-08-30-glm-5.3-tauri-app-review.md) | Archived (2026-08-31) — all 11 sectors reviewed; 53 findings remediated |
 | general | [kasir.mu Full Crate Audit — GLM 5.3-Flash (RSA)](audits/2026-08/2026-08-31-glm-5.3f-crates-audit-part-1.md) | — |
 | general | [2026-08-31-glm-5.3f-crates-audit-part-2](audits/2026-08/2026-08-31-glm-5.3f-crates-audit-part-2.md) | — |
-| architecture | [kasir.mu Full Crate Audit — GLM 5.3-Flash (RSA)](audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md) | Archived (2026-08-31) — campaign fully closed (sections 1–46), no open findings |
 | general | [api-reference.md — Full Audit (anchor-by-anchor, full audit mode)](audits/2026-09/2026-09-28-api-reference-audit.md) | — |
 | general | [docs/ Folder Audit — 2026-09-28](audits/2026-09/2026-09-28-docs-audit.md) | — |
-| general | [Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout](audits/2026-09/2026-09-29-desktop-launch-integrity-label.md) | — |
 | general | [Documentation-Code Audit — 2026-10-08](audits/2026-10/2026-10-08-docs-audit.md) | — |
 | general | [E2E admin navigation: the sidebar is the in-workspace path, and the feature gate is a second gate](audits/2026-10/2026-10-16-admin-navigation-sidebar-vs-feature-gate.md) | — |
 | reporting | [Analytics crashed on open: a mock returned an object where the contract declares an array](audits/2026-10/2026-10-16-analytics-voided-summary-shape.md) | — |
@@ -338,7 +335,6 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Enter during an in-flight shift close issued a SECOND close](audits/close-shift-enter-during-in-flight-close.md) | — |
 | general | [Hunting round 201's closure-after-await shape across the UI (round 202)](audits/closure-after-await-hunt.md) | — |
 | general | [The checker round 202 said a grep could not be (round 203)](audits/closure-checker-built.md) | — |
-| quality | [Code Quality Audit — 0.0.14](audits/code-quality-2026-07-20.md) | — |
 | general | [The completeness check that was itself incomplete, and the kill-test that caught it (round 304)](audits/completeness-check-was-incomplete.md) | — |
 | general | [A compliance guard with a false negative, found by asking who else re-implements the stripper](audits/compliance-guard-false-negative-crude-stripper.md) | — |
 | general | [Two gates that stop the course bar rendering under test (round 97)](audits/course-bar-render-gates.md) | — |
@@ -442,7 +438,6 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [The deduction badge: reachable, and why it costs a price override (round 242)](audits/deduction-badge-trace.md) | — |
 | general | [The same delete-before-create reached two more sites, both on the hottest path (round 293)](audits/delete-before-create-two-more-sites.md) | — |
 | general | [kasir.mu Design Exceptions Register](audits/design-exceptions.md) | — |
-| quality | [Developer Experience Audit — 2026-07-20](audits/dev-experience-2026-07-20.md) | — |
 | ui | [The mock's feature answer: why it cannot be fixed by pointing at a preset (round 130)](audits/dev-mock-feature-answer-options.md) | — |
 | ui | [The dev-mock answers get_enabled_features with a list matching no preset (round 129)](audits/dev-mock-feature-answer.md) | — |
 | ui | [The mock's feature vocabulary is wrong, and the cost is now measured (round 131)](audits/dev-mock-feature-vocabulary.md) | — |
@@ -572,7 +567,6 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [Two store actions that failed with no message at all](audits/multistore-set-primary-delete-silent-failure.md) | — |
 | general | [My own round-11 fix was a dead end, and the probe that found it (round 299)](audits/my-own-round-11-fix-was-a-dead-end.md) | — |
 | observability | [Error Handling Audit — 0.0.14](audits/observability/error-handling-2026-07-20.md) | — |
-| observability | [Structured Logging & Observability — 0.0.14](audits/observability/logging-2026-07-20.md) | — |
 | general | [The once-queue survives clearAllMocks() (round 99)](audits/once-queue-survives-clear.md) | — |
 | release | [One stale test citation in the whole tree, and the nineteen that are deliberate (round 176)](audits/one-stale-citation-in-489.md) | — |
 | general | [The <form onSubmit> re-entry guard: the class is closed](audits/onsubmit-reentry-guard-triage-closed.md) | — |
@@ -593,7 +587,6 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | general | [The plan's last claim verified at HEAD, and its one open item (round 113)](audits/plan-claims-and-f40-blocker.md) | — |
 | general | [The plan-empty state, reached through a seam rather than thirteen lifecycle calls (round 268)](audits/plan-empty-covered.md) | — |
 | general | [The plan-empty state needs a release chain the seed makes expensive (round 267)](audits/plan-empty-state-cost.md) | — |
-| products | [Product Image Storage Plan - Review Summary](audits/plan-product-images-review.md) | — |
 | payments | [A real Card settlement driven to a receipt, live (round 118)](audits/pos-card-settlement-live.md) | — |
 | general | [PosScreenCoreFlow is order-dependent: what --sequence.shuffle found (round 93)](audits/pos-core-flow-order-dependence.md) | — |
 | general | [Three POS dialogs declared aria-modal and trapped nothing](audits/pos-dialogs-without-focus-trap.md) | — |
@@ -831,6 +824,13 @@ same scan that lists the other documentation directories; `README.md` itself is 
 | money | [Statutory Rounding & Tax-Estimate Stamps](statutory-rounding-and-estimate-stamps.md) | — |
 | general | [kasir.mu — Performance Benchmarks](superseded/2026-07-22-benchmarks.md) | — |
 | release | [CI Pipeline Dashboard — kasir.mu](superseded/2026-08-17-ci-pipeline.md) | — |
+| sync | [Unify Auth & Sync to Northflank](superseded/2026-09-29-2026-08-15-unify-auth-and-sync.md) | Archived (2026-08-31) — implemented; live procedure is docs/operations/runbook.md |
+| architecture | [kasir.mu Full Crate Audit — GLM 5.3-Flash (RSA)](superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md) | Archived (2026-08-31) — campaign fully closed (sections 1–46), no open findings |
+| quality | [Code Quality Audit — 0.0.14](superseded/2026-09-29-code-quality-2026-07-20.md) | — |
+| general | [Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout](superseded/2026-09-29-desktop-launch-integrity-label.md) | — |
+| quality | [Developer Experience Audit — 2026-07-20](superseded/2026-09-29-dev-experience-2026-07-20.md) | — |
+| observability | [Structured Logging & Observability — 0.0.14](superseded/2026-09-29-logging-2026-07-20.md) | — |
+| products | [Product Image Storage Plan - Review Summary](superseded/2026-09-29-plan-product-images-review.md) | — |
 | release | [Test Efficiency Improvement — Plan & Journal (2026-08-22)](superseded/20260822-tests-efficiency-improvement.md) | — |
 | general | [Modular Application Master Plan: Feature-Based Configuration & Execution Roadmap](superseded/MODULAR_APP_PLAN.md) | — |
 | accessibility | [kasir.mu — Accessibility (a11y) Compliance](superseded/a11y.md) | — |

@@ -22,11 +22,11 @@
 //! - **After `commit()`** — a crash in that window loses the row for an Apply
 //!   that DID happen, which is worse: the history looks complete.
 //!
-//! The envelope write, the runtime-plan write, the request ledger, and the
-//! recovery-journal clear already share one `IMMEDIATE` transaction
-//! (`persistence.rs:265-272`, which documents a fixed lost-update TOCTOU). This
-//! insert joins them, so history and current state commit or roll back
-//! together.
+//! The envelope write, runtime-plan write, request ledger, and journal
+//! clear already share one `IMMEDIATE` transaction
+//! (`modules/topology/src/persistence.rs:265-272`, which documents a
+//! fixed lost-update TOCTOU). This insert joins them, so history and
+//! current state commit or roll back together.
 //!
 //! The cross-database recovery path needs no handling here. When it finds the
 //! desired diagram already present it only clears the journal — and the row was

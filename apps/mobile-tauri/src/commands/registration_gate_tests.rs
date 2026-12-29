@@ -632,6 +632,7 @@ const GUARD_MARKERS: &[&str] = &[
     "require_category_permission",
     "authorize_tax_scope",
     "authorize_stored_tax_scope",
+    "require_queue_read_permission",
 ];
 
 /// Does this text name a permission?
@@ -1635,7 +1636,7 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     ),
     (
         "own_session",
-        "session identity is the authorization: the door acts only on the caller's own session, avatar, preferences, terminal memos, cart or shift, or re-authenticates the caller (PIN / assignment-checked org switch)",
+        "session identity is the authorization: the door acts only on the caller's own session, avatar, preferences, terminal memos, cart or shift, or re-authenticates the caller (PIN / assignment-checked org switch). Destroy/keepalive/switch audited 2026-12-29: all three are keyed only by the caller's own token with no renderer-supplied user id to spoof (destroy is idempotent on unknown tokens and leaves peer sessions live; keepalive refuses unknown/expired tokens and extends only the named session; switch additionally requires an enumerated org, assignment coverage and PIN re-authentication, and now refuses a deactivated account instead of minting it a fresh session); cross-session isolation pinned at the tablet doors",
         &[
             "auth::destroy_session",
             "auth::refresh_picker_ticket",
@@ -1652,13 +1653,10 @@ pub const DEBT_CLASSIFICATION: &[(&str, &str, &[&str])] = &[
     ),
     (
         "session_only_read",
-        "deliberate session-only read: queue status counts and currency/feature/version reference. The product-search write-signal left this class on 2026-12-28 when it grew the PRODUCTS_READ gate in the tablet wrapper, so no write remains session-only here. The BRIDGE-7 hardware, scale and EDC-status doors left this class on 2026-12-28 when they grew named permission gates in the bridge (hardware batch slices A/B), and the promotion/floor-plan reads left it the same day (slice A: sales:process|promotions:edit, sales:view, sales:process|sales:view), so no register, promotion or floor-plan door remains session-only here",
+        "deliberate session-only read: feature/version reference (audited 2026-12-29: compiled registry plus enabled flags and build version only, no tenant records or credential values; the unscoped twins and setup::get_enabled_features must stay pre-login for boot route gating, licence-activation and session-lock screens, so gating the scoped forms alone would disclose nothing less while breaking low-privilege settings fan-out; feature writes already require settings:edit in the bridge; bogus-token refusal pinned at both tablet doors). The offline queue count/summary reads left this class on 2026-12-28 when they grew the sync:manage|sales:process|settings:read any-of gate in the tablet wrapper. The currency catalogue read left this class on 2026-12-28 when it grew the sales:process|settings:read gate in the tablet wrapper, mirroring the desktop door. The product-search write-signal left this class on 2026-12-28 when it grew the PRODUCTS_READ gate in the tablet wrapper, so no write remains session-only here. The BRIDGE-7 hardware, scale and EDC-status doors left this class on 2026-12-28 when they grew named permission gates in the bridge (hardware batch slices A/B), and the promotion/floor-plan reads left it the same day (slice A: sales:process|promotions:edit, sales:view, sales:process|sales:view), so no register, promotion or floor-plan door remains session-only here",
         &[
-            "currencies::list_currencies_scoped",
             "features::list_all_features_scoped",
             "health::version_scoped",
-            "offline::pending_offline_count_scoped",
-            "offline::offline_queue_status_summary_scoped",
         ],
     ),
 ];

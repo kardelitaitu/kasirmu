@@ -17,6 +17,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::identity::{trimmed_identity, trimmed_identity_ref};
+
 /// A sync-settings refusal. Every refusal the moved helpers produce is
 /// a caller-named value the policy rejects, so one `Invalid` arm
 /// carries them all; the bridge maps it onto `BridgeError::Invalid`
@@ -48,7 +50,7 @@ pub struct SyncSettingsDto {
     pub resolved_origin_source: String,
 }
 
-/// Build the sync-settings DTO from the stored rows: an empty stored
+/// Build the sync-settings DTO from the stored rows: a blank stored
 /// URL reads as unconfigured (`None`), and the API key is reduced to
 /// its presence — the secret itself never reaches the front-end.
 pub fn sync_settings_dto(
@@ -59,8 +61,8 @@ pub fn sync_settings_dto(
     resolved_origin_source: String,
 ) -> SyncSettingsDto {
     SyncSettingsDto {
-        server_url: server_url.filter(|s| !s.is_empty()),
-        has_api_key: api_key.is_some_and(|k| !k.is_empty()),
+        server_url: trimmed_identity(server_url),
+        has_api_key: trimmed_identity_ref(api_key.as_deref()).is_some(),
         enabled,
         resolved_origin,
         resolved_origin_source,
@@ -192,7 +194,7 @@ pub struct PgSyncSettingsDto {
     pub require_tls: bool,
 }
 
-/// Build the PG sync-settings DTO from the stored rows: an empty
+/// Build the PG sync-settings DTO from the stored rows: a blank
 /// stored field reads as unset (`None`).
 pub fn pg_sync_settings_dto(
     enabled: bool,
@@ -205,10 +207,10 @@ pub fn pg_sync_settings_dto(
 ) -> PgSyncSettingsDto {
     PgSyncSettingsDto {
         enabled,
-        host: host.filter(|s| !s.is_empty()),
-        port: port.filter(|s| !s.is_empty()),
-        dbname: dbname.filter(|s| !s.is_empty()),
-        user: user.filter(|s| !s.is_empty()),
+        host: trimmed_identity(host),
+        port: trimmed_identity(port),
+        dbname: trimmed_identity(dbname),
+        user: trimmed_identity(user),
         has_password,
         require_tls,
     }

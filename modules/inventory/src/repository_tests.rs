@@ -431,3 +431,54 @@ fn get_product_refuses_a_blank_padded_or_control_bearing_id() {
     assert_eq!(repo.get_product("p-1").unwrap().unwrap().id, "p-1");
     assert!(repo.get_product("no-such-id").unwrap().is_none());
 }
+
+/// Mutation pin (2026-12-28, Coding Agent #3): the positional row mapper
+/// survived track_serial inversion, category_id reading the supplier
+/// column, and a created_at/updated_at swap because no fixture set those
+/// columns to distinct values and asserted them. Seed EVERY column with a
+/// distinct value and assert every field, so any index swap or boolean
+/// inversion in `map_product_row` is observable.
+#[test]
+fn get_product_maps_every_column_to_its_own_field() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO categories (id, name, colour, icon) VALUES ('cat-9', 'Cat Nine', '#000000', '');
+         INSERT INTO suppliers (id, code, name, created_at, updated_at)
+             VALUES ('sup-9', 'SUP-9', 'Supplier Nine', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode,
+             created_at, updated_at, price_updated_at, track_serial, product_type, version,
+             cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id,
+             popularity_score, image_hash)
+         VALUES ('p-full', 'FULL-1', 'Full Row', 1500, 'IDR', 'cat-9', '1234567890128',
+             '2025-01-02T03:04:05.000Z', '2025-02-03T04:05:06.000Z', '2025-03-04T05:06:07.000Z',
+             1, 'restaurant', 7, 750, 'BrandX', 'A-01', 'Some notes', 'pcs', 1, 'sup-9',
+             42.5, 'deadbeef')",
+    )
+    .unwrap();
+    let repo = InventoryRepository::new(&conn);
+    let p = repo.get_product("p-full").unwrap().unwrap();
+    assert_eq!(p.id, "p-full");
+    assert_eq!(p.sku.as_str(), "FULL-1");
+    assert_eq!(p.name, "Full Row");
+    assert_eq!(p.price.minor_units, 1500);
+    assert_eq!(p.price.currency.to_string(), "IDR");
+    assert_eq!(p.category_id.as_deref(), Some("cat-9"));
+    assert_eq!(
+        p.barcode.as_ref().map(ToString::to_string).as_deref(),
+        Some("1234567890128")
+    );
+    assert_eq!(p.created_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(p.updated_at, "2025-02-03T04:05:06.000Z");
+    assert_eq!(p.price_updated_at, "2025-03-04T05:06:07.000Z");
+    assert!(p.track_serial, "track_serial=1 must read as true");
+    assert_eq!(p.product_type, ProductType::Restaurant);
+    assert_eq!(p.version, 7);
+    assert_eq!(p.cost_minor, 750);
+    assert_eq!(p.brand.as_deref(), Some("BrandX"));
+    assert_eq!(p.rack_location.as_deref(), Some("A-01"));
+    assert_eq!(p.notes.as_deref(), Some("Some notes"));
+    assert_eq!(p.unit.as_deref(), Some("pcs"));
+    assert!(p.is_active);
+    assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
+    assert_eq!(p.image_hash.as_deref(), Some("deadbeef"));
+}

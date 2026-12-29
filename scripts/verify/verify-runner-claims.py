@@ -32,7 +32,7 @@ match today destroys the only evidence that it ever differed.
 
 docs/records/ WAS exempt outright and is NOT any more (2026-10-24). The blanket skip made
 a CURRENT document exempt from the gate built to catch its claims, and it did exactly
-that: docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md:2203 asserted that
+that: docs/records/superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md:2203 asserted that
 verify-docker-persistence.sh "runs the volume contract in CI" -- false for two months, in
 the one checker that could have said so. A record is now skipped only when it says of
 ITSELF that it is superseded (see SUPERSEDED), because a date in a filename records when
@@ -221,10 +221,9 @@ def claims_in(text: str) -> list[tuple[str, str]]:
     return found
 
 
-def self_test() -> int:
-    """Pure over synthetic text. No file is created, read or written."""
+def _self_test_claims() -> list[str]:
+    """Live claims found; absence/historical statements are not claims."""
     bad: list[str] = []
-
     # A live claim is found.
     got = claims_in("Workspace consistency is enforced by scripts/verify-x.py in CI.")
     if not got or got[0][0] != "verify-x.py":
@@ -247,6 +246,12 @@ def self_test() -> int:
     if got and Path(got[0][0]).name in live:
         bad.append("the missing-script case must not be reported as satisfied")
 
+    return bad
+
+
+def _self_test_scope() -> list[str]:
+    """Superseded-marker scope rule and the corrected sentence."""
+    bad: list[str] = []
     # THE SCOPE RULE, which was the actual defect: docs/records/ is no longer skipped
     # wholesale. Only a file that says of ITSELF that it is superseded is exempt.
     # Measured 2026-10-24: the blanket skip hid a live CI claim in a current audit for
@@ -272,6 +277,12 @@ def self_test() -> int:
     if claims_in(corrected):
         bad.append("a corrected sentence must no longer carry the claim")
 
+    return bad
+
+
+def _self_test_live_scripts() -> list[str]:
+    """live_ci_scripts reads the workflow feed, skipping vanished files."""
+    bad: list[str] = []
     # live_ci_scripts is the liveness oracle every claim is graded against; a gutted
     # one must turn the self-test red. The workflow feed is patched to a synthetic
     # file so the case stays hermetic, and a vanished file must be skipped, not fatal.
@@ -290,6 +301,16 @@ def self_test() -> int:
                 bad.append(f"live_ci_scripts: expected the three basenames, got {got!r}")
     finally:
         _live_workflow_files = _saved_feed
+
+    return bad
+
+
+def _self_test_shell_cases() -> list[str]:
+    """main()'s shell against tempdir fixtures (r169)."""
+    bad: list[str] = []
+    import contextlib
+    import io as _io
+    import tempfile
 
     # r169: main()'s shell -- argv and root graded against a tempdir fixture,
     # the r166 drift pattern: capture stdout AND stderr, patch nothing global.
@@ -326,6 +347,14 @@ def self_test() -> int:
         bad.append("an empty live set must refuse with exit 2 (rc=%d text=%r)"
                    % (rc, text[:80]))
 
+    return bad
+
+
+def self_test() -> int:
+    """Pure over synthetic text. No file is created, read or written."""
+    bad = (_self_test_claims() + _self_test_scope()
+           + _self_test_live_scripts() + _self_test_shell_cases())
+
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
@@ -354,6 +383,67 @@ def shell_ladder() -> int:
         return _shell_ladder_body()
     finally:
         _LADDER_RUNNING = False
+
+
+def _ladder_rung4(tmp, workflow, build, run_over) -> bool:
+    """Rung 4: the HISTORICAL exemption, predicate plus control plus fixture."""
+    # rung 4 -- the HISTORICAL exemption, graded as the PREDICATE plus its CONTROL.
+    #
+    # SCOPE NOTE, originally a finding and now a fix (r268): the SUPERSEDED /
+    # HISTORICAL RECORD marker WAS gated on membership of (ROOT / "docs" /
+    # "records"), where ROOT is THIS FILE's checkout rather than the root being
+    # scanned. Under a fixture root that membership was never true, so the marker
+    # silently suppressed nothing for any scan but the real repo's -- a gate that
+    # does nothing unless you are already inside the repo it was written for.
+    # scanned_files() now binds it to the root being scanned, which makes the
+    # fixture arm below MEANINGFUL: with the defect present, the marked file would
+    # be graded and this rung would go red.
+    #
+    # Also gradeable, and graded first: the marker and its control disagree. The
+    # same sentence must be claim-shaped WITHOUT the marker (so the marker is what
+    # suppresses it) and the marker must match the record that carries it. A gutted
+    # SUPERSEDED regexp, or a HISTORICAL rule that swallows every sentence, is red
+    # here.
+    marked = "SUPERSEDED 2026-01-01" + chr(10) \
+             + "ghost is enforced by scripts/ghost.py in CI." + chr(10)
+    if not SUPERSEDED.search(marked):
+        print('  x rung 4: the SUPERSEDED marker must match a record carrying it '
+              '-- a gutted marker regexp exempts nothing', file=sys.stderr)
+        return False
+    if not claims_in("ghost is enforced by scripts/ghost.py in CI."):
+        print('  x rung 4: the unmarked control must read as a claim, or the '
+              'marker is not what suppresses it', file=sys.stderr)
+        return False
+    # r268: the marker must actually SUPPRESS under a fixture root. This arm was
+    # impossible to write before the binding was made root-relative; it is the only
+    # assertion that grades the exemption rather than the regexp.
+    root = Path(tmp) / "four-b"
+    build(root, workflow, {"c.md": "alpha is enforced by scripts/alpha.py in CI.\n"})
+    rec = root / "docs" / "records"
+    rec.mkdir(parents=True, exist_ok=True)
+    (rec / "old.md").write_text(
+        "| SUPERSEDED 2026-01-01 |" + chr(10)
+        + "ghost is enforced by scripts/ghost.py in CI." + chr(10), encoding="utf-8")
+    rc, said = run_over(root)
+    if rc != 0 or "ghost.py" in said:
+        print('  x rung 4: a SUPERSEDED record under the SCANNED root must be '
+              'skipped, not graded (rc=%r said=%r)' % (rc, said[-300:]),
+              file=sys.stderr)
+        return False
+
+    # And the live fixture path still has to pass with a records/ file present,
+    # which keeps main() honest about not tripping over that directory.
+    root = Path(tmp) / "four"
+    build(root, workflow, {"c.md": "alpha is enforced by scripts/alpha.py in CI.\n"})
+    (root / "docs" / "records").mkdir(parents=True, exist_ok=True)
+    (root / "docs" / "records" / "note.md").write_text(
+        "a memory, not a claim about CI." + chr(10), encoding="utf-8")
+    rc, said = run_over(root)
+    if rc != 0 or "all hold" not in said:
+        print('  x rung 4: the live claim must still pass with a records/ file '
+              'present (rc=%r said=%r)' % (rc, said[-300:]), file=sys.stderr)
+        return False
+    return True
 
 
 def _shell_ladder_body() -> int:
@@ -456,61 +546,7 @@ def _shell_ladder_body() -> int:
             return 1
         shell += 1
 
-        # rung 4 -- the HISTORICAL exemption, graded as the PREDICATE plus its CONTROL.
-        #
-        # SCOPE NOTE, originally a finding and now a fix (r268): the SUPERSEDED /
-        # HISTORICAL RECORD marker WAS gated on membership of (ROOT / "docs" /
-        # "records"), where ROOT is THIS FILE's checkout rather than the root being
-        # scanned. Under a fixture root that membership was never true, so the marker
-        # silently suppressed nothing for any scan but the real repo's -- a gate that
-        # does nothing unless you are already inside the repo it was written for.
-        # scanned_files() now binds it to the root being scanned, which makes the
-        # fixture arm below MEANINGFUL: with the defect present, the marked file would
-        # be graded and this rung would go red.
-        #
-        # Also gradeable, and graded first: the marker and its control disagree. The
-        # same sentence must be claim-shaped WITHOUT the marker (so the marker is what
-        # suppresses it) and the marker must match the record that carries it. A gutted
-        # SUPERSEDED regexp, or a HISTORICAL rule that swallows every sentence, is red
-        # here.
-        marked = "SUPERSEDED 2026-01-01" + chr(10) \
-                 + "ghost is enforced by scripts/ghost.py in CI." + chr(10)
-        if not SUPERSEDED.search(marked):
-            print('  x rung 4: the SUPERSEDED marker must match a record carrying it '
-                  '-- a gutted marker regexp exempts nothing', file=sys.stderr)
-            return 1
-        if not claims_in("ghost is enforced by scripts/ghost.py in CI."):
-            print('  x rung 4: the unmarked control must read as a claim, or the '
-                  'marker is not what suppresses it', file=sys.stderr)
-            return 1
-        # r268: the marker must actually SUPPRESS under a fixture root. This arm was
-        # impossible to write before the binding was made root-relative; it is the only
-        # assertion that grades the exemption rather than the regexp.
-        root = Path(tmp) / "four-b"
-        build(root, WORKFLOW, {"c.md": "alpha is enforced by scripts/alpha.py in CI.\n"})
-        rec = root / "docs" / "records"
-        rec.mkdir(parents=True, exist_ok=True)
-        (rec / "old.md").write_text(
-            "| SUPERSEDED 2026-01-01 |" + chr(10)
-            + "ghost is enforced by scripts/ghost.py in CI." + chr(10), encoding="utf-8")
-        rc, said = run_over(root)
-        if rc != 0 or "ghost.py" in said:
-            print('  x rung 4: a SUPERSEDED record under the SCANNED root must be '
-                  'skipped, not graded (rc=%r said=%r)' % (rc, said[-300:]),
-                  file=sys.stderr)
-            return 1
-
-        # And the live fixture path still has to pass with a records/ file present,
-        # which keeps main() honest about not tripping over that directory.
-        root = Path(tmp) / "four"
-        build(root, WORKFLOW, {"c.md": "alpha is enforced by scripts/alpha.py in CI.\n"})
-        (root / "docs" / "records").mkdir(parents=True, exist_ok=True)
-        (root / "docs" / "records" / "note.md").write_text(
-            "a memory, not a claim about CI." + chr(10), encoding="utf-8")
-        rc, said = run_over(root)
-        if rc != 0 or "all hold" not in said:
-            print('  x rung 4: the live claim must still pass with a records/ file '
-                  'present (rc=%r said=%r)' % (rc, said[-300:]), file=sys.stderr)
+        if not _ladder_rung4(tmp, WORKFLOW, build, run_over):
             return 1
         shell += 1
 

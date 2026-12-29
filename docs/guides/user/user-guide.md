@@ -70,7 +70,7 @@ For kitchen staff:
 - If adding a section cannot be saved, the section is removed from the screen and the typed name remains available so the operator can retry.
 - If deleting a section cannot be saved, the section reappears in its old position so the operator can retry; once the deletion is saved, a later refresh failure does not bring it back.
 - In arrange mode, if a table shape or size change cannot be saved, the floor plan returns to the previous shape/size instead of keeping the refused edit.
-- When merging tabs, service-charge compatibility is based on the rate each tab actually charges. A stored percentage on a tab with service disabled does not by itself block the merge.
+- When merging tabs, discount, service-charge and tip compatibility is based on the rate each tab actually charges when resumed: stored rates are clamped to 0-100 and rounded to a whole percent, so a legacy negative, fractional or above-100 stored rate does not by itself block the merge. A stored service percentage on a tab with service disabled likewise does not block it.
 
 ## Tablet Usage
 

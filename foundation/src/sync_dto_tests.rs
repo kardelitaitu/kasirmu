@@ -114,6 +114,44 @@ fn pg_sync_settings_dto_filters_empty_rows() {
     assert_eq!(json["requireTls"], true);
 }
 
+/// Blank is unconfigured, not configured: a whitespace-only stored
+/// URL/key/target field (legacy row, generic setter) must read as
+/// absent, exactly as `gateway_status` settled for gateway keys.
+/// A padded real value still counts, reported trimmed.
+#[test]
+fn sync_settings_dtos_read_whitespace_rows_as_unconfigured() {
+    let dto = sync_settings_dto(
+        Some("   ".into()),
+        Some("\t\n".into()),
+        true,
+        "https://main.example.com".into(),
+        "main".into(),
+    );
+    assert!(dto.server_url.is_none(), "whitespace URL is unconfigured");
+    assert!(!dto.has_api_key, "whitespace key is unconfigured");
+    let dto = sync_settings_dto(
+        Some(" https://sync.example.com ".into()),
+        Some(" key ".into()),
+        true,
+        "https://main.example.com".into(),
+        "main".into(),
+    );
+    assert_eq!(dto.server_url.as_deref(), Some("https://sync.example.com"));
+    assert!(dto.has_api_key);
+
+    let dto = pg_sync_settings_dto(
+        true,
+        Some("  ".into()),
+        Some(" ".into()),
+        Some("\t".into()),
+        Some(" \n".into()),
+        false,
+        true,
+    );
+    assert!(dto.host.is_none() && dto.port.is_none());
+    assert!(dto.dbname.is_none() && dto.user.is_none());
+}
+
 #[test]
 fn validate_pg_target_disabled_saves_anything() {
     let mut args = pg_args();

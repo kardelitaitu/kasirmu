@@ -119,7 +119,16 @@ ALLOWLIST = {
     "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md": "2026-12-27: live coverage-campaign append surface; split deferred under the active-writer rule; measured cut at line 954",
 }
 STAMP = re.compile(r"<!--\s*Audit stamp:\s*(\d{4})-(\d{2})-(\d{2})")
-CLOSED = re.compile(r"all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED|status:\s*ACCURATE", re.I)
+# Closure is a property of the FIRST audit stamp's status segment (the field
+# right after the stamp date and auditor), never of the whole head: retained
+# superseded markers and quoted footers further down the head also carry
+# "status: ACCURATE" (a living register and an open task list were flagged
+# that way on 2026-12-29), and a stamp narrative may quote a false ACCURATE
+# footer it is repairing. The status segment runs to the next middle dot or
+# the comment close.
+STAMP_STATUS = re.compile(r"status:\s*(.*?)(?:·|-->|$)", re.I | re.S)
+CLOSED = re.compile(
+    r"^ACCURATE\b|all\s+\d+\s+findings?\s+closed|FULLY\s+CLOSED", re.I)
 RECORDS = "docs/records/audits"
 RETENTION_DAYS = 90
 STAMP_HEAD_BYTES = 4000
@@ -198,7 +207,23 @@ def b3_findings(docs: dict[str, str], today: date,
         except ValueError:
             continue
         age = (today - stamp).days
-        if age > retention_days and CLOSED.search(head):
+        if age <= retention_days:
+            continue
+        # Only the first stamp's own status segment can declare closure;
+        # see STAMP_STATUS. Anchor the status field to the stamp opening:
+        # date, auditor, status -- exactly two separators precede it and it
+        # sits within 160 bytes in every stamped record in the corpus -- so
+        # a stamp with no status field cannot borrow one from a retained
+        # marker or a quoted footer below it.
+        opening = head[match.start():match.start() + 160]
+        field = re.search(r"status:", opening, re.I)
+        if not field:
+            continue
+        before = opening[:field.start()]
+        if before.count("\u00b7") + len(re.findall(r" - ", before)) != 2:
+            continue
+        status = STAMP_STATUS.search(head, match.start() + field.start())
+        if status and CLOSED.search(status.group(1).strip()):
             out.append((age, rel))
     return out
 
@@ -332,8 +357,37 @@ def self_test() -> int:
         verdict = "status: ACCURATE — all 4 findings closed" if closed else "status: IN PROGRESS"
         return f"<!-- Audit stamp: {stamp} · docs-auditor · {verdict} -->\n# audit\n"
 
+    # Closure is read from the FIRST stamp's status segment only. A retained
+    # superseded marker below an "audited" stamp (the living-register and
+    # open-task-list shapes flagged on 2026-12-29), a quoted false ACCURATE
+    # footer inside a REPAIRED stamp's narrative, and a stamp with no status
+    # field borrowing one from below must none of them declare closure --
+    # while a first stamp that itself declares ACCURATE, all-findings-closed
+    # or FULLY CLOSED still does, retained marker or not.
+    def stamped(status_segment, tail=""):
+        stamp = (today - timedelta(days=200)).isoformat()
+        return (f"<!-- Audit stamp: {stamp} \u00b7 docs-auditor \u00b7 "
+                f"status: {status_segment} -->\n# audit\n{tail}")
+
+    retained = ("<!-- Superseded audit marker (2026-07-26, body kept verbatim) "
+                "\u00b7 Hermes-Agent \u00b7 status: ACCURATE (0 findings) -->\n")
     b3_cases = [
         ("old and closed is stale", {"r.md": record(200, True)}, 1),
+        ("retained superseded ACCURATE under an audited stamp is not",
+         {"r.md": stamped("audited on branch 0.0.40 \u00b7 first pass", retained)}, 0),
+        ("quoted ACCURATE footer in a REPAIRED stamp narrative is not",
+         {"r.md": stamped("REPAIRED (1 finding) \u00b7 the footer asserted "
+                          "\"status: ACCURATE (0 findings)\"")}, 0),
+        ("first-stamp ACCURATE with a retained marker still is",
+         {"r.md": stamped("ACCURATE \u2014 0 findings, no repairs needed", retained)}, 1),
+        ("all-findings-closed status segment is",
+         {"r.md": stamped("all 7 findings closed")}, 1),
+        ("FULLY CLOSED status segment is",
+         {"r.md": stamped("FULLY CLOSED")}, 1),
+        ("no status field in the stamp opening is not",
+         {"r.md": "<!-- Audit stamp: "
+                  + (today - timedelta(days=200)).isoformat()
+                  + " \u00b7 docs-auditor \u00b7 first pass -->\n" + retained}, 0),
         ("old but open is not", {"r.md": record(200, False)}, 0),
         ("fresh and closed is not", {"r.md": record(10, True)}, 0),
         ("exactly at the window is not", {"r.md": record(RETENTION_DAYS, True)}, 0),

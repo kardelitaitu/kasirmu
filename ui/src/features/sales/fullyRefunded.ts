@@ -9,7 +9,10 @@
  * write that cannot succeed.
  *
  * A sale with no lines (a legacy row) is never "fully refunded": there is nothing
- * to count, so the action stays available and the server stays the judge.
+ * to count, so the action stays available and the server stays the judge. The
+ * same holds per line: an unknown (null/absent) or negative qty is not zero --
+ * reading it as zero hid the action for a sale never refunded at all. A known
+ * zero-qty line, by contrast, genuinely has nothing left to return.
  */
 export interface RefundableLine {
   id: string;
@@ -34,5 +37,8 @@ export function isFullyRefunded(lines: RefundableLine[], refunds: RefundLike[]):
       returned.set(line.sale_line_id, (returned.get(line.sale_line_id) ?? 0) + line.qty);
     }
   }
-  return lines.every((line) => (returned.get(line.id) ?? 0) >= (line.qty ?? 0));
+  return lines.every(
+    (line) =>
+      line.qty != null && line.qty >= 0 && (returned.get(line.id) ?? 0) >= line.qty,
+  );
 }

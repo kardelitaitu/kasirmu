@@ -337,7 +337,11 @@ needed.
 > **Not a variable: `REDIS_CACHE_TTL`.** This table used to list it as a server knob.
 > It has no reader in any language here — the only surviving trace is the settings key
 > `redis.cache_ttl` (`platform/core/src/settings/keys.rs:153`) — and the compose file
-> still exports it (`ops/docker/docker-compose.yml:82`), so it is inert in both places.
+> still exports it (`ops/docker/docker-compose.yml:82`), so the environment variable
+> is inert. The settings key itself is read on the desktop (`get_redis_cache_ttl`,
+> default 300s): a stored value above one day (86,400s) is refused like an
+> unparseable one and the desktop falls back to 300s, so the TTL that bounds stale
+> product-price/inventory cache entries cannot be set to cache effectively forever.
 | `DATABASE_URL` | _(empty)_ | pos-cloud-server | PostgreSQL connection string |
 | `OZ_ADMIN_KEY` | _(unset)_ | license-server | Bearer key for the Go server's admin API (`admin_dashboard.go`). **Not** passed through by `ops/docker/docker-compose.yml`, so on this stack key auth is closed (every bearer 401s); admin access is an admin-tenant web session. Empty/whitespace behaves the same — fail-closed, never "unset = open" |
 | `OZ_ADMIN_EMAIL` | _(unset)_ | license-server | Admin tenant email anchoring the web-session admin path. Unset = the compiled-in fallback address is used — see the dev-fallback section below for a check |

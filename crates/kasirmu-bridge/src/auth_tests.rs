@@ -3037,6 +3037,51 @@ async fn verify_pin_session_for_a_missing_user_is_invalid() {
 }
 
 #[tokio::test]
+async fn verify_pin_refuses_a_dead_account_inside_the_revalidation_window() {
+    // resolve_session only re-reads the account row once per window
+    // (and skips the first resolve), so this door must re-check the
+    // live roster itself — the switch_organization posture, where a
+    // deactivated account is missing. Trashed is the same fact even
+    // if is_active was never cleared (refresh_picker_ticket checks
+    // both columns). A dead account is refused as Invalid before the
+    // limiter, exactly like a missing user: no PIN is compared, so
+    // there is no guess to count and nothing to clear.
+    for (case, kill) in [
+        (
+            "deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = 'user-owner'",
+        ),
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = 'user-owner'",
+        ),
+    ] {
+        let app = login_app(None);
+        s19a_insert_session(&app, "tok-dead", "user-owner", None);
+        assert!(
+            verify_pin(&app.ctx(), "tok-dead", "1234").await.unwrap(),
+            "{case}: the live account verifies first (control)"
+        );
+        {
+            let db = app.ctx().lock_global().await;
+            db.execute(kill, []).unwrap();
+        }
+        let err = verify_pin(&app.ctx(), "tok-dead", "1234")
+            .await
+            .expect_err("a dead account must not verify its correct PIN");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{case}: got {err:?}"
+        );
+        let db = app.ctx().lock_global().await;
+        let attempts: i64 = db
+            .query_row("SELECT COUNT(*) FROM login_attempts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attempts, 0, "{case}: the refusal precedes the limiter");
+    }
+}
+
+#[tokio::test]
 async fn create_session_refuses_empty_ids() {
     // H-3: each required id refuses on its own, before the ticket is
     // even consulted, and no session is minted on any leg.
@@ -3808,22 +3853,72 @@ async fn s19a_impersonate_refuses_dead_blank_unknown_and_out_of_scope() {
     assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
 
     // A target the operator's instance does not reach — a lite user
-    // with no workspace assignment, and a deactivated owner — is a
-    // tenant-scope denial, and neither mints a session.
-    for target in ["user-lite", "user-off"] {
-        let err = impersonate_user_scoped(&app.ctx(), "op-tok", target)
-            .await
-            .expect_err("an out-of-scope target must be denied");
-        assert!(
-            matches!(err, BridgeError::PermissionDenied(_)),
-            "{target}: got {err:?}"
-        );
-    }
+    // with no workspace assignment — is a tenant-scope denial.
+    let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-lite")
+        .await
+        .expect_err("an out-of-scope target must be denied");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+
+    // A deactivated target is dead, and dead reads as missing (the
+    // verify_pin / switch_organization posture), not as a scope denial.
+    let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-off")
+        .await
+        .expect_err("a deactivated target must be refused");
+    assert!(matches!(err, BridgeError::Invalid(_)), "got {err:?}");
     assert_eq!(
         app.sessions().read().unwrap().len(),
         1,
         "only the operator session exists; refusals mint nothing"
     );
+}
+
+#[tokio::test]
+async fn impersonate_refuses_a_dead_target_and_records_nothing() {
+    // get_user selects no deleted_at and verify_instance_access checks
+    // is_active only, so a trashed-but-active target used to mint a
+    // session resolve_session would honour on first use (its account
+    // revalidation skips the first resolve). Dead must read as missing
+    // before the audit event and the mint, for both death shapes.
+    let app = s30a_impersonate_app().await;
+    impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+        .await
+        .expect("the live target impersonates first (control)");
+
+    for (case, kill) in [
+        (
+            "trashed",
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = 'user-target'",
+        ),
+        (
+            "deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = 'user-target'",
+        ),
+    ] {
+        let app = s30a_impersonate_app().await;
+        {
+            let db = app.ctx().lock_global().await;
+            db.execute(kill, []).unwrap();
+        }
+        let err = impersonate_user_scoped(&app.ctx(), "op-tok", "user-target")
+            .await
+            .expect_err("a dead target must not be impersonated");
+        assert!(
+            matches!(err, BridgeError::Invalid(_)),
+            "{case}: got {err:?}"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            1,
+            "{case}: only the operator session exists; the refusal minted nothing"
+        );
+        assert!(
+            audit_rows(&app).await.is_empty(),
+            "{case}: a refused impersonation records no impersonate.start event"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3851,6 +3946,60 @@ async fn s19a_switch_organization_missing_user_keeps_old_token() {
         app.sessions().read().unwrap().contains_key("switch-tok"),
         "a refused switch leaves the old token live"
     );
+}
+
+#[tokio::test]
+async fn switch_organization_refuses_a_dead_account_inside_the_revalidation_window() {
+    // resolve_session only re-reads the account row once per window
+    // (and skips the first resolve), so this re-authentication door
+    // must re-check the live roster itself, exactly as verify_pin
+    // does: deactivated is missing, and trashed is the same fact
+    // even if is_active was never cleared. A dead account must not
+    // trade its pre-death token plus PIN for a FRESH session. The
+    // refusal precedes the limiter (no PIN is compared, so there
+    // is no guess to count) and leaves the old token live, like
+    // every other refused switch.
+    for (case, kill) in [
+        (
+            "deactivated",
+            "UPDATE users SET is_active = 0 WHERE id = ?1",
+        ),
+        (
+            "trashed-but-active",
+            "UPDATE users SET deleted_at = '2026-07-31T00:00:00.000Z' WHERE id = ?1",
+        ),
+    ] {
+        let conn = crate::testing::temp_conn();
+        seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+        let (app, uid) = l194_app_with(conn, None);
+        s19a_insert_session(&app, "switch-tok", &uid, None);
+        {
+            let db = app.ctx().lock_global().await;
+            db.execute(kill, [&uid]).unwrap();
+        }
+
+        let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "1234")
+            .await
+            .expect_err("a dead account must not switch organization");
+        assert!(
+            matches!(&err, BridgeError::Invalid(msg) if msg == "user not found"),
+            "{case}: dead = missing, got {err:?}"
+        );
+        assert!(
+            app.sessions().read().unwrap().contains_key("switch-tok"),
+            "{case}: a refused switch leaves the old token live"
+        );
+        assert_eq!(
+            app.sessions().read().unwrap().len(),
+            1,
+            "{case}: no replacement session was minted"
+        );
+        let db = app.ctx().lock_global().await;
+        let attempts: i64 = db
+            .query_row("SELECT COUNT(*) FROM login_attempts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(attempts, 0, "{case}: the refusal precedes the limiter");
+    }
 }
 
 #[test]
@@ -4289,6 +4438,59 @@ async fn s20a_switch_organization_refusals_keep_the_old_token() {
         1,
         "no refusal minted a replacement session"
     );
+}
+
+#[tokio::test]
+async fn switch_organization_wrong_pins_arm_the_shared_login_limiter() {
+    // switch_organization re-authenticates by PIN, so it is a PIN
+    // guessing door exactly like verify_pin: failures must land in
+    // the same per-account bucket (keyed by username), the fifth
+    // failure must lock out, and the correct PIN must then be
+    // refused without comparison on BOTH doors. Before this pin the
+    // switch compared PINs with no limiter at all, so a live token
+    // bought unlimited guesses at the re-authentication barrier.
+    let conn = crate::testing::temp_conn();
+    seed_legal_entity(&conn, "default", "org-a", "Alpha Co");
+    let (app, uid) = l194_app_with(conn, None);
+    s19a_insert_session(&app, "switch-tok", &uid, None);
+
+    for attempt in 1..=4 {
+        let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "9999")
+            .await
+            .expect_err("a wrong PIN must not switch");
+        assert!(
+            matches!(&err, BridgeError::Invalid(m) if m == "invalid PIN"),
+            "attempt {attempt} is a plain wrong PIN, got {err:?}"
+        );
+    }
+    let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "9999")
+        .await
+        .expect_err("the fifth failure reaches the limit and locks out");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.starts_with("Too many attempts")),
+        "got {err:?}"
+    );
+    let err = switch_organization(&app.ctx(), "switch-tok", "org-a", "1234")
+        .await
+        .expect_err("the correct PIN must be refused once the limiter is armed");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.starts_with("Too many attempts")),
+        "got {err:?}"
+    );
+    // Same bucket, not a switch-only allowance: verify_pin for the
+    // same account is locked out too.
+    let err = verify_pin(&app.ctx(), "switch-tok", "1234")
+        .await
+        .expect_err("switch failures must arm the shared verify_pin limiter");
+    assert!(
+        matches!(&err, BridgeError::Invalid(m) if m.starts_with("Too many attempts")),
+        "got {err:?}"
+    );
+    assert!(
+        app.sessions().read().unwrap().contains_key("switch-tok"),
+        "lockout refusals leave the old token live"
+    );
+    assert_eq!(app.sessions().read().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -530,6 +530,44 @@ fn bundle_csv_creates_nested_directory_and_overwrites() {
 }
 
 #[test]
+fn bundle_csv_reexport_removes_stale_section_files() {
+    // Re-exporting into the same directory (documented overwrite) with
+    // now-empty sections must not leave the previous export's CSVs
+    // beside the fresh metadata.json, where a directory reader would
+    // take stale rows as part of the fresh, complete bundle.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-stale");
+    let files =
+        write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(files.len(), 11);
+    let again =
+        write_analytics_bundle_csv(&empty_bundle(), scratch.path().to_str().unwrap()).unwrap();
+    assert_eq!(again.len(), 1);
+    let mut entries: Vec<_> = std::fs::read_dir(scratch.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, vec!["metadata.json".to_string()]);
+}
+
+#[test]
+fn bundle_csv_failed_export_leaves_no_metadata_marker() {
+    // metadata.json is the bundle's completeness marker: a refused
+    // export must not leave a (stale or fresh) metadata.json beside
+    // partial sections for a directory reader to trust.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-partial");
+    std::fs::write(scratch.path().join("metadata.json"), b"{}").unwrap();
+    std::fs::create_dir_all(scratch.path().join("daily_revenue.csv")).unwrap();
+    let err = write_analytics_bundle_csv(&full_bundle(), scratch.path().to_str().unwrap())
+        .expect_err("an unwritable section file must refuse");
+    assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+    assert!(
+        !scratch.path().join("metadata.json").exists(),
+        "failed export left a metadata.json completeness marker"
+    );
+}
+
+#[test]
 fn bundle_csv_refuses_when_dir_path_is_a_file() {
     let scratch = kasirmu_test_support::ScratchDir::new("export-lib-dirfile");
     let file_path = scratch.path().join("not-a-dir");
@@ -564,8 +602,9 @@ fn bundle_csv_refuses_when_section_path_is_a_directory() {
         matches!(err, ExportError::Internal(_)),
         "expected Internal, got {err:?}"
     );
-    // Metadata was already written before the refusal.
-    assert!(scratch.path().join("metadata.json").exists());
+    // metadata.json is the completeness marker, written last: a
+    // refused export leaves no marker beside partial sections.
+    assert!(!scratch.path().join("metadata.json").exists());
 }
 
 // ── Custom report builder ──────────────────────────────────────

@@ -59,9 +59,12 @@ pub struct CurrencyRepository<'a> {
 - `list_exchange_rates_bounded(limit)` — Same, with an explicit upper bound (clamped 1–1000)
 - `list_latest_exchange_rates()` — Latest rate per currency pair (CUR-11 bounded latest-per-pair API)
 - `list_exchange_rates_for_pair(from, to)` — Rate rows for a single currency pair
+- `get_latest_exchange_rate(from, to, as_of_date)` — Latest rate effective on/before the date (forward fallback)
 - `create_exchange_rate()` — Insert a new rate
 - `upsert_exchange_rate()` — Insert or update by currency pair
 - `delete_exchange_rate()` — Remove by ID
+
+Codes are canonicalized (trimmed, uppercased) on write and on pair lookup, so any accepted spelling reads its own row back. `create_exchange_rate`/`upsert_exchange_rate` refuse a pair that is the same currency after normalization (`Validation` on `to_currency`: "from_currency and to_currency must differ") — the repository is the backstop behind the bridge's verbatim compare — and store `source`/`effective_date` trimmed.
 
 ### Currency-List Methods
 - `list_currencies()` — Returns all ISO-4217 currencies (`Vec<CurrencyDto>`)
@@ -108,6 +111,8 @@ Conversion to `CoreError` is provided via `From<platform_core::CurrencyError> fo
 
 ## Re-verified 2026-12-09
 
+**Re-anchored 2026-12-29:** the normalization helper shifted the anchors below by seven lines — `DEFAULT_MAX_EXCHANGE_RATES` is now at `modules/currency/src/repository.rs:54`, `list_exchange_rates` at `modules/currency/src/repository.rs:63`, and `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:71`. The dated findings stand as written.
+
 Nothing on this page had drifted; every method it lists still exists where it says.
 
 - The bound is real: `DEFAULT_MAX_EXCHANGE_RATES` at
@@ -126,8 +131,8 @@ Nothing on this page had drifted; every method it lists still exists where it sa
   exchange-rate methods.
 
 One thing this page does not claim, and should not be read as claiming: the thousands-separator
-setter performs no validation of its own
-(`platform/core/src/settings/typed.rs:772`) — the `comma|dot|space|none` vocabulary is enforced
+setter (`set_currency_thousands_separator`)
+performs no validation of its own (`platform/core/src/settings/typed.rs:805`) — the `comma|dot|space|none` vocabulary is enforced
 on the UI side. That is a code observation, not a documentation defect.
 
 > last audited 09-12-26 by docs-auditor

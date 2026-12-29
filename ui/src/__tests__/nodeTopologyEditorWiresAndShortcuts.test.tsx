@@ -702,7 +702,14 @@ describe('NodeTopologyEditor — wire bend editing', () => {
 
     // Initial legacy load renders the fixture (POS One/POS Two); the
     // reload rebuilds from instances (POS Reloaded marks completion).
-    await waitFor(() => expect(screen.getByText('POS One')).toBeInTheDocument());
+    // Wait for the bend in the drawn wire geometry, not just the node
+    // label: the load can paint the nodes a render before the saved
+    // bends merge in, and clicking in that window selects a bend-less
+    // wire whose handle never renders — the flake this wait removes.
+    await waitFor(() => {
+      expect(screen.getByText('POS One')).toBeInTheDocument();
+      expect(document.querySelector('path.wire-path')?.getAttribute('d')).toContain('200 200');
+    });
 
     // Select the wire so its bend handle renders, then start the drag.
     // (This also pins the legacy-load bend preservation — the fixture's

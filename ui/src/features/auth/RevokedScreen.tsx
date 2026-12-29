@@ -41,6 +41,8 @@ export default function RevokedScreen() {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
   const [exporting, setExporting] = useState(false);
+  const [exportPassword, setExportPassword] = useState('');
+  const [exportPasswordConfirm, setExportPasswordConfirm] = useState('');
   /** Synchronous mirror of `exporting` — see the re-entry guard in `handleExport`. */
   const exportingRef = useRef(false);
 
@@ -49,6 +51,26 @@ export default function RevokedScreen() {
     // exports at once, which is the last thing a suspended merchant needs on the one
     // screen that exists to get their data out.
     if (exportingRef.current) return;
+    // The package password is merchant-chosen, same rule as the settings
+    // export wizard (>= 8, confirmed). This screen used to send an empty
+    // password, which the core export refuses outright (B50: the Argon2id
+    // salt sits in the plaintext header, so an empty password is no key at
+    // all) — every revoked export failed before writing a byte. Validate
+    // BEFORE the picker so a mistyped password never opens a save dialog.
+    if (exportPassword.length < 8) {
+      addToast({
+        type: 'error',
+        message: l10n.getString('auth-revoked-export-password-length'),
+      });
+      return;
+    }
+    if (exportPassword !== exportPasswordConfirm) {
+      addToast({
+        type: 'error',
+        message: l10n.getString('auth-revoked-export-password-match'),
+      });
+      return;
+    }
     exportingRef.current = true;
     setExporting(true);
     try {
@@ -66,7 +88,7 @@ export default function RevokedScreen() {
         // dropping it — a list carrying a phantom arm would fail this export
         // outright, on the one screen a locked-out merchant has left.
         types: ['sales', 'products', 'customers', 'settings'],
-        password: '',
+        password: exportPassword,
         output_path: outputPath,
       });
 
@@ -114,6 +136,49 @@ export default function RevokedScreen() {
               If you believe this is an error, please contact our support team.
             </Localized>
           </p>
+
+          <div className="license-form-group">
+            <label htmlFor="revoked-export-password">
+              <Localized id="auth-revoked-export-password-label">Export password</Localized>
+            </label>
+            <input
+              id="revoked-export-password"
+              className="license-input"
+              type="password"
+              autoComplete="new-password"
+              value={exportPassword}
+              onChange={(e) => setExportPassword(e.target.value)}
+              disabled={exporting}
+            />
+          </div>
+
+          <div className="license-form-group">
+            <label htmlFor="revoked-export-password-confirm">
+              <Localized id="auth-revoked-export-password-confirm-label">
+                Confirm export password
+              </Localized>
+            </label>
+            <input
+              id="revoked-export-password-confirm"
+              className="license-input"
+              type="password"
+              autoComplete="new-password"
+              value={exportPasswordConfirm}
+              onChange={(e) => setExportPasswordConfirm(e.target.value)}
+              disabled={exporting}
+            />
+            <p
+              style={{
+                marginTop: 'var(--space-2)',
+                color: 'var(--color-fg-muted)',
+                fontSize: 'var(--text-sm)',
+              }}
+            >
+              <Localized id="auth-revoked-export-password-hint">
+                At least 8 characters. You will need this password to import the package.
+              </Localized>
+            </p>
+          </div>
 
           <button
             type="button"

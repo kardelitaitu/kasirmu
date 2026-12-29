@@ -1420,3 +1420,42 @@ fn smtp_host_with_control_characters_is_refused() {
         }
     }
 }
+
+#[test]
+fn blank_smtp_password_is_no_credential_like_blank_username() {
+    // Twin parity with the configured-boolean and the merge: a
+    // whitespace-only password is no credential (the username already
+    // reads that way), so a blank pair is the unauthenticated relay —
+    // not a half pair — and a real username with a blank password is
+    // the same half pair an empty password already is. Before this,
+    // (blank, blank) refused as half-configured and (user, blank)
+    // built a transport that would present the blanks on the wire
+    // while `smtp_password_configured` reported false.
+    for (username, password) in [(Some("   "), Some("   ")), (Some("\t"), Some(" \n"))] {
+        assert!(
+            build_smtp_transport(&smtp_full("localhost", 25, false, username, password)).is_ok(),
+            "blank credentials ({username:?}/{password:?}) must build as unauthenticated"
+        );
+    }
+    let err = build_smtp_transport(&smtp_full(
+        "localhost",
+        587,
+        true,
+        Some("user"),
+        Some("   "),
+    ))
+    .expect_err("a real username with a blank password is half a pair");
+    assert!(err.contains("credentials"), "got: {err}");
+
+    // Counter-pin: padding around a real password is part of the
+    // secret, so credentialed plaintext still refuses (COR-34).
+    let err = build_smtp_transport(&smtp_full(
+        "localhost",
+        587,
+        false,
+        Some("user"),
+        Some(" secret "),
+    ))
+    .expect_err("a padded real password is still a credential");
+    assert!(err.contains("plaintext"), "got: {err}");
+}

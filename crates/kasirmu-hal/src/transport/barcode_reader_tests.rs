@@ -551,6 +551,50 @@ fn invalid_utf8_partial_on_read_error_yields_none() {
 }
 
 #[test]
+fn interior_control_frame_is_skipped_and_next_code_served_same_poll() {
+    // Wrong-baud line noise / a misconfigured scanner can emit a frame
+    // that is valid UTF-8 yet carries interior control bytes (ESC, GS,
+    // NUL, BEL, DEL). Minting it as a Barcode hands an ESC/POS/terminal
+    // command prefix to every downstream consumer of the code; like an
+    // invalid-UTF-8 frame it is garbage, discarded whole, and scanning
+    // continues with the real code behind it.
+    for frame in [
+        &b"123\x1b[31m456\rABC\r"[..],
+        b"123\x1dV\x00456\rABC\r",
+        b"123\x00456\rABC\r",
+        b"123\x07456\rABC\r",
+        b"123\x7f456\rABC\r",
+    ] {
+        let mut port = ScriptedPort::new(vec![Step::Bytes(frame.to_vec())]);
+        let mut reader = BarcodeReader::new();
+        assert_eq!(
+            reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+            "ABC",
+            "control-laden frame {frame:?} must not surface as a barcode"
+        );
+    }
+}
+
+#[test]
+fn interior_control_partial_on_read_error_yields_none() {
+    let mut port = ScriptedPort::new(vec![bytes("12\x1b34"), Step::Fail]);
+    let mut reader = BarcodeReader::new();
+    assert!(reader.next_barcode(&mut port, 100).unwrap().is_none());
+}
+
+#[test]
+fn interior_tab_separator_is_preserved() {
+    // Tab is the one control a real scan carries: the USB HID driver
+    // decodes it as a data separator, so the serial path keeps parity.
+    let mut port = ScriptedPort::new(vec![bytes("AB\tCD\r")]);
+    let mut reader = BarcodeReader::new();
+    assert_eq!(
+        reader.next_barcode(&mut port, 100).unwrap().unwrap().code,
+        "AB\tCD"
+    );
+}
+
+#[test]
 fn valid_utf8_multibyte_code_is_preserved() {
     let mut port = ScriptedPort::new(vec![bytes("é-123\r")]);
     let mut reader = BarcodeReader::new();

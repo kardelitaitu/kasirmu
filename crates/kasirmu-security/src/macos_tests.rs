@@ -306,3 +306,44 @@ fn macos_overwrite_existing() {
     set_and_verify(&k, &name, "first");
     set_and_verify(&k, &name, "second");
 }
+
+/// The blank-setter refusal reaches the Keychain backend too: a blank
+/// write is refused before the backend is touched, so an existing
+/// entry survives and an absent one stays absent (never present-but-
+/// blank, which presence-keyed readers would treat as configured).
+#[test]
+fn fake_blank_set_is_refused_and_preserves_existing() {
+    let (k, fake) = fake_keyring();
+    k.set_secret("acct", "real-secret").unwrap();
+
+    for blank in ["", "   "] {
+        let message = key_unavailable_message(k.set_secret("acct", blank));
+        assert!(message.contains("blank"), "{message}");
+        assert_eq!(
+            k.get_secret("acct").unwrap(),
+            Some("real-secret".into()),
+            "blank {blank:?} clobbered the stored secret"
+        );
+    }
+    assert!(fake.contains("OZ-POS", "acct"));
+
+    assert!(k.set_secret("other", "").is_err());
+    assert_eq!(k.get_secret("other").unwrap(), None);
+}
+
+/// Read-side twin: a legacy blank Keychain entry reads as absent so
+/// presence-keyed HMAC sign/verify never runs on blank key material.
+#[test]
+fn fake_legacy_blank_entry_reads_as_absent() {
+    let (k, fake) = fake_keyring();
+    for blank in ["", "   "] {
+        fake.seed("acct", blank.as_bytes().to_vec());
+        assert_eq!(
+            k.get_secret("acct").unwrap(),
+            None,
+            "legacy blank {blank:?} must read as unconfigured"
+        );
+    }
+    fake.seed("acct", b" pad ".to_vec());
+    assert_eq!(k.get_secret("acct").unwrap(), Some(" pad ".into()));
+}

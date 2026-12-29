@@ -232,16 +232,14 @@ impl Sale {
     }
 
     /// Transition to a new state.
+    ///
+    /// Delegates to `SaleStatus::can_transition_to`, the single
+    /// authority for the sale DAG: the DB writers guard on that
+    /// function directly, so this method must never carry a second
+    /// copy of the matrix that could drift from theirs.
     pub fn transition_to(&mut self, to: SaleStatus) -> Result<(), InvalidTransition> {
         let from = self.status;
-        let valid = matches!(
-            (from, to),
-            (SaleStatus::Pending, SaleStatus::Active)
-                | (
-                    SaleStatus::Active,
-                    SaleStatus::Completed | SaleStatus::Voided
-                )
-        );
+        let valid = SaleStatus::can_transition_to(from, to);
 
         if valid {
             self.status = to;

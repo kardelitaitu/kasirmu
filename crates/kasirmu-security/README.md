@@ -62,6 +62,8 @@ keyring.delete_secret("api-key")?;
 
 `default_keyring()` returns the platform-native keyring. CI/dev fallback is `InMemoryKeyring` (not secure).
 
+`set_secret` refuses a blank value on every backend: an empty or whitespace-only value is an error, stores nothing, and never clobbers an existing secret — blank is unconfigured, and a present-but-blank entry would read back as a configured credential. Clearing an entry is `delete_secret`'s job, never a blank write; a padded real secret is stored verbatim. Key rotation treats a blank current value as a legacy unconfigured entry and does not archive it, so rotation stays the repair path for such an entry. The read side matches: `get_secret` returns `None` for a present-but-blank legacy entry on every backend, never `Some(blank)`, so presence-keyed readers mint or regenerate instead of signing with empty key material; a padded real secret passes through verbatim.
+
 ## Conventions
 
 - `#![deny(unsafe_code)]` — platform modules may use FFI with `// SAFETY:`.

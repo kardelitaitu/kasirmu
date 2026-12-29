@@ -165,13 +165,20 @@ impl TaxRate {
     }
 
     /// Get display percentage string.
+    ///
+    /// Sign-aware: `new` refuses a negative rate, but the pub fields
+    /// and `Deserialize` let a corrupt stored/wire row carry one, and
+    /// the DTO must state it truthfully ("-1.50%") rather than garble
+    /// it through signed division/remainder ("-1.-50%").
     pub fn display_rate(&self) -> String {
-        let major = self.rate_bps / 100;
-        let frac = self.rate_bps % 100;
+        let sign = if self.rate_bps < 0 { "-" } else { "" };
+        let abs = self.rate_bps.unsigned_abs();
+        let major = abs / 100;
+        let frac = abs % 100;
         if frac == 0 {
-            format!("{major}%")
+            format!("{sign}{major}%")
         } else {
-            format!("{major}.{frac:02}%")
+            format!("{sign}{major}.{frac:02}%")
         }
     }
 }
@@ -197,14 +204,22 @@ pub enum TaxRateScope {
 
 impl TaxRateScope {
     /// Classify a stored scope pair, or return `None` when the pair is
-    /// ambiguous (both set).
+    /// ambiguous (both set) or names nothing (a present-but-blank id:
+    /// NULL already means unscoped, so a blank tier is corrupt data no
+    /// tier may claim — the resolver skips such a row and falls back
+    /// to the tenant-global rate rather than pricing a blank-location
+    /// sale on it).
     #[must_use]
     pub fn classify(legal_entity_id: Option<&str>, location_id: Option<&str>) -> Option<Self> {
         match (legal_entity_id, location_id) {
             (None, None) => Some(Self::Global),
-            (Some(e), None) => Some(Self::LegalEntity(e.to_owned())),
-            (None, Some(l)) => Some(Self::Location(l.to_owned())),
-            (Some(_), Some(_)) => None,
+            (Some(e), None) if crate::identity::trimmed_identity_ref(Some(e)).is_some() => {
+                Some(Self::LegalEntity(e.to_owned()))
+            }
+            (None, Some(l)) if crate::identity::trimmed_identity_ref(Some(l)).is_some() => {
+                Some(Self::Location(l.to_owned()))
+            }
+            _ => None,
         }
     }
 

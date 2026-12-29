@@ -112,13 +112,34 @@ export function useAnimatedToastQueue<T>(
   const clearAllSnapshotRef = useRef<Set<string> | null>(null);
   const clearAllTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Whether the host is still mounted. Starts `true` rather than
+  // being set by the effect below: a child's mount effect runs
+  // BEFORE this hook's effect in the provider, so an enqueue from
+  // such an effect must not be dropped as "not yet mounted". The
+  // effect re-arms it on (re)mount so a StrictMode
+  // mount-cleanup-remount cycle keeps working.
+  //
+  // Clearing pending timers on unmount (below) is not enough on
+  // its own: the callbacks returned here can be retained by an
+  // async continuation (e.g. a save handler that calls addToast /
+  // removeToast after the provider unmounted), and such a call
+  // would schedule a NEW timer after cleanup already ran -- one
+  // nothing ever clears, firing setState against an unmounted
+  // tree (in tests, after the jsdom environment is torn down:
+  // ReferenceError: window is not defined). So every entry point
+  // and every timer body checks this flag and no-ops once the
+  // host is gone.
+  const mountedRef = useRef(true);
+
   // Cleanup: cancel EVERY pending timer when the host unmounts.
   // Without this, timers fire against an unmounted component
   // (React warning + wasted render) and leak across navigations.
   useEffect(() => {
+    mountedRef.current = true;
     const fadeTimers = fadeTimersRef.current;
     const autoTimers = autoTimersRef.current;
     return () => {
+      mountedRef.current = false;
       fadeTimers.forEach((t) => clearTimeout(t));
       fadeTimers.clear();
       autoTimers.forEach((t) => clearTimeout(t));
@@ -127,12 +148,17 @@ export function useAnimatedToastQueue<T>(
         clearTimeout(clearAllTimerRef.current);
         clearAllTimerRef.current = null;
       }
+      // The clearAll fade timer is gone, so its snapshot must not
+      // keep blocking dismiss() as "already exiting" if this hook
+      // instance is remounted (StrictMode) with items still queued.
+      clearAllSnapshotRef.current = null;
     };
   }, []);
 
 
   const dismiss = useCallback(
     (id: string) => {
+      if (!mountedRef.current) return;
       // Idempotent against two lifecycle paths:
       //   - per-id fade timer (from a previous dismiss call)
       //   - clearAll collective fade (snapshot's lifecycle is owned
@@ -163,6 +189,8 @@ export function useAnimatedToastQueue<T>(
       });
 
       const timer = setTimeout(() => {
+        fadeTimersRef.current.delete(id);
+        if (!mountedRef.current) return;
         setItems((prev) => prev.filter((t) => getId(t) !== id));
         setExitingIds((prev) => {
           if (!prev.has(id)) return prev;
@@ -170,7 +198,6 @@ export function useAnimatedToastQueue<T>(
           next.delete(id);
           return next;
         });
-        fadeTimersRef.current.delete(id);
       }, animDuration(fadeMs));
       fadeTimersRef.current.set(id, timer);
     },
@@ -179,6 +206,7 @@ export function useAnimatedToastQueue<T>(
 
   const enqueue = useCallback(
     (item: T) => {
+      if (!mountedRef.current) return;
       const id = getId(item);
       // Update itemsRef synchronously inside the setter callback so
       // concurrent reads in the SAME React batch (e.g. a clearAll()
@@ -210,6 +238,7 @@ export function useAnimatedToastQueue<T>(
   );
 
   const clearAll = useCallback(() => {
+    if (!mountedRef.current) return;
     const liveItems = itemsRef.current;
     if (liveItems.length === 0) return;
 
@@ -246,7 +275,7 @@ export function useAnimatedToastQueue<T>(
       const captured = clearAllSnapshotRef.current;
       clearAllSnapshotRef.current = null;
       clearAllTimerRef.current = null;
-      if (captured === null) return;
+      if (captured === null || !mountedRef.current) return;
 
       // Id-set compare: only remove ids that were in the snapshot
       // AND are still in the live queue. Items enqueued DURING

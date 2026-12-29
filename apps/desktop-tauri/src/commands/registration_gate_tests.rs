@@ -613,6 +613,7 @@ const GUARD_MARKERS: &[&str] = &[
     "require_customer_permission",
     "require_audit_permission",
     "require_category_permission",
+    "require_queue_read_permission",
     "authorize_topology_write",
 ];
 
@@ -1577,11 +1578,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "static currency metadata for a caller-named code",
     ),
     (
-        "currencies::list_currencies_scoped",
-        "session-justified",
-        "currency catalogue read for payment UI",
-    ),
-    (
         "currencies::get_default_currency",
         "unauthenticated-justified",
         "boot currency formatting before login; code only",
@@ -1664,7 +1660,7 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
     (
         "shifts::get_active_shift_scoped",
         "session-justified",
-        "caller's own active shift only",
+        "caller's own active shift only; cross-user isolation pinned in bridge shifts_tests",
     ),
     (
         "workspaces::list_workspaces",
@@ -1682,14 +1678,9 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "workspace picker every authenticated role must reach; assignment-filtered",
     ),
     (
-        "workspaces::list_workspaces_for_store_scoped",
-        "session-justified",
-        "picker read, named store scope-filtered through assignment",
-    ),
-    (
         "workspaces::get_workspace_instance_scoped",
         "session-justified",
-        "picker instance read, store scope-checked",
+        "picker instance read, session-store and assignment scope-checked in bridge",
     ),
     (
         "workspaces::resolve_boot_store",
@@ -1770,16 +1761,6 @@ pub const CENSUS_CLASSIFICATION: &[(&str, &str, &str)] = &[
         "subscription::get_subscription_capabilities",
         "unauthenticated-justified",
         "app-start entitlement caps for tier gates; fail-closed Free on tamper",
-    ),
-    (
-        "offline::offline_queue_status_summary_scoped",
-        "session-justified",
-        "queue counts/status only, no payloads",
-    ),
-    (
-        "offline::pending_offline_count_scoped",
-        "session-justified",
-        "queue count only",
     ),
     (
         "settings::gateway_status",

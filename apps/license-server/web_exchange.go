@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -42,6 +43,21 @@ const (
 	exchangeConsumeMax = 20
 	// exchangeConsumeWindow is how long the per-IP budget covers.
 	exchangeConsumeWindow = 15 * time.Minute
+	// exchangeIssueMax is the per-tenant budget for exchange-issue. It
+	// mirrors the consume budget: the legitimate flow mints one code
+	// per login redirect, so 20 per window is generous retry headroom,
+	// while an authenticated mint loop (each code consumes into a
+	// successor session) is bounded instead of growing the code and
+	// session stores without limit.
+	exchangeIssueMax = 20
+	// exchangeIssueWindow is how long the per-tenant mint budget covers.
+	exchangeIssueWindow = 15 * time.Minute
+	// exchangeMaxCodes ceilings pending exchange codes process-wide,
+	// mirroring the desktop-link code ceiling (linkMaxCodes) and the
+	// pairing session ceiling (pairingMaxSessions): the per-tenant
+	// budget bounds one tenant, this bounds the map itself no matter
+	// how many tenants mint at once.
+	exchangeMaxCodes = 5000
 )
 
 // exchangeConsumeLimiter is a per-IP backstop for browser-origin
@@ -57,6 +73,24 @@ var exchangeConsumeLimiter = &windowLimiter{
 	window:  exchangeConsumeWindow,
 }
 
+// exchangeIssueLimiter is the per-tenant mint budget for
+// exchange-issue, keyed by the tenant derived from the validated
+// session (like webPauseLimiter/webResumeLimiter) so unauthenticated
+// spraying cannot burn a victim tenant's budget and a shared Worker
+// egress IP never throttles unrelated tenants. Swept by
+// windowSweepLoop alongside the other windowed limiters; tenant
+// erasure drops the tenant's entry.
+var exchangeIssueLimiter = &windowLimiter{
+	entries: make(map[string]*windowEntry),
+	limit:   exchangeIssueMax,
+	window:  exchangeIssueWindow,
+}
+
+// errExchangeStoreFull reports the pending-code ceiling; the handler
+// maps it to the same retry-shortly 503 the desktop-link start uses
+// at its ceiling.
+var errExchangeStoreFull = errors.New("exchange code store full")
+
 // exchangeEntry is a minted one-time code bound to a tenant.
 type exchangeEntry struct {
 	tenantID          string
@@ -70,10 +104,36 @@ type exchangeEntry struct {
 type exchangeStore struct {
 	mu      sync.Mutex
 	entries map[string]*exchangeEntry
+	max     int
 }
 
 var webExchangeStore = &exchangeStore{
 	entries: make(map[string]*exchangeEntry),
+	max:     exchangeMaxCodes,
+}
+
+// ceiling is the effective pending-code bound; a store built without
+// one (tests) still fails closed at the production ceiling.
+func (s *exchangeStore) ceiling() int {
+	if s.max <= 0 {
+		return exchangeMaxCodes
+	}
+	return s.max
+}
+
+// full reports whether the store is at its ceiling after dropping
+// expired codes. The issue handler peeks before spending the
+// tenant's mint budget so a full store refuses without burning it.
+func (s *exchangeStore) full() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for code, entry := range s.entries {
+		if now.After(entry.expiresAt) {
+			delete(s.entries, code)
+		}
+	}
+	return len(s.entries) >= s.ceiling()
 }
 
 // mint creates a one-time code for the tenant and returns it.
@@ -85,7 +145,19 @@ func (s *exchangeStore) mint(tenantID string, createdAt, absoluteExpiresAt time.
 	code := hex.EncodeToString(b)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.entries[code] = &exchangeEntry{tenantID: tenantID, expiresAt: time.Now().Add(exchangeTTL), createdAt: createdAt, absoluteExpiresAt: absoluteExpiresAt}
+	// Opportunistic expiry sweep on insert (pendingStore pattern):
+	// the background sweep ticks slower than the 30s TTL, so expired
+	// codes must not wedge the ceiling.
+	now := time.Now()
+	for pending, entry := range s.entries {
+		if now.After(entry.expiresAt) {
+			delete(s.entries, pending)
+		}
+	}
+	if len(s.entries) >= s.ceiling() {
+		return "", errExchangeStoreFull
+	}
+	s.entries[code] = &exchangeEntry{tenantID: tenantID, expiresAt: now.Add(exchangeTTL), createdAt: createdAt, absoluteExpiresAt: absoluteExpiresAt}
 	return code, nil
 }
 
@@ -143,10 +215,31 @@ func handleExchangeIssue(app core.App) func(e *core.RequestEvent) error {
 			e.Response.Header().Set("WWW-Authenticate", `Bearer realm="web"`)
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired session"})
 		}
-		// Active-use refresh, consistent with /me.
+		// Store ceiling first, so a full store refuses without
+		// spending the tenant's mint budget on retries.
+		if webExchangeStore.full() {
+			return e.JSON(http.StatusServiceUnavailable, map[string]any{
+				"error": "too many exchange codes in progress, try again shortly",
+			})
+		}
+		// Per-tenant mint budget, keyed by the validated session's
+		// tenant: refusal is the same 429 shape as the consume
+		// limiter, and already-minted codes stay consumable.
+		if !exchangeIssueLimiter.allow(tenantID) {
+			return e.JSON(http.StatusTooManyRequests, map[string]any{
+				"error": "rate limit exceeded, try again later",
+			})
+		}
+		// Active-use refresh, consistent with /me. After the budget
+		// check, so a refused mint loop cannot keep its session alive.
 		webOtpStore.touchSession(hashWebToken(token))
 
 		code, err := webExchangeStore.mint(tenantID, createdAt, absoluteExpiresAt)
+		if errors.Is(err, errExchangeStoreFull) {
+			return e.JSON(http.StatusServiceUnavailable, map[string]any{
+				"error": "too many exchange codes in progress, try again shortly",
+			})
+		}
 		if err != nil {
 			log.Printf("/web/exchange-issue: code mint failed: %v", err)
 			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not mint exchange code"})
@@ -194,11 +287,21 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "code is required"})
 		}
 		entry := webExchangeStore.consume(code)
-		if entry == nil {
+		if entry == nil || !time.Now().Before(entry.absoluteExpiresAt) {
+			// The originating login's absolute deadline may pass inside
+			// the 30s code TTL; exchanging then would issue a stillborn
+			// session (expires_at already past) and still disclose the
+			// tenant/license/subscription summaries in a 200. Refuse
+			// with the same uniform 401 as an unknown/expired code.
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
 		tenant, err := app.FindRecordById("tenants", entry.tenantID)
-		if err != nil {
+		if err != nil || tenant.GetString("status") != "active" {
+			// Non-active tenant: same uniform 401 as an unknown/expired
+			// code, matching verify-otp. Without this, an account
+			// suspended inside the code TTL still earns a successor
+			// session here even though every other issuance door
+			// (OTP, password, desktop link) refuses it.
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
 		}
 		// The successor token inherits the original login's absolute

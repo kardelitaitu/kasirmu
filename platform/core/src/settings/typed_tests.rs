@@ -36,7 +36,7 @@ fn raw(conn: &Connection, key: &str) -> Option<String> {
     Settings::get(conn, key).unwrap()
 }
 
-// ── Receipt margins: garbage silently reads as 0, negatives do not ──
+// ── Receipt margins: garbage and negatives silently read as 0 ──
 
 const MARGINS: [(&str, I64Getter, I64Setter); 4] = [
     (
@@ -98,19 +98,28 @@ fn pc2_typed_margins_parseable_values_read_back_unclamped() {
             seed(&conn, key, stored);
             assert_eq!(get(&conn).unwrap(), expected, "{key}: stored {stored:?}");
         }
-        // A negative margin is parseable, so it is NOT folded into the
-        // garbage-is-0 default: it reads back negative, unclamped, for
-        // the receipt renderer to deal with.
+        // A negative margin is parseable but meaningless: the scoped
+        // layout write path (foundation validate_layout) refuses
+        // negative margins outright, so a legacy value admitted here
+        // would surface in the effective format as a layout its own
+        // write path rejects — the settings card then cannot save
+        // until the operator guesses the fix. Fold negatives into
+        // the same 0 default as garbage.
         seed(&conn, key, "-5");
-        assert_eq!(get(&conn).unwrap(), -5, "{key}: negative margin is kept");
-        // The setter stores the plain decimal, sign included.
+        assert_eq!(get(&conn).unwrap(), 0, "{key}: negative margin reads as 0");
+        // The setter still stores the plain decimal, sign included;
+        // the reader is the gate, whichever door planted the value.
         set(&conn, -3).unwrap();
         assert_eq!(
             raw(&conn, key).as_deref(),
             Some("-3"),
             "{key}: setter encoding"
         );
-        assert_eq!(get(&conn).unwrap(), -3, "{key}: setter roundtrip");
+        assert_eq!(
+            get(&conn).unwrap(),
+            0,
+            "{key}: negative setter value reads as 0"
+        );
     }
 }
 
@@ -184,8 +193,12 @@ fn pc2_typed_credit_reminder_interval_defaults_to_24_on_garbage() {
             "stored {bad:?} must fall back to the 24h default"
         );
     }
-    // Parseable values win over the default, including 0 and negative.
-    for (stored, expected) in [("6", 6), ("0", 0), ("-2", -2)] {
+    // Parseable non-negative values win over the default, including
+    // 0. A negative interval is meaningless (the settings card
+    // refuses to save one), so a planted negative folds into the
+    // 24h default like garbage instead of surfacing as a value the
+    // operator cannot re-save.
+    for (stored, expected) in [("6", 6), ("0", 0), ("-2", 24)] {
         seed(&conn, keys::CREDIT_REMINDER_INTERVAL, stored);
         assert_eq!(
             Settings::get_credit_reminder_interval(&conn).unwrap(),
@@ -370,6 +383,32 @@ fn pc2_typed_redis_ttl_unparseable_values_error_with_the_value() {
     Settings::set_redis_cache_ttl(&conn, 0).unwrap();
     assert_eq!(raw(&conn, keys::REDIS_CACHE_TTL).as_deref(), Some("0"));
     assert_eq!(Settings::get_redis_cache_ttl(&conn).unwrap(), 0);
+}
+
+#[test]
+fn pc2_typed_redis_ttl_absurd_values_refuse_instead_of_caching_forever() {
+    // Admitted-numerics residual of the typed-settings gate: this key
+    // is not in `validated_value`, so a package/generic write plants
+    // any u64 and the getter honoured it verbatim. The TTL is the
+    // only bound on stale product-price/inventory cache entries
+    // (sync-applied changes never invalidate Redis), so an absurd
+    // value caches money/stock effectively forever. One day stays
+    // honoured (pinned above); beyond it the getter refuses like an
+    // unparseable value, and the desktop caller falls back to 300s.
+    let conn = fresh();
+    for absurd in ["86401", "18446744073709551615"] {
+        seed(&conn, keys::REDIS_CACHE_TTL, absurd);
+        let err = Settings::get_redis_cache_ttl(&conn)
+            .expect_err("absurd TTL must refuse, not cache forever");
+        assert!(
+            matches!(err, PlatformError::Internal(_)),
+            "refusal is Internal, got {err:?}"
+        );
+        assert!(
+            err.to_string().contains(keys::REDIS_CACHE_TTL),
+            "error must name the setting key: {err}"
+        );
+    }
 }
 
 // ── Local API secret: legacy hex shape or ciphertext, nothing else ──
@@ -578,25 +617,31 @@ fn pc2_typed_secret_setters_encrypt_at_rest_and_getters_decrypt() {
 
 #[test]
 fn pc2_typed_secret_getters_empty_and_whitespace_asymmetry() {
-    // Empty string: only the terminal secret treats it as "not
-    // paired" (None); the other four pass it through as a legacy
-    // plaintext value. Whitespace is not empty and not ciphertext
-    // shaped, so all five pass it through byte for byte — contrast
-    // `get_local_api_secret`, where blank means None.
+    // Blank (empty or whitespace-only) reads absent at four of the
+    // five secret getters — a blank credential is no credential, the
+    // `get_local_api_secret` reading. The LAN PSK raw getter is the
+    // deliberate exception: it is the tolerant form, and its readers
+    // classify through `lan_psk_state`, which already calls blank
+    // Unset, so the raw value passes through byte for byte here.
     for (key, get, _set) in SECRETS {
         let conn = fresh();
         seed(&conn, key, "");
-        let expected = if key == keys::SYNC_TERMINAL_SECRET {
-            None
-        } else {
+        let expected = if key == keys::LAN_SERVER_PSK {
             Some(String::default())
+        } else {
+            None
         };
         assert_eq!(get(&conn).unwrap(), expected, "{key}: empty stored value");
         seed(&conn, key, "   ");
+        let expected = if key == keys::LAN_SERVER_PSK {
+            Some("   ")
+        } else {
+            None
+        };
         assert_eq!(
             get(&conn).unwrap().as_deref(),
-            Some("   "),
-            "{key}: whitespace stored value passes through untrimmed"
+            expected,
+            "{key}: whitespace stored value"
         );
     }
 }
@@ -791,4 +836,65 @@ fn pc2_typed_stored_weak_lan_passphrase_still_reads_back() {
         Settings::lan_psk_state(&conn),
         super::LanPskState::Set("hunter2".to_string())
     );
+}
+
+#[test]
+fn blank_secret_getters_read_absent_padded_preserved() {
+    // Twin of the blank-credential doors (bridge sync, SMTP, local API
+    // secret): a whitespace-only stored secret is no credential. The
+    // four getters below feed unguarded consumers — a blank terminal
+    // secret is presented to the client-credentials mint instead of
+    // re-pairing/falling back, a blank PG password is presented to
+    // PostgreSQL — so blank must read absent here, at the source,
+    // whether it arrived as legacy plaintext or as ciphertext of
+    // blanks through the encrypting setter. Padded real values read
+    // verbatim. `get_lan_server_psk` is deliberately excluded: its
+    // readers go through `lan_psk_state`, which already classifies
+    // blank as Unset, and the raw getter is the documented tolerant
+    // form.
+    const BLANK_ABSENT: [(&str, SecretGetter, SecretSetter); 4] = [
+        (
+            keys::SYNC_API_KEY,
+            Settings::get_sync_api_key,
+            Settings::set_sync_api_key,
+        ),
+        (
+            keys::SYNC_TERMINAL_SECRET,
+            Settings::get_sync_terminal_secret,
+            Settings::set_sync_terminal_secret,
+        ),
+        (
+            keys::PG_SYNC_PASSWORD,
+            Settings::get_pg_sync_password,
+            Settings::set_pg_sync_password,
+        ),
+        (
+            keys::RATE_SYNC_API_KEY,
+            Settings::get_rate_sync_api_key,
+            Settings::set_rate_sync_api_key,
+        ),
+    ];
+    for (key, get, set) in BLANK_ABSENT {
+        let conn = fresh();
+        seed(&conn, key, "   ");
+        assert_eq!(
+            get(&conn).unwrap(),
+            None,
+            "{key}: whitespace legacy plaintext reads absent"
+        );
+        seed(&conn, key, "");
+        assert_eq!(get(&conn).unwrap(), None, "{key}: empty reads absent");
+        set(&conn, " \t ").unwrap();
+        assert_eq!(
+            get(&conn).unwrap(),
+            None,
+            "{key}: ciphertext of blanks reads absent"
+        );
+        set(&conn, " real-secret ").unwrap();
+        assert_eq!(
+            get(&conn).unwrap().as_deref(),
+            Some(" real-secret "),
+            "{key}: padded real secret reads verbatim"
+        );
+    }
 }

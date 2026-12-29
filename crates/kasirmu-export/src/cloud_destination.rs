@@ -452,10 +452,26 @@ impl CloudExporter {
         config: &BigQueryConfig,
     ) -> Result<CloudExportResult, ExportError> {
         let payload = bigquery_insert_payload(ndjson);
-        let (status, body) = http
-            .post_json(url, Some(access_token), &payload)
-            .await
-            .map_err(|e| ExportError::Internal(format!("BigQuery request failed: {e}")))?;
+        // The whole bundle travels in this one insertAll request, so
+        // a transport error after dispatch is an unknown outcome for
+        // every row: it may have landed before the connection
+        // dropped. Like the Snowflake INSERT path, that is a failed
+        // result carrying the confirmed count (zero -- no response
+        // confirmed any row), never a bare error an operator reads
+        // as "nothing was exported" and retries into duplicates.
+        let (status, body) = match http.post_json(url, Some(access_token), &payload).await {
+            Ok(response) => response,
+            Err(e) => {
+                return Ok(CloudExportResult {
+                    success: false,
+                    rows_exported: 0,
+                    message: format!(
+                        "BigQuery request failed: {e}; outcome unknown for {} rows \u{2014} check the warehouse before retrying",
+                        ndjson.len()
+                    ),
+                });
+            }
+        };
         Ok(bigquery_export_result(
             (200..300).contains(&status),
             &status_label(status),
@@ -513,8 +529,21 @@ impl CloudExporter {
         let token = snowflake_session_token(&auth_body)?;
 
         // Step 2: Build INSERT statements in batches (50 rows per batch),
-        // stopping at the first failed batch so later rows are never
-        // written past a failure the operator has not seen.
+        // stopping at the first batch that does not complete so later
+        // rows are never written past an outcome the operator has not
+        // seen. Only HTTP 200 means the statement finished: the SQL
+        // API answers 202 while a statement is still executing past
+        // its synchronous window, and that batch may yet be rejected,
+        // so a 202 is an unknown outcome, never an exported batch.
+        // `exported` counts batches the warehouse confirmed, so a
+        // mid-export failure reports the inserted prefix instead of
+        // inviting a whole-bundle retry that duplicates it. A
+        // transport error after dispatch is the same unknown outcome
+        // as a 202 -- the batch may have landed before the connection
+        // dropped -- so it too is a failed result carrying the
+        // confirmed prefix, never a bare error that discards it.
+        // (Auth transport errors stay errors: nothing was inserted.)
+        let mut exported: u64 = 0;
         for chunk in ndjson.chunks(50) {
             let sql = snowflake_insert_statement(
                 &config.database,
@@ -523,22 +552,33 @@ impl CloudExporter {
                 chunk.len(),
             )?;
             let bindings = snowflake_bindings(chunk);
-            let (stmt_status, stmt_body) = http
+            let (stmt_status, stmt_body) = match http
                 .post_json(
                     &stmt_url,
                     Some(token),
                     &snowflake_statement_body(&sql, bindings, config),
                 )
                 .await
-                .map_err(|e| {
-                    ExportError::Internal(format!("Snowflake INSERT request failed: {e}"))
-                })?;
-            if !(200..300).contains(&stmt_status) {
+            {
+                Ok(response) => response,
+                Err(e) => {
+                    return Ok(CloudExportResult {
+                        success: false,
+                        rows_exported: exported,
+                        message: format!(
+                            "Snowflake INSERT request failed: {e}; outcome unknown after {exported} confirmed rows \u{2014} check the warehouse before retrying"
+                        ),
+                    });
+                }
+            };
+            if stmt_status != 200 {
                 return Ok(snowflake_insert_failure(
                     &status_label(stmt_status),
                     &stmt_body,
+                    exported,
                 ));
             }
+            exported += chunk.len() as u64;
         }
 
         Ok(CloudExportResult {
@@ -977,13 +1017,66 @@ fn decode_service_account_key(key_b64: &str) -> Result<String, ExportError> {
 }
 
 /// The `tabledata.insertAll` request body for NDJSON `rows`.
+///
+/// Every row carries a deterministic `insertId`: `insertAll`
+/// deduplicates on it, so retrying the same bundle -- the
+/// unknown-outcome transport-error case -- resends the same ids
+/// instead of landing every row twice. The id hashes the row's
+/// canonical JSON (object keys sorted, so key order cannot change
+/// it) together with the row's position, so two identical rows in
+/// one bundle stay distinct while a changed row gets a new id. A
+/// regenerated bundle carries a new `exported_at` stamp in every
+/// row, so it is a new snapshot with new ids, as it should be.
 fn bigquery_insert_payload(rows: &[serde_json::Value]) -> serde_json::Value {
     serde_json::json!({
         "kind": "bigquery#tableDataInsertAllRequest",
-        "rows": rows.iter().map(|row| {
-            serde_json::json!({"json": row})
+        "rows": rows.iter().enumerate().map(|(index, row)| {
+            serde_json::json!({
+                "insertId": bigquery_insert_id(index, row),
+                "json": row,
+            })
         }).collect::<Vec<_>>(),
     })
+}
+
+/// The deterministic `insertId` for the row at `index`; see
+/// [`bigquery_insert_payload`].
+fn bigquery_insert_id(index: usize, row: &serde_json::Value) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"kasirmu-bigquery-insert-v1");
+    hasher.update(index.to_be_bytes());
+    hasher.update(canonical_json(row).as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// `value` as JSON with object keys sorted at every depth, so two
+/// equal rows hash identically regardless of key order (which
+/// depends on how the row was constructed and on feature
+/// unification in the build).
+fn canonical_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let inner: Vec<String> = entries
+                .iter()
+                .map(|(key, val)| {
+                    format!(
+                        "{}:{}",
+                        serde_json::to_string(key).unwrap_or_default(),
+                        canonical_json(val)
+                    )
+                })
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+        serde_json::Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(canonical_json).collect();
+            format!("[{}]", inner.join(","))
+        }
+        scalar => serde_json::to_string(scalar).unwrap_or_default(),
+    }
 }
 
 /// Classify a `BigQuery` insertAll response. A non-2xx is a failed
@@ -1178,18 +1271,34 @@ fn snowflake_statement_body(
     })
 }
 
-/// Classify a failed Snowflake INSERT response as an export result.
-fn snowflake_insert_failure(status: &str, body: &serde_json::Value) -> CloudExportResult {
+/// Classify a Snowflake INSERT batch that did not complete as an
+/// export result. `rows_exported` is the confirmed prefix from
+/// earlier batches; a 202 batch is still executing, so its outcome
+/// is unknown and a blind retry could duplicate it if it lands.
+fn snowflake_insert_failure(
+    status: &str,
+    body: &serde_json::Value,
+    rows_exported: u64,
+) -> CloudExportResult {
+    let detail = body
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or("unknown error");
+    let message = if status.starts_with("202") {
+        format!(
+            "Snowflake INSERT still executing ({status}): {detail}; outcome unknown after {rows_exported} confirmed rows \u{2014} check the statement before retrying"
+        )
+    } else if rows_exported > 0 {
+        format!(
+            "Snowflake INSERT returned {status}: {detail}; {rows_exported} rows from earlier batches were already exported"
+        )
+    } else {
+        format!("Snowflake INSERT returned {status}: {detail}")
+    };
     CloudExportResult {
         success: false,
-        rows_exported: 0,
-        message: format!(
-            "Snowflake INSERT returned {}: {}",
-            status,
-            body.get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("unknown error")
-        ),
+        rows_exported,
+        message,
     }
 }
 

@@ -44,9 +44,10 @@ use std::path::{Path, PathBuf};
 // forwards to. Generated from the current source; update deliberately,
 // never silently.
 //
-// `currencies` and `exchange_rates` read 0 because their bodies were folded
-// into the bridge's single `currency` module, which pins 7 - exactly the
-// 2 + 5 they used to carry. The count moved; it did not disappear.
+// `exchange_rates` reads 0 because its body was folded into the bridge's
+// single `currency` module. `currencies` re-grew a desktop either-or gate
+// (SALES_PROCESS or SETTINGS_READ, the product-lookup shape) after the
+// fold, so it pins 2 beside `currency` 7.
 // ---------------------------------------------------------------------------
 static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("analytics", 2, &["ANALYTICS_VIEW"]),
@@ -99,7 +100,9 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "PRODUCTS_UPDATE",
         ],
     ),
-    ("currencies", 0, &[]),
+    // 0 -> 2: the desktop currencies door gates on SALES_PROCESS or
+    // SETTINGS_READ (either-or), counted as two gate calls.
+    ("currencies", 2, &["SALES_PROCESS", "SETTINGS_READ"]),
     ("currency", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 10 -> 7: three gate calls left the desktop census root.
     (
@@ -295,7 +298,14 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // 4 -> 5 in fd4a0ff6e "feat(sync): add dead_letter_count to PgDaemonStatus and
     // gate list_remote_failures_scoped" -- one newly gated command, same key.
     // 5 -> 7: two more SYNC_MANAGE gate calls.
-    ("offline", 7, &["SYNC_MANAGE"]),
+    // 7 -> 10 and keys gain SALES_PROCESS/SETTINGS_READ: the bridge
+    // offline door that resolves a session now gates on the either-or
+    // pair beside SYNC_MANAGE.
+    (
+        "offline",
+        10,
+        &["SALES_PROCESS", "SETTINGS_READ", "SYNC_MANAGE"],
+    ),
     // 4 -> 5 in 160734e90 "feat(receipt): add credit terms formatting, kasbon
     // settlement printing, and ar/ap aging export" -- the aging export carries a
     // gate call; the key set is unchanged.
@@ -393,7 +403,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // row added at the round-14 review, count measured from source.
     ("qris_auto", 1, &["SALES_PROCESS"]),
     ("qris_listener", 3, &["SALES_PROCESS"]),
-    ("receipt_format", 5, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 5 -> 6: the read door grew the ADR #47 location-resource gate
+    // (one call site covering the named workspace / terminal-bound
+    // location), so a sibling location's format no longer reads on
+    // `settings:read` alone. Key set unchanged.
+    ("receipt_format", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 7 -> 8 by the same 160734e90 as the payables row: the aging export spans
     // both ledgers, one new gated call each side.
     (
@@ -557,10 +571,17 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     ("updater_guard", 0, &[]),
     ("void", 1, &["SALES_VOID"]),
     // 8 -> 9: one more gate call, same key set.
+    // 9 -> 10 and keys gain TERMINALS_READ: the workspace terminal
+    // listing gates on the terminal read key.
     (
         "workspaces",
-        9,
-        &["STAFF_READ", "STAFF_UPDATE", "WORKSPACES_SWITCH"],
+        10,
+        &[
+            "STAFF_READ",
+            "STAFF_UPDATE",
+            "TERMINALS_READ",
+            "WORKSPACES_SWITCH",
+        ],
     ),
 ];
 
@@ -601,13 +622,15 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
             "PRODUCTS_UPDATE",
         ],
     ),
-    // Tablet: the four rows below went to ZERO calls on 2026-12-23 because the
-    // bodies moved to the bridge (8bfdd80de features and promotions, 9f2940ddb
-    // currencies and exchange rates) and this census has ONE root. The gates
-    // still run: they are pinned under PINNED_DESKTOP, whose second root is
-    // crates/kasirmu-bridge/src. Same arrangement, and same reason, as the
-    // `fiscal` row below.
-    ("currencies", 0, &[]),
+    // Tablet: features/promotions/exchange_rates went to ZERO calls on
+    // 2026-12-23 because the bodies moved to the bridge (8bfdd80de, 9f2940ddb)
+    // and this census has ONE root; their gates still run and are pinned
+    // under PINNED_DESKTOP, whose second root is crates/kasirmu-bridge/src.
+    // Currencies moved the same way, then re-grew the either-or gate in
+    // the tablet shell itself, so it pins 2 here as well as on desktop.
+    // 0 -> 2: the tablet currencies door carries the same either-or
+    // SALES_PROCESS/SETTINGS_READ gate as the desktop twin.
+    ("currencies", 2, &["SALES_PROCESS", "SETTINGS_READ"]),
     (
         "customers",
         1,
@@ -674,7 +697,13 @@ static PINNED_TABLET: &[(&str, usize, &[&str])] = &[
     ("memo", 0, &[]),
     // 3 -> 4 by the same fd4a0ff6e as the desktop row: the module is parity-shared.
     // 4 -> 6: two more SYNC_MANAGE gate calls in the tablet module.
-    ("offline", 6, &["SYNC_MANAGE"]),
+    // 6 -> 8 and keys gain SALES_PROCESS/SETTINGS_READ: the tablet
+    // offline door carries the same either-or pair as the desktop twin.
+    (
+        "offline",
+        8,
+        &["SALES_PROCESS", "SETTINGS_READ", "SYNC_MANAGE"],
+    ),
     ("picker_ticket", 0, &[]),
     // 17 -> 22: aggregated with pos/ submodules in tablet commands.
     // 22 -> 20 in 636935f4f "refactor(pos): retire uncalled

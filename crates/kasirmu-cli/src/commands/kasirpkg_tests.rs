@@ -357,6 +357,97 @@ fn kasirpkg_import_refuses_a_sale_with_a_zero_quantity_line() {
     assert_eq!(imported, 0, "the refused sale must not be half-written");
 }
 
+/// CLI-IMPORT-SALE-NEGATIVE-UNIT-PRICE-01: `validate_sale_money` refuses a
+/// negative line total / tax / header total by name, and every checkout door
+/// refuses a negative unit price (zero stays a legitimate comped line), but
+/// the shared import door never sign-checked `unit_price` itself -- only the
+/// +/- ceiling in `validate_sale_charges`. A hand-edited package carrying
+/// `unit_price = -100` under a positive `line_total` therefore imported
+/// verbatim: the receipt and history show a negative unit price, menu
+/// engineering sums `(unit_minor - cost) * qty` off the poisoned column, and
+/// the sync enqueue propagates it. The CLI arm must refuse it by name,
+/// naming the sale, before anything is written.
+#[test]
+fn kasirpkg_import_refuses_a_sale_line_with_a_negative_unit_price() {
+    let usd: kasirmu_core::Currency = "USD".parse().expect("USD is a currency");
+    let money = |minor: i64| kasirmu_core::Money {
+        minor_units: minor,
+        currency: usd,
+    };
+    let sale_with_unit_price = |id: &str, unit_minor: i64, line_minor: i64| kasirmu_core::Sale {
+        id: id.to_owned(),
+        status: kasirmu_core::SaleStatus::Completed,
+        total: money(line_minor),
+        line_count: 1,
+        currency: usd,
+        payment_method: Some("cash".into()),
+        tendered_minor: Some(line_minor),
+        discount_percent: 0,
+        discount_label: None,
+        user_id: None,
+        created_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        updated_at: "2020-01-01T00:00:00.000Z".to_owned(),
+        lines: vec![kasirmu_core::SaleLine {
+            id: format!("{id}-line"),
+            sale_id: id.to_owned(),
+            sku: "COFFEE".to_owned(),
+            qty: 1,
+            unit_price: money(unit_minor),
+            line_total: money(line_minor),
+            line_position: 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        }],
+        subtotal: money(line_minor),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    let payload_for = |sale: &kasirmu_core::Sale| KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: Some(vec![serde_json::to_value(sale).unwrap()]),
+        customers: None,
+        users: None,
+        settings: None,
+    };
+
+    let conn = import_target_db();
+    let sale = sale_with_unit_price("sale-negative-unit", -100, 100);
+    let (path, _dir) = package_for(&payload_for(&sale));
+    let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect_err("a negative unit price must refuse the import");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains("sale-negative-unit") && message.contains("negative unit price"),
+        "the refusal must name the sale and the field: got {message}"
+    );
+    let imported: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(imported, 0, "the refused sale must not be half-written");
+    let lines: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sale_lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(lines, 0, "the refused line must not be written");
+
+    // Zero is a legitimate comped line at every other door; it stays legal.
+    let conn = import_target_db();
+    let sale = sale_with_unit_price("sale-comped-unit", 0, 0);
+    let (path, _dir) = package_for(&payload_for(&sale));
+    run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+        .expect("a zero unit price (comped line) must still import");
+}
+
 /// F10 (round 113): the package header's `line_count` is not authoritative --
 /// the rows are. Before this reconciliation a package whose header claimed 5
 /// lines while carrying 1 imported a sale whose history row said 5 and whose
@@ -1578,6 +1669,65 @@ fn kasirpkg_fresh_import_restores_the_package_customer_balance() {
 }
 
 #[test]
+fn kasirpkg_import_refuses_a_negative_customer_balance() {
+    // IMPORT-CUSTOMER-BALANCE-SIGN-01: the customers INSERT arm carries the
+    // package balance verbatim. Export reads through the floored customer
+    // projection, so a negative loyalty/total-spent value can only be a
+    // hand-edited package; storing it would plant a balance every read then
+    // has to floor. Refuse like the bridge product-money gate
+    // (IMPORT-MONEY-SIGN-01), naming the field, and write nothing.
+    for (loyalty, spent, needle) in [
+        (-1, 0, "negative loyalty points"),
+        (0, -1, "negative total spent"),
+    ] {
+        let conn = import_target_db();
+        let mut payload = first_import_payload();
+        let mut c = customer_fixture("cust-neg", "Negative", Some("neg@example.com"));
+        c.loyalty_points = loyalty;
+        c.total_spent_minor = spent;
+        payload.customers = Some(vec![serde_json::to_value(c).unwrap()]);
+        let (path, _dir) = package_for(&payload);
+        let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+            .expect_err("a negative customer balance must be refused");
+        assert!(
+            err.to_string().contains(needle),
+            "the refusal must name the field ({needle}), got: {err}"
+        );
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM customers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "a refused import writes no customer row");
+    }
+}
+
+#[test]
+fn kasirpkg_import_refuses_a_negative_product_price_or_cost() {
+    // IMPORT-MONEY-SIGN-01 twin gap: the bridge import refuses a negative
+    // product price/cost, but the CLI products arm wrote both verbatim, so a
+    // hand-edited package planted a negative cost (fantastically profitable
+    // margin; price only stopped unnamed at the schema CHECK). Refuse by name and
+    // write nothing; the transaction rollback covers earlier arms.
+    for (price, cost, needle) in [(-1, 0, "negative price"), (1_000, -1, "negative cost")] {
+        let conn = import_target_db();
+        let mut payload = first_import_payload();
+        let mut prod = product_fixture("PRD-NEG", "Negative", price, Some("cat-1"));
+        prod.cost_minor = cost;
+        payload.products = vec![serde_json::to_value(prod).unwrap()];
+        let (path, _dir) = package_for(&payload);
+        let err = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false)
+            .expect_err("a negative product price/cost must be refused");
+        assert!(
+            err.to_string().contains(needle),
+            "the refusal must name the field ({needle}), got: {err}"
+        );
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM products", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "a refused import writes no product row");
+    }
+}
+
+#[test]
 fn kasirpkg_reimport_preserves_what_the_old_update_arm_never_touched() {
     // (b2) The other half of "updates, and only in the same columns". The old
     // UPDATE arms wrote a FIXED column list, so a re-import left the
@@ -2739,6 +2889,76 @@ fn kasirpkg_import_settings_go_through_the_policy_bounds() {
         "an over-cap settings value must be refused by the policy bounds"
     );
     assert_eq!(summary.records_written, 1, "only the ordinary row counts");
+}
+
+#[test]
+fn kasirpkg_import_refuses_typed_settings_values_the_readers_cannot_use() {
+    // CLI-IMPORT-TYPED-SETTINGS-01: the settings arm wrote through
+    // `set_with_policy(PortablePackage)`, which checks the KEY (policy,
+    // bounds, capacity) but never the typed VALUE. The local tracked
+    // funnel and the sync receiving door both ask
+    // `Settings::validated_value`; this door did not, so a hand-edited
+    // package planted values every other door refuses:
+    //   * `credit.max_limit = "-1"` parses in the getter, and checkout
+    //     only enforces a ceiling when the limit is `> 0` -- a negative
+    //     limit therefore reads as NO ceiling, extending unsecured
+    //     credit past the cap the operator set;
+    //   * a non-numeric `credit.max_limit` makes the getter error and
+    //     blocks every credit sale;
+    //   * a garbage `currency.default` re-denominates the store into a
+    //     code no reader round-trips, and an unknown
+    //     `tax.rounding_mode` silently falls back at read time.
+    // Refused rows are skipped (the arm's warn-and-continue semantics),
+    // the install's existing values survive, and the ordinary row in
+    // the same package still lands and is the only one counted.
+    let conn = kasirmu_core::migrations::fresh_db();
+    Settings::set(&conn, keys::CREDIT_MAX_LIMIT, "50000").unwrap();
+    Settings::set(&conn, keys::DEFAULT_CURRENCY, "IDR").unwrap();
+    Settings::set(&conn, keys::TAX_ROUNDING_MODE, "half_up").unwrap();
+    let (path, _dir) = legacy_package(&[
+        (keys::STORE_NAME, "Packaged Store"),
+        (keys::CREDIT_MAX_LIMIT, "-1"),
+        (keys::DEFAULT_CURRENCY, "not-a-currency"),
+        (keys::TAX_ROUNDING_MODE, "round-half-even-ish"),
+    ]);
+
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+
+    assert_eq!(
+        setting_bytes(&conn, keys::CREDIT_MAX_LIMIT),
+        Some(b"50000".to_vec()),
+        "a negative credit ceiling must not replace the operator's cap"
+    );
+    assert_eq!(
+        setting_bytes(&conn, keys::DEFAULT_CURRENCY),
+        Some(b"IDR".to_vec()),
+        "a garbage currency code must not re-denominate the store"
+    );
+    assert_eq!(
+        setting_bytes(&conn, keys::TAX_ROUNDING_MODE),
+        Some(b"half_up".to_vec()),
+        "an unknown tax rounding mode must not be stored verbatim"
+    );
+    assert_eq!(
+        setting_bytes(&conn, keys::STORE_NAME),
+        Some(b"Packaged Store".to_vec()),
+        "the ordinary row in the same package must still land"
+    );
+    assert_eq!(
+        summary.records_written, 1,
+        "refused typed rows are skipped, never counted as written"
+    );
+
+    // The gate is a filter, not a deleted arm: a valid typed value
+    // still restores, canonicalised the way the typed reader parses it.
+    let (path, _dir) = legacy_package(&[(keys::CREDIT_MAX_LIMIT, " 25000 ")]);
+    let summary = run_import_kasirpkg(&conn, path.to_str().unwrap(), PWD, false).unwrap();
+    assert_eq!(
+        setting_bytes(&conn, keys::CREDIT_MAX_LIMIT),
+        Some(b"25000".to_vec()),
+        "a valid credit ceiling must still restore, canonicalised"
+    );
+    assert_eq!(summary.records_written, 1);
 }
 
 #[test]

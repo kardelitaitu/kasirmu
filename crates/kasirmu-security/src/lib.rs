@@ -121,6 +121,36 @@ pub struct RotationInfo {
 
 // ── Keyring trait ────────────────────────────────────────────────────
 
+/// The one blank-setter predicate every backend in this crate calls
+/// before touching its store (see [`Keyring::set_secret`]). It cannot
+/// live as a trait default wrapper: `set_secret` is a required method
+/// with implementations outside this crate, so each backend guards
+/// identically through this helper instead. The entry name is named
+/// in the refusal; the value never is.
+pub(crate) fn refuse_blank_secret_value(name: &str, value: &str) -> Result<(), SecurityError> {
+    if value.trim().is_empty() {
+        return Err(SecurityError::KeyUnavailable(format!(
+            "refusing to store a blank secret for '{name}': blank is unconfigured, \
+             use delete_secret to clear an entry"
+        )));
+    }
+    Ok(())
+}
+
+/// The read-side twin every backend in this crate applies in
+/// `get_secret`: a legacy blank entry (stored before the setter
+/// refused blank, or planted by another writer) reads as absent,
+/// never `Some(blank)`. Presence-keyed readers take `Some(s)` at
+/// face value — device-binding HMAC sign/verify would otherwise run
+/// on empty, publicly-known, forgeable key material, and a blank
+/// install-key entry would read as malformed and never regenerate.
+/// Absent is the repair shape: signing mints a fresh secret,
+/// verification refuses, the install key regenerates. A padded real
+/// secret passes through verbatim.
+pub(crate) fn blank_secret_as_absent(secret: Option<String>) -> Option<String> {
+    secret.filter(|value| !value.trim().is_empty())
+}
+
 /// OS-level credential store abstraction.
 ///
 /// Implementations store secrets in the platform's native keyring:
@@ -140,11 +170,30 @@ pub struct RotationInfo {
 /// ```
 pub trait Keyring {
     /// Retrieve a secret by name. Returns `None` if the secret doesn't
-    /// exist.
+    /// exist — and also for a present-but-blank legacy entry: blank is
+    /// unconfigured (see [`set_secret`](Self::set_secret)), so it must
+    /// never reach a presence-keyed reader as `Some(blank)`. Every
+    /// backend in this crate enforces this via
+    /// `blank_secret_as_absent`; external implementations must read
+    /// blank as absent identically.
     fn get_secret(&self, name: &str) -> Result<Option<String>, SecurityError>;
 
     /// Store a secret, overwriting any existing value with the same
     /// name.
+    ///
+    /// # Blank values are refused
+    ///
+    /// An empty or whitespace-only `value` is an error and stores
+    /// nothing — in particular it never clobbers an existing secret.
+    /// Blank is unconfigured: a present-but-blank entry reads back as
+    /// `Some("")`, which presence-keyed readers treat as a configured
+    /// credential (device-binding HMAC signing would run on empty,
+    /// publicly-known key material; a blank install-key entry would
+    /// read as malformed and never regenerate). Clearing an entry is
+    /// [`delete_secret`](Self::delete_secret)'s job, never a blank
+    /// write. A padded real secret is stored verbatim. Every backend
+    /// in this crate enforces this via `refuse_blank_secret_value`;
+    /// external implementations must refuse identically.
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError>;
 
     /// Delete a secret by name. Returns `true` if the secret existed
@@ -221,8 +270,15 @@ pub trait Keyring {
         self.set_secret(&format!("{staging}-created-at"), &now)?;
 
         // 2. Archive the current key (if any). Failures here leave the
-        //    current key and the previous archive untouched.
-        if let Some(existing) = self.get_secret(name)? {
+        //    current key and the previous archive untouched. A blank
+        //    current value is a legacy unconfigured entry: there is
+        //    nothing worth archiving, and archiving it would trip the
+        //    blank-setter refusal — rotation is the repair path for
+        //    such an entry, so it must not refuse on it.
+        if let Some(existing) = self
+            .get_secret(name)?
+            .filter(|existing| !existing.trim().is_empty())
+        {
             self.set_secret(&prev, &existing)?;
         }
 
@@ -307,10 +363,11 @@ impl Keyring for InMemoryKeyring {
             .secrets
             .lock()
             .map_err(|e| SecurityError::KeyUnavailable(format!("lock poisoned: {e}")))?;
-        Ok(map.get(name).cloned())
+        Ok(blank_secret_as_absent(map.get(name).cloned()))
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        refuse_blank_secret_value(name, value)?;
         let mut map = self
             .secrets
             .lock()

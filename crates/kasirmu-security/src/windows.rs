@@ -86,10 +86,11 @@ impl Keyring for WindowsCredentialManager {
             s
         };
 
-        Ok(Some(secret))
+        Ok(crate::blank_secret_as_absent(Some(secret)))
     }
 
     fn set_secret(&self, name: &str, value: &str) -> Result<(), SecurityError> {
+        crate::refuse_blank_secret_value(name, value)?;
         let target = encode_utf16_null(&format!("OZ-POS:{name}"));
         let blob = value.as_bytes().to_vec();
 

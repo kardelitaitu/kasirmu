@@ -6,14 +6,18 @@
 //!
 //! Wave E (step d): the bodies moved to `kasirmu_bridge::topology::persistence`;
 //! this module re-exports them and keeps three kinds of item of its own. The
-//! four `&AppState` adapters exist because `lib.rs` startup and the mounted
+//! two `&AppState` adapters exist because `lib.rs` startup and the mounted
 //! tests call those helpers through a shared state handle the bridge never
 //! sees, and they hand over exactly the parts the moved bodies reach (`db`,
 //! `db_manager`, `topology_apply_lock`), so no lock is added, removed or
-//! reordered. The value adapters exist because `commands.rs` and the
-//! mounted tests consume those results where the `From<BridgeError>` seam
-//! cannot apply - a tail expression, or a pattern match against an
-//! `AppError` variant. The `#[cfg(test)]` save/load helpers at the bottom
+//! reordered. The two value adapters exist because the cfg(test) helpers
+//! consume those results where the `From<BridgeError>` seam cannot apply -
+//! a tail expression, or a pattern match against an `AppError` variant.
+//! Adapters whose caller set collapsed to zero (the snapshot/compensate
+//! pair, the template quartet, `validate_warehouse_capacity`) were deleted
+//! 2026-12-29: production and the mounted tests call the bridge bodies
+//! directly, and the glob re-export keeps those names resolving. The
+//! `#[cfg(test)]` save/load helpers at the bottom
 //! stay here on purpose: a dependency is compiled without `cfg(test)`, so a
 //! test-only item in the bridge would not exist in its artifact and no
 //! re-export of any visibility could hand it back to the desktop test suite.
@@ -23,17 +27,19 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::commands::workspaces::CreateInstanceRequest;
 use crate::error::AppError;
 use crate::state::AppState;
 
-use super::model::*;
 use super::revisions::*;
-// Only the cfg(test) save/load helpers below reach semantics names (they call
-// validate_topology_envelope); the library half of this module needs none.
+// Only the cfg(test) save/load helpers below reach model/semantics names
+// (they call validate_topology_envelope); the library half needs none, and
+// the bridge glob only feeds the mounted tests through the root re-export
+// now that the zero-caller adapters are gone.
+#[cfg(test)]
+use super::model::*;
 #[cfg(test)]
 use super::semantics::*;
-
+#[cfg(test)]
 pub use kasirmu_bridge::topology::persistence::*;
 
 /// Adapter over the bridge startup recovery. The bridge side still drops its
@@ -63,89 +69,10 @@ pub(crate) async fn recover_pending_topology_apply(
     .map_err(Into::into)
 }
 
-/// Adapter over [`kasirmu_bridge::topology::persistence::snapshot_workspace_rows`].
-#[allow(dead_code)]
-pub(crate) async fn snapshot_workspace_rows(
-    state: &AppState,
-    store_id: &str,
-    updates: &[UpdateInstanceRequest],
-    archives: &[String],
-) -> Result<Vec<WorkspaceApplySnapshot>, AppError> {
-    kasirmu_bridge::topology::persistence::snapshot_workspace_rows(
-        &state.db_manager,
-        store_id,
-        updates,
-        archives,
-    )
-    .await
-    .map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::topology::persistence::compensate_workspace_diff`].
-#[allow(dead_code)]
-pub(crate) async fn compensate_workspace_diff(
-    state: &AppState,
-    store_id: &str,
-    creations: &[CreateInstanceRequest],
-    snapshots: &[WorkspaceApplySnapshot],
-) -> Result<(), AppError> {
-    kasirmu_bridge::topology::persistence::compensate_workspace_diff(
-        &state.db_manager,
-        store_id,
-        creations,
-        snapshots,
-    )
-    .await
-    .map_err(Into::into)
-}
-
 /// Adapter over [`kasirmu_bridge::topology::persistence::topology_setting_key`].
 #[allow(dead_code)]
 pub(crate) fn topology_setting_key(branch_id: Option<&str>) -> Result<String, AppError> {
     kasirmu_bridge::topology::persistence::topology_setting_key(branch_id).map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::topology::persistence::template_save`].
-#[allow(dead_code)]
-pub(crate) fn template_save(
-    conn: &Connection,
-    topology_key: &str,
-    raw_name: &str,
-    payload: &Value,
-) -> Result<(), AppError> {
-    kasirmu_bridge::topology::persistence::template_save(conn, topology_key, raw_name, payload)
-        .map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::topology::persistence::template_load`].
-#[allow(dead_code)]
-pub(crate) fn template_load(
-    conn: &Connection,
-    topology_key: &str,
-    raw_name: &str,
-) -> Result<Option<Value>, AppError> {
-    kasirmu_bridge::topology::persistence::template_load(conn, topology_key, raw_name)
-        .map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::topology::persistence::template_list`].
-#[allow(dead_code)]
-pub(crate) fn template_list(
-    conn: &Connection,
-    topology_key: &str,
-) -> Result<Vec<String>, AppError> {
-    kasirmu_bridge::topology::persistence::template_list(conn, topology_key).map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::topology::persistence::template_delete`].
-#[allow(dead_code)]
-pub(crate) fn template_delete(
-    conn: &Connection,
-    topology_key: &str,
-    raw_name: &str,
-) -> Result<bool, AppError> {
-    kasirmu_bridge::topology::persistence::template_delete(conn, topology_key, raw_name)
-        .map_err(Into::into)
 }
 
 /// Adapter over [`kasirmu_bridge::topology::persistence::save_topology_json_at_key_with_revision`].
@@ -172,23 +99,6 @@ pub(crate) fn save_topology_json_at_key_with_revision(
         request,
         branch_registry,
         revision_ctx,
-    )
-    .map_err(Into::into)
-}
-
-/// Adapter over [`kasirmu_bridge::topology::persistence::validate_warehouse_capacity`].
-#[allow(dead_code)]
-pub(crate) fn validate_warehouse_capacity(
-    nodes: &[Value],
-    wires: &[Value],
-    tier: &kasirmu_core::subscription::SubscriptionTier,
-    resolved_issue_keys: &[String],
-) -> Result<(), AppError> {
-    kasirmu_bridge::topology::persistence::validate_warehouse_capacity(
-        nodes,
-        wires,
-        tier,
-        resolved_issue_keys,
     )
     .map_err(Into::into)
 }

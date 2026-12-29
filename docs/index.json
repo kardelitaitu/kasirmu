@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 198,
+   "lines": 211,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -44,7 +44,7 @@
     "5. Minted identities are never trimmed into another identity",
     "What this document is not"
    ],
-   "keywords": "adjust allow because bound cart check conditional core crates enforced exists fails foundation guard inventory kasirmu layer lines lokasi money must named negative opname pair penjualan platform products produk qty rejects retur sinkronisasi src stale still stok summary tests",
+   "keywords": "adjust because bound caller cart check conditional core crates enforced every exists fails foundation guard header inventory kasirmu lines lokasi named negative opname pair penjualan platform products produk qty quantity rejects retur sales sinkronisasi src still stok summary tests",
    "audited": "2026-10-19"
   },
   {
@@ -1275,7 +1275,7 @@
    "path": "docs/decisions/2026-08-09-sync-plan-gating.md",
    "class": "claims",
    "title": "ADR: Gate cloud sync behind a paid plan",
-   "lines": 125,
+   "lines": 133,
    "headings": [
     "ADR: Gate cloud sync behind a paid plan",
     "Problem",
@@ -1287,7 +1287,7 @@
     "Follow-ups",
     "Completed follow-up: Stripe subscription webhook wiring"
    ],
-   "keywords": "admin allowlisted api checkout core crates customer daemon deleted endpoint error events free grants harga invoice items kasirmu keep langganan local metadata middleware pelanggan price pro required requires server session set sinkronisasi src store tenant terminal toko v1",
+   "keywords": "admin allowlisted amendment api checkout core crates customer daemon endpoint error event free grants harga invoice items kasirmu langganan mapping metadata middleware pelanggan price pro required requires retry server session set sinkronisasi src store tenant terminal toko v1",
    "audited": "2026-10-11"
   },
   {
@@ -1637,7 +1637,7 @@
     "Phase 2/3 — Dashboard SPAs + API (Implemented)",
     "5. Open Questions"
    ],
-   "keywords": "access account astro billing cashier cloudflare count devices email history httponly invoice kasir langganan licence lisensi log login marketing page panel pengguna pos post public redirect single site status subscription tenant tests tier usage v1 web webhook worker",
+   "keywords": "access account astro billing cashier cloudflare count device devices email history httponly invoice kasir langganan licence lisensi log login page panel pengguna pos post redirect revoke single site status subscription tenant tests tier usage v1 web webhook worker",
    "audited": "2026-10-11"
   },
   {
@@ -1828,7 +1828,7 @@
    "path": "docs/decisions/2026-09-11-adr51-sealed-settings-ingest-policy.md",
    "class": "claims",
    "title": "ADR #51: Sealed Settings Ingest Policy",
-   "lines": 178,
+   "lines": 202,
    "headings": [
     "ADR #51: Sealed Settings Ingest Policy",
     "Context",
@@ -1837,7 +1837,7 @@
     "Accepted losses",
     "What this does not do"
    ],
-   "keywords": "accessor admits api bridge cli core crates device door egress kasirmu key lane lanes list local name never package platform raw read refusal rows server set sinkronisasi smtp src sync tests typed value",
+   "keywords": "admits api bridge cli core crates device door every funnel kasirmu key lane lanes list local name never package platform raw read refusal rows server set sinkronisasi src still sync tests typed value",
    "audited": "2026-10-11"
   },
   {
@@ -1882,7 +1882,7 @@
    "path": "docs/decisions/2026-09-19-adr54-google-sign-in.md",
    "class": "claims",
    "title": "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
-   "lines": 940,
+   "lines": 955,
    "headings": [
     "ADR #54: Google Sign-In — web sign-in/sign-up and desktop setup-wizard account linking",
     "1. Context",
@@ -1985,7 +1985,7 @@
     "Q4 — Is provisioning one row or keyed per terminal? [was deferrable] — DECIDED",
     "Amendment 2026-10-04 — an id whose uniqueness cannot be computed is not unique"
    ],
-   "keywords": "against app boot bootstrap bridge calls change claim column core crates data desktop every fails feature features five flow free fresh gate init install kasirmu key kuota langganan licence license link linked lisensi login lokasi makes merchant name needs never nothing owner pengguna primary product produk provision provisioned quota record region retry schema seed sentinel session set settings setup setupwizard sql src status step subscription tabletappshell tenant test toko tsx user v1 workspace workspaces",
+   "keywords": "account against app boot bootstrap bridge calls change claim column core crates data desktop every fails feature features five flow free fresh gate init install kasirmu key kuota langganan licence license link linked lisensi login lokasi makes merchant name needs never nothing owner pengguna primary product produk provision provisioned quota record region retry schema seed sentinel session set settings setup setupwizard sql src status step subscription tabletappshell tenant test toko tsx user v1 workspaces",
    "audited": "2026-10-11"
   },
   {
@@ -2038,7 +2038,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1438,
+   "lines": 1445,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -2733,7 +2733,7 @@
    "path": "docs/guides/developer/QUICKSTART.md",
    "class": "claims",
    "title": "Quickstart",
-   "lines": 389,
+   "lines": 390,
    "headings": [
     "Quickstart",
     "Prerequisites",
@@ -2796,7 +2796,7 @@
     "commands::browser (2)",
     "commands::bundles (6)",
     "commands::categories (4)",
-    "commands::currencies (6)",
+    "commands::currencies (5)",
     "commands::customers (7)",
     "commands::data (10)",
     "commands::edc (10)",
@@ -2858,7 +2858,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "active adr apps bindings both caller cancel card cart cashier check count create delete desktop device dinamis entity every generate gift jeda karyawan kategori key kuota langganan lanjutkan legal licence line lines lisensi listed local lokasi loyalitas module name number opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan persisted process produk profile quota rate read receipt record registered requires resolved resume retur return row sale sales scoped sections server session set sinkronisasi specta src status stock stok store struk summary table tablet tauri tenant token toko transfer update user variant workspace write",
+   "keywords": "account active adr apps assignment bindings blank both caller cancel card cart cashier check count create delete desktop device dinamis entity every gift instance jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed local lokasi loyalitas name opname order pajak pause payment pelanggan pembayaran pending pengguna penjualan pin process produk profile quota read receipt refused registered requires resolved resume retur returns row sale sales scoped sections server session set sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko update url user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -2899,7 +2899,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 355,
+   "lines": 358,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2921,7 +2921,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "apply because bindings call cart cashier dev diskon edc error event every fail function install kasirmu key load loaded log lua minor mode name never pajak path pos read refused register required script signature tax time v1 write",
+   "keywords": "apply because bindings call cart case cashier dev diskon edc error every fail function install invocation kasirmu key load loaded log lua mode name never pajak path pos read refused refuses register scripts signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3417,7 +3417,7 @@
    "path": "docs/guides/product/WHITEPAPER.md",
    "class": "claims",
    "title": "Whitepaper: kasir.mu Software Framework",
-   "lines": 149,
+   "lines": 152,
    "headings": [
     "Whitepaper: kasir.mu Software Framework",
     "Introduction",
@@ -3566,7 +3566,7 @@
     "Language",
     "Session Lock"
    ],
-   "keywords": "again applies available back backoff buttons cannot card cart cashier change enter lanjutkan left min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select size struk swipe tab table tap ticket urgent workspace",
+   "keywords": "above available buttons cannot card cart cashier change discount diskon enter lanjutkan left min name open pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select service size stored struk swipe tab table tap ticket urgent workspace",
    "audited": "2026-10-11"
   },
   {
@@ -3831,13 +3831,13 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3585,
+   "lines": 3586,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
     "The bundle build cannot run in this sandbox",
     "vitest list vs the files on disk — how to compare them correctly",
-    "The 9 pre-commit steps (source: .githooks/pre-commit)",
+    "The 10 pre-commit steps (source: .githooks/pre-commit)",
     "What CI actually runs",
     "CSS has no linter — verify stylesheets with the walker suites",
     "Lanes, chokepoints and parallel work",
@@ -3990,7 +3990,7 @@
    "path": "docs/operations/docker-deployment.md",
    "class": "claims",
    "title": "Docker Deployment Guide — Full-Stack kasir.mu",
-   "lines": 692,
+   "lines": 696,
    "headings": [
     "Docker Deployment Guide — Full-Stack kasir.mu",
     "Architecture Overview",
@@ -4029,7 +4029,7 @@
     "Security Notes",
     "Related"
    ],
-   "keywords": "adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host instead kasirmu licence lisensi migrate min missing name network never open ops ozpos parse password pengguna pocketbase pos private project rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 var variable yml",
+   "keywords": "above adr any api apply auth binary boot both cadangan cashier closed cloud compose config container data database default directory endpoint env every example fails fast file flag forwarded generate health healthy host instead kasirmu licence lisensi migrate name network never open ops ozpos parse password pengguna pocketbase pos private project rate read schema secret server set signing sinkronisasi src sync time tmp unset user v1 value var variable yml",
    "audited": "2026-10-11"
   },
   {
@@ -4174,7 +4174,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account anchored android apps asia automatically btn build button cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account active anchored android apps asia automatically btn build cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
    "audited": "2026-12-08"
   },
   {
@@ -6585,32 +6585,6 @@
    "audited": "2026-09-29"
   },
   {
-   "path": "docs/records/audits/2026-08/2026-08-15-unify-auth-and-sync.md",
-   "class": "records",
-   "title": "Unify Auth & Sync to Northflank",
-   "lines": 1037,
-   "headings": [
-    "Unify Auth & Sync to Northflank",
-    "1. Current State (Two Servers)",
-    "2. Target State (One Deployment, Two Functions)",
-    "3. Data Layout (Two Databases)",
-    "4. Unified Auth Flow",
-    "5. Sync Protocol (Unchanged)",
-    "6. Migration Plan",
-    "7. Code Changes Required",
-    "8. Environment Variables",
-    "9. API Endpoints (One Deployment)",
-    "10. Backward Compatibility",
-    "11. Security, Reliability & Growth",
-    "11.5 Post-Implementation Review (2026-08-15)",
-    "12. Risk Mitigation",
-    "13. Timeline",
-    "14. Success Criteria"
-   ],
-   "keywords": "key postgres report row sinkronisasi sqlite tenant test v1 webhook",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/2026-08/2026-08-30-glm-5.3-tauri-app-review.md",
    "class": "records",
    "title": "GLM-5.3 Tauri App Review — Journal",
@@ -6702,15 +6676,6 @@
    "audited": "2026-09-29"
   },
   {
-   "path": "docs/records/audits/2026-08/2026-08-31-glm-5.3f-crates-audit.md",
-   "class": "records",
-   "title": "2026 08 31 glm 5.3f crates audit",
-   "lines": 67,
-   "headings": [],
-   "keywords": "campaign driver findings fully hal original part scanner",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/2026-09/2026-09-28-api-reference-audit.md",
    "class": "records",
    "title": "api-reference.md — Full Audit (anchor-by-anchor, full audit mode)",
@@ -6742,26 +6707,6 @@
     "4. Conclusion"
    ],
    "keywords": "api check footer licence license lisensi live phase reference stamp",
-   "audited": "2026-09-29"
-  },
-  {
-   "path": "docs/records/audits/2026-09/2026-09-29-desktop-launch-integrity-label.md",
-   "class": "records",
-   "title": "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
-   "lines": 207,
-   "headings": [
-    "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
-    "0. Summary",
-    "1. Symptoms",
-    "2. What was ruled out, and why the first two theories were wrong",
-    "3. Root cause — measured",
-    "4. The fix",
-    "5. What this one ACL also explains",
-    "6. Reusable diagnostics",
-    "7. Recontextualising two earlier commits",
-    "8. Open, and unrelated to this fix"
-   ],
-   "keywords": "app build cargo dev error indexmap kasirmu tauri v1",
    "audited": "2026-09-29"
   },
   {
@@ -9941,20 +9886,6 @@
    "audited": "2026-12-25"
   },
   {
-   "path": "docs/records/audits/code-quality-2026-07-20.md",
-   "class": "records",
-   "title": "Code Quality Audit — 0.0.14",
-   "lines": 51,
-   "headings": [
-    "Code Quality Audit — 0.0.14",
-    "P36-1: Dead Code",
-    "P36-2: cargo doc Coverage",
-    "P36-3: TODO/FIXME/HACK Audit"
-   ],
-   "keywords": "adr deferred display enum fields found public test",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/completeness-check-was-incomplete.md",
    "class": "records",
    "title": "The completeness check that was itself incomplete, and the kill-test that caught it (round 304)",
@@ -11181,20 +11112,6 @@
     "Maintenance Protocol"
    ],
    "keywords": "badge cashier css features licence lisensi pos rem rgba settings text token",
-   "audited": "2026-09-29"
-  },
-  {
-   "path": "docs/records/audits/dev-experience-2026-07-20.md",
-   "class": "records",
-   "title": "Developer Experience Audit — 2026-07-20",
-   "lines": 80,
-   "headings": [
-    "Developer Experience Audit — 2026-07-20",
-    "P43-1: Pre-commit Hook Hardening",
-    "P43-2: Dev Setup Scripts",
-    "P43-3: Scripts Audit"
-   ],
-   "keywords": "branding cache check coverage generate keys sinkronisasi sync test",
    "audited": "2026-09-29"
   },
   {
@@ -13163,20 +13080,6 @@
    "audited": "2026-09-29"
   },
   {
-   "path": "docs/records/audits/observability/logging-2026-07-20.md",
-   "class": "records",
-   "title": "Structured Logging & Observability — 0.0.14",
-   "lines": 78,
-   "headings": [
-    "Structured Logging & Observability — 0.0.14",
-    "P33-1: Structured Logging",
-    "P33-3: Prometheus Metrics",
-    "P33-4: Alert Thresholds"
-   ],
-   "keywords": "check counter health pull request sinkronisasi sync total tracing",
-   "audited": "2026-09-29"
-  },
-  {
    "path": "docs/records/audits/once-queue-survives-clear.md",
    "class": "records",
    "title": "The once-queue survives clearAllMocks() (round 99)",
@@ -13453,29 +13356,6 @@
    ],
    "keywords": "branch cabang delete outlet scan section spec table tables test",
    "audited": "2026-10-15",
-   "token": "plan"
-  },
-  {
-   "path": "docs/records/audits/plan-product-images-review.md",
-   "class": "records",
-   "title": "Product Image Storage Plan - Review Summary",
-   "lines": 125,
-   "headings": [
-    "Product Image Storage Plan - Review Summary",
-    "Review Date: 2026-08-21",
-    "Executive Summary",
-    "✅ Consistency Check",
-    "✅ Technical Review",
-    "✅ Code Changes Required",
-    "✅ Risk Assessment",
-    "✅ Cost Impact",
-    "✅ Success Criteria",
-    "Reviewer Notes",
-    "Recommendation",
-    "Next Steps"
-   ],
-   "keywords": "add api core delete free produk server src tier v1",
-   "audited": "2026-09-29",
    "token": "plan"
   },
   {
@@ -16459,7 +16339,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 16593,
+   "lines": 16946,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16775,7 +16655,20 @@
     "Round 290 — the desktop tax doors (2026-12-28, kasirmu-app)",
     "Round 291 — the pair that finally sampled the shim campaign (2026-12-28, kasirmu-app)",
     "Round 292 — the desktop gift-card doors (2026-12-28, kasirmu-app)",
-    "Round 293 — the tablet gift-card doors (2026-12-28, kasirmu-app)"
+    "Round 293 — the tablet gift-card doors (2026-12-28, kasirmu-app)",
+    "Round 294 — the desktop auth doors (2026-12-28, kasirmu-app)",
+    "Round 295 — the desktop offline-queue doors (2026-12-28, kasirmu-app)",
+    "Round 296 — the desktop receivables doors (2026-12-28, kasirmu-app)",
+    "Round 297 — the tablet hardware doors (2026-12-29, kasirmu-app)",
+    "Round 298 - the manifest door, and two pre-flights nobody had asked",
+    "Round 299 - the nine location doors, on both shells at once",
+    "Round 300 - the eight shift doors, and the drawer that only closes once",
+    "Round 301 - the desktop promotion doors, ported from the tablet suite",
+    "Round 302 - the desktop receipt-format doors, ported from the tablet suite",
+    "Round 303 - the desktop history doors, ported from the tablet suite",
+    "Round 304 - the desktop local-payment doors, ported plus four gateway refusals",
+    "Round 305 - the pre-session picker suite was stale against the tier entitlement",
+    "Round 306 - the first full desktop-lib coverage baseline, and the ranking it bought"
    ],
    "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },
@@ -19686,6 +19579,125 @@
     "SLO Targets"
    ],
    "keywords": "build cache cashier check fails min opname pos push run rust stock stok v0 v1 v2 v4",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-2026-08-15-unify-auth-and-sync.md",
+   "class": "records",
+   "title": "Unify Auth & Sync to Northflank",
+   "lines": 1037,
+   "headings": [
+    "Unify Auth & Sync to Northflank",
+    "1. Current State (Two Servers)",
+    "2. Target State (One Deployment, Two Functions)",
+    "3. Data Layout (Two Databases)",
+    "4. Unified Auth Flow",
+    "5. Sync Protocol (Unchanged)",
+    "6. Migration Plan",
+    "7. Code Changes Required",
+    "8. Environment Variables",
+    "9. API Endpoints (One Deployment)",
+    "10. Backward Compatibility",
+    "11. Security, Reliability & Growth",
+    "11.5 Post-Implementation Review (2026-08-15)",
+    "12. Risk Mitigation",
+    "13. Timeline",
+    "14. Success Criteria"
+   ],
+   "keywords": "key postgres report row sinkronisasi sqlite tenant test v1 webhook",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-2026-08-31-glm-5.3f-crates-audit.md",
+   "class": "records",
+   "title": "2026 09 29 2026 08 31 glm 5.3f crates audit",
+   "lines": 67,
+   "headings": [],
+   "keywords": "campaign driver findings fully hal original part scanner",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-code-quality-2026-07-20.md",
+   "class": "records",
+   "title": "Code Quality Audit — 0.0.14",
+   "lines": 51,
+   "headings": [
+    "Code Quality Audit — 0.0.14",
+    "P36-1: Dead Code",
+    "P36-2: cargo doc Coverage",
+    "P36-3: TODO/FIXME/HACK Audit"
+   ],
+   "keywords": "adr deferred display enum fields found public test",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-desktop-launch-integrity-label.md",
+   "class": "records",
+   "title": "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
+   "lines": 207,
+   "headings": [
+    "Desktop launch failure — root cause: a Low Mandatory Level ACL on the checkout",
+    "0. Summary",
+    "1. Symptoms",
+    "2. What was ruled out, and why the first two theories were wrong",
+    "3. Root cause — measured",
+    "4. The fix",
+    "5. What this one ACL also explains",
+    "6. Reusable diagnostics",
+    "7. Recontextualising two earlier commits",
+    "8. Open, and unrelated to this fix"
+   ],
+   "keywords": "app build cargo dev error indexmap kasirmu tauri v1",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-dev-experience-2026-07-20.md",
+   "class": "records",
+   "title": "Developer Experience Audit — 2026-07-20",
+   "lines": 80,
+   "headings": [
+    "Developer Experience Audit — 2026-07-20",
+    "P43-1: Pre-commit Hook Hardening",
+    "P43-2: Dev Setup Scripts",
+    "P43-3: Scripts Audit"
+   ],
+   "keywords": "branding cache check coverage generate keys sinkronisasi sync test",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-logging-2026-07-20.md",
+   "class": "records",
+   "title": "Structured Logging & Observability — 0.0.14",
+   "lines": 78,
+   "headings": [
+    "Structured Logging & Observability — 0.0.14",
+    "P33-1: Structured Logging",
+    "P33-3: Prometheus Metrics",
+    "P33-4: Alert Thresholds"
+   ],
+   "keywords": "check counter health pull request sinkronisasi sync total tracing",
+   "audited": "2026-09-29"
+  },
+  {
+   "path": "docs/records/superseded/2026-09-29-plan-product-images-review.md",
+   "class": "records",
+   "title": "Product Image Storage Plan - Review Summary",
+   "lines": 125,
+   "headings": [
+    "Product Image Storage Plan - Review Summary",
+    "Review Date: 2026-08-21",
+    "Executive Summary",
+    "✅ Consistency Check",
+    "✅ Technical Review",
+    "✅ Code Changes Required",
+    "✅ Risk Assessment",
+    "✅ Cost Impact",
+    "✅ Success Criteria",
+    "Reviewer Notes",
+    "Recommendation",
+    "Next Steps"
+   ],
+   "keywords": "add api core delete free produk server src tier v1",
    "audited": "2026-09-29"
   },
   {

@@ -137,3 +137,7 @@ pub async fn create_faktur_pengganti_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "history_tests.rs"]
+mod tests;

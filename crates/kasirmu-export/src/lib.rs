@@ -405,13 +405,46 @@ pub fn write_analytics_bundle_csv(
         Ok((writer, path_str))
     };
 
-    // metadata.json
+    // metadata.json is the bundle's completeness marker, so it is
+    // written LAST: a directory holding metadata.json beside the
+    // section CSVs is a complete export. Remove any previous marker
+    // up front, so a refused export leaves no marker a directory
+    // reader could trust beside partial or stale sections.
     let meta_json = serde_json::to_string_pretty(&bundle.metadata)
         .map_err(|e| ExportError::Internal(format!("failed to serialize metadata: {e}")))?;
     let meta_path = root.join("metadata.json");
-    fs::write(&meta_path, meta_json)
-        .map_err(|e| ExportError::Internal(format!("failed to write metadata.json: {e}")))?;
-    files.push(meta_path.to_string_lossy().to_string());
+    remove_stale_bundle_file(&meta_path, "metadata.json")?;
+
+    // A re-export into the same directory overwrites non-empty
+    // sections in place, but an empty section writes nothing — so
+    // remove the previous export's file for every empty section, or
+    // its stale rows would sit beside the fresh metadata.json and
+    // read as part of this bundle.
+    for (name, is_empty) in [
+        ("daily_revenue.csv", bundle.daily_revenue.is_empty()),
+        ("weekly_revenue.csv", bundle.weekly_revenue.is_empty()),
+        ("monthly_revenue.csv", bundle.monthly_revenue.is_empty()),
+        ("top_products.csv", bundle.top_products.is_empty()),
+        ("hourly_heatmap.csv", bundle.hourly_heatmap.is_empty()),
+        (
+            "category_breakdown.csv",
+            bundle.category_breakdown.is_empty(),
+        ),
+        ("low_stock_alerts.csv", bundle.low_stock_alerts.is_empty()),
+        (
+            "category_popularity.csv",
+            bundle.category_popularity.is_empty(),
+        ),
+        ("category_forecast.csv", bundle.category_forecast.is_empty()),
+        (
+            "active_stock_alerts.csv",
+            bundle.active_stock_alerts.is_empty(),
+        ),
+    ] {
+        if is_empty {
+            remove_stale_bundle_file(&root.join(name), name)?;
+        }
+    }
 
     // One CSV per non-empty report section. Rows stream into the
     // BufWriter one at a time (O-L04: no unbounded accumulation);
@@ -614,7 +647,27 @@ pub fn write_analytics_bundle_csv(
         files.push(path_str);
     }
 
+    // Completeness marker last (see above); returned first to keep
+    // the established file-list order.
+    fs::write(&meta_path, meta_json)
+        .map_err(|e| ExportError::Internal(format!("failed to write metadata.json: {e}")))?;
+    files.insert(0, meta_path.to_string_lossy().to_string());
+
     Ok(files)
+}
+
+/// Remove a previous bundle file (`metadata.json` marker or a stale
+/// section CSV) from the export directory. Absence is fine; any other
+/// failure (e.g. a directory squatting on the name) refuses the
+/// export rather than leaving a stale file to be read as fresh.
+fn remove_stale_bundle_file(path: &std::path::Path, name: &str) -> Result<(), ExportError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(ExportError::Internal(format!(
+            "failed to remove stale {name}: {e}"
+        ))),
+    }
 }
 
 /// Write one bundle CSV section: header, rows, flush.

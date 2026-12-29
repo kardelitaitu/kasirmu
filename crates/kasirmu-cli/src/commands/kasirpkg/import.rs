@@ -483,6 +483,26 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
         };
         for (row, val) in payload.products.into_iter().enumerate() {
             let product: kasirmu_core::Product = decode_import_row(val, "products", row + 1)?;
+            // IMPORT-MONEY-SIGN-01 twin gap: the bridge import refuses a
+            // negative product price/cost by name, but this arm wrote both
+            // verbatim — price only stopped unnamed at the schema CHECK and
+            // cost (no CHECK) planted a negative margin basis. Refuse by
+            // name like the customer-balance gate below; the `?` rolls the
+            // whole import transaction back.
+            if product.price.minor_units < 0 {
+                anyhow::bail!(
+                    "package product {} carries negative price ({}); a product price cannot be negative. Nothing was imported.",
+                    product.sku,
+                    product.price.minor_units
+                );
+            }
+            if product.cost_minor < 0 {
+                anyhow::bail!(
+                    "package product {} carries negative cost ({}); a product cost cannot be negative. Nothing was imported.",
+                    product.sku,
+                    product.cost_minor
+                );
+            }
             {
                 // `?` on purpose: a non-UTF-8 currency is still a hard error
                 // and still aborts the whole import (RUST-07), and the old
@@ -562,6 +582,28 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
         )?;
         for (row, val) in customers.into_iter().enumerate() {
             let cust: kasirmu_core::Customer = decode_import_row(val, "customers", row + 1)?;
+            // IMPORT-CUSTOMER-BALANCE-SIGN-01 (bridge twin in
+            // `refuse_negative`): the INSERT arm below
+            // carries the package balance verbatim, and export reads
+            // through the floored customer projection, so a negative
+            // loyalty/total-spent value is a hand-edited package, never a
+            // real balance. Refuse by name like IMPORT-MONEY-SIGN-01
+            // instead of planting a stored negative every read must floor;
+            // the `?` rolls the whole import transaction back.
+            if cust.loyalty_points < 0 {
+                anyhow::bail!(
+                    "package customer {} carries negative loyalty points ({}); a customer balance cannot be negative. Nothing was imported.",
+                    cust.id,
+                    cust.loyalty_points
+                );
+            }
+            if cust.total_spent_minor < 0 {
+                anyhow::bail!(
+                    "package customer {} carries negative total spent ({}); a customer balance cannot be negative. Nothing was imported.",
+                    cust.id,
+                    cust.total_spent_minor
+                );
+            }
             let email_str = cust.email.map(|e| e.to_string());
             let phone_str = cust.phone.map(|p| p.to_string());
             let currency = if cust.currency.trim().is_empty() {
@@ -649,6 +691,28 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
                 // store's base-currency reports. Name the sale: a bare field name
                 // would not tell the operator which row of a multi-thousand-sale
                 // package to repair.
+                // CLI-IMPORT-SALE-NEGATIVE-UNIT-PRICE-01: the shared
+                // `validate_sale_money` behind `create_sale_in_tx` refuses a
+                // negative line total/tax/header total by name, but never
+                // sign-checks `unit_price` (only the +/- ceiling), and
+                // `sale_lines.unit_minor` has no CHECK -- so a hand-edited
+                // package planted a negative unit price under a positive
+                // line total, poisoning the receipt, margin reporting
+                // (`(unit_minor - cost) * qty`) and the sync payload. Every
+                // checkout door refuses a negative unit price (zero is a
+                // legitimate comped line); refuse by name here too. The
+                // bridge twin shares the core door and still accepts it --
+                // the durable fix belongs in `validate_sale_money`.
+                for line in &sale.lines {
+                    if line.unit_price.minor_units < 0 {
+                        anyhow::bail!(
+                            "importing sale {}: package sale line {} carries negative unit price ({}); a unit price cannot be negative. Nothing was imported.",
+                            sale.id,
+                            line.sku,
+                            line.unit_price.minor_units
+                        );
+                    }
+                }
                 let carried_lines = sale.lines.len() as i64;
                 if sale.line_count != carried_lines {
                     sales_with_line_count_drift += 1;
@@ -762,6 +826,27 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
     // every row, so an arm carrying more distinct admitted keys than
     // the table may hold is skipped AGGREGATED (one refusal, no
     // per-row work) rather than turning quadratic.
+    //
+    // CLI-IMPORT-TYPED-SETTINGS-01: `set_with_policy` then checked
+    // the KEY (policy, bounds, capacity) but never the typed VALUE,
+    // so this door admitted values the local tracked funnel and sync
+    // receiving door both refuse through `Settings::validated_value`:
+    // a negative `credit.max_limit` parses in the getter and checkout
+    // only enforces a ceiling above zero, so it read as NO ceiling; a
+    // non-numeric one errored the getter and blocked credit sales; a
+    // garbage `currency.default` re-denominated the store. An admitted
+    // row therefore asks the SAME typed-value gate first and stores
+    // its canonical value; a refusal is skipped with a warn naming
+    // the key (never the value), exactly like a policy refusal, so
+    // one bad row cannot abort the restore or be counted as written.
+    // Hazard keys are not asked: the policy refusal in
+    // `set_with_policy` keeps its established semantics and ordering,
+    // mirroring the sync receiving door. The terminal id is only the
+    // gate's non-empty identity check -- a package carries no origin
+    // terminal and nothing here stamps one. The funnel has since
+    // gained the same gate for filtering policies (its bridge twin
+    // still planted typed garbage), so this ask is now defence in
+    // depth with identical semantics, not the only barrier.
     let mut settings_skipped = 0usize;
     let mut settings_failed = 0usize;
     let mut settings_over_cap = false;
@@ -779,13 +864,31 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
             for val in settings {
                 match settings_row(val) {
                     Some((key, value)) => {
+                        let value = if is_portable_settings_key(key) {
+                            match Settings::validated_value(key, value, "kasirpkg-import") {
+                                Ok(canonical) => canonical,
+                                Err(_e) => {
+                                    // The gate error embeds the value;
+                                    // the warn names the key only, like
+                                    // every other settings refusal.
+                                    settings_skipped += 1;
+                                    tracing::warn!(
+                                        key = %key,
+                                        "settings row refused by the typed-value gate (skipped, batch continues)"
+                                    );
+                                    continue;
+                                }
+                            }
+                        } else {
+                            value.to_string()
+                        };
                         // CLI-A: a FAILED write must not be counted as
                         // imported, and a REFUSED row is not a failure
                         // either — the three outcomes stay distinct.
                         match Settings::set_with_policy(
                             &tx,
                             key,
-                            value,
+                            &value,
                             IngestPolicy::PortablePackage,
                         ) {
                             Ok(true) => total.set(total.get() + 1),
@@ -864,7 +967,7 @@ pub(crate) fn run_import_kasirpkg_with_owner_flag(
         );
     } else if settings_skipped > 0 {
         eprintln!(
-            "  {settings_skipped} settings row(s) skipped: secrets, device-bound ids \n             (machine_id, sync_terminal_id, local_api.secret, license.*, \n             gateway keys) and lifecycle-manager keys (local_api.*, lan_server.*) \n             never travel in a portable package (MED-2 / ingest policy)."
+            "  {settings_skipped} settings row(s) skipped: secrets, device-bound ids \n             (machine_id, sync_terminal_id, local_api.secret, license.*, \n             gateway keys) and lifecycle-manager keys (local_api.*, lan_server.*) \n             never travel in a portable package (MED-2 / ingest policy), and \n             typed values the readers cannot use (e.g. a negative \n             credit.max_limit) are refused rather than stored verbatim."
         );
     }
     if sales_skipped_total > 0 {

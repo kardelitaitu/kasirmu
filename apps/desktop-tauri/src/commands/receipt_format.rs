@@ -7,7 +7,7 @@
 //! like fiscal/payment entity-layer authoring. Layout (presentational)
 //! is writable at the workspace layer of the session's store db.
 //!
-//! Read: `settings:read`. Write: `settings:edit` + the ADR #47
+//! Read: `settings:read` + ADR #47 on named locations. Write: `settings:edit` + ADR #47
 //! location-resource gate (the workspace layer is keyed by the session's
 //! primary location id).
 //!
@@ -21,6 +21,9 @@
 //! resolves them.
 
 use tauri::State;
+
+#[allow(unused_imports)] // sibling receipt_format_tests.rs depends on it
+use kasirmu_core::db::Store;
 
 use kasirmu_core::db::receipt_formats::EffectiveReceiptFormat;
 
@@ -103,3 +106,7 @@ pub async fn set_receipt_content_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "receipt_format_tests.rs"]
+mod tests;

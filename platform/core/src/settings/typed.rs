@@ -231,8 +231,12 @@ impl Settings {
 
     /// Margin from paper top edge in mm. Default `"0"`.
     pub fn get_receipt_margin_top(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_TOP)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -243,8 +247,12 @@ impl Settings {
 
     /// Margin from paper bottom edge in mm. Default `"0"`.
     pub fn get_receipt_margin_bottom(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_BOTTOM)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -255,8 +263,12 @@ impl Settings {
 
     /// Margin from paper left edge in mm. Default `"0"`.
     pub fn get_receipt_margin_left(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_LEFT)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -267,8 +279,12 @@ impl Settings {
 
     /// Margin from paper right edge in mm. Default `"0"`.
     pub fn get_receipt_margin_right(conn: &Connection) -> Result<i64, PlatformError> {
+        // Negative margins fold to 0 like garbage: the scoped layout
+        // write path refuses them, so admitting one here would put a
+        // layout its own write path rejects into the effective format.
         Ok(Self::get(conn, keys::RECEIPT_MARGIN_RIGHT)?
             .and_then(|v| v.parse().ok())
+            .filter(|mm: &i64| *mm >= 0)
             .unwrap_or(0))
     }
 
@@ -353,10 +369,14 @@ impl Settings {
         Self::set(conn, keys::CREDIT_ENABLED, if enabled { "1" } else { "0" })
     }
 
-    /// Get credit reminder interval in hours.
+    /// Get credit reminder interval in hours. A negative stored
+    /// value folds to the 24h default like garbage: the settings
+    /// card refuses to save a negative interval, so surfacing one
+    /// would show a value the operator cannot re-save.
     pub fn get_credit_reminder_interval(conn: &Connection) -> Result<i64, PlatformError> {
         Ok(Self::get(conn, keys::CREDIT_REMINDER_INTERVAL)?
             .and_then(|v| v.parse().ok())
+            .filter(|hours: &i64| *hours >= 0)
             .unwrap_or(24))
     }
 
@@ -408,6 +428,10 @@ impl Settings {
     }
 
     /// Get the sync API key (transparently decrypted).
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -423,6 +447,7 @@ impl Settings {
             )
         })
         .transpose()
+        .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the sync API key (transparently encrypted at rest).
@@ -451,6 +476,10 @@ impl Settings {
 
     /// Get the registered sync terminal device secret (ADR sync-auth-hardening
     /// P3). Transparently decrypted. `None` when not paired yet.
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -467,6 +496,7 @@ impl Settings {
                 )
             })
             .transpose()
+            .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the registered sync terminal device secret (ADR sync-auth-hardening P3).
@@ -540,6 +570,10 @@ impl Settings {
     }
 
     /// Get the PostgreSQL password (transparently decrypted).
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -555,6 +589,7 @@ impl Settings {
             )
         })
         .transpose()
+        .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the PostgreSQL password (transparently encrypted at rest).
@@ -608,15 +643,28 @@ impl Settings {
 
     /// Get the Redis cache TTL in seconds.
     ///
-    /// Returns an error if the stored value cannot be parsed as a u64.
+    /// Returns an error if the stored value cannot be parsed as a u64,
+    /// or exceeds one day: this TTL is the only bound on stale
+    /// product-price/inventory cache entries (sync-applied changes
+    /// never invalidate Redis), so an absurd admitted value would
+    /// cache money/stock effectively forever. Refusing matches the
+    /// unparseable case — the desktop caller falls back to 300s.
     pub fn get_redis_cache_ttl(conn: &Connection) -> Result<u64, PlatformError> {
         let val = Self::get(conn, keys::REDIS_CACHE_TTL)?;
-        val.as_deref().unwrap_or("300").parse().map_err(|_| {
+        let ttl: u64 = val.as_deref().unwrap_or("300").parse().map_err(|_| {
             PlatformError::Internal(format!(
                 "invalid redis cache TTL: {}",
                 val.as_deref().unwrap_or("(missing)")
             ))
-        })
+        })?;
+        if ttl > 86_400 {
+            return Err(PlatformError::Internal(format!(
+                "invalid redis cache TTL: {} exceeds one day ({})",
+                ttl,
+                keys::REDIS_CACHE_TTL
+            )));
+        }
+        Ok(ttl)
     }
 
     /// Set the Redis cache TTL in seconds.
@@ -681,6 +729,10 @@ impl Settings {
     }
 
     /// Get the exchange rate API key (transparently decrypted).
+    /// A blank stored value (empty or whitespace-only, legacy
+    /// plaintext or ciphertext of blanks) reads as absent (`None`):
+    /// a blank credential is no credential. Padded real values read
+    /// verbatim.
     ///
     /// Fails closed on a value that has ciphertext shape but decrypts
     /// under no derivation (see [`decrypt_or_fail_closed`]).
@@ -696,6 +748,7 @@ impl Settings {
             )
         })
         .transpose()
+        .map(|v| v.filter(|s| !s.trim().is_empty()))
     }
 
     /// Set the exchange rate API key (transparently encrypted at rest).

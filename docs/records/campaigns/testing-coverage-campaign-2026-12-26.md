@@ -16544,7 +16544,7 @@ Four door cases on a provisioned store (owner `staff-gift` + one completed `sale
 1. **read doors** — empty list; issue `GC-DOOR-1` (10,000 IDR, active, one transaction); get by
    number AND by id; an unknown number answers `None` (not an error); status-filtered list has one;
    balance reports 10,000 / IDR / active.
-2. **value doors** — top-up 2,000 → 7,000; freeze makes status `frozen` and a redeem refuses;
+2. **value doors** — issue a second card at 2,000, top up 5,000 → 7,000; freeze makes status `frozen` and a redeem refuses;
    unfreeze returns `active`; the balance is still 7,000, so a refused redemption moved no money.
 3. **redeem refusals** — a redemption outside settlement refuses and the message names
    "settlement"; a negative top-up, a zero-value issue, a duplicate number and a ghost freeze all
@@ -16590,3 +16590,356 @@ Lessons:
 - A regex-driven reorder is a bad tool for multi-line calls: three of them survived the first pass
   and the redeem call came out as `(sale, card, amount, …)`, which failed with `invalidsession`
   because the sale id was read as a token.
+
+## Round 294 — the desktop auth doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/auth.rs` measured **0/117** — eleven generated doors over
+`kasirmu_bridge::auth`, with no desktop suite at all (the auth domain in
+`scripts/shell-shims/manifest.json` listed only `mobile: auth_tests`). The tablet suite had long
+pinned the same bodies through its own doors; the desktop surface had never resolved a context.
+
+Wiring is generator-owned: `"test_modules": {"desktop": "auth_tests", "mobile": "auth_tests"}`
+then `python3.12 scripts/dev/gen-shell-shims.py` produced exactly the four-line
+`#[cfg(test)] #[path = "auth_tests.rs"] mod tests;` block, and `verify-shell-shims` stayed OK.
+
+Four door cases on a provisioned identity db (one `auth-owner` account):
+
+1. **pre-login reads** — `staff_check_username` answers `proceed: true` for an existing account AND
+   for a ghost (STAFF-06: the door enumerates nothing), a blank username refuses as `Invalid`, and
+   `has_users` reports the seeded account.
+2. **login refusals** — a ghost username and a wrong PIN both refuse (the fixture hash is not a
+   real PIN verifier).
+3. **session doors** — unknown token: `verify_pin`, `session_keepalive`, `refresh_picker_ticket` are
+   `InvalidSession`, `create_session` refuses a forged picker ticket before touching the db, and
+   `destroy_session` answers Ok (a replayed logout is a deliberate no-op).
+4. **org doors** — `list_organizations` enumerates the baseline legal entity
+   (`default:default-legal-entity`, "Default Legal Entity" — the tenant-qualified id, not `default`),
+   while `switch_organization` and `impersonate_user_scoped` refuse an unknown token.
+
+| Before | After |
+|---|---|
+| 0/117 lines (0.0%) | **106/117 (90.6%)** |
+| no suite | 4 door cases |
+
+The eleven dark lines left are the eleven `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- A pre-auth door is testable without credentials at all: `check_username` and `has_users` answer
+  from the identity db, and the "always proceeds" contract is an assertion worth pinning because it
+  is the account-enumeration defence.
+- The org id is TENANT-QUALIFIED (`default:<entity>`): the bare `default` id belongs to the local
+  store, not the legal entity.
+
+## Round 295 — the desktop offline-queue doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/offline.rs` measured **0/109** — nine generated doors — and its
+module doc named an `offline_tests.rs` that did not exist (the phantom-suite pattern, fifth time
+this campaign). The tablet twin has a round-14 doors suite, so it was ported: four cases covering
+enqueue/list/summary, delete + requeue, a retry with no cloud configuration, and the SYNC_MANAGE
+refusal for every queue door.
+
+**Port break:** the desktop takes the domain argument FIRST on three doors
+(`enqueue_offline_scoped(args, token, state)`, `delete_offline_item_scoped(id, token, state)`,
+`requeue_remote_failure_scoped(args, token, state)`), while the tablet takes `session_token` first
+on all nine. A balanced-paren reorder script (`split_top` + depth scan) rewrote every call site
+safely; two `use` blocks then collided because the extracted section carried its own imports.
+
+| Before | After |
+|---|---|
+| 0/109 lines (0.0%) | **99/109 (90.8%)** |
+| no suite | 4 door cases |
+
+The nine dark lines left are the nine `#[tauri::command]` attribute lines.
+
+Lessons:
+
+- The doc-comment claim "the three `run_*` adapters that `offline_tests.rs` calls directly" is a
+  testable statement, and it was false on this shell — grep for the sibling suite name before
+  believing a module header.
+- Reordering call arguments with regex works only for single-line calls; a balanced-paren splitter
+  handles `enqueue_args(…, Some("critical"))` where `[^)]*` does not.
+
+## Round 296 — the desktop receivables doors (2026-12-28, kasirmu-app)
+
+`apps/desktop-tauri/src/commands/receivables.rs` measured **0/106** — the last generated domain with
+no shell suite on either side. Eight doors, all delegates to `kasirmu_bridge::receivables`, gated
+`receivables:view` / `:collect` / `:create` / `:writeoff`.
+
+Four door cases on a provisioned fixture:
+
+1. **read doors** — empty list; create 50,000 IDR (open, paid 0, balance = amount, customer id);
+   the open filter lists it and the paid filter does not; the per-customer list has it; get by id;
+   a ghost id answers None; the customer summary reports `open_count 1` / 50,000 outstanding /
+   `has_overdue false`.
+2. **payment door** — 20,000 records as `partial` with a 30,000 balance, the remaining 30,000
+   settles it to `paid`, and a further payment on a settled receivable refuses.
+3. **write-off + aging** — the aging report puts the open balance in a bucket, `write_off` moves one
+   receivable to `written_off`, the open filter then lists only the kept one, and the aging total
+   drops to the kept 10,000.
+4. **refusals** — six doors refuse an unknown session with `InvalidSession`; the status filter
+   rejects `bogus` as `Invalid`; a create against a ghost customer fails; a declared `USD` on an IDR
+   store is refused by the derived-currency gate.
+
+| Before | After |
+|---|---|
+| 0/106 lines (0.0%) | **98/106 (92.5%)** |
+| no suite | 4 door cases |
+
+The eight dark lines left are the eight `#[tauri::command]` attribute lines.
+
+Three fixture facts that each cost a run:
+
+- The receivable doors read the **GLOBAL** db (`ctx.lock_global()`), not the session store — the
+  default currency and the customer row must both live in the global connection, or create refuses
+  "this store has no configured currency (currency.default)".
+- `ReceivableAgingReport` has `summary` (Vec<ReceivableAgingBucket>), not `buckets`, and the totals
+  are `total_outstanding_minor` — one bucket per CURRENCY (AR-AGING-MIXED-CURRENCY-01).
+- A due date in the past makes `has_overdue` true on the summary; the fixture uses 2027-02-01 so the
+  clean-reading assertion is about the field, not about today.
+
+## Round 297 — the tablet hardware doors (2026-12-29, kasirmu-app)
+
+`apps/mobile-tauri/src/commands/hardware.rs` measured **25/143 (17.5%)**: its 500-line
+`hardware_tests.rs` pinned wire shapes and only two doors (`print_receipt_scoped` faulted printer,
+print sales receipt session-before-printer). The other ten doors had never run.
+
+Four cases in a nested `doors` module on a provisioned fixture whose HAL registry holds NO devices —
+which is exactly the state each door must refuse cleanly:
+
+1. **drawer + slips** — `open_cash_drawer_scoped` answers "no cash drawer registered as
+   'drawer-9'"; the EDC settlement slip and the Kasbon slip both refuse with no printer; a slip
+   carrying `printer_target: "printer-office"` names that printer in its refusal.
+2. **scanner doors** — list is empty on a device-less registry; starting an unknown scanner refuses;
+   `stop_scanner_scoped` with nothing running is a successful no-op.
+3. **display + discovery** — list empty; showing on an unknown display refuses; clearing an unknown
+   display succeeds (idempotent, what a screen switch needs); discovery answers `Ok([])` on a runner
+   with no USB host mode — never an invented device.
+4. **unknown session** — eight doors answer `InvalidSession`.
+
+| Before | After |
+|---|---|
+| 25/143 lines (17.5%) | **131/143 (91.6%)** |
+| suite 34 cases | 37 cases |
+
+The twelve dark lines left are the twelve `#[command]` attribute lines.
+
+Lessons:
+
+- A DTO-heavy shell suite can look substantial and leave every door dark: the tell here was 34
+  cases and 17.5% lines.
+- A device-less registry is a legitimate fixture, not a gap: every door has a refusal to pin, and
+  that refusal is what the setup wizard shows the operator.
+
+## Round 298 - the manifest door, and two pre-flights nobody had asked
+
+Goal round 36. The tablet updater module measured 381/701 lines (54.3%): the 2,386-line suite beside it is almost entirely PURE (version comparison, asset selection, digest shape, storage maths, wire keys), and every door body had never run. The reason is structural: start_apk_download and prepare_and_launch_update take app: AppHandle (the Wry runtime), so a mock app cannot call them.
+
+check_app_update, however, takes only a session, an optional manifest URL and the state. And validate_update_url accepts LOOPBACK http (crates/kasirmu-bridge/src/updater_guard.rs:50). So one local socket drives the whole door.
+
+### What the four cases pin
+
+- the_manifest_door_reports_a_newer_release_from_a_loopback_server - a served manifest (version 9.9.9, notes, two platforms) produces update_available, latest_version 9.9.9, release_notes, and current_version == env!(CARGO_PKG_VERSION).
+- a_custom_manifest_needs_the_edit_grant_and_a_trusted_url - a reports:view session is PermissionDenied for a caller-supplied URL (settings:edit) while the default URL is only settings:read; http://example.test is refused as Invalid (not loopback); an unknown token is InvalidSession.
+- a_manifest_that_is_not_json_is_refused - the read path must error, never read as up-to-date.
+- both_storage_pre_flights_name_the_shortfall - ensure_storage_for_download refuses an impossible APK with InsufficientStorage{required_mb, available_mb} and required > available; zero bytes stands aside (size unknown); ensure_storage_for_backup refuses the same way; an ABSENT leaf still probes its volume (statvfs walks to the parent), so a pre-flight before mkdir checks the real disk.
+
+### Measured
+
+updater.rs 381/701 (54.3%) -> 435/701 (62.1%), +54 lines, true-dark 238 -> 196. Suite 90 -> 94, 94/94 green. Report /Volumes/External/kasirmu-tmp/upd36.json, measured with CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target-r36 cargo llvm-cov nextest -p kasirmu-mobile --all-features -E test(commands::updater).
+
+The remaining 196 dark lines are the two AppHandle doors (start_apk_download :843-1127, the resume loop and progress emitter; prepare_and_launch_update :1397-1490, the VACUUM INTO snapshot) plus five notification-only arms. That is a genuine boundary, not a gap: the body needs a real AppHandle for app.path(), so it is untestable without a production refactor.
+
+### Lessons
+
+1. A 2,386-line suite is not evidence of a covered module: check the door/wrapper ratio before the line count. Pure helpers can dominate a file's tests while every command body stays dark.
+2. The one door in a module that does NOT take AppHandle is the seam; grep the signatures for AppHandle and split the module there.
+3. statvfs on a nonexistent path succeeds by walking to the parent, so an absent directory is NOT a probe failure - a fail-open assertion written that way is wrong and fails loudly (it did).
+
+Commit: test(coverage): drive the manifest check and both storage pre-flights.
+
+## Round 299 - the nine location doors, on both shells at once
+
+Goal round 37. The locations domain was measured 0/107 in BOTH shells and carried no test_modules entry in scripts/shell-shims/manifest.json, so the generator had never mounted a suite on either side. Its nine doors are pure delegations to kasirmu_bridge::locations, and the signatures agree door for door across desktop and tablet - so one file serves both.
+
+Wiring: test_modules {desktop: locations_tests, mobile: locations_tests} inserted as TEXT, then python3.12 scripts/dev/gen-shell-shims.py produced exactly the four-line module block on both generated files and verify-shell-shims answered OK. The same 240-line suite is checked in for each shell.
+
+### What the four cases pin
+
+1. reads - list contains the provisioned location, get_primary returns it, get_profile returns it with is_primary, and an unknown id reads as None (not an error).
+2. create + update - a name-only create takes the documented defaults (currency USD, timezone UTC, is_primary false), appears in the list, then an update moves name/address/tax/currency/timezone and a reread confirms; an unknown id refuses.
+3. promote + delete - promotion moves the primary flag (only one location is primary), the newly-primary branch itself REFUSES deletion (validation error on id: cannot delete the primary location), a fresh branch deletes cleanly, and a second delete refuses.
+4. ticket prefix - get answers None on a fresh branch, set of ' kds-a ' returns Some(KDS-A) (the door echoes the core's trim+uppercase), a reread agrees, a whitespace prefix clears the column, an unknown id refuses, and a settings:read session may read while all five write doors answer PermissionDenied.
+
+### Measured
+
+locations.rs 0/107 (0.0%) -> 98/107 (91.6%) in each shell, suite 4/4 on desktop and 4/4 on tablet. Report /Volumes/External/kasirmu-tmp/loc37.json.
+
+### Facts that cost a failed run each
+
+- resolve_scope opens the SESSION's store database, so the fixture must open store-a through the manager and seed the provisioned baseline there; a global-only fixture answers default tenant subscription not found on create.
+- The provisioned location is PINNED by baseline rows (workspace instances, grants), so it is not deletable; the deletable branch has to be created by the door.
+- There is no location row in the baseline for a prefix to attach to: the create door is the only writer of one, and get_location_ticket_prefix answers None for a missing row rather than refusing.
+- list_locations_scoped is gated on settings:read (not :edit), so it is NOT part of the write-refusal matrix.
+- seed_provisioned_baseline takes &Connection, while open_store returns Arc<Mutex<Connection>> - lock it first.
+
+Commit: test(coverage): drive the nine location doors on both shells.
+
+## Round 300 - the eight shift doors, and the drawer that only closes once
+
+Goal round 38. The shifts domain is generated into both shells and measured 0/94 in each: no shell had ever resolved a session against kasirmu_bridge::shifts, and the bridge suite beside it covers the Store calls only. The generated signatures agree, so one file serves desktop and tablet.
+
+Wiring: test_modules {desktop: shifts_tests, mobile: shifts_tests} inserted as TEXT under the shifts domain, python3.12 scripts/dev/gen-shell-shims.py produced the four-line module block on both files, verify-shell-shims: OK.
+
+### What the four cases pin
+
+1. open, read back, close - a fresh store has no active shift; open 50,000 attributes the cashier to the SESSION user and the terminal to the SESSION terminal while the caller-claimed terminal_id in the args is IGNORED; a second open for the same cashier is refused (user already has an open shift); get by id; close 55,000 records status closed, closing_balance 55,000, cash_difference +5,000 (an over drawer is positive), notes and closed_at; the active read is then empty and a second close is refused.
+2. list + report after a close - list answers exactly the one shift; the report's shift id agrees and its zero-sales shape holds (sale_count 0, empty payment/hourly/payout lists, cogs 0); get_shift_expected_cash REFUSES on a closed shift (its stored figure is final by design); an unknown shift id reads as None.
+3. a payout lowers the drawer - expected cash 100,000 before, a 25,000 safe drop, expected cash 75,000 after and total_payouts 25,000, the report carries one payout; a zero amount is AppError::Invalid before the store; an unknown shift cannot take a payout.
+4. gates - a reports:view session is PermissionDenied on open/close/list/get/report/expected/payout, while get_active_shift is deliberately UNGATED (the session identity scopes the row) and answers None; an unknown token is InvalidSession.
+
+### Measured
+
+shifts.rs 0/94 (0.0%) -> 86/94 (91.5%) in EACH shell; 4/4 on desktop, 4/4 on tablet. Report /Volumes/External/kasirmu-tmp/shifts38.json.
+
+### Facts that cost a run each
+
+- open_shift validates the cashier against the STORE users table, so the fixture has to insert roles + users into the store db; calling Store::seed_default_roles there fails FOREIGN KEY constraint (787) because the store db has no legal-entity row to carry it.
+- The args struct carries a legacy terminal_id field that is IGNORED on purpose - assert the SESSION terminal, not the claimed one.
+- rustfmt turned the prefix case into a reserved keyword: a local named final is E0728; rename it.
+- A literal backslash-escaped JSON string inside a Rust string literal needs the escapes in the FILE, not in the generator: replacing text through a JS template dropped them and produced an unknown prefix error.
+
+Commit: test(coverage): drive the nine shift doors on both shells. (Subject as landed; each shell's `shifts.rs` has eight doors, corrected 2026-12-29.)
+
+## Round 301 - the desktop promotion doors, ported from the tablet suite
+
+Goal round 39. promotions.rs was 0/89 in the desktop shell while the tablet copy measured 61/89: the tablet suite had been written against the generated module (epilogue-wired) and never ported. The generated signatures agree door for door, so the port is a copy plus one import.
+
+Wiring: test_modules {desktop: promotions_tests} inserted under the promotions domain (mobile keeps its epilogue mount, so it must NOT take a generated module), python3.12 scripts/dev/gen-shell-shims.py produced the four-line block on the desktop file only, verify-shell-shims: OK.
+
+### What the eight cases pin
+
+- Four shape pins: a minimal CreatePromotionArgs JSON takes the documented defaults (active true, min_order_minor 0, description empty), the all-fields spelling deserializes every optional, an explicit inactive survives, and Debug is derived.
+- create with an unknown promo_type is refused THROUGH the door (the refusal is validation on the promo_type field, not a stored zero-value rule).
+- a Staff session is denied on all four writes (create/update/delete/apply) - the update case is driven with a promotion the owner really created, so the refusal is the gate, not a shape problem.
+- the owner's write path really writes: create, read back, rename via update, delete, and get-after-delete answers None (the delete took effect in the store, not merely answered Ok).
+- R10 gate-ORDER: with the store pointed at a FILE (so open_store must fail), an unauthorised caller is refused by the GATE (PermissionDenied), not by the store (Internal opening store db) - the control asserts resolve_store really fails, or the test proves nothing.
+
+### Measured
+
+desktop promotions.rs 0/89 (0.0%) -> 61/89 (68.5%), 8/8 green; the tablet twin reads the same 61/89. Report /Volumes/External/kasirmu-tmp/promo39.json.
+
+The remaining 28 lines are the two sale-side doors (desktop `apply_promotion_scoped` at promotions.rs:86 and `get_sale_promotions_scoped` at promotions.rs:106; line attribution corrected 2026-12-29), which need a store db carrying a sale row and a promotion row - a deeper fixture than this port.
+
+### Lessons
+
+1. A 0.0% module next to a covered twin is usually a WIRING gap, not a test-writing gap: check the shell's epilogue/test_modules before designing cases.
+2. The generator can mount only one mod tests per generated file; a shell whose epilogue already mounts one cannot also take a test_modules entry (duplicate module name).
+3. A port is a measurement, not a landing: the five dark doors were invisible in the tablet number until the desktop port reproduced it exactly.
+
+Commit: test(coverage): port the promotion door pins to the desktop shell.
+## Round 302 - the desktop receipt-format doors, ported from the tablet suite
+
+Goal round 40. receipt_format.rs was 0/48 in the desktop shell while the tablet twin's suite (272 lines, five tokio cases) had never been ported - the same wiring gap as the promotion doors, one round later. The desktop file is a Wave D shim (its own doc comment promises that `use super::*` in receipt_format_tests.rs still resolves), so the port is a copy, one import, and the sibling mod tests tail.
+
+Wiring: copied apps/mobile-tauri/src/commands/receipt_format_tests.rs to apps/desktop-tauri/src/commands/receipt_format_tests.rs (this module is NOT generated by scripts/dev/gen-shell-shims.py - there is no manifest domain - so the mount is the hand-written tail block), appended the four-line #[cfg(test)] #[path = "receipt_format_tests.rs"] mod tests; and added the one import the tablet file got through its own production file: use kasirmu_core::db::Store; (marked allow(unused_imports) with the sibling reason, exactly the pattern refunds.rs uses).
+
+### What the five cases pin
+
+- read falls back to the LEGACY keys with ReceiptSource::Legacy provenance, and the legacy row is written into the STORE db resolve_scope opens (not the global one).
+- the layout write scopes to the store location and read-back agrees: paper width, copies, footer note survive a round trip, and a second read with no terminal id sees the same workspace layer.
+- a Staff session without settings:edit is refused by the GATE (AppError::PermissionDenied), not by the store.
+- the content write targets the linked LEGAL ENTITY and read-back agrees (content_source Entity, three required fields, comma separator) - the fixture re-seeds the provisioned baseline because fresh_db is deliberately unprovisioned.
+- the content write fails CLOSED when the session's location has no legal entity linked.
+
+### Measured
+
+apps/desktop-tauri/src/commands/receipt_format.rs 0/48 (0.0%) -> 45/48 (93.8%), 5/5 green. Report /Volumes/External/kasirmu-tmp/rf40.json (cargo llvm-cov -p kasirmu-app --lib -- receipt_format).
+
+### Lessons
+
+1. A hand-written desktop shim still names its sibling test file in its module doc - the doc comment is the port checklist (refunds.rs and receipt_format.rs both say so).
+2. The generated-shim manifest is not the only mount: modules with no domain entry mount their suite through the tail block, so grep the desktop file for a tests tail before touching the generator.
+
+Commit: test(coverage): port the receipt-format doors to the desktop shell.
+## Round 303 - the desktop history doors, ported from the tablet suite
+
+Goal round 41. history.rs was 0/82 instrumented lines in the desktop shell while the tablet suite (910 lines, 8 tokio door cases plus DTO pins) was mounted and green on the mobile side. The desktop file is a Wave F shim whose doc comment names the sibling: the port is a copy, two adaptations, and the tail mount.
+
+### What the port needed
+
+- The tablet's history_tests.rs built SaleListItem with seven fields; the DESKTOP re-export is kasirmu_reporting::history::SaleListItem, which has since grown display_code and faktur_pajak. Both literals in the ported suite now carry the two None fields. (The tablet side compiles because its own history.rs still declares a LOCAL SaleListItem with the older shape - the port is not a rename, it crosses two DTO generations.)
+- The tablet file already declares its imports mid-file, just above history_state; my first copy prepended a second set at the top and hit E0252 twice (migrations, StoreDatabaseManager). Only the Store line belongs at the top, because use super::* no longer brings it on desktop.
+
+### What the suite pins
+
+- five gate cases: list_sales and get_sale need sales:view, export_daily_summary, export_sales_by_hour and export_eod_report need reports:export - deny leg first, refusal text checked for leaked token/pin/row values, allow leg with the identical fixture one role apart.
+- the EOD report never sums across currencies: the headline is one currency's slice (IDR 500 000 beats USD 5 000), and two known-hazard legs pin that daily totals count voided sales as revenue while the EOD header and payment breakdown use different day boundaries.
+- two Faktur Pajak doors added by this round (the tablet suite never drove them): stamp_faktur_pajak_scoped and create_faktur_pengganti_scoped both refuse a session with no permissions before any sale or DJP config is read.
+
+### Measured
+
+apps/desktop-tauri/src/commands/history.rs 0/82 (0.0%) -> 75/82 (91.5%), 21/21 green. Report /Volumes/External/kasirmu-tmp/hist41b.json (cargo llvm-cov -p kasirmu-app --lib -- 'history::').
+
+### Lessons
+
+1. A tablet suite that mounts cleanly is not proof it ports: it resolves super::* against the TABLET production file, which may declare local DTOs of an older shape than the bridge type the desktop shim re-exports.
+2. Duplicate imports in a ported file fail at the mid-file block, not the head - the original file may carry use statements anywhere Rust allows them.
+3. The two Faktur doors stayed dark in the tablet suite for a reason (they need a stamped-sale fixture); their GATE refusal is still worth two cases because it is the leg a missing check cannot pass.
+
+Commit: test(coverage): port the history doors to the desktop shell.
+## Round 304 - the desktop local-payment doors, ported plus four gateway refusals
+
+Goal round 42. local_payment.rs was 0/89 instrumented lines in the desktop shell while the tablet suite (four tokio cases + one wire pin) sat mounted and green. Signatures agreed door for door, so the rails half was a straight copy with the tail mount; the tablet suite only drives the two RAIL doors, which is why the port alone reached just 32/89.
+
+### The adapter-free port
+
+local_payment_tests.rs copied unchanged (no import edits, no DTO drift - the rail DTO is the same bridge re-export on both shells), plus the four-line #[cfg(test)] #[path] mod tests; tail. Four tokio cases and one #[test] pin: set-then-get round trip with ConfigScope::Location, credential-shaped parameters refused as Validation, Staff refused without settings:edit, and the ADR #47 sibling-location case (covering assignment writes, the same user re-scoped to a sibling is denied and the covering rails survive).
+
+### The four gateway doors the tablet suite never drove
+
+get/list/set/delete payment-gateway wrappers were entirely dark. Two new cases close them WITHOUT a gateway fixture: a lite session (role-lite with only sales:view, user-lite) is refused by the GATE on get, list and delete, and again on set - the deny leg needs no encrypted config, which is why it is the right shape here. Allow-leg round trips remain dark because a real gateway write needs the credential encryption path; that boundary is the next slice, not a missing test.
+
+### Measured
+
+apps/desktop-tauri/src/commands/local_payment.rs 0/89 (0.0%) -> 83/89 (93.3%), 7/7 green. Report /Volumes/External/kasirmu-tmp/lp42b.json. The six remaining dark lines are per-door decorator/signature lines (59, 85, 107, 125, 138, 152), not reachable by the allow path alone.
+
+### Lessons
+
+1. A straight-copy port can compile first try when both shells re-export the SAME bridge DTOs (contrast history, which crossed two DTO generations).
+2. Porting a tablet suite measures the tablet's scope, not the desktop file's: half of this file (the gateway doors) had no tablet coverage at all, so the port alone was 36%.
+3. Gate-refusal cases are a legitimate way to cover a wrapper whose allow path needs crypto or hardware - state the boundary in the campaign doc instead of pretending the door is fully tested.
+
+Commit: test(coverage): port the local-payment doors to the desktop shell.
+## Round 305 - the pre-session picker suite was stale against the tier entitlement
+
+Found while starting a full desktop-lib coverage sweep: cargo test -p kasirmu-app --lib failed 1 of 520 at commands::workspaces::tests::pre_session_picker_doors_answer_only_under_a_minted_ticket (apps/desktop-tauri/src/commands/workspaces_tests.rs:107), left: 3, right: 5. The assertion still said "the provisioned baseline seeds five instances".
+
+Root cause is the 2026-12-28 bridge change that applied the tier entitlement in the picker and get door (c5b2133ef fix(workspaces): apply tier entitlement in picker and get door): seed_provisioned_baseline still writes five instances (store-pos, restaurant-pos, warehouse, admin, kds) but the Free entitlement's allowed_types_json lists only store-pos / restaurant-pos / admin, so the picker lists three. The same file's scoped test had already been updated to 3 with that reasoning; the pre-session picker case was missed.
+
+### Repair
+
+The assertion now reads 3 with the entitlement wording (the ids printed are default-restaurant-pos, default-store-pos, default-admin), matching the scoped test one function below. cargo test -p kasirmu-app --lib pre_session_picker_doors_answer_only_under_a_minted_ticket: 1/1 green; the full 520-test desktop lib run that found it is the next measurement pass.
+
+### Lesson
+
+One behavioural change lands on every door that reads the same list: grep the baseline count ("five instances", listed.len()) across BOTH shell suites before calling an entitlement change done.
+
+Commit: fix(test): re-anchor the picker suite to the Free entitlement.
+## Round 306 - the first full desktop-lib coverage baseline, and the ranking it bought
+
+Goal round 43. Three filtered probes had measured only the files they touched, so the campaign had no denominator for apps/desktop-tauri. This round ran the whole desktop lib suite under llvm-cov once: cargo llvm-cov -p kasirmu-app --lib --json --output-path /Volumes/External/kasirmu-tmp/app43full.json.
+
+### Baseline
+
+83 files, 6,257 / 9,932 instrumented lines (63.0%). Top dark files by uncovered lines: setup_lan.rs 289/642, setup_daemons.rs 206/224, state.rs 147/505, app_setup.rs 130/144, then sixteen 0.0% command shims: receivables 106, customers 105, subscription 100, fiscal 92, health 90, memo 83, exchange_rates 79, kds_device 73, bundles 71, audit 71, products_images 60, product_variants 60, payables 60, setup 55, categories 50, refunds 47 (all instrumented-line counts). The three files this campaign already ported now read 45/48, 75/82 and 83/89 - they no longer appear in the dark ranking, which is the check that the port rounds were real.
+
+### What the ranking immediately found
+
+apps/desktop-tauri/src/commands/receivables.rs ranked 0/106 with a COMMITTED 344-line door suite sitting unmounted beside it (receivables_tests.rs, 4950e5fbb) - the generator's mount was lost because the receivables domain in scripts/shell-shims/manifest.json had no test_modules entry. Before this lane could land the manifest fix, the certify lane's 6c1863064 (fix(certify): clear mobile clippy/rustdoc, scoped-auth and shell-shim reds) mounted it; the measurement now reads receivables.rs 98/106 (92.5%) with 4/4 green (cargo llvm-cov -p kasirmu-app --lib -- 'receivables::', report /Volumes/External/kasirmu-tmp/rec43.json). The eight remaining dark lines are the per-door decorator/signature lines, the same shape every ported shim shows (16, 30, 50, 64, 82, 96, 110, 124).
+
+### Lesson
+
+A full-lib baseline is worth its ten minutes: it separates "a suite is missing" from "a suite exists and is not mounted", and the second class is a one-line manifest fix rather than a test-writing project. Two lanes hitting the same manifest line in the same hour is also the shared-tree reality - check git log for the path before assuming the diff is yours.
+
+Commit: docs(testing): record the desktop-lib coverage baseline.

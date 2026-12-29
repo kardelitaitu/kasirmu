@@ -6183,7 +6183,7 @@ fn insert_sale_line_fails_closed_when_the_bom_cost_read_is_unreadable() {
         .unwrap();
 
     let tx = conn.unchecked_transaction().unwrap();
-    let err = insert_sale_line(&tx, &line, "default")
+    let err = insert_sale_line(&tx, &line, &line.sale_id, "default")
         .expect_err("unreadable recipe must fail the line, not snapshot a zero cost");
     assert!(
         err.to_string().contains("product_recipes"),
@@ -6952,5 +6952,53 @@ fn money_ceiling_unit_price_above_ceiling_refused() {
     assert!(
         matches!(err, CoreError::Validation { field, .. } if field == "unit_price"),
         "over-ceiling unit price must be a field-named Validation, got {err:?}"
+    );
+}
+
+/// Twin of the refund-line foreign-parent fix: a sale line whose
+/// caller-supplied sale_id names a DIFFERENT sale must be filed under
+/// its own header. Filed under the foreign sale, the line is invisible
+/// to this sale reads, void restock and refund qty bounds, while the
+/// foreign sale gains refundable quantity it never sold. Sale::from_cart
+/// stamps the lines, but the fields are pub and deserialisable.
+#[test]
+fn sale_line_filed_under_a_foreign_sale_is_stamped_with_its_own_header() {
+    let conn = fresh();
+    let s = store(&conn);
+    let foreign = Sale::from_cart(&make_cart()).unwrap();
+    s.create_sale(&foreign).unwrap();
+
+    let mut sale = Sale::from_cart(&make_cart()).unwrap();
+    for line in &mut sale.lines {
+        line.sale_id = foreign.id.clone();
+        // Dodge UNIQUE(sale_id, line_position): shifted positions are
+        // caller-controlled too, so the constraint is no defence.
+        line.line_position += 10;
+    }
+    s.create_sale(&sale).unwrap();
+
+    let filed: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT sale_id FROM sale_lines WHERE id IN (?1, ?2)")
+            .unwrap();
+        let rows = stmt
+            .query_map(rusqlite::params![sale.lines[0].id, sale.lines[1].id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        rows.map(|r| r.unwrap()).collect()
+    };
+    assert_eq!(filed.len(), 2);
+    assert!(
+        filed.iter().all(|id| id == &sale.id),
+        "lines must be filed under their own sale header, got {filed:?}"
+    );
+    let loaded = s.get_sale(&sale.id).unwrap().unwrap();
+    assert_eq!(loaded.lines.len(), 2, "own sale must read its lines back");
+    let foreign_loaded = s.get_sale(&foreign.id).unwrap().unwrap();
+    assert_eq!(
+        foreign_loaded.lines.len(),
+        2,
+        "foreign sale must not gain lines it never sold"
     );
 }

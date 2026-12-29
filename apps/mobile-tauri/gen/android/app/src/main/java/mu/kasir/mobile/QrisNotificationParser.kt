@@ -44,30 +44,41 @@ object QrisNotificationParser {
     // Multiplier abbreviation directly after a figure (`Rp50rb`,
     // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, and the
     // colloquial `-an` forms `Rp50ribuan`/`Rp1jtan`), separated by
-    // ASCII or grouping whitespace (NBSP/thin/narrow NBSP, as in
-    // `Rp 50\u00A0rb` -- `\s` alone does not match those): the digit
-    // capture alone is
+    // any Unicode whitespace or invisible format character (NBSP,
+    // em space, zero-width space, as in `Rp 50\u00A0rb` -- `\s`
+    // alone matches none of those): the digit capture alone is
     // not the amount (50rb is 50.000, not 50), and the scale is
     // ambiguous enough (`1,5jt`) that guessing a multiplier could
     // confirm the wrong sale. Such a figure poisons the extraction
     // in extractAmount, like a signed or fractional figure, unless
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
-        "^[\\s\u00A0\u2009\u202F]*(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?\\b",
+        "^[\\s\\p{Z}\u00AD\u200B-\u200D\u2060\uFEFF]*" +
+            "(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?\\b",
         RegexOption.IGNORE_CASE
     )
     // Space-grouped thousands directly after a figure (`Rp 50 000`,
-    // `Rp 1 500 000`, NBSP/thin-space variants): the digit capture is
-    // only the first group (50, not 50.000), so such a figure poisons
-    // the extraction in extractAmount like an abbreviated figure,
-    // unless it is a labelled balance/fee figure set aside there.
-    // Exactly three digits not followed by another digit, so a date
-    // (`Rp 50.000 15/09`), a year, or a phone number after a plain
-    // figure is not grouping.
+    // `Rp 1 500 000`, and tab/newline/Unicode-space variants): the
+    // digit capture is only the first group (50, not 50.000), so
+    // such a figure poisons the extraction in extractAmount like an
+    // abbreviated figure, unless it is a labelled balance/fee figure
+    // set aside there. Exactly three digits not followed by another
+    // digit, so a date (`Rp 50.000 15/09`), a year, or a phone
+    // number after a plain figure is not grouping. An invisible
+    // format character (zero-width space, soft hyphen, ...) in the
+    // separator run before more figure digits (`Rp 5\u200B0.000`,
+    // `Rp 50\u200B.000`) is mid-figure truncation with no legitimate
+    // reading, so any following digit refuses, not just a 3-group.
     private val SPACE_GROUPED_SUFFIX_REGEX = Regex(
-        "^[ \u00A0\u2009\u202F]\\d{3}(?!\\d)"
+        "^(?:[\\s\\p{Z}]\\d{3}(?!\\d)" +
+            "|[\\s\\p{Z}]*[\u00AD\u200B-\u200D\u2060\uFEFF]" +
+            "[\\s\\p{Z}\u00AD\u200B-\u200D\u2060\uFEFF]*" +
+            "(?:\\d|[.,]\\d))"
     )
-    private val GROUPING_SPACES = setOf(' ', '\u00A0', '\u2009', '\u202F')
+    // Invisible format characters that can hide inside a figure.
+    private val FORMAT_CHARS = setOf(
+        '\u00AD', '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF'
+    )
 
     private val SENDER_REGEX = Regex(
         """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
@@ -290,10 +301,9 @@ object QrisNotificationParser {
         val candidates = found.sortedWith(
             compareBy({ it.span.first }, { it.span.last }))
 
-        val lower = text.lowercase()
         var amount: Long? = null
         for ((index, candidate) in candidates.withIndex()) {
-            if (isNonPaymentFigure(lower, candidates, index)) continue
+            if (isNonPaymentFigure(text, candidates, index)) continue
             if (candidate.signed) {
                 // Money leaving must never read as a payment received.
                 return null
@@ -329,10 +339,20 @@ object QrisNotificationParser {
      * `Rp ` or a word is not grouped.
      */
     private fun hasSpaceGroupedPrefix(text: String, span: IntRange): Boolean {
+        val sepIndex = span.first - 1
+        if (sepIndex >= 1 && text[sepIndex] in FORMAT_CHARS &&
+            text[sepIndex - 1].isDigit()
+        ) {
+            return true
+        }
         val figure = text.substring(span)
         if (figure.length != 3 || figure.any { !it.isDigit() }) return false
         val spaceIndex = span.first - 1
-        if (spaceIndex < 1 || text[spaceIndex] !in GROUPING_SPACES) return false
+        if (spaceIndex < 1 ||
+            (!text[spaceIndex].isWhitespace() && text[spaceIndex] !in FORMAT_CHARS)
+        ) {
+            return false
+        }
         var groupStart = spaceIndex - 1
         if (!text[groupStart].isDigit()) return false
         while (groupStart >= 0 && text[groupStart].isDigit()) groupStart--
@@ -346,17 +366,23 @@ object QrisNotificationParser {
      * figure. A label after the figure counts only when it immediately
      * follows and is not merely introducing the next figure. The payment
      * phrase `saldo masuk` is not a balance label.
+     *
+     * Segments are sliced from the original [text] at the candidate
+     * spans and only then lowercased: lowercasing the whole text
+     * first shifts indices wherever a character lowercases to a
+     * different length (U+0130 becomes two characters), which hid
+     * the label from the figure it belonged to.
      */
     private fun isNonPaymentFigure(
-        lower: String,
+        text: String,
         candidates: List<AmountCandidate>,
         index: Int
     ): Boolean {
         val span = candidates[index].span
         val segStart = if (index == 0) 0 else candidates[index - 1].span.last + 1
-        val segEnd = candidates.getOrNull(index + 1)?.span?.first ?: lower.length
-        val before = lower.substring(segStart, span.first)
-        val after = lower.substring(span.last + 1, segEnd)
+        val segEnd = candidates.getOrNull(index + 1)?.span?.first ?: text.length
+        val before = text.substring(segStart, span.first).lowercase()
+        val after = text.substring(span.last + 1, segEnd).lowercase()
 
         val clause = before.split('.', ',', ';', '|', '\n').last()
             .replace("saldo masuk", " ")

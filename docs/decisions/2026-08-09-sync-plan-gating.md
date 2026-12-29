@@ -98,6 +98,14 @@ subscription lifecycle events into plan changes:
   `stripe_customers` table (`crates/kasirmu-core/migrations/20260813_init.sql:809`) resolves the
   tenant. Unresolvable events are acknowledged with 200 `ignored` so
   Stripe stops retrying.
+- **Amendment 2026-12-28 (`42690752b`) — a stale event must not remap
+  the customer.** Tenant resolution is read-only: the
+  `(customer, tenant)` mapping a metadata-carrying event names is
+  recorded only after the ordering guard accepts the event, so a
+  stale event for a previous tenant cannot remap a reassigned
+  customer back and misdirect every later customer-only event. A
+  mapping write failure answers 500 so Stripe retries, rather than
+  silently stranding later events as unresolvable.
 - **Plan mapping.** `active`/`trialing`/`past_due` → `Pro`,
   `canceled`/`unpaid`/`incomplete_expired` and `customer.subscription
   .deleted` → `Free`, `invoice.paid` → `Pro`.

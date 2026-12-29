@@ -363,3 +363,92 @@ fn display_rate_pads_single_digit_fraction() {
     assert_eq!(TaxRate::new("Tax", 101).display_rate(), "1.01%");
     assert_eq!(TaxRate::new("Tax", 5).display_rate(), "0.05%");
 }
+
+#[test]
+fn halfup_overflow_refusal_threshold_is_exactly_divisor_half() {
+    // The historical fail-closed boundary refuses exactly when
+    // `numerator + divisor / 2` would overflow — no earlier. With the
+    // inclusive-extraction divisor shape (10000 + rate_bps, here 10000),
+    // a base at MAX - divisor/2 still divides, and one minor unit past
+    // it refuses. Widening the guard to `+ divisor` would refuse the
+    // first case too, rejecting a computable near-MAX tax base.
+    assert_eq!(
+        RoundingMode::HalfUp.divide(i64::MAX - 5_000, 10_000),
+        Some(922_337_203_685_477)
+    );
+    assert_eq!(RoundingMode::HalfUp.divide(i64::MAX - 4_999, 10_000), None);
+}
+
+#[test]
+fn parse_wire_refuses_whitespace_padded_names() {
+    // The wire name is exact: a padded stored value is garbage the
+    // settings door must reject, not a spelling to silently accept.
+    // Accepting it would persist a rounding mode the operator never
+    // cleanly chose; the fallback reader likewise treats it as unknown.
+    assert_eq!(RoundingMode::parse_wire(" truncate"), None);
+    assert_eq!(RoundingMode::parse_wire("half_up "), None);
+    assert_eq!(
+        RoundingMode::from_wire_or_default(" truncate "),
+        RoundingMode::HalfUp
+    );
+}
+
+#[test]
+fn rounding_mode_serde_names_match_wire_names() {
+    // A serde roundtrip cannot catch the serialized name drifting from
+    // the storage wire name (both directions drift together), yet the
+    // two must agree: a mode written through serde and read back
+    // through `parse_wire` (or vice versa) must not change meaning.
+    for mode in [RoundingMode::HalfUp, RoundingMode::Truncate] {
+        let json = serde_json::to_string(&mode).unwrap();
+        assert_eq!(json, format!("\"{}\"", mode.wire_name()));
+        assert_eq!(RoundingMode::parse_wire(json.trim_matches('"')), Some(mode));
+    }
+}
+
+#[test]
+fn tax_rate_new_leaves_timestamps_unset_and_mints_uuid_id() {
+    // `new` is an unsaved rate: the persistence layer stamps
+    // created_at/updated_at, so a pre-filled timestamp here would be
+    // recorded as if the row already existed. The id is a real UUID,
+    // not merely a non-empty string other rows could collide with.
+    let rate = TaxRate::new("VAT", 2100);
+    assert_eq!(rate.created_at, "");
+    assert_eq!(rate.updated_at, "");
+    assert!(uuid::Uuid::parse_str(&rate.id).is_ok());
+}
+
+#[test]
+fn tax_rate_scope_classify_refuses_blank_identity() {
+    // NULL means unscoped; a present-but-blank scope id names no entity
+    // or location. Classifying it as a real tier lets a corrupt stored
+    // row claim that tier in the sale resolver (a blank-location sale
+    // would match Location("") and price on this rate instead of the
+    // tenant-global fallback) and presents it as a legitimate scope in
+    // the authoring DTO. Blank must refuse like the ambiguous pair:
+    // no tier may claim the row.
+    assert_eq!(TaxRateScope::classify(Some(""), None), None);
+    assert_eq!(TaxRateScope::classify(None, Some("")), None);
+    assert_eq!(TaxRateScope::classify(Some("   "), None), None);
+    assert_eq!(TaxRateScope::classify(None, Some(" \t")), None);
+}
+
+#[test]
+fn display_rate_negative_bps_formats_with_sign() {
+    // `new` refuses a negative rate, but the fields are pub and the
+    // type deserializes, so a corrupt stored/wire row can carry one
+    // into the DTO. The display must state that rate truthfully with
+    // its sign (the currency twin formats negatives signed), not
+    // garble it into "0.-5%" / "-1.-50%", which misstates the rate an
+    // operator is being shown for a row that would price sales.
+    let rate: TaxRate = serde_json::from_str(
+        r#"{"id":"r1","name":"Corrupt","rate_bps":-150,"is_default":false,"is_inclusive":false,"created_at":"","updated_at":""}"#,
+    )
+    .unwrap();
+    assert_eq!(rate.display_rate(), "-1.50%");
+    let mut small = TaxRate::new("Corrupt", 0);
+    small.rate_bps = -5;
+    assert_eq!(small.display_rate(), "-0.05%");
+    small.rate_bps = -100;
+    assert_eq!(small.display_rate(), "-1%");
+}

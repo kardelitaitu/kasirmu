@@ -92,3 +92,51 @@ fn android_keyring_new_refuses_off_android() {
         Ok(_) => panic!("AndroidKeyring::new must refuse off Android, not fall back"),
     }
 }
+
+/// The blank-setter refusal reaches the Android backend too: a blank
+/// write never reaches the wrapped store, so an existing entry
+/// survives and an absent one stays absent.
+#[test]
+fn android_blank_set_is_refused_and_preserves_existing() {
+    let keyring = AndroidKeyring::with_backend(Box::new(FakeBackend::default()));
+    keyring.set_secret("acct", "real-secret").unwrap();
+
+    for blank in ["", "   "] {
+        match keyring.set_secret("acct", blank) {
+            Err(SecurityError::KeyUnavailable(message)) => {
+                assert!(message.contains("blank"), "{message}");
+            }
+            other => panic!("expected blank refusal, got {other:?}"),
+        }
+        assert_eq!(
+            keyring.get_secret("acct").unwrap(),
+            Some("real-secret".into()),
+            "blank {blank:?} clobbered the stored secret"
+        );
+    }
+
+    assert!(keyring.set_secret("other", "").is_err());
+    assert_eq!(keyring.get_secret("other").unwrap(), None);
+}
+
+/// Read-side twin: a legacy blank wrapped entry reads as absent so
+/// presence-keyed HMAC sign/verify never runs on blank key material.
+#[test]
+fn android_legacy_blank_entry_reads_as_absent() {
+    for blank in ["", "   "] {
+        let keyring = AndroidKeyring::with_backend(Box::new(FakeBackend {
+            map: Mutex::new(HashMap::from([("acct".to_owned(), blank.to_owned())])),
+            fail: false,
+        }));
+        assert_eq!(
+            keyring.get_secret("acct").unwrap(),
+            None,
+            "legacy blank {blank:?} must read as unconfigured"
+        );
+    }
+    let keyring = AndroidKeyring::with_backend(Box::new(FakeBackend {
+        map: Mutex::new(HashMap::from([("acct".to_owned(), " pad ".to_owned())])),
+        fail: false,
+    }));
+    assert_eq!(keyring.get_secret("acct").unwrap(), Some(" pad ".into()));
+}

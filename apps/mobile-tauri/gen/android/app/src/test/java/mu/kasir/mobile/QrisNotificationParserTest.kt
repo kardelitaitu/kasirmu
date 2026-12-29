@@ -682,6 +682,81 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun invisibleAndUnicodeSpaceSeparatorsNeverTruncateFigure() {
+        // The space-grouped and abbreviation refusals recognised only
+        // ASCII space plus NBSP/thin/narrow NBSP as separators, but
+        // notifications also group thousands with a tab, newline, em
+        // space (U+2003) or ideographic space (U+3000), and carry
+        // invisible format characters (zero-width space U+200B, soft
+        // hyphen U+00AD) inside or after a figure. The amount regex
+        // captured only the first group, so "Rp 50<TAB>000" and
+        // "Rp 50<ZWSP>000" read as 50-rupiah payments, "Rp 5<ZWSP>0.000"
+        // as 5 rupiah, and "Rp 50<ZWSP>rb" as 50 instead of refusing
+        // the abbreviation: a wrong amount that could auto-confirm a
+        // mismatched sale. The suffix form truncated the other way
+        // ("50<EM SPACE>500 Rp" read as 500). Like the recognised
+        // spellings, these refuse rather than guessing.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50\t000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\n000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2003000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u3000000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u200B000 berhasil diterima",
+            "Pembayaran QRIS Rp 5\u200B0.000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u00AD000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u200B.000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u200Brb berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2003rb berhasil diterima",
+            "Pembayaran QRIS 50\u2003500 Rp berhasil diterima",
+            "Pembayaran QRIS 50\u200B500 Rp berhasil diterima",
+            "Pembayaran QRIS 1\u200B50.000 Rp berhasil diterima"
+        )) {
+            assertNull(QrisNotificationParser.extractAmount(text))
+            assertNull(QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A tab-grouped labelled balance beside a real payment stays
+        // set aside, and a unicode/invisible separator before an
+        // ordinary word or a date after a plain figure is not
+        // grouping and still parses.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1\t000\t000. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000\u2003dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000\u200B dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000\n15/09 dari BUDI"))
+    }
+
+    // U+0130 (Latin capital I with dot above) lowercases to two
+    // characters, so lowercasing the whole text shifts every later
+    // index. The amount spans are computed on the original text, but
+    // the balance/fee label check indexed into the lowercased copy:
+    // enough U+0130 before a figure hid its "saldo" label, and a
+    // balance-only figure read as a payment received -- an amount
+    // that could auto-confirm a sale nobody paid. The same shift
+    // could also make a real payment beside its balance figure
+    // refuse as ambiguous. Labels must be read from the original
+    // text at the original spans.
+    @Test
+    fun lengthChangingLowercaseDoesNotHideBalanceLabel() {
+        val prefix = "\u0130".repeat(30)
+        assertNull(QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "$prefix QRIS diterima. Saldo Rp 50.000",
+            postTime = 1726400000000L
+        ))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "$prefix QRIS diterima Rp 50.000. Saldo Rp 1.000.000"))
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",

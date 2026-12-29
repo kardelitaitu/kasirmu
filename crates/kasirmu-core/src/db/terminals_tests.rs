@@ -1122,3 +1122,323 @@ fn blank_terminal_secret_is_absent_on_read_and_write_doors() {
         .unwrap();
     assert_eq!(raw, None, "update must not persist a blank secret");
 }
+
+/// Twin of the modules-terminal stored-identity refusal (81fdef90d):
+/// the core argument doors refuse inexact identities, but the stored
+/// row was projected unchecked — `get_terminal` by an exact id handed
+/// back a terminal whose stored `device_id` is the shared blank (or
+/// padded/control) spelling, secret included, so a binding check
+/// against a blank device id passes for anyone; symmetrically
+/// `get_terminal_by_device_id` projected a blank/padded stored id,
+/// and `list_terminals` projected both. The mint doors refuse such
+/// identities, so the row is legacy/mirrored material and every
+/// projection door must refuse it. Interior plain space stays exact.
+#[test]
+fn core_terminal_projection_refuses_stored_inexact_identity() {
+    let conn = fresh();
+    for (id, device) in [
+        ("t-blank-device", ""),
+        ("t-spaces-device", "   "),
+        ("t-padded-device", " dev-1"),
+        ("t-trailing-device", "dev-2 "),
+        ("t-control-device", "dev\u{1}3"),
+        ("", "dev-blank-id"),
+        (" term-padded-id", "dev-padded-id"),
+        ("t-legacy-device", "POS host 1"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', 1)",
+            rusqlite::params![id, device],
+        )
+        .unwrap();
+    }
+    let store = store(&conn);
+
+    for id in [
+        "t-blank-device",
+        "t-spaces-device",
+        "t-padded-device",
+        "t-trailing-device",
+        "t-control-device",
+    ] {
+        let err = store.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "device_id"),
+            "{id}: expected Validation on device_id, got {err:?}"
+        );
+    }
+    for device_id in ["dev-blank-id", "dev-padded-id"] {
+        let err = store.get_terminal_by_device_id(device_id).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "{device_id}: expected Validation on id, got {err:?}"
+        );
+    }
+    let err = store.list_terminals().unwrap_err();
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "id" || *field == "device_id"),
+        "list: expected Validation on a stored identity, got {err:?}"
+    );
+
+    // Interior-space legacy device id still resolves on both doors.
+    assert_eq!(
+        store
+            .get_terminal("t-legacy-device")
+            .unwrap()
+            .unwrap()
+            .device_id,
+        "POS host 1"
+    );
+    assert_eq!(
+        store
+            .get_terminal_by_device_id("POS host 1")
+            .unwrap()
+            .unwrap()
+            .id,
+        "t-legacy-device"
+    );
+}
+
+/// The non-projection identity doors are the auth chain
+/// (`resolve_terminal_row_id` -> bound location -> binding in bridge
+/// session creation) plus the receipt index/code read. The projection
+/// doors refuse blank/padded/control stored identity, but these doors
+/// resolved and returned it verbatim: a padded claim exact-matched the
+/// padded stored device, an exact device claim handed back a padded
+/// row id as the session terminal identity, and blank/padded stored
+/// binding columns came back as a usable binding (the session check
+/// compares store/instance only, so a blank pair matches a blank
+/// claim). Every door must refuse inexact claimed and stored identity
+/// with the same Validation shape; blank resolve identity stays the
+/// pinned absent spelling, and interior-space legacy identity stays
+/// exact-matchable.
+#[test]
+fn core_terminal_nonprojection_doors_refuse_inexact_identity() {
+    let conn = fresh();
+    // Legacy/mirrored material: seed past the FK the mint doors enforce.
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO locations (id, name) VALUES ('loc-1', 'Front');
+         INSERT INTO terminals (id, name, device_id, is_active, tenant_id,
+                                bound_location_id, bound_instance_id,
+                                binding_signature, index_id) VALUES
+            ('term-ok', 'POS', 'dev-ok', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 1),
+            (' term-pad-id', 'POS', 'dev-pad-id', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 2),
+            ('term-pad-device', 'POS', ' dev-pad', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 3),
+            ('term-blank-device', 'POS', '', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 4),
+            ('term-pad-bound', 'POS', 'dev-pad-bound', 1, 'default', ' loc-1 ', 'inst-1', 'sig-1', 5),
+            ('term-blank-binding', 'POS', 'dev-blank-binding', 1, 'default', '', '', '', 6),
+            ('term-tenant-pad', 'POS', 'dev-tenant-pad', 1, ' default ', 'loc-1', 'inst-1', 'sig-1', 7),
+            ('term legacy', 'POS', 'dev legacy', 1, 'default', 'loc-1', 'inst-1', 'sig-1', 8);
+         PRAGMA foreign_keys = ON;",
+    )
+    .unwrap();
+    let store = store(&conn);
+    let validation = |err: CoreError, field: &str| {
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+    };
+
+    // Resolve: inexact claim, inexact tenant, and inexact stored row.
+    validation(
+        store
+            .resolve_terminal_row_id("default", " dev-pad")
+            .unwrap_err(),
+        "identity",
+    );
+    validation(
+        store
+            .resolve_terminal_row_id(" default ", "dev-tenant-pad")
+            .unwrap_err(),
+        "tenant_id",
+    );
+    validation(
+        store
+            .resolve_terminal_row_id("default", "dev-pad-id")
+            .unwrap_err(),
+        "id",
+    );
+    validation(
+        store
+            .resolve_terminal_row_id("default", "term-pad-device")
+            .unwrap_err(),
+        "device_id",
+    );
+    // Blank identity stays absent; interior-space legacy still resolves.
+    assert_eq!(
+        store.resolve_terminal_row_id("default", "  ").unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .resolve_terminal_row_id("default", "dev legacy")
+            .unwrap(),
+        Some("term legacy".to_string())
+    );
+
+    // Bound location: inexact claim, stored bound, and stored device.
+    validation(
+        store.get_terminal_bound_location(" term-ok").unwrap_err(),
+        "id",
+    );
+    validation(store.get_terminal_bound_location("").unwrap_err(), "id");
+    validation(
+        store
+            .get_terminal_bound_location("term-pad-bound")
+            .unwrap_err(),
+        "bound_location_id",
+    );
+    validation(
+        store
+            .get_terminal_bound_location("term-blank-device")
+            .unwrap_err(),
+        "device_id",
+    );
+    assert_eq!(
+        store.get_terminal_bound_location("term-ok").unwrap(),
+        Some("loc-1".to_string())
+    );
+
+    // Binding: inexact claim and blank stored binding columns.
+    validation(store.get_terminal_binding(" term-ok").unwrap_err(), "id");
+    validation(
+        store
+            .get_terminal_binding("term-blank-binding")
+            .unwrap_err(),
+        "bound_location_id",
+    );
+    validation(
+        store.get_terminal_binding("term-blank-device").unwrap_err(),
+        "device_id",
+    );
+    assert_eq!(
+        store.get_terminal_binding("term-ok").unwrap(),
+        Some((
+            "loc-1".to_string(),
+            "inst-1".to_string(),
+            "sig-1".to_string()
+        ))
+    );
+
+    // Index/code: inexact claim and inexact stored device.
+    validation(store.get_terminal_index_id(" term-ok").unwrap_err(), "id");
+    validation(store.get_terminal_code("").unwrap_err(), "id");
+    validation(
+        store
+            .get_terminal_index_id("term-blank-device")
+            .unwrap_err(),
+        "device_id",
+    );
+    assert_eq!(store.get_terminal_index_id("term-ok").unwrap(), Some(1));
+}
+
+/// The mirror door's remaining verbatim writes: `tenant_id` and
+/// `bound_location_id` were persisted unchecked, and an existing row
+/// was rebound without asking whose it is. A padded tenant mints a
+/// phantom mirror no exact tenant claim resolves, yet its device
+/// UNIQUE blocks the later correct mirror forever; a padded bound
+/// location is a binding the bound-location read refuses and the
+/// fan-out exact match never reaches; and a device row owned by
+/// another tenant was silently rebound to the caller's location
+/// while the caller was told the terminal is addressable, although
+/// the tenant-scoped resolve finds no row for the caller — the other
+/// tenant loses its binding and this tenant's memos still reach
+/// nobody. The id arm likewise rebound the shared blank-device
+/// legacy row. Every case must refuse Validation and write nothing.
+#[test]
+fn ensure_terminal_addressable_refuses_inexact_tenant_bound_and_foreign_row() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name) VALUES ('loc-1', 'Front'), ('loc-b', 'Other');
+         INSERT INTO terminals (id, name, device_id, is_active, tenant_id, bound_location_id)
+         VALUES ('term-b', 'Other POS', 'dev-b', 1, 'tenant-b', 'loc-b'),
+                ('term-blank', 'Legacy POS', '', 1, 'default', NULL);",
+    )
+    .unwrap();
+    let store = store(&conn);
+    let validation = |err: CoreError, field: &str| {
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+    };
+
+    // Inexact tenant / bound location mint nothing; the exact retry
+    // still lands, so no phantom blocks the device.
+    let source = make_terminal("term-9", "Back POS", "dev-009");
+    for tenant in ["", " default ", "def\u{1}ault"] {
+        validation(
+            store
+                .ensure_terminal_addressable(&source, tenant, Some("loc-1"))
+                .unwrap_err(),
+            "tenant_id",
+        );
+    }
+    for bound in ["", " loc-1 ", "loc\u{1}1"] {
+        validation(
+            store
+                .ensure_terminal_addressable(&source, "default", Some(bound))
+                .unwrap_err(),
+            "bound_location_id",
+        );
+    }
+    assert_eq!(store.count_terminals().unwrap(), 2, "no phantom mirror");
+    assert!(
+        store
+            .ensure_terminal_addressable(&source, "default", Some("loc-1"))
+            .unwrap(),
+        "exact mirror still inserts after refusals"
+    );
+
+    // An inexact bound must not refresh an existing row either.
+    validation(
+        store
+            .ensure_terminal_addressable(&source, "default", Some(" loc-b "))
+            .unwrap_err(),
+        "bound_location_id",
+    );
+    assert_eq!(
+        store.get_terminal_bound_location("term-9").unwrap(),
+        Some("loc-1".to_string()),
+        "refused refresh leaves the binding untouched"
+    );
+
+    // Another tenant's device row: no rebind, no false addressable.
+    let foreign = make_terminal("term-new", "New POS", "dev-b");
+    validation(
+        store
+            .ensure_terminal_addressable(&foreign, "default", Some("loc-1"))
+            .unwrap_err(),
+        "tenant_id",
+    );
+    assert_eq!(
+        store.get_terminal_bound_location("term-b").unwrap(),
+        Some("loc-b".to_string()),
+        "the other tenant keeps its binding"
+    );
+    assert_eq!(
+        store.resolve_terminal_row_id("default", "dev-b").unwrap(),
+        None,
+        "the caller never had an addressable row for this device"
+    );
+    assert_eq!(store.count_terminals().unwrap(), 3, "no row minted");
+
+    // The id arm must not rebind the shared blank-device legacy row.
+    let blank_row = make_terminal("term-blank", "New POS", "dev-new");
+    validation(
+        store
+            .ensure_terminal_addressable(&blank_row, "default", Some("loc-1"))
+            .unwrap_err(),
+        "device_id",
+    );
+    let bound: Option<String> = conn
+        .query_row(
+            "SELECT bound_location_id FROM terminals WHERE id = 'term-blank'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(bound, None, "the shared blank row must not be re-bound");
+}

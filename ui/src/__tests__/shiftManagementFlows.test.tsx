@@ -277,6 +277,32 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
     });
   });
 
+  it('keeps Close disabled until counted cash is a whole non-negative count, and a counted zero closes', async () => {
+    const { user, dialog } = await openCloseDialog();
+    const confirm = () => within(dialog).getByRole('button', { name: 'Close Shift' });
+    const counted = screen.getByLabelText('Closing balance');
+
+    // Blank is "not counted yet", not zero: parseBalanceInput('') is 0, so
+    // only the explicit blank check keeps an uncounted drawer from closing
+    // as an empty one and recording a full-drawer shortfall.
+    expect(confirm()).toBeDisabled();
+    // Fractional rupiah cannot be counted cash in a 0-decimal currency;
+    // truncating it would misstate the reconciliation difference.
+    fireEvent.change(counted, { target: { value: '60000.5' } });
+    expect(confirm()).toBeDisabled();
+    fireEvent.change(counted, { target: { value: '-1' } });
+    expect(confirm()).toBeDisabled();
+    expect(mockCloseShift).not.toHaveBeenCalled();
+
+    // A counted zero is a real count (empty drawer), distinct from blank.
+    fireEvent.change(counted, { target: { value: '0' } });
+    expect(confirm()).toBeEnabled();
+    await user.click(confirm());
+    await waitFor(() => {
+      expect(mockCloseShift).toHaveBeenCalledWith(TOKEN, 'shift-1', 0, null);
+    });
+  });
+
   it('closes a shift once for a double click while the first is in flight', async () => {
     let releaseClose: ((v: unknown) => void) | undefined;
     mockCloseShift.mockImplementation(() => new Promise((resolve) => { releaseClose = resolve; }));

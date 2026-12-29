@@ -47,6 +47,17 @@ beforeEach(() => {
 
 const renderScreen = () => renderWithProvidersSync(<RevokedScreen />, sharedFtl);
 
+// The package is encrypted with a merchant-chosen password: the core export
+// REFUSES an empty/blank one (B50, salt is in the plaintext header), so a
+// screen that sends '' can never export. Every export-driving test must
+// therefore fill the password fields first, exactly as the merchant does.
+const fillExportPassword = (value = 'merchant-pass-1', confirm = value) => {
+  fireEvent.change(screen.getByLabelText(/^export password$/i), { target: { value } });
+  fireEvent.change(screen.getByLabelText(/confirm export password/i), {
+    target: { value: confirm },
+  });
+};
+
 describe('RevokedScreen — the revoked merchant can still get their data out', () => {
   it('renders the suspension notice and an export control', () => {
     renderScreen();
@@ -76,6 +87,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     mockPickExportPath.mockReturnValue(new Promise((res) => { release = res; }));
     mockExport.mockResolvedValue({ path: '/tmp/x.kasirpkg', sizeBytes: 1 });
     renderScreen();
+    fillExportPassword();
 
     const btn = screen.getByRole('button', { name: /Export all local store data/i });
     await act(async () => {
@@ -91,6 +103,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     mockPickExportPath.mockResolvedValue('/tmp/merchant-export.kasirpkg');
     mockExport.mockResolvedValue({ path: '/tmp/merchant-export.kasirpkg', sizeBytes: 1 });
     renderScreen();
+    fillExportPassword();
 
     fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
@@ -104,7 +117,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     // would fail this export instead of quietly omitting it.
     expect(mockExport).toHaveBeenCalledWith({
       types: ['sales', 'products', 'customers', 'settings'],
-      password: '',
+      password: 'merchant-pass-1',
       output_path: '/tmp/merchant-export.kasirpkg',
     });
 
@@ -127,6 +140,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     // anyway would write a package the merchant never chose a home for.
     mockPickExportPath.mockResolvedValue(null);
     renderScreen();
+    fillExportPassword();
 
     fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
@@ -147,6 +161,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     mockPickExportPath.mockResolvedValue('/tmp/x.kasirpkg');
     mockExport.mockRejectedValue(new Error('SQLITE_ERROR: no such table: secret_table'));
     renderScreen();
+    fillExportPassword();
 
     fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
@@ -167,6 +182,7 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
     mockPickExportPath.mockResolvedValue('/tmp/slow.kasirpkg');
     mockExport.mockReturnValue(new Promise((r) => { release = r; }));
     renderScreen();
+    fillExportPassword();
 
     fireEvent.click(screen.getByRole('button', { name: /Export all local store data/i }));
 
@@ -174,5 +190,25 @@ describe('RevokedScreen — the revoked merchant can still get their data out', 
       expect(screen.getByRole('button', { name: /Export all local store data/i })).toBeDisabled();
     });
     release({ path: '/tmp/slow.kasirpkg' });
+  });
+
+  it('refuses a short or mismatched export password before opening the picker', async () => {
+    // Same rule as the settings export wizard (>= 8, confirmed): an
+    // unconfirmed password the merchant mistyped would encrypt their only
+    // copy of the data under a key nobody knows, and a short one is the
+    // weak-key shape B50 exists to prevent at the empty end.
+    renderScreen();
+    const btn = screen.getByRole('button', { name: /Export all local store data/i });
+
+    fillExportPassword('short');
+    fireEvent.click(btn);
+    expect(mockPickExportPath).not.toHaveBeenCalled();
+    expect(mockExport).not.toHaveBeenCalled();
+    expect(mockAddToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+
+    fillExportPassword('merchant-pass-1', 'merchant-pass-2');
+    fireEvent.click(btn);
+    expect(mockPickExportPath).not.toHaveBeenCalled();
+    expect(mockExport).not.toHaveBeenCalled();
   });
 });
