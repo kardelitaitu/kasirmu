@@ -17579,3 +17579,27 @@ The rest of the file's dark lines are TauriEventSink::emit (needs a real AppHand
 /Volumes/External/kasirmu-tmp/authz67.json (authz filter).
 
 Commit: test(coverage): drive the ADR 47 resource gate from both sides.
+
+## Round 332 - the store-database opener: the retry loop and both failure wordings
+
+Goal round 69. A refreshed full sweep (8011/9922 = 80.7%) put state/db_open.rs at 52/77 (67.5%): the one AppState seam that touches no state - it opens one path, retries past a stale -shm mapping, and converts the failing step into the message an operator reads when the till will not boot - had never been called by a test.
+
+### What landed: 52/77 -> 72/77 (93.5%), 5/5 green
+
+1. shm_path_for appends the literal "-shm" to the FULL file name, built on OsString: "x.db.db" stays "x.db.db-shm" and a non-UTF-8 name keeps its bytes (a to_str() collapse used to delete an unrelated -shm).
+2. A fresh path opens in WAL with foreign_keys ON; the SECOND open sees the WAL header and skips the journal-mode transition.
+3. A path that is a DIRECTORY is CANTOPEN, the recoverable code: the opener spends all 8 attempts deleting a sidecar that cannot exist and reports "after 8 attempts".
+4. A blocked -wal sidecar (a directory occupying its path) forces CANTOPEN from the WRITE-LOCK probe specifically, which is what selects the operator-facing wording: "not writable by this process ... another kasir.mu instance is already running ... (8 attempts with stale -shm cleanup)".
+5. A corrupt file fails on the FIRST attempt with no retry budget, because NOTADATABASE is not CANTOPEN.
+
+### Traps (each one corrected a draft)
+
+- A read-only FILE does not fail the open: WAL writes go to the -wal sidecar, so BEGIN IMMEDIATE still succeeds. The writability wording needs the SIDECAR to be un-creatable, not the db file.
+- A held write lock gives SQLITE_BUSY, not CANTOPEN, so it returns the terse ""taking the write lock on" ... database is locked" message rather than the long wording - which is correct but not the arm under test.
+- sqlite reports "attempt to write a readonly database" with a code that is also not CANTOPEN, so an unwritable DIRECTORY (with a WAL db) still takes the terse path.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/dbopen68b.json (file), /Volumes/External/kasirmu-tmp/full68b.json (sweep).
+
+Commit: test(coverage): drive the store-database opener and its two failure wordings.

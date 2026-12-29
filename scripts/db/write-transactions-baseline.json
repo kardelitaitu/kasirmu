@@ -376,9 +376,9 @@
       "note": "single-statement autocommit, measured 2026-12-24: this fn holds one write and the census sees no transaction inside it, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. The row moved because the surrounding file gained the currency column; the shape did not change. Re-banked 2026-12-29 after a foreign edit moved the door by six lines (868 -> 862); the SQL is unchanged. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE stock_alert_events SET status = 'acknowledged', acknowledged_at"
     },
-    "crates/kasirmu-core/src/db/roles.rs:720:.execute": {
+    "crates/kasirmu-core/src/db/roles.rs:722:.execute": {
       "fn": "fn restore_role",
-      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one.",
+      "note": "accepted debt by the round-52 re-baseline (2026-12-12). A single autocommit statement is its own SQLite transaction, so one uncovered write is not an atomicity gap; the door is accepted so the gate can refuse a NEW one. Re-banked 2026-12-29 after a foreign edit moved this statement (720 -> 722); the SQL and call sites are unchanged.",
       "sql": "UPDATE roles SET deleted_at = NULL, updated_at = ?1 \\ WHERE id = ?2 AN"
     },
     "crates/kasirmu-core/src/db/sales.rs:796:.execute": {
