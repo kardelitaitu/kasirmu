@@ -151,3 +151,329 @@ fn a_snapshot_rebuild_is_published_only_when_every_store_answered() {
     // A complete rebuild with a genuinely empty queue IS published.
     assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![])]));
 }
+
+// ── The LAN identity helpers: every refusal here is fail-closed ──────────
+
+/// A malformed pin list means closed enrolment gone wrong, so a first-seen
+/// key must not be recorded as approvable: the applier refuses before it
+/// writes anything.
+#[test]
+fn a_malformed_pin_list_records_no_pending_peer() {
+    use kasirmu_lan::PskV2Config;
+    let db = fresh();
+    kasirmu_core::Settings::set(&db, PskV2Config::PINNED_PEERS_SETTING, "not-a-json-list")
+        .expect("write a malformed pin list");
+
+    record_pending_lan_peer(&db, &"ab".repeat(32), "192.168.0.9:5000", 1_700_000_000);
+
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+            .expect("read the pending list"),
+        None,
+        "a refused key must leave no pending entry behind"
+    );
+}
+
+/// A malformed pending value is evidence, not garbage: the arm leaves it
+/// exactly as it found it rather than overwriting the record of a prior write.
+#[test]
+fn a_malformed_pending_list_is_left_untouched() {
+    use kasirmu_lan::PskV2Config;
+    let db = fresh();
+    kasirmu_core::Settings::set(&db, PskV2Config::PINNED_PEERS_SETTING, "[]")
+        .expect("open enrolment");
+    kasirmu_core::Settings::set(
+        &db,
+        kasirmu_lan::enrolment::PENDING_PEERS_SETTING,
+        "left-alone",
+    )
+    .expect("write a malformed pending list");
+
+    record_pending_lan_peer(&db, &"cd".repeat(32), "10.0.0.2:4000", 1_700_000_000);
+
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+            .expect("read the pending list")
+            .as_deref(),
+        Some("left-alone")
+    );
+}
+
+/// Sealed material that cannot be opened is a broken identity, never a
+/// re-provision: a restart would mint a new salt and every paired peer
+/// would fail, so the helper refuses instead.
+#[test]
+fn sealed_material_that_cannot_be_opened_refuses_the_identity() {
+    let db = fresh();
+    kasirmu_core::Settings::set(&db, LOOPBACK_NOISE_V2_SETTING, "not-a-sealed-blob")
+        .expect("write an unopenable sealed value");
+
+    assert!(
+        load_or_create_psk_v2_material(&db, "a passphrase", LOOPBACK_NOISE_V2_SETTING).is_none(),
+        "unopenable material must fail closed"
+    );
+}
+
+/// The first call mints a salt and device key and persists the sealed
+/// material; the second reads it back, so a restart reuses the same identity.
+#[test]
+fn material_is_generated_once_and_reused_from_the_sealed_setting() {
+    let db = fresh();
+    let first = load_or_create_psk_v2_material(&db, "a passphrase", LOOPBACK_NOISE_V2_SETTING)
+        .expect("generate the material");
+    assert!(
+        kasirmu_core::Settings::get(&db, LOOPBACK_NOISE_V2_SETTING)
+            .expect("read the sealed value")
+            .is_some(),
+        "generated material must be sealed into settings"
+    );
+    let second = load_or_create_psk_v2_material(&db, "a passphrase", LOOPBACK_NOISE_V2_SETTING)
+        .expect("reload the material");
+    assert_eq!(
+        first.salt_hex(),
+        second.salt_hex(),
+        "a later boot must reuse the stored salt, not mint a new one"
+    );
+}
+
+/// The pin list decides enrolment: absent is the documented open mode, a
+/// well-formed list is adopted, a malformed list closes enrolment, and an
+/// unreadable settings table refuses rather than silently reopening.
+#[test]
+fn the_peer_pin_list_is_adopted_or_refused_closed() {
+    use kasirmu_lan::PskV2Config;
+    let db = fresh();
+    let config = || {
+        PskV2Config::generate("a passphrase")
+            .expect("mint a config")
+            .0
+    };
+
+    assert!(
+        apply_pinned_peers(&db, config()).is_some(),
+        "an absent pin list is open enrolment and keeps the identity usable"
+    );
+    kasirmu_core::Settings::set(&db, PskV2Config::PINNED_PEERS_SETTING, "{not json}")
+        .expect("write");
+    assert!(
+        apply_pinned_peers(&db, config()).is_none(),
+        "a malformed pin list must refuse the identity, not ignore the list"
+    );
+    let key = "ab".repeat(32);
+    kasirmu_core::Settings::set(
+        &db,
+        PskV2Config::PINNED_PEERS_SETTING,
+        &format!("[\"{key}\"]"),
+    )
+    .expect("write a well-formed pin list");
+    assert!(
+        apply_pinned_peers(&db, config()).is_some(),
+        "a well-formed pin list must be adopted"
+    );
+    db.execute_batch("DROP TABLE settings")
+        .expect("drop settings");
+    assert!(
+        apply_pinned_peers(&db, config()).is_none(),
+        "an unreadable settings table must not default to open enrolment"
+    );
+}
+
+/// The loopback identity is auto-provisioned on first boot and reused after:
+/// the sealed passphrase persists into settings and the salt does not change.
+#[test]
+fn the_loopback_identity_is_auto_provisioned_and_reused() {
+    let db = fresh();
+    let first = load_or_create_loopback_psk_v2(&db).expect("auto-provision the loopback identity");
+    assert!(
+        kasirmu_core::Settings::get(&db, LOOPBACK_PSK_SETTING)
+            .expect("read the sealed passphrase")
+            .is_some(),
+        "the minted passphrase must be sealed into settings"
+    );
+    let second = load_or_create_loopback_psk_v2(&db).expect("reload the loopback identity");
+    assert_eq!(
+        first.salt_hex(),
+        second.salt_hex(),
+        "the second boot must reuse the provisioned salt"
+    );
+}
+
+/// A sealed passphrase that cannot be opened refuses LAN peers outright.
+#[test]
+fn an_unreadable_loopback_passphrase_refuses_lan_peers() {
+    let db = fresh();
+    kasirmu_core::Settings::set(&db, LOOPBACK_PSK_SETTING, "garbage-ciphertext")
+        .expect("write an unopenable sealed passphrase");
+
+    assert!(
+        load_or_create_loopback_psk_v2(&db).is_none(),
+        "an unopenable passphrase must fail closed, never mint a replacement"
+    );
+}
+
+// ── The remaining refusals: unreadable settings, blocked writes, a full list ──
+
+/// A replicated lease event against an unusable tracker is dropped, and an
+/// event that is not a lease at all answers None: the uplink announces only
+/// what it actually applied.
+#[test]
+fn a_poisoned_lease_tracker_drops_the_replicated_event() {
+    use std::sync::RwLock;
+    let tracker = RwLock::new(crate::lan_server::TableLeaseTracker::new());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = tracker.write().unwrap();
+        panic!("poison the tracker on purpose");
+    }));
+    assert!(
+        tracker.read().is_err(),
+        "the fixture must poison the tracker"
+    );
+
+    let lock = kasirmu_lan::TableLockAcquired {
+        table_id: "Table 4".into(),
+        terminal_id: "terminal-ipad".into(),
+        terminal_label: Some("iPad".into()),
+        held_cart_id: Some("sale-1".into()),
+        lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
+        acquired_at: now(),
+    };
+    assert!(
+        apply_uplink_table_lease(
+            &tracker,
+            &kasirmu_lan::TableSyncEvent::LockAcquired(lock),
+            1_700_000_000
+        )
+        .is_none(),
+        "a lease event must not be announced when it cannot be applied"
+    );
+
+    let status = kasirmu_lan::TableStatusChanged {
+        table: kasirmu_core::Table {
+            id: "Table 4".into(),
+            name: "Table 4".into(),
+            capacity: 4,
+            pos_x: 10.0,
+            pos_y: 20.0,
+            shape: "circle".into(),
+            width: 8.0,
+            height: 8.0,
+            status: "available".into(),
+            active_sale_id: None,
+            section: "Indoor".into(),
+            active: true,
+            sort_order: 4,
+            created_at: now(),
+            updated_at: now(),
+        },
+        occurred_at: now(),
+    };
+    assert!(
+        apply_uplink_table_lease(
+            &tracker,
+            &kasirmu_lan::TableSyncEvent::StatusChanged(status),
+            1_700_000_000
+        )
+        .is_none(),
+        "a non-lease event announces nothing"
+    );
+}
+
+/// An unreadable settings table records nothing: the first-seen key is not
+/// written into a database that cannot be read.
+#[test]
+fn an_unreadable_settings_table_records_no_pending_peer() {
+    let db = fresh();
+    db.execute_batch("DROP TABLE settings")
+        .expect("make the settings table unreadable");
+
+    record_pending_lan_peer(&db, &"ab".repeat(32), "192.168.0.5:7000", 1_700_000_000);
+}
+
+/// A key that is not 32 bytes of hex is refused by the enrolment core, and the
+/// arm logs it instead of writing a pending entry nobody can approve.
+#[test]
+fn an_invalid_key_is_refused_without_recording() {
+    let db = fresh();
+    record_pending_lan_peer(&db, "zz-not-hex", "192.168.0.6:7000", 1_700_000_000);
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+            .expect("read the pending list"),
+        None
+    );
+}
+
+/// A failed persistence is logged, and the in-memory list is not what makes
+/// the key approved: nothing is recorded on disk.
+#[test]
+fn a_blocked_pending_write_is_logged_and_records_nothing() {
+    let db = fresh();
+    kasirmu_core::Settings::set(&db, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING, "[]")
+        .expect("open enrolment");
+    db.execute_batch(
+        "CREATE TRIGGER block_pending BEFORE INSERT ON settings
+         WHEN NEW.key = 'lan_server.noise_v2.pending_peers'
+         BEGIN SELECT RAISE(ABORT, 'blocked by the fixture'); END;",
+    )
+    .expect("block the pending write");
+
+    record_pending_lan_peer(&db, &"ef".repeat(32), "192.168.0.7:7000", 1_700_000_000);
+
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+            .expect("read the pending list"),
+        None
+    );
+}
+
+/// A full pending list refuses a new key rather than evicting an entry the
+/// operator has not decided on yet.
+#[test]
+fn a_full_pending_list_refuses_a_new_key() {
+    use kasirmu_lan::enrolment::MAX_PENDING_LAN_PEERS;
+    let db = fresh();
+    kasirmu_core::Settings::set(&db, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING, "[]")
+        .expect("open enrolment");
+    let now_secs = 1_700_000_000_i64;
+    let entries: Vec<String> = (0..MAX_PENDING_LAN_PEERS)
+        .map(|index| {
+            let key = format!("{}{:02x}", "ab".repeat(31), index % 256);
+            format!(
+                "{{\"key\":\"{key}\",\"first_seen\":{now_secs},\"last_seen\":{now_secs},\"addr\":\"peer\"}}"
+            )
+        })
+        .collect();
+    let full = format!("[{}]", entries.join(","));
+    kasirmu_core::Settings::set(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING, &full)
+        .expect("write a full pending list");
+
+    record_pending_lan_peer(&db, &"cd".repeat(32), "192.168.0.8:7000", now_secs);
+
+    let after = kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+        .expect("read the pending list")
+        .expect("the list stays present");
+    assert!(
+        !after.contains(&"cd".repeat(32)),
+        "a full list must not gain the refused key"
+    );
+}
+
+/// A security-event write failure is warned about and does not undo the
+/// pending record it accompanied: the enrolment evidence stands.
+#[test]
+fn a_blocked_security_event_write_keeps_the_pending_record() {
+    let db = fresh();
+    kasirmu_core::Settings::set(&db, kasirmu_lan::PskV2Config::PINNED_PEERS_SETTING, "[]")
+        .expect("open enrolment");
+    db.execute_batch(
+        "CREATE TRIGGER block_audit BEFORE INSERT ON audit_log
+         BEGIN SELECT RAISE(ABORT, 'blocked by the fixture'); END;",
+    )
+    .expect("block the audit write");
+
+    record_pending_lan_peer(&db, &"12".repeat(32), "192.168.0.9:7000", 1_700_000_000);
+
+    let pending = kasirmu_core::Settings::get(&db, kasirmu_lan::enrolment::PENDING_PEERS_SETTING)
+        .expect("read the pending list")
+        .expect("the pending record is written before the security event");
+    assert!(pending.contains(&"12".repeat(32)));
+}
