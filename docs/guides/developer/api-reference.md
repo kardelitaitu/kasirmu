@@ -235,9 +235,9 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 
 ### `commands::avatars` (3)
 
-- **`clear_avatar_scoped`** [D+T] — Clear `user_id`'s avatar back to the initials fallback. Writing your own avatar needs no grant; writing another user's requires scope-aware `staff:update` plus H3 staff reach over the target (the `update_staff_scoped` rule), refused `PermissionDenied` before any image ingest, without disclosing out-of-reach existence. On both arms the target must be on the live roster: an absent or trashed (`deleted_at`) target answers `NotFound` for the user before any ingest or write, so a pre-trash session cannot set a photo that surfaces on restore or clear the hash restore should keep; a merely deactivated target stays writable, as through `update_staff_scoped`.
-- **`get_own_avatar_scoped`** [D+T] — Read the SESSION user's own avatar hash, or null when none is set.
-- **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`. Same self-vs-cross-user gate as `clear_avatar_scoped`.
+- **`clear_avatar_scoped`** [D+T] — Clear `user_id`'s avatar back to the initials fallback. Writing your own avatar needs no grant; writing another user's requires scope-aware `staff:update` plus H3 staff reach over the target (the `update_staff_scoped` rule), refused `PermissionDenied` before any image ingest, without disclosing out-of-reach existence. On both arms the target must be on the live roster: an absent or trashed (`deleted_at`) target answers `NotFound` for the user before any ingest or write, so a pre-trash session cannot set a photo that surfaces on restore or clear the hash restore should keep; a merely deactivated target stays writable, as through `update_staff_scoped`. The holder must be live too: a deactivated self-holder, and a trashed-but-active cross-user holder who passes the `staff:update`/H3 gates, are refused `InvalidSession` before any ingest or write — session revalidation is windowed, so the gate re-reads the live roster directly; an absent or trashed target still answers `NotFound` first.
+- **`get_own_avatar_scoped`** [D+T] — Read the SESSION user's own avatar hash, or null when none is set. The holder must be live: a missing, deactivated, or trashed (`deleted_at` set) account is refused `InvalidSession` before any read — session revalidation is windowed, so the door re-reads the live roster directly; no permission gate applies.
+- **`set_avatar_scoped`** [D+T] — Set `user_id`'s avatar from the image at `source_path`. Same self-vs-cross-user and live-holder gate as `clear_avatar_scoped`.
 
 ### `commands::branding` (6)
 
@@ -338,7 +338,7 @@ Minted or verbatim-matched identities must be exact: blank, padded, interior-whi
 
 ### `commands::fiscal` (7)
 
-Statutory number series and fiscal schemes, per legal entity. Desktop and tablet both register all five.
+Statutory number series and fiscal schemes, per legal entity. Desktop and tablet both register all seven. `settings:read` gates the four series/scheme reads, `settings:edit` the upsert, `sales:process` tax-invoice issue, `sales:view` the statutory-number read.
 
 - **`get_document_number_sequence_scoped`** [D+T] — Read the statutory number series for one legal entity and document kind.
 - **`list_document_number_sequences_for_entity_scoped`** [D+T] — The configured series for ONE legal entity (the overview's per-entity drill-down).
@@ -701,9 +701,9 @@ The Android parser only auto-confirms a settled incoming payment from an exactly
 
 ### `commands::refunds` (3)
 
-- **`list_refunds_scoped`** [D+T] — List all refunds for a sale from the store resolved from a session token.
-- **`lookup_sale_by_receipt_barcode_scoped`** [D+T] — Look up a sale by receipt barcode from the store resolved from a session token.
-- **`process_refund_scoped`** [D+T] — Process a refund within the store resolved from a session token.
+- **`list_refunds_scoped`** [D+T] — List all refunds for a sale from the store resolved from a session token. Requires `sales:process`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`lookup_sale_by_receipt_barcode_scoped`** [D+T] — Look up a sale by receipt barcode from the store resolved from a session token. Requires `sales:process`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read — session revalidation is windowed, so the door re-reads the live account directly.
+- **`process_refund_scoped`** [D+T] — Process a refund within the store resolved from a session token. Requires `sales:refund`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 ### `commands::receipt_format` (3)
 
@@ -966,7 +966,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 
 ### `commands::void` (1)
 
-- **`void_sale_scoped`** [D+T] — Void a sale within the store resolved from a session token.
+- **`void_sale_scoped`** [D+T] — Void a sale within the store resolved from a session token. Requires `sales:void`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
 
 ### `commands::workspaces` (16)
 
