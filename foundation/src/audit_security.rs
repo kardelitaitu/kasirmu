@@ -66,6 +66,14 @@ pub const SECURITY_ACTION_LAN_PEER_REJECTED: &str = "lan.peer.rejected";
 /// a rogue terminal with the passphrase probes the shop LAN.
 pub const SECURITY_ACTION_LAN_PEER_PIN_MISMATCH: &str = "lan.peer.pin_mismatch";
 
+/// Local API LAN mode (ADR-88 D7): listener lifecycle
+/// (enabled/disabled/start-failed), certificate generated/rotated,
+/// and aggregated auth-failure bursts on the network surface. The
+/// event kind rides in the row details; this one action is the
+/// allow-list entry that makes those rows readable as security
+/// events instead of written-and-stranded.
+pub const SECURITY_ACTION_LOCAL_API_LAN: &str = "local_api.lan_security";
+
 /// The security-event action set, and the allow-list
 /// `Store::list_security_events` (in `kasirmu-core`, above this crate)
 /// filters the audit table by.
@@ -85,6 +93,7 @@ pub const SECURITY_ACTIONS: &[&str] = &[
     SECURITY_ACTION_LAN_PEER_APPROVED,
     SECURITY_ACTION_LAN_PEER_REJECTED,
     SECURITY_ACTION_LAN_PEER_PIN_MISMATCH,
+    SECURITY_ACTION_LOCAL_API_LAN,
 ];
 
 /// `audit_log.user_id` for an event with no resolved account — the unknown
