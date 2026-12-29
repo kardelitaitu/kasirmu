@@ -66,7 +66,7 @@
       "note": "PG single INSERT INTO settings (upsert on key). One statement, one implicit transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, to_char("
     },
-    "crates/kasirmu-api/src/routes/products.rs:372:.execute": {
+    "crates/kasirmu-api/src/routes/products.rs:382:.execute": {
       "fn": "fn create_product",
       "note": "Single UPDATE products SET tenant_id WHERE sku - the tenant stamp that runs after store.create_product. One statement on a row the store has already written; a re-stamp is idempotent. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "UPDATE products SET tenant_id = ?1 WHERE sku = ?2"
