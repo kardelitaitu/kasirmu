@@ -116,6 +116,8 @@ if let Some(printer) = registry.printer("default").await {
 
 `discover_scanners()` runs at startup through `HardwareConfig::autodetect_scanners` and is the only registration path barcode input has. The rest of `discover()` — printers, drawers, displays — is still uncalled, for the id reason above. Enumeration opens no port either way: `probe_ports()` and `probe_bluetooth()` call `available_ports()`, and each driver's `new()` leaves the handle `None` until `connect()`. Addressed transports from `apply_config()` are likewise constructed without touching the device, so a stale profile cannot stall startup — `Connection::Usb` is the exception, since it names no address and has to enumerate the bus.
 
+Registration has a symmetric removal side: `unregister_printer(id)` removes the printer and its companion cash drawer (`drawer:kick:<id>`, which kicks through that printer's port and must not outlive it); `unregister_cash_drawer(id)`, `unregister_display(id)` and `unregister_scanner(id)` remove only their own id. All are no-ops for an absent id, so config reloads can unregister defensively; a standalone drawer registered under its own id is untouched. There is no `unregister_scale`. Scanner autodetect likewise evicts a previously autodetected serial/Bluetooth scanner whose port another device has since claimed, so a stale scanner entry cannot keep offering — and opening — a printer's port; USB HID scanner ids carry a serial, not a port, and are never evicted this way.
+
 ## Mocks
 
 Every trait has a programmable mock in `drivers/mock.rs`:

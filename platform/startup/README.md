@@ -29,6 +29,14 @@ The background sync daemon stays in each shell because it depends on that shell'
 
 - **The module set is pinned by a parity test** against the `modules/` manifest set.
   Adding a module means updating this crate too, and the test fails until you do.
+- **`register_hardware` reconciles the two profile-owned printer ids.** After
+  applying the profile, a main (`default`) or kitchen (`kitchen`) printer the
+  profile no longer registers — switched to `disabled`/`none`/`auto`, an
+  unparseable connection, or USB with nothing on the bus to bind — is
+  unregistered live, companion drawer kick included, instead of staying bound
+  until restart. `apply_config` itself stays additive (it is also called per
+  EDC row), and ids the profile does not own (discovered scanners, EDC
+  terminals, KDS routing printers) are never touched.
 - **A daemon that panics is logged, not fatal.** `spawn_daemon` isolates panics.
 - **The pending-sale reaper runs on its own connection**, every 60 seconds, and a
   failure there is non-fatal.
