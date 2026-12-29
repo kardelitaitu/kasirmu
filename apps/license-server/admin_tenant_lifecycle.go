@@ -166,6 +166,28 @@ func handleAdminUpdateTenant(app core.App) func(e *core.RequestEvent) error {
 		if req.Email == "" && req.Phone == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "nothing to update"})
 		}
+
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths and admin activate/revoke/renew/
+		// tier-override/grant hold, and re-fetch the tenant row under
+		// it: this handler saves the whole record, so editing the
+		// snapshot fetched above let a concurrent tenant-row write
+		// (revoke/activate status flip, grant un-revoke, region move)
+		// landing between fetch and save be overwritten by the stale
+		// snapshot — a phone edit racing a revoke silently restored
+		// status=active. The fetch above only proves existence for
+		// the 404/body-validation order; the row edited and saved
+		// below is the one re-fetched here, so oldEmail and the
+		// admin-tenant guard also read the fresh row. Mirrors
+		// handleAdminGrantSubscription below.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+		fresh, freshErr := app.FindRecordById("tenants", tenant.Id)
+		if freshErr != nil {
+			return e.JSON(http.StatusNotFound, map[string]any{"error": "tenant not found"})
+		}
+		tenant = fresh
+
 		oldEmail := normalizeEmail(tenant.GetString("email"))
 
 		if req.Email != "" && !strings.EqualFold(normalizeEmail(req.Email), tenant.GetString("email")) {
