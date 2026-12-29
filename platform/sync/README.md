@@ -24,6 +24,8 @@ HTTP snapshot endpoint.
 
 Snapshot user rows never reactivate a locally trashed user. The snapshot carries no `deleted_at`, so both snapshot writers (core `sync_pull` and this crate's `import_snapshot`) force `is_active = 0` when the conflicting local row is tombstoned, while profile fields still sync and the preserved local PIN hash is untouched. A pull is not a restore door; only an explicit restore clears a tombstone.
 
+A snapshot tax rate whose validity window cannot be honoured — a present bound that is not a real `YYYY-MM-DD` business date, or an exclusive end at or before the start — is skipped with a warning by both snapshot appliers (core `sync_pull` and this crate's `import_snapshot`, through the one shared `foundation::tax::snapshot_tax_window_is_applicable` rule); the local copy, if any, keeps its window, since importing an unparseable window would silently disable the rate.
+
 ### Real PostgreSQL integration checks
 
 The crate includes ignored integration tests for the PostgreSQL retention and
@@ -142,5 +144,7 @@ twice and a flat stock delta never lands twice. Divergent same-identity
 content still conflicts, and an effect still owed (an absent-sale payment or
 refund whose sale has since landed, a pending finalize, an active void)
 still applies despite the receipt.
+
+A `crdt_delta` envelope side that is itself an envelope (an old row from before the conflict depth guard, or a peer that wrapped a merge twice) flattens recursively on pull, at every slot (`local`, `remote`, each `extra` entry, legacy `local_extra`/`remote_extra`, and the residual side): inner deltas are applied, never silently dropped or quarantined whole with their valid siblings. Null sides are skipped at every level, exact duplicates collapse across levels keeping first occurrence, and a non-array `extra` at any level refuses the whole envelope before any side lands. Flattening also makes the ADR-78 effect key name the same union nested or flattened, so a replay in the other shape dedupes instead of double-applying.
 
 > last audited 29-12-26 by docs-auditor
