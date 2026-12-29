@@ -18350,3 +18350,59 @@ both truncations drop their suites' `#[path = "..._tests.rs"]` mounts — 82 lin
 and 8 cases would go dark the moment that edit lands. HEAD still has both mounts
 (`git show HEAD:...fiscal.rs | tail -5`), so this is a heads-up for that lane, not
 a repair here.
+
+## Round 361 — the four registered LAN wrappers, and why door suites leave them dark (2026-12-30)
+
+`commands/local_api_lan.rs` (ADR-88 Slice 6, 440 instrumented lines) shipped with a
+nine-case suite that drives the four **door bodies** — `status_door`,
+`update_config_door`, `rotate_identity_door`, `export_cert_door` — and never the
+four **registered wrappers** (`local_api_lan_status_scoped` :586,
+`local_api_lan_update_config_scoped` :605, `local_api_lan_rotate_identity_scoped`
+:624, `local_api_lan_export_cert_scoped` :639). Each wrapper carries a *visible*
+gate (a `resolve_session` + `require_permission_for_session` block that the
+registration sweep reads) and then delegates to a door that re-gates. Because the
+suite only ever entered the doors, the wrapper gates at :589-597, :611-617,
+:629-630 and :642-645 were dark, and a wrapper with its gate deleted would still
+have passed every existing case.
+
+Two cases appended to `local_api_lan_tests.rs` (7 -> 9 green):
+
+**`registered_wrappers_refuse_before_the_door_on_every_token_class`** — an unknown
+token is `AppError::InvalidSession` on all four wrappers, and a session whose role
+grants nothing is `PermissionDenied` on all four, including the read. Both loops
+include the status door, so the wrapper cannot quietly become the ungated leg.
+
+**`registered_wrappers_read_with_settings_read_and_mutate_with_settings_edit`** —
+the grant split is the wrapper's whole contract: `settings:read` answers status
+(and the answer must equal the door's DTO, field for field), while the three
+mutating wrappers refuse that same session BEFORE the door. The `settings:edit`
+holder is then run through both paths — wrapper and door — on a Free-tier enable
+and their refusals must be textually identical, which pins delegation rather than
+re-implementation.
+
+**Measured (same-filter pair, `commands::local_api_lan`):** before, with HEAD's
+seven-case suite restored, 306/440 = 69.5%; after, 344/440 = **78.2%** (+38 lines
+closed, zero newly dark). The 22 closed lines are exactly the four gate blocks and
+their delegations (:586-:648). What remains dark in that file is the
+`#[tauri::command]`/`#[specta::specta]` decorator lines (:584, :603, :622, :637,
+:647), the `boot_start_lan` failure branches (:258-272) and the rollback arms of
+`update_config_door` (:388-424) and `rotate_identity_door` (:466-532) — those last
+two need a listener that starts and then fails to persist, which the scratch
+fixture cannot produce without a real bind.
+
+**Measurement note, because the obvious pair was wrong.** A full-sweep before/after
+read 329/440 = 74.8% -> 344/440, but the full sweep covers part of this file
+through OTHER modules' tests (the boot path runs under a module-level test that the
+filter excludes), so a filtered "after" cannot be compared with a full-sweep
+"before". The honest pair is same-filter both sides: restore HEAD's test file
+(`git checkout --` the one file, run, then copy the working copy back from a
+scratch backup). Both runs' denominators were identical at 440 lines.
+
+**Foreign breaker, worked around.** Mid-round the shared tree stopped compiling:
+`commands/local_api_webhooks.rs` called `webhook_doors::ping_webhook` with four
+arguments after the bridge door became async and took a connection
+(`E0061`: missing `&rusqlite::Connection`, plus `E0599` on `map_err` over an
+`impl Future`), so the app-lib test build failed and the three webhook cases went
+red. The lane landed `23453d29b` (real webhook ping, delivery log, requeue doors)
+about two minutes later; this round polled `cargo check -p kasirmu-app --lib`
+until it was green rather than measuring a broken tree.
