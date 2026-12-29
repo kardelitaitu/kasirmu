@@ -4560,3 +4560,89 @@ async fn square_dispute_seen_before_delayed_completed_payment_never_finalizes() 
     }
     assert_eq!(finalize_queue_count(&state).await, 2);
 }
+
+#[tokio::test]
+async fn square_ambiguous_gateway_reference_across_tenants_finalizes_neither() {
+    // `gateway_reference` carries no uniqueness constraint and is an
+    // overloaded field (gift-card numbers, customer names ride it on
+    // other rails), so two tenants can hold payment rows naming the
+    // same Square payment id -- a planted row, a checkout retry that
+    // reused the payment for a second sale, sync corruption. The
+    // lookup took `LIMIT 1` with no ordering, so a genuine signed
+    // COMPLETED event finalised whichever sale the scan hit first:
+    // potentially the foreign tenant's sale, at an amount gate
+    // checked against that tenant's row. Ambiguity must refuse loud
+    // and retryable (500, event not recorded) so the provider keeps
+    // redelivering until an operator removes the duplicate row,
+    // instead of silently finalising the wrong tenant.
+    let secret = "sq0csp-ambiguous-ref-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        for (sale_id, tenant_id) in [
+            ("sale-sq-ambiguous-a", "tenant-a"),
+            ("sale-sq-ambiguous-b", "tenant-b"),
+        ] {
+            conn.execute(
+                "INSERT INTO sales (id, tenant_id, total_minor, currency, line_count, status, created_at)
+                 VALUES (?1, ?2, 1000, 'USD', 1, 'pending', '2026-07-01T00:00:00Z')",
+                params![sale_id, tenant_id],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO payments (id, sale_id, method, amount_minor, currency,
+                                          gateway_reference, gateway_status, created_at)
+                 VALUES (?1, ?2, 'card', 1000, 'USD', 'pmt_sq_ambiguous', 'authorized',
+                         '2026-07-01T00:00:00Z')",
+                params![uuid::Uuid::now_v7().to_string(), sale_id],
+            )
+            .unwrap();
+        }
+    }
+    let payload = square_completed_payload("evt_sq_ambiguous", "pmt_sq_ambiguous");
+    let signature = square_signature(payload.as_bytes(), url, secret);
+
+    let (status, _) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "an ambiguous gateway reference must refuse, not pick a tenant"
+    );
+    assert_eq!(
+        finalize_queue_count(&state).await,
+        0,
+        "neither tenant's sale may finalise on an ambiguous reference"
+    );
+
+    // The refusal must not burn the event id: redelivery after the
+    // duplicate is removed has to be able to finalise, so while the
+    // ambiguity stands the answer stays a retryable refusal, never
+    // already_processed.
+    let (status, _) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(finalize_queue_count(&state).await, 0);
+}
+
+#[tokio::test]
+async fn square_duplicate_reference_rows_for_one_sale_still_finalize_once() {
+    // The control for the ambiguity refusal: duplicate payment rows
+    // naming the SAME sale, tenant, amount and currency (sync replay
+    // of one tender) are not ambiguous and must keep finalising.
+    let secret = "sq0csp-duplicate-ref-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_sq_dup_ref", "sale-sq-dup-ref");
+        seed_payment(&conn, "pmt_sq_dup_ref", "sale-sq-dup-ref");
+    }
+    let payload = square_completed_payload("evt_sq_dup_ref", "pmt_sq_dup_ref");
+    let signature = square_signature(payload.as_bytes(), url, secret);
+
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(json["sale_id"], "sale-sq-dup-ref");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
