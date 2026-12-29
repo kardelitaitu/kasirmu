@@ -1004,3 +1004,74 @@ fn mutation_pin_callback_error_truncation_is_exact_at_the_cap() {
         "the over-cap error must not be retained whole"
     );
 }
+
+/// The clone node cap is exact at its reachable boundary: a flat
+/// table of 2047 entries counts 1 + 2*2047 = 4095 nodes (root plus
+/// a key and a value per entry) and copies; one more entry counts
+/// 4097 and refuses. The older wide-table test probed 5000 entries,
+/// so loosening the cap by one node survived it. (A cap of 4095 or
+/// a `>=` comparison is equivalent: every value tree counts an odd
+/// number of nodes, so exactly 4096 is unreachable.)
+#[test]
+fn mutation_pin_clone_node_cap_is_exact_at_the_reachable_boundary() {
+    let lua = make_lua();
+    for (entries, admitted) in [(2047i64, true), (2048, false)] {
+        let wide = lua.create_table().unwrap();
+        for i in 0..entries {
+            wide.set(i, i).unwrap();
+        }
+        assert_eq!(
+            clone_value(&lua, &Value::Table(wide)).is_ok(),
+            admitted,
+            "{entries} entries admitted must be {admitted}"
+        );
+    }
+}
+
+/// Truncation retains exactly the byte cap, not one byte less, and
+/// backs off to a char boundary when the cap falls inside a
+/// multi-byte character. The older tests only checked the marker
+/// and that the whole error was absent, so retaining cap-1 bytes
+/// survived them.
+#[test]
+fn mutation_pin_callback_error_truncation_retains_exactly_the_cap() {
+    let lua = make_lua();
+
+    let snapshot = vec![Err("x".repeat(4097))];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&format!("{}... [truncated]", "x".repeat(4096))),
+        "exactly 4096 bytes must be retained before the marker"
+    );
+
+    // 4095 ASCII bytes, then a two-byte character straddling the
+    // cap: the retained prefix backs off to 4095 bytes rather than
+    // splitting the character.
+    let snapshot = vec![Err(format!("{}\u{e9}y", "x".repeat(4095)))];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&format!("{}... [truncated]", "x".repeat(4095))),
+        "a character straddling the cap must be dropped whole"
+    );
+    assert!(!msg.contains('\u{e9}'), "no partial character is retained");
+}
+
+/// The omitted-errors note appears only when errors were actually
+/// omitted: an all-fail dispatch within the retention cap names
+/// every error and claims none omitted.
+#[test]
+fn mutation_pin_no_omitted_note_when_every_error_is_retained() {
+    let lua = make_lua();
+    let snapshot: Vec<Result<Function, String>> =
+        vec![Err("first".to_string()), Err("second".to_string())];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("all 2 callbacks"), "count stays exact: {msg}");
+    assert!(msg.contains("first") && msg.contains("second"));
+    assert!(
+        !msg.contains("omitted"),
+        "nothing was omitted, so no omitted note: {msg}"
+    );
+}

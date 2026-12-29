@@ -3198,6 +3198,20 @@ fn mutation_pin_memory_cap_binds_before_instruction_limit() {
         result.is_err(),
         "allocating past the 10 MiB cap must refuse, got {result:?}"
     );
+    // Retained allocation just past the cap: 212 x 50,000 bytes
+    // held in a table is 10.6 MB retained, over 10 MiB, so a cap
+    // loosened even to 11 MiB would admit it. (A single
+    // string.rep cannot probe this: its buffer doubling transiently
+    // exceeds even an 11 MiB cap, so the 11,000,000 probe above
+    // survives that loosening.)
+    let lua = runtime();
+    let result = lua.load_str(
+        "local t = {} for i = 1, 212 do t[i] = string.rep('x', 50000) end assert(#t == 212)",
+    );
+    assert!(
+        result.is_err(),
+        "retaining just past the 10 MiB cap must refuse, got {result:?}"
+    );
     let lua = runtime();
     let result = lua.load_str("local s = string.rep('x', 5000000) assert(#s == 5000000)");
     assert!(
