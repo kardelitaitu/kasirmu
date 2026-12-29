@@ -169,7 +169,7 @@ pub async fn list_payables_scoped(
     session_token: &str,
 ) -> Result<Vec<PayableDto>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::PAYABLES_VIEW)
+    ctx.require_permission_live(&session, permissions::PAYABLES_VIEW)
         .await?;
     let filter = parse_status_filter(status.as_deref())?;
     let conn = ctx.lock_global().await;
@@ -188,7 +188,7 @@ pub async fn create_payable_scoped(
     session_token: &str,
 ) -> Result<PayableDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::PAYABLES_CREATE)
+    ctx.require_permission_live(&session, permissions::PAYABLES_CREATE)
         .await?;
     let input = NewPayable {
         tenant_id: DEFAULT_TENANT_ID.into(),
@@ -214,7 +214,7 @@ pub async fn record_payable_payment_scoped(
     session_token: &str,
 ) -> Result<PayableDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::PAYABLES_SETTLE)
+    ctx.require_permission_live(&session, permissions::PAYABLES_SETTLE)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -237,7 +237,7 @@ pub async fn write_off_payable_scoped(
     session_token: &str,
 ) -> Result<PayableDto, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::PAYABLES_WRITEOFF)
+    ctx.require_permission_live(&session, permissions::PAYABLES_WRITEOFF)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);
@@ -256,7 +256,7 @@ pub async fn get_ap_aging_report_scoped(
     session_token: &str,
 ) -> Result<kasirmu_core::payable::PayableAgingReport, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::PAYABLES_VIEW)
+    ctx.require_permission_live(&session, permissions::PAYABLES_VIEW)
         .await?;
     let conn = ctx.lock_global().await;
     let store = Store::new(&conn);

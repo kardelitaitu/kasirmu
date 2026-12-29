@@ -101,3 +101,7 @@ pub async fn get_ap_aging_report_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "payables_tests.rs"]
+mod tests;

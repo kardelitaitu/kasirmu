@@ -452,3 +452,88 @@ async fn slice14_payables_invalid_session_and_ghost_doors() {
     bad_money.amount.currency = "ZZZZ".into();
     assert!(create_payable_scoped(&ctx, bad_money, "tok").await.is_err());
 }
+
+/// A holder trashed after login (deleted_at set, is_active still 1)
+/// must not keep acting on a live session: session revalidation is
+/// windowed and skips the first resolve, so each payables door gate
+/// itself has to read the live roster, not just `is_active`. This
+/// covers write-off, a money-destruction door.
+#[tokio::test]
+async fn every_payable_door_refuses_a_trashed_but_active_holder() {
+    let conn = temp_conn();
+    seed_user(&conn, "user-owner", "role-owner");
+    seed_supplier(&conn, "sup-1");
+    let pid = Store::new(&conn)
+        .create_payable(&NewPayable {
+            tenant_id: "default".into(),
+            supplier_id: "sup-1".into(),
+            po_id: None,
+            source: "manual".into(),
+            reference: String::default(),
+            amount: idr(900),
+            due_date: None,
+            note: String::default(),
+        })
+        .unwrap()
+        .id;
+    let bridge = TestBridge::new().with_conn(conn);
+    insert_session(&bridge, "user-owner", "role-owner");
+    let ctx = bridge.ctx();
+    // Control: the same session answers before the trash.
+    assert_eq!(
+        list_payables_scoped(&ctx, None, "tok").await.unwrap().len(),
+        1
+    );
+    ctx.lock_global()
+        .await
+        .execute(
+            "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z' WHERE id = 'user-owner'",
+            [],
+        )
+        .unwrap();
+
+    assert!(matches!(
+        list_payables_scoped(&ctx, None, "tok").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        create_payable_scoped(&ctx, create_args("sup-1", 100), "tok").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        record_payable_payment_scoped(
+            &ctx,
+            RecordPayablePaymentArgs {
+                payable_id: pid.clone(),
+                amount: MoneyDto {
+                    minor_units: 100,
+                    currency: "IDR".into()
+                },
+                method: "cash".into(),
+                note: None
+            },
+            "tok"
+        )
+        .await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        write_off_payable_scoped(&ctx, &pid, "tok").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        get_ap_aging_report_scoped(&ctx, None, "tok").await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+
+    // Refused writes persist nothing: still one open, unpaid payable.
+    let db = ctx.lock_global().await;
+    let (count, status, paid): (i64, String, i64) = db
+        .query_row(
+            "SELECT COUNT(*), MAX(status), MAX(paid_minor) FROM payables",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((count, status.as_str(), paid), (1, "open", 0));
+}
