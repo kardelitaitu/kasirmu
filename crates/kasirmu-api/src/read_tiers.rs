@@ -372,6 +372,49 @@ pub const DASHBOARD_PRESET: &[&str] = &["products:read", "reports:view", "analyt
 /// `audit` preset — auditor/accountant reads.
 pub const AUDIT_PRESET: &[&str] = &["audit:view", "reports:view"];
 
+/// Pending-read exceptions to the mint allowlist (ADR-87 D8): read
+/// keys the `dashboard`/`audit` presets already carry whose routes
+/// land in Phase 1 (sales/refunds/stock/daily reads), so explicit
+/// mint of the same keys must not be stricter than preset mint until
+/// then. One source of truth: mint validation reads this list and the
+/// census test grades it (each entry still unrouted, still carried by
+/// a preset, reasoned) — when a Phase 1 route lands its key joins
+/// [`READ_KEY_MAP`] and the exception here is removed in the same
+/// change, or the census fails.
+pub const PENDING_READ_EXCEPTIONS: &[(&str, &str)] = &[
+    ("reports:view", "reports read route lands in ADR-87 Phase 1"),
+    (
+        "analytics:view",
+        "analytics read route lands in ADR-87 Phase 1",
+    ),
+    ("audit:view", "audit read route lands in ADR-87 Phase 1"),
+];
+
+/// Whether `key` may be named in an explicit mint list (ADR-87 D8):
+/// a [`READ_KEY_MAP`] key, a grantable or read-class
+/// [`WRITE_KEY_MAP`] key, or a [`PENDING_READ_EXCEPTIONS`] key —
+/// exact membership only, so wildcards (`*`, `sales:*`,
+/// `reference:*`), padded spellings, and every other registered
+/// in-app key (`sales:void`, `staff:create`, `settings:edit`, …)
+/// are refused. The rule is allowlist membership, never a denylist.
+///
+/// The one read-map key excluded is `topology:write`: it sits in
+/// [`READ_KEY_MAP`] only to gate the terminal-replication pull, and
+/// ADR-87 D7 names it a never-grantable-associated in-app key, not an
+/// API scope — minting it explicitly would hand a script the
+/// replication audience the map comment reserves. If that audience
+/// ever widens, it widens here deliberately, not by map accident.
+fn mint_allowlisted(key: &str) -> bool {
+    (key != "topology:write" && READ_KEY_MAP.iter().any(|entry| entry.key == key))
+        || WRITE_KEY_MAP
+            .iter()
+            .filter(|entry| matches!(entry.class, WriteClass::Grantable | WriteClass::ReadClass))
+            .any(|entry| entry.keys.contains(&key))
+        || PENDING_READ_EXCEPTIONS
+            .iter()
+            .any(|(pending, _)| *pending == key)
+}
+
 /// Resolve a preset name to its permission key list.
 ///
 /// Returns `None` for unknown preset names (the caller should reject
@@ -385,20 +428,24 @@ pub fn resolve_preset(name: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Validate that every key is registered in the permission registry.
+/// Validate an explicit mint list against the ADR-87 D8 allowlist.
 ///
-/// Returns the list of unknown keys (empty = all valid). Uses
-/// `kasirmu_core::permission_registry::is_registered` for each key.
+/// Every key must be registered AND mint-allowlisted (see
+/// `mint_allowlisted`): before D8 any registered key validated, so
+/// `sales:void` or `staff:create` were inert only while the gate
+/// refused every scoped non-GET. Returns the rejected keys in
+/// request order (empty result = all valid); the mint door names
+/// them in its 422 — keys are not secret.
 pub fn validate_keys(keys: &[String]) -> Result<(), Vec<String>> {
-    let unknown: Vec<String> = keys
+    let rejected: Vec<String> = keys
         .iter()
-        .filter(|k| !kasirmu_core::permission_registry::is_registered(k))
+        .filter(|k| !kasirmu_core::permission_registry::is_registered(k) || !mint_allowlisted(k))
         .cloned()
         .collect();
-    if unknown.is_empty() {
+    if rejected.is_empty() {
         Ok(())
     } else {
-        Err(unknown)
+        Err(rejected)
     }
 }
 

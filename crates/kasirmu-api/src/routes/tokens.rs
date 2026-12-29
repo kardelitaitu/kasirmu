@@ -70,9 +70,12 @@ pub struct CreateTokenRequest {
     /// server-side and cannot self-elevate via this field.
     #[serde(default)]
     pub read_preset: Option<String>,
-    /// Custom read permission list — admin-key path only. Overrides
-    /// `read_preset` when both are present (fine-grained control).
-    /// Terminal client-credentials cannot set this field.
+    /// Explicit permission list — admin-key path only, validated
+    /// against the ADR-87 D8 mint allowlist (read keys, grantable
+    /// write keys, pending-read exceptions; anything else is a 422
+    /// naming the rejected keys). Overrides `read_preset` when both
+    /// are present (fine-grained control). Terminal
+    /// client-credentials cannot set this field.
     #[serde(default)]
     pub read_permissions: Option<Vec<String>>,
 }
@@ -342,8 +345,16 @@ pub async fn create_token_handler(
     // Resolve read-tier permissions (spec 0047 F2).
     let permissions = match resolve_read_permissions(&body) {
         Ok(perms) => perms,
-        Err((code, error)) => {
-            return (code, Json(serde_json::json!({"error": error}))).into_response();
+        Err((code, error, rejected)) => {
+            // The refusal names the rejected keys (ADR-87 D8): they
+            // are scope names the caller itself supplied, not secret,
+            // and naming them is what makes the 422 actionable.
+            let body = if rejected.is_empty() {
+                serde_json::json!({"error": error})
+            } else {
+                serde_json::json!({"error": error, "rejected": rejected})
+            };
+            return (code, Json(body)).into_response();
         }
     };
 
@@ -371,24 +382,36 @@ pub async fn create_token_handler(
 ///
 /// Rules:
 /// - Neither field → `None` (legacy full-read).
-/// - `read_permissions` set → validates each key against the registry;
-///   unknown keys → 422 `unknown_permission`.
+/// - `read_permissions` set → validates each key against the ADR-87
+///   D8 mint allowlist; any key outside it (unregistered, wildcard,
+///   or a registered in-app key that is not an API scope) → 422
+///   `unknown_permission`, naming the rejected keys.
 /// - Only `read_preset` set → resolves the preset; unknown preset → 422
-///   `unknown_preset`.
+///   `unknown_preset`. Preset lists are server-side and pass the same
+///   allowlist by construction (census-graded), so they are not
+///   re-validated here.
 /// - Both set → `read_permissions` wins (fine-grained overrides the named
 ///   preset), after validating the list.
 ///
 /// Returns `Ok(None)` when the caller should mint a full-read token, or
-/// `Err((StatusCode, error_code))` to short-circuit the response.
+/// `Err((StatusCode, error_code, rejected_keys))` to short-circuit the
+/// response (`rejected_keys` empty when the refusal names no key).
 fn resolve_read_permissions(
     body: &CreateTokenRequest,
-) -> Result<Option<Vec<String>>, (StatusCode, &'static str)> {
+) -> Result<Option<Vec<String>>, (StatusCode, &'static str, Vec<String>)> {
     match (&body.read_permissions, &body.read_preset) {
         (Some(keys), _) => {
             let owned: Vec<String> = keys.clone();
-            if let Err(unknown) = crate::read_tiers::validate_keys(&owned) {
-                tracing::warn!(?unknown, "token mint rejected unknown read permission(s)");
-                return Err((StatusCode::UNPROCESSABLE_ENTITY, "unknown_permission"));
+            if let Err(rejected) = crate::read_tiers::validate_keys(&owned) {
+                tracing::warn!(
+                    ?rejected,
+                    "token mint rejected permission(s) outside the mint allowlist"
+                );
+                return Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "unknown_permission",
+                    rejected,
+                ));
             }
             Ok(Some(owned))
         }
@@ -396,7 +419,11 @@ fn resolve_read_permissions(
             Some(keys) => Ok(Some(keys.iter().map(|k| k.to_string()).collect())),
             None => {
                 tracing::warn!(preset, "token mint rejected unknown read preset");
-                Err((StatusCode::UNPROCESSABLE_ENTITY, "unknown_preset"))
+                Err((
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "unknown_preset",
+                    Vec::new(),
+                ))
             }
         },
         (None, None) => Ok(None),

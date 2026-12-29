@@ -72,6 +72,138 @@ fn validate_keys_accepts_new_read_tier_keys() {
     assert!(validate_keys(&keys).is_ok());
 }
 
+// ── Mint allowlist (ADR-87 D8) ──────────────────────────────────────
+
+/// Explicit mint is an allowlist, not "any registered key": the in-app
+/// keys associated with never-grantable doors are registered (asserted,
+/// so this cannot rot into naming dead keys) and must still be refused
+/// by name. Before D8 every one of these validated.
+#[test]
+fn validate_keys_rejects_never_grantable_registered_keys() {
+    for key in [
+        "sales:void",
+        "staff:create",
+        "settings:edit",
+        "topology:write",
+        "terminals:register",
+        "terminals:delete",
+        "memo:write",
+        "operator:impersonate",
+    ] {
+        assert!(
+            kasirmu_core::permission_registry::is_registered(key),
+            "{key} must be registered for this pin to mean anything"
+        );
+        let err = validate_keys(&[key.to_string()]).unwrap_err();
+        assert_eq!(err, vec![key.to_string()], "{key} must not mint");
+    }
+}
+
+/// Wildcards stay rejected and pinned (ADR-87 D8) — `reference:*` is
+/// the dangerous spelling now that `reference:write` exists — as are
+/// empty, padded, and otherwise malformed entries: exact allowlist
+/// membership admits no near-miss spelling.
+#[test]
+fn validate_keys_rejects_wildcards_and_malformed_keys() {
+    for key in [
+        "*",
+        "sales:*",
+        "reference:*",
+        "",
+        " ",
+        " products:read",
+        "products:read ",
+        "PRODUCTS:READ",
+        "products/read",
+        "products:read:extra",
+    ] {
+        let err = validate_keys(&[key.to_string()]).unwrap_err();
+        assert_eq!(err, vec![key.to_string()], "{key:?} must not mint");
+    }
+}
+
+/// Every allowlist key mints individually: read-map keys (minus
+/// `topology:write`, pinned refused above), grantable + read-class
+/// write keys including the three ADR-87 D7 keys, and the pending-read
+/// three the dashboard/audit presets already carry.
+#[test]
+fn validate_keys_accepts_every_allowlist_key() {
+    for key in [
+        // READ_KEY_MAP keys.
+        "products:read",
+        "categories:read",
+        "reference:read",
+        "plan:read",
+        "sales:view",
+        // Grantable / read-class WRITE_KEY_MAP keys.
+        "products:create",
+        "inventory:adjust",
+        "reference:write",
+        "sales:process",
+        "sales:override_price",
+        "sales:status_update",
+        "products:upload_images",
+        "topology:read",
+        // Pending-read exceptions (Phase 1 routes not landed yet).
+        "reports:view",
+        "analytics:view",
+        "audit:view",
+    ] {
+        assert!(
+            kasirmu_core::permission_registry::is_registered(key),
+            "allowlist key {key} must be registered"
+        );
+        assert!(
+            validate_keys(&[key.to_string()]).is_ok(),
+            "allowlist key {key} must mint"
+        );
+    }
+    // The order-push pair and the pending-read three together.
+    let pair = vec![
+        "sales:process".to_string(),
+        "sales:override_price".to_string(),
+    ];
+    assert!(validate_keys(&pair).is_ok());
+    let pending = vec![
+        "reports:view".to_string(),
+        "analytics:view".to_string(),
+        "audit:view".to_string(),
+    ];
+    assert!(validate_keys(&pending).is_ok());
+}
+
+/// A mixed list refuses as a whole and names exactly the rejected
+/// entries, in request order — the mint door reports these back.
+#[test]
+fn validate_keys_names_only_the_rejected_entries() {
+    let keys = vec![
+        "products:read".to_string(),
+        "sales:void".to_string(),
+        "reference:*".to_string(),
+        "reference:write".to_string(),
+    ];
+    let err = validate_keys(&keys).unwrap_err();
+    assert_eq!(
+        err,
+        vec!["sales:void".to_string(), "reference:*".to_string()]
+    );
+}
+
+/// Explicit mint must not be stricter than preset mint: every key a
+/// server-side preset carries passes the same validation an explicit
+/// list faces (terminal's `products:upload_images`, dashboard/audit's
+/// pending-read keys included).
+#[test]
+fn validate_keys_accepts_every_preset_key_list() {
+    for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
+        let owned: Vec<String> = preset.iter().map(|k| k.to_string()).collect();
+        assert!(
+            validate_keys(&owned).is_ok(),
+            "preset {preset:?} must pass mint validation"
+        );
+    }
+}
+
 // ── Path matching ───────────────────────────────────────────────────
 
 #[test]
@@ -1400,22 +1532,14 @@ fn every_mutating_route_is_classified() {
         }
     }
 
-    // Mint-allowlist shape (ADR-87 D8, enforced at mint in the next
-    // sub-slice): every preset key is in READ_KEY_MAP keys union
-    // grantable write keys, OR on the explicit pending-read exception
-    // list. Dashboard/audit carry reports/analytics/audit reads whose
-    // routes Phase 1 has not landed yet; the exception is named and
-    // reasoned, and each exception must still be unrouted and still
+    // Mint-allowlist shape (ADR-87 D8, enforced at mint by
+    // validate_keys): the pending-read exceptions live in production
+    // (PENDING_READ_EXCEPTIONS, the same list mint validation reads);
+    // this census grades them. Dashboard/audit carry
+    // reports/analytics/audit reads whose routes Phase 1 has not
+    // landed yet; each exception must still be unrouted and still
     // carried by a preset, so the list shrinks deliberately when the
     // routes land instead of rotting.
-    const PENDING_READ_EXCEPTIONS: &[(&str, &str)] = &[
-        ("reports:view", "reports read route lands in ADR-87 Phase 1"),
-        (
-            "analytics:view",
-            "analytics read route lands in ADR-87 Phase 1",
-        ),
-        ("audit:view", "audit read route lands in ADR-87 Phase 1"),
-    ];
     let read_keys: BTreeSet<&str> = READ_KEY_MAP.iter().map(|e| e.key).collect();
     for (key, reason) in PENDING_READ_EXCEPTIONS {
         assert!(!reason.trim().is_empty(), "exception {key} needs a reason");
@@ -1430,12 +1554,13 @@ fn every_mutating_route_is_classified() {
             "pending-read exception {key} is carried by no preset — remove it"
         );
     }
+    // Every preset key passes the same mint validation an explicit
+    // list faces — one allowlist, graded here against the presets so
+    // explicit mint can never be stricter than preset mint.
     for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
         for key in preset {
             assert!(
-                read_keys.contains(key)
-                    || grantable_keys.contains(key)
-                    || PENDING_READ_EXCEPTIONS.iter().any(|(k, _)| k == key),
+                validate_keys(&[key.to_string()]).is_ok(),
                 "preset {preset:?} key {key} is outside the mint allowlist \
                  (read map + grantable writes + named pending-read exceptions)"
             );
