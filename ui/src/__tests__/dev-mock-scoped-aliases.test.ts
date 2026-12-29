@@ -183,6 +183,9 @@ const LOCAL_API_CMDS: Array<[string, Record<string, unknown>]> = [
   ['local_api_rotate_webhook_secret_scoped', { endpointId: 'mock-webhook-1' }],
   ['local_api_set_webhook_active_scoped', { endpointId: 'mock-webhook-1', active: false, pauseReason: null }],
   ['local_api_delete_webhook_scoped', { endpointId: 'mock-webhook-1' }],
+  ['local_api_list_webhook_deliveries_scoped', { storeId: 'store-1', endpointId: null, limit: 50 }],
+  // requeue is pinned by the lifecycle test below: a bare presence
+  // call correctly refuses (only dead letters requeue).
 ];
 
 // DEV-MOCK-BRAND-SET-SCOPED-NULL-01 (round 15, 2026-12-24). The brand
@@ -765,7 +768,8 @@ describe('dev-mock scoped command aliasing', () => {
 
   // ADR-89 D9: the mock mirrors the webhook doors — shown-once
   // secret, host-only list, cap/tier refusals, unknown store/id,
-  // ping never delivered, and rotate-secret must not touch webhooks.
+  // ping really delivers and lands in the delivery log, and
+  // rotate-secret must not touch webhooks.
   it('webhook mock lifecycle mirrors the doors', async () => {
     const create = (args: Record<string, unknown> = {}) =>
       invoke<{ endpoint: { id: string; host: string; secretPrefix: string; active: boolean }; secret: string }>(
@@ -788,7 +792,25 @@ describe('dev-mock scoped command aliasing', () => {
 
     const ping = await invoke<{ validated: boolean; delivered: boolean; reason: string }>(
       'local_api_ping_webhook_scoped', { sessionToken: 'tok', endpointId: id });
-    expect(ping).toEqual({ endpointId: id, validated: true, delivered: false, reason: 'delivery_engine_not_yet' });
+    expect(ping).toEqual({ endpointId: id, validated: true, delivered: true, reason: 'delivered' });
+
+    // The ping materialised a delivery-log row; the log reads by
+    // store, filters by endpoint, and honours the limit.
+    const deliveries = await invoke<Array<{ id: string; endpointId: string; eventType: string; status: string }>>(
+      'local_api_list_webhook_deliveries_scoped',
+      { sessionToken: 'tok', storeId: 'store-1', endpointId: id, limit: 50 });
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]).toMatchObject({ endpointId: id, eventType: 'ping', status: 'delivered' });
+    await expect(invoke('local_api_list_webhook_deliveries_scoped', {
+      sessionToken: 'tok', storeId: 'store-nope', endpointId: null, limit: null,
+    })).rejects.toThrow(/unknown store/);
+    // Only dead letters requeue: a delivered row and an unknown id refuse.
+    await expect(invoke('local_api_requeue_webhook_delivery_scoped', {
+      sessionToken: 'tok', deliveryId: deliveries[0]?.id,
+    })).rejects.toThrow(/not dead-lettered/);
+    await expect(invoke('local_api_requeue_webhook_delivery_scoped', {
+      sessionToken: 'tok', deliveryId: 'nope',
+    })).rejects.toThrow(/not found/);
 
     // Rotating the local API secret revokes keys, never webhooks.
     await invoke('local_api_rotate_secret_scoped', { sessionToken: 'tok' });

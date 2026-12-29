@@ -545,6 +545,8 @@ interface MockWebhookInput {
   eventTypes?: unknown;
   active?: unknown;
   pauseReason?: unknown;
+  deliveryId?: unknown;
+  limit?: unknown;
 }
 
 interface MockWebhook {
@@ -568,6 +570,24 @@ interface MockWebhook {
 
 const localApiWebhooks: MockWebhook[] = [];
 let mockWebhookSeq = 0;
+
+interface MockWebhookDelivery {
+  storeId: string;
+  id: string;
+  endpointId: string;
+  eventId: string;
+  eventType: string;
+  entityId: string;
+  status: string;
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const localApiWebhookDeliveries: MockWebhookDelivery[] = [];
+let mockWebhookDeliverySeq = 0;
 
 // ADR-89 D9 cap table, mirroring SubscriptionTier::max_webhook_endpoints.
 const MOCK_WEBHOOK_CAPS: Record<string, number> = {
@@ -911,6 +931,13 @@ const localApiHandlers: Record<string, MockHandler> = {
     const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
     const input = raw.args ?? raw;
     const webhook = findMockWebhook(input.endpointId);
+    for (const d of localApiWebhookDeliveries) {
+      if (d.endpointId === webhook.id && (d.status === 'pending' || d.status === 'delivering')) {
+        d.status = 'cancelled';
+        d.nextAttemptAt = null;
+        d.updatedAt = new Date().toISOString();
+      }
+    }
     localApiWebhooks.splice(localApiWebhooks.indexOf(webhook), 1);
     return true;
   },
@@ -920,7 +947,61 @@ const localApiHandlers: Record<string, MockHandler> = {
     const webhook = findMockWebhook(input.endpointId);
     if (!webhook.active) throw new Error('webhook endpoint is disabled; enable it before pinging');
     validateMockWebhookInput(webhook);
-    return { endpointId: webhook.id, validated: true, delivered: false, reason: 'delivery_engine_not_yet' };
+    // Real delivery through the engine (ADR-89 D2/D7): the ping
+    // materialises a delivery-log row like a money event. The mock
+    // receiver always accepts, so the row lands delivered and the
+    // endpoint health stamps move.
+    const now = new Date().toISOString();
+    mockWebhookDeliverySeq += 1;
+    localApiWebhookDeliveries.unshift({
+      storeId: webhook.storeId,
+      id: `mock-delivery-${mockWebhookDeliverySeq}`,
+      endpointId: webhook.id,
+      eventId: `evt_mock_${mockWebhookDeliverySeq}`,
+      eventType: 'ping',
+      entityId: webhook.id,
+      status: 'delivered',
+      attempts: 1,
+      nextAttemptAt: null,
+      lastError: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    webhook.lastSuccessAt = now;
+    webhook.consecutiveDeadLetters = 0;
+    webhook.updatedAt = now;
+    return { endpointId: webhook.id, validated: true, delivered: true, reason: 'delivered' };
+  },
+  'local_api_list_webhook_deliveries_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const storeId = String(input.storeId ?? '').trim() || primaryStoreId();
+    if (!getMockStores().some((st) => st.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    }
+    const endpointId = input.endpointId == null ? null : String(input.endpointId);
+    const rows = localApiWebhookDeliveries.filter(
+      (d) => d.storeId === storeId && (endpointId === null || d.endpointId === endpointId),
+    );
+    const limit = input.limit == null ? rows.length : Number(input.limit);
+    return rows.slice(0, Math.max(0, limit)).map(({ storeId: _storeId, ...d }) => d);
+  },
+  'local_api_requeue_webhook_delivery_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const delivery = localApiWebhookDeliveries.find(
+      (d) => d.id === String(input.deliveryId ?? ''),
+    );
+    if (!delivery) throw new Error('webhook delivery not found');
+    if (delivery.status !== 'dead_letter') {
+      throw new Error(`webhook delivery is not dead-lettered (status: ${delivery.status}); only dead_letter deliveries can be requeued`);
+    }
+    // Fresh attempt count and retry window from the requeue (D7).
+    delivery.status = 'pending';
+    delivery.attempts = 0;
+    delivery.nextAttemptAt = new Date().toISOString();
+    delivery.updatedAt = new Date().toISOString();
+    return { ...delivery };
   },
   'local_api_lan_status_scoped': () => snapshotLocalApiLan(),
   'local_api_lan_update_config_scoped': (payload) => {

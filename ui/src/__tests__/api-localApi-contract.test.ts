@@ -43,6 +43,8 @@ import {
   rotateLocalApiWebhookSecretScoped,
   deleteLocalApiWebhookScoped,
   pingLocalApiWebhookScoped,
+  listLocalApiWebhookDeliveriesScoped,
+  requeueLocalApiWebhookDeliveryScoped,
   getLocalApiLanStatusScoped,
   updateLocalApiLanConfigScoped,
   rotateLocalApiLanIdentityScoped,
@@ -352,12 +354,46 @@ describe('localApi.ts IPC contract', () => {
       endpointId: 'wh-1',
     });
 
-    const ping = { endpointId: 'wh-1', validated: true, delivered: false, reason: 'delivery_engine_not_yet' };
+    const ping = { endpointId: 'wh-1', validated: true, delivered: true, reason: 'delivered' };
     mockInvoke.mockResolvedValue(ping);
     await expect(pingLocalApiWebhookScoped('tok_api', 'wh-1')).resolves.toEqual(ping);
     expect(mockInvoke).toHaveBeenCalledWith('local_api_ping_webhook_scoped', {
       sessionToken: 'tok_api',
       endpointId: 'wh-1',
+    });
+  });
+
+  it('webhook delivery wrappers map to their commands with exact wire shapes', async () => {
+    const delivery = {
+      id: 'del-1', endpointId: 'wh-1', eventId: 'evt-1', eventType: 'sale.completed',
+      entityId: 'sale-1', status: 'dead_letter', attempts: 9, nextAttemptAt: null,
+      lastError: 'http_500', createdAt: '2026-12-20T10:00:00Z', updatedAt: '2026-12-27T10:00:00Z',
+    };
+    mockInvoke.mockResolvedValue([delivery]);
+    await expect(
+      listLocalApiWebhookDeliveriesScoped('tok_api', 'store-1', null, 50),
+    ).resolves.toEqual([delivery]);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_list_webhook_deliveries_scoped', {
+      sessionToken: 'tok_api',
+      storeId: 'store-1',
+      endpointId: null,
+      limit: 50,
+    });
+
+    await listLocalApiWebhookDeliveriesScoped('tok_api', 'store-1', 'wh-1');
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_list_webhook_deliveries_scoped', {
+      sessionToken: 'tok_api',
+      storeId: 'store-1',
+      endpointId: 'wh-1',
+      limit: null,
+    });
+
+    const requeued = { ...delivery, status: 'pending', attempts: 0 };
+    mockInvoke.mockResolvedValue(requeued);
+    await expect(requeueLocalApiWebhookDeliveryScoped('tok_api', 'del-1')).resolves.toEqual(requeued);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_requeue_webhook_delivery_scoped', {
+      sessionToken: 'tok_api',
+      deliveryId: 'del-1',
     });
   });
 

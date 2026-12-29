@@ -6,6 +6,7 @@
 // (it mirrors the REST contract).
 
 import { commands } from './generated/desktop';
+import { loggedInvoke } from '@/utils/logged-invoke';
 import type {
   ApiKeyDto_Serialize,
   CreatedApiKeyDto_Serialize,
@@ -137,7 +138,7 @@ export type WebhookEndpointDto = WebhookEndpointDto_Serialize;
 /** Create/rotate response: metadata plus the secret, shown once. */
 export type CreatedWebhookDto = CreatedWebhookDto_Serialize;
 
-/** Validation-only ping outcome; `delivered` is false until the engine lands. */
+/** Real ping outcome: `delivered` plus a stable machine `reason`. */
 export type WebhookPingDto = GeneratedWebhookPingDto;
 
 /**
@@ -210,14 +211,68 @@ export const deleteLocalApiWebhookScoped = (
 ): Promise<boolean> => commands.localApiDeleteWebhookScoped(sessionToken, endpointId);
 
 /**
- * Validation-only ping: exists, active, destination revalidated.
- * Nothing is delivered yet — `delivered: false`,
- * reason 'delivery_engine_not_yet'.
+ * Send a real signed `ping` delivery to the endpoint now
+ * (ADR-89 D2/D7): `delivered` says whether the receiver accepted
+ * it, `reason` is the stable machine code either way.
  */
 export const pingLocalApiWebhookScoped = (
   sessionToken: string,
   endpointId: string,
 ): Promise<WebhookPingDto> => commands.localApiPingWebhookScoped(sessionToken, endpointId);
+
+/**
+ * One delivery-log row (ADR-89 D7/D8): status is
+ * pending/delivering/delivered/dead_letter/cancelled, `lastError`
+ * is a stable machine code (never response content), and
+ * `nextAttemptAt` is set while a retry is scheduled. Hand-mirrored
+ * only until the backend lane's Specta regeneration lands the
+ * generated twin — the wire shape is the fixed contract, and the
+ * wrappers below swap to `commands.*` at that point.
+ */
+export interface WebhookDeliveryDto {
+  id: string;
+  endpointId: string;
+  eventId: string;
+  eventType: string;
+  entityId: string;
+  status: string;
+  attempts: number;
+  nextAttemptAt: string | null;
+  lastError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * List recent deliveries for one store, optionally for one
+ * endpoint (null = all endpoints in the store). `limit` null lets
+ * the door apply its own default cap.
+ */
+export const listLocalApiWebhookDeliveriesScoped = (
+  sessionToken: string,
+  storeId: string,
+  endpointId: string | null = null,
+  limit: number | null = null,
+): Promise<WebhookDeliveryDto[]> =>
+  loggedInvoke<WebhookDeliveryDto[]>('local_api_list_webhook_deliveries_scoped', {
+    sessionToken,
+    storeId,
+    endpointId,
+    limit,
+  });
+
+/**
+ * Requeue one dead-lettered delivery: attempts reset and a fresh
+ * 7-day window opens from the requeue (ADR-89 D7).
+ */
+export const requeueLocalApiWebhookDeliveryScoped = (
+  sessionToken: string,
+  deliveryId: string,
+): Promise<WebhookDeliveryDto> =>
+  loggedInvoke<WebhookDeliveryDto>('local_api_requeue_webhook_delivery_scoped', {
+    sessionToken,
+    deliveryId,
+  });
 
 /** LAN mode status (ADR-88): intent, running, bind/port, suggested
  * bind (never auto-adopted), fingerprint + cert expiry (null/'none'
