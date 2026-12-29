@@ -869,12 +869,16 @@ fn init_sql_creates_complete_schema_surface() {
     // the local evidence table for fail-closed boolean repairs; its 21
     // rebuilds recreate the same named indexes, so the index and trigger
     // pins below move by zero.
+    // 20261229_api_keys.sql adds api_keys (+1), the ADR-87 D4 named
+    // API-key table (authoritative only in the global DB, empty
+    // where unused), with its unique hash index moving the index
+    // pin below by exactly one.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        130,
+        131,
         "table surface drifted"
     );
     assert_eq!(
@@ -984,7 +988,9 @@ fn init_sql_creates_complete_schema_surface() {
         // 20261229_sales_refunds_list_indexes.sql adds 2:
         // idx_sales_tenant_updated_id and idx_refunds_tenant_created_id, the
         // ADR-87 D1 keyset indexes for the sales/refunds integration lists (+2).
-        203,
+        // 20261229_api_keys.sql adds 1: idx_api_keys_key_hash, the
+        // UNIQUE hash lookup behind API-key verification (+1).
+        204,
         "index surface drifted"
     );
     assert_eq!(
@@ -1570,13 +1576,16 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // kds_routing_rules from 20261005, plus entity_index_cursors,
     // entity_index_tombstones and receipt_number_counters from
     // 20261006, plus provisioning from 20261007 — each recorded once,
-    // idempotently).
+    // idempotently). Since that pin was last measured:
+    // boolean_repair_log from 20261229_boolean_check_constraints
+    // and api_keys from 20261229_api_keys (ADR-87 D4) -- 131, the
+    // same surface init_sql_creates_complete_schema_surface pins.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        129,
+        131,
         "table surface must be unchanged after upgrade"
     );
 }
@@ -5500,13 +5509,19 @@ fn boolean_check_migration_fresh_install_constrains_all_29_columns() {
 #[test]
 fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
     use rusqlite::types::Value;
-    assert_eq!(
-        ALL.last().map(|m| m.id),
-        Some("20261229_boolean_check_constraints.sql"),
-        "the boolean CHECK migration must stay at the registry tail for this prefix proof"
-    );
+    // Split at the boolean migration itself, wherever it sits:
+    // later migrations append after it (the ADR-87 sales/refunds
+    // indexes and api_keys already have), so a registry-tail
+    // assumption breaks on every append. The prefix is the
+    // pre-boolean schema the corrupt rows are planted into; the
+    // full run below then applies the boolean rebuild and
+    // everything after it, as an upgrade would.
+    let split = ALL
+        .iter()
+        .position(|m| m.id == "20261229_boolean_check_constraints.sql")
+        .expect("boolean CHECK migration registered");
     let mut conn = fresh();
-    platform_core::database::run(&mut conn, &ALL[..ALL.len() - 1]).unwrap();
+    platform_core::database::run(&mut conn, &ALL[..split]).unwrap();
 
     // One corrupt row per (table, column), alternating 2 / -1. Tables
     // with several pending columns get one row per column so each

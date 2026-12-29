@@ -686,6 +686,19 @@ pub const ALL: &[Migration] = &[
         id: "20261229_sales_refunds_list_indexes.sql",
         sql: include_str!("../migrations/20261229_sales_refunds_list_indexes.sql"),
     },
+    // ADR-87 D4/D5 sub-slice 4A (2026-12-29): the named API-key
+    // table. The shared registry runs it in every database file
+    // (global, each store, cloud SQLite); it is authoritative only
+    // in the global DB and stays empty where unused. One table and
+    // one unique index: the schema surface pins move by exactly
+    // that. The PG twin regenerates from final SQLite state (the
+    // drift-guard convention), so the table exists empty on
+    // Postgres too — DDL presence, not a cloud auth surface.
+    // Appended at the registry tail.
+    Migration {
+        id: "20261229_api_keys.sql",
+        sql: include_str!("../migrations/20261229_api_keys.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

@@ -51,6 +51,7 @@ use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
+pub mod api_keys;
 mod audit;
 
 #[cfg(test)]

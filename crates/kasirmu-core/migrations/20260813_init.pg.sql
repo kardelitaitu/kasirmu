@@ -926,6 +926,17 @@ BEGIN
             ('promotions', 'active', 'BIGINT', '1', true),
             ('promotions', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('promotions', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('api_keys', 'id', 'TEXT', NULL::text, true),
+            ('api_keys', 'name', 'TEXT', NULL::text, true),
+            ('api_keys', 'store_id', 'TEXT', NULL::text, true),
+            ('api_keys', 'key_hash', 'TEXT', NULL::text, true),
+            ('api_keys', 'key_prefix', 'TEXT', NULL::text, true),
+            ('api_keys', 'permissions', 'TEXT', NULL::text, true),
+            ('api_keys', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('api_keys', 'expires_at', 'TEXT', NULL::text, false),
+            ('api_keys', 'revoked_at', 'TEXT', NULL::text, false),
+            ('api_keys', 'last_used_at', 'TEXT', NULL::text, false),
+            ('api_keys', 'created_by', 'TEXT', NULL::text, true),
             ('exchange_rates', 'id', 'TEXT', NULL::text, true),
             ('exchange_rates', 'from_currency', 'TEXT', NULL::text, true),
             ('exchange_rates', 'to_currency', 'TEXT', NULL::text, true),
@@ -3492,6 +3503,26 @@ CREATE TABLE IF NOT EXISTS "promotions" (
     created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
+
+CREATE TABLE IF NOT EXISTS api_keys (
+    id           TEXT PRIMARY KEY,  -- UUID v4
+    name         TEXT NOT NULL CHECK (length(name) > 0),
+    store_id     TEXT NOT NULL CHECK (length(store_id) > 0),
+    -- SHA-256 hex digest of the full `kasir_...` plaintext (never the plaintext).
+    key_hash     TEXT NOT NULL CHECK (length(key_hash) = 64),
+    -- First 12 characters of the plaintext: the display/audit handle.
+    key_prefix   TEXT NOT NULL CHECK (length(key_prefix) = 12),
+    -- JSON text list of mint-allowlisted permission keys.
+    permissions  TEXT NOT NULL,
+    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    expires_at   TEXT,              -- NULL = explicit never-expire
+    revoked_at   TEXT,              -- NULL = live
+    last_used_at TEXT,              -- throttled touch, off the request path
+    created_by   TEXT NOT NULL CHECK (length(created_by) > 0)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_api_keys_key_hash
+    ON api_keys(key_hash);
 
 CREATE TABLE IF NOT EXISTS exchange_rates (
     id              TEXT PRIMARY KEY,

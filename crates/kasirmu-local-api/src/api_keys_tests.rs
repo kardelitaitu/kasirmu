@@ -1,0 +1,574 @@
+//! ADR-87 D4/D5 sub-slice 4A: schema + API-key store tests.
+//!
+//! The store is exercised over a freshly migrated in-memory database
+//! (`kasirmu_core::migrations::fresh_db`), which is also how the
+//! migration tests below prove the table lands by the shared registry.
+
+use super::*;
+use chrono::TimeZone;
+
+fn now() -> DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap()
+}
+
+fn store() -> ApiKeyStore {
+    ApiKeyStore::from_connection(kasirmu_core::migrations::fresh_db())
+}
+
+fn req() -> CreateApiKey {
+    CreateApiKey {
+        name: "accounting sync".to_string(),
+        store_id: "store-1".to_string(),
+        permissions: vec!["sales:view".to_string(), "inventory:view".to_string()],
+        expires_at: Some(default_expires_at(now())),
+        created_by: "user-owner".to_string(),
+        now: now(),
+    }
+}
+
+#[test]
+fn create_verify_roundtrip() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    let plaintext = &created.plaintext;
+    assert!(plaintext.starts_with("kasir_"), "format: {plaintext}");
+    assert_eq!(plaintext.len(), 6 + 64);
+    assert!(
+        plaintext[6..]
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+    assert!(looks_like_api_key(plaintext));
+    assert_eq!(created.metadata.key_prefix, &plaintext[..12]);
+    assert_eq!(created.metadata.name, "accounting sync");
+    assert_eq!(created.metadata.store_id, "store-1");
+    assert_eq!(created.metadata.created_by, "user-owner");
+    assert!(created.metadata.revoked_at.is_none());
+    assert!(created.metadata.last_used_at.is_none());
+
+    // Only the SHA-256 hex is stored — never the plaintext.
+    let (hash, stored_prefix): (String, String) = {
+        let conn = store.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT key_hash, key_prefix FROM api_keys WHERE id = ?1",
+            [&created.metadata.id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(hash.len(), 64);
+    assert_ne!(hash, *plaintext);
+    assert_eq!(hash, hash_api_key(plaintext));
+    assert_eq!(stored_prefix, created.metadata.key_prefix);
+
+    match store.verify(plaintext, now()).unwrap() {
+        VerifyOutcome::Valid(v) => {
+            assert_eq!(v.id, created.metadata.id);
+            assert_eq!(v.name, "accounting sync");
+            assert_eq!(v.store_id, "store-1");
+            assert_eq!(v.permissions, vec!["sales:view", "inventory:view"]);
+        }
+        other => panic!("expected Valid, got {other:?}"),
+    }
+}
+
+#[test]
+fn wrong_and_malformed_keys_are_unknown() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    let other = format!("kasir_{}", "0".repeat(64));
+    assert_ne!(other, created.plaintext);
+    assert!(matches!(
+        store.verify(&other, now()).unwrap(),
+        VerifyOutcome::Unknown
+    ));
+    for bad in [
+        "",
+        "kasir_",
+        "kasir_xyz",
+        "Bearer abc",
+        &created.plaintext[..20],
+    ] {
+        assert!(
+            matches!(store.verify(bad, now()).unwrap(), VerifyOutcome::Unknown),
+            "malformed {bad:?} must be Unknown, not an error oracle"
+        );
+        assert!(!looks_like_api_key(bad));
+    }
+}
+
+#[test]
+fn revoked_key_verifies_as_revoked() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    assert!(store.revoke(&created.metadata.id, now()).unwrap());
+    // Second revoke is a no-op, unknown id likewise.
+    assert!(!store.revoke(&created.metadata.id, now()).unwrap());
+    assert!(!store.revoke("no-such-id", now()).unwrap());
+    match store.verify(&created.plaintext, now()).unwrap() {
+        VerifyOutcome::Revoked(id) => {
+            assert_eq!(id.id, created.metadata.id);
+            assert_eq!(id.store_id, "store-1");
+        }
+        other => panic!("expected Revoked, got {other:?}"),
+    }
+    let listed = store.list().unwrap();
+    assert!(listed[0].revoked_at.is_some());
+}
+
+#[test]
+fn expired_key_verifies_as_expired_at_the_boundary() {
+    let store = store();
+    let mut r = req();
+    r.expires_at = Some(now() + chrono::Duration::hours(1));
+    let created = store.create(r).unwrap();
+    assert!(matches!(
+        store
+            .verify(&created.plaintext, now() + chrono::Duration::minutes(59))
+            .unwrap(),
+        VerifyOutcome::Valid(_)
+    ));
+    // At expires_at the key is dead (expiry is exclusive).
+    assert!(matches!(
+        store
+            .verify(&created.plaintext, now() + chrono::Duration::hours(1))
+            .unwrap(),
+        VerifyOutcome::Expired(_)
+    ));
+    assert!(matches!(
+        store
+            .verify(&created.plaintext, now() + chrono::Duration::days(30))
+            .unwrap(),
+        VerifyOutcome::Expired(_)
+    ));
+}
+
+#[test]
+fn never_expire_and_default_expiry() {
+    assert_eq!(
+        default_expires_at(now()),
+        now() + chrono::Duration::days(365)
+    );
+    let store = store();
+    let mut r = req();
+    r.expires_at = None;
+    let created = store.create(r).unwrap();
+    assert!(created.metadata.expires_at.is_none());
+    assert!(matches!(
+        store
+            .verify(&created.plaintext, now() + chrono::Duration::days(3650))
+            .unwrap(),
+        VerifyOutcome::Valid(_)
+    ));
+}
+
+#[test]
+fn revoked_takes_precedence_over_expired() {
+    let store = store();
+    let mut r = req();
+    r.expires_at = Some(now() + chrono::Duration::hours(1));
+    let created = store.create(r).unwrap();
+    store.revoke(&created.metadata.id, now()).unwrap();
+    assert!(matches!(
+        store
+            .verify(&created.plaintext, now() + chrono::Duration::days(1))
+            .unwrap(),
+        VerifyOutcome::Revoked(_)
+    ));
+}
+
+#[test]
+fn name_validation_refusals() {
+    let store = store();
+    for bad in [
+        "",
+        "   ",
+        &"x".repeat(65),
+        "line\nbreak",
+        "tab\tname",
+        "bell\u{7}",
+    ] {
+        let mut r = req();
+        r.name = bad.to_string();
+        assert!(
+            matches!(store.create(r), Err(ApiKeyError::InvalidName(_))),
+            "name {bad:?} must be refused"
+        );
+    }
+    // 64 chars is the bound; surrounding whitespace is trimmed away.
+    let mut r = req();
+    r.name = format!("  {}  ", "x".repeat(64));
+    let created = store.create(r).unwrap();
+    assert_eq!(created.metadata.name, "x".repeat(64));
+}
+
+#[test]
+fn permission_allowlist_refusals() {
+    let store = store();
+    // Empty list: a key granting nothing is a footgun — refused even
+    // though a scopeless token claim exists elsewhere.
+    let mut r = req();
+    r.permissions = vec![];
+    assert!(matches!(
+        store.create(r),
+        Err(ApiKeyError::EmptyPermissions)
+    ));
+
+    for bad in [
+        "sales:void",
+        "*",
+        "sales:*",
+        "foo:bar",
+        "topology:write",
+        "staff:create",
+    ] {
+        let mut r = req();
+        r.permissions = vec!["sales:view".to_string(), bad.to_string()];
+        match store.create(r) {
+            Err(ApiKeyError::RejectedPermissions(rejected)) => {
+                assert_eq!(rejected, vec![bad.to_string()], "refusal names the key");
+            }
+            other => panic!("{bad} must be refused, got {other:?}"),
+        }
+    }
+    // Nothing was persisted by the refusals.
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
+fn duplicate_permissions_are_deduped_in_order() {
+    let store = store();
+    let mut r = req();
+    r.permissions = vec![
+        "inventory:view".to_string(),
+        "sales:view".to_string(),
+        "inventory:view".to_string(),
+    ];
+    let created = store.create(r).unwrap();
+    assert_eq!(
+        created.metadata.permissions,
+        vec!["inventory:view", "sales:view"]
+    );
+}
+
+#[test]
+fn store_created_by_and_expiry_validation() {
+    let store = store();
+    let mut r = req();
+    r.store_id = "  ".to_string();
+    assert!(matches!(store.create(r), Err(ApiKeyError::InvalidStoreId)));
+    let mut r = req();
+    r.created_by = "".to_string();
+    assert!(matches!(
+        store.create(r),
+        Err(ApiKeyError::InvalidCreatedBy)
+    ));
+    let mut r = req();
+    r.expires_at = Some(now());
+    assert!(matches!(store.create(r), Err(ApiKeyError::InvalidExpiry)));
+    let mut r = req();
+    r.expires_at = Some(now() - chrono::Duration::days(1));
+    assert!(matches!(store.create(r), Err(ApiKeyError::InvalidExpiry)));
+}
+
+#[test]
+fn duplicate_hash_is_impossible() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    // The unique index refuses a second row carrying the same hash,
+    // and the insert primitive maps that to DuplicateHash.
+    let conn = store.conn.lock().unwrap();
+    let hash = hash_api_key(&created.plaintext);
+    let err = insert_row(
+        &conn,
+        &created.metadata.id,
+        "clone",
+        "store-1",
+        &hash,
+        &created.metadata.key_prefix,
+        &["sales:view".to_string()],
+        now(),
+        None,
+        "user-owner",
+    )
+    .unwrap_err();
+    assert!(matches!(err, ApiKeyError::DuplicateHash), "got {err:?}");
+}
+
+#[test]
+fn list_returns_metadata_only() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    let listed = store.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0], created.metadata);
+    let json = serde_json::to_string(&listed).unwrap();
+    assert!(
+        !json.contains(&created.plaintext),
+        "list must not carry plaintext"
+    );
+    assert!(
+        !json.contains(&hash_api_key(&created.plaintext)),
+        "list must not carry the hash"
+    );
+    assert!(json.contains(&created.metadata.key_prefix));
+}
+
+#[test]
+fn debug_output_redacts_plaintext_and_hash() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    let dbg = format!("{created:?}");
+    assert!(
+        !dbg.contains(&created.plaintext),
+        "Debug leaked plaintext: {dbg}"
+    );
+    assert!(!dbg.contains(&hash_api_key(&created.plaintext)));
+    assert!(dbg.contains(&created.metadata.key_prefix));
+    let store_dbg = format!("{store:?}");
+    assert!(!store_dbg.contains(&created.plaintext));
+}
+
+#[test]
+fn touch_if_stale_throttles_writes() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    let id = &created.metadata.id;
+    assert!(
+        store.touch_if_stale(id, now()).unwrap(),
+        "first touch writes"
+    );
+    assert!(
+        !store.touch_if_stale(id, now()).unwrap(),
+        "immediate re-touch is throttled"
+    );
+    assert!(
+        !store
+            .touch_if_stale(id, now() + chrono::Duration::minutes(9))
+            .unwrap()
+    );
+    assert!(
+        store
+            .touch_if_stale(id, now() + chrono::Duration::minutes(11))
+            .unwrap(),
+        "stale after the throttle window"
+    );
+    assert!(!store.touch_if_stale("no-such-id", now()).unwrap());
+    store.revoke(id, now()).unwrap();
+    assert!(
+        !store
+            .touch_if_stale(id, now() + chrono::Duration::hours(1))
+            .unwrap(),
+        "revoked keys are not touched"
+    );
+    assert!(store.list().unwrap()[0].last_used_at.is_some());
+}
+
+#[test]
+fn revoke_all_and_active_count() {
+    let store = store();
+    let a = store.create(req()).unwrap();
+    let mut r = req();
+    r.name = "second".to_string();
+    let b = store.create(r).unwrap();
+    let mut r = req();
+    r.name = "short-lived".to_string();
+    r.expires_at = Some(now() + chrono::Duration::hours(1));
+    store.create(r).unwrap();
+
+    assert_eq!(store.active_count(now()).unwrap(), 3);
+    assert_eq!(
+        store
+            .active_count(now() + chrono::Duration::hours(2))
+            .unwrap(),
+        2
+    );
+    store.revoke(&a.metadata.id, now()).unwrap();
+    assert_eq!(store.active_count(now()).unwrap(), 2);
+
+    // D5: rotating the install secret revokes every live key; the
+    // already-revoked one is not counted twice.
+    assert_eq!(store.revoke_all(now()).unwrap(), 2);
+    assert_eq!(store.revoke_all(now()).unwrap(), 0);
+    assert_eq!(store.active_count(now()).unwrap(), 0);
+    assert!(matches!(
+        store.verify(&b.plaintext, now()).unwrap(),
+        VerifyOutcome::Revoked(_)
+    ));
+}
+
+#[test]
+fn corrupt_stored_permissions_fail_closed() {
+    let store = store();
+    let created = store.create(req()).unwrap();
+    for corrupt in [
+        "not json",
+        "[\"sales:void\"]",
+        "[]",
+        "{\"sales:view\":true}",
+    ] {
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE api_keys SET permissions = ?1 WHERE id = ?2",
+                rusqlite::params![corrupt, created.metadata.id],
+            )
+            .unwrap();
+        }
+        assert!(
+            store.verify(&created.plaintext, now()).is_err(),
+            "corrupt permissions {corrupt:?} must fail closed, never Valid"
+        );
+    }
+}
+
+#[test]
+fn fresh_db_migration_creates_table_and_unique_hash_index() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let table: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_keys'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(table, 1);
+    // The hash lookup index exists and is unique.
+    let mut stmt = conn.prepare("PRAGMA index_list('api_keys')").unwrap();
+    let indexes: Vec<(String, i64)> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        indexes
+            .iter()
+            .any(|(name, unique)| name == "idx_api_keys_key_hash" && *unique == 1),
+        "unique hash index missing: {indexes:?}"
+    );
+    // Columns per ADR-87 D4.
+    let mut stmt = conn.prepare("PRAGMA table_info('api_keys')").unwrap();
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        cols,
+        vec![
+            "id",
+            "name",
+            "store_id",
+            "key_hash",
+            "key_prefix",
+            "permissions",
+            "created_at",
+            "expires_at",
+            "revoked_at",
+            "last_used_at",
+            "created_by",
+        ]
+    );
+}
+
+#[test]
+fn upgrade_migration_on_pre_existing_db() {
+    // A database migrated up to (but not including) the api_keys
+    // migration, carrying live rows, upgrades in place.
+    let all = kasirmu_core::migrations::ALL;
+    let pos = all
+        .iter()
+        .position(|m| m.id == "20261229_api_keys.sql")
+        .expect("api_keys migration registered");
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    platform_core::database::run(&mut conn, &all[..pos]).unwrap();
+    let before: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='api_keys'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(before, 0, "pre-upgrade DB has no api_keys");
+    conn.execute(
+        "INSERT INTO sync_terminals (terminal_id, secret_hash) VALUES ('term-1', 'abc')",
+        [],
+    )
+    .unwrap();
+
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+
+    let kept: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sync_terminals WHERE terminal_id='term-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1, "existing rows survive the upgrade");
+    // And the upgraded DB serves the store.
+    let store = ApiKeyStore::from_connection(conn);
+    let created = store.create(req()).unwrap();
+    assert!(matches!(
+        store.verify(&created.plaintext, now()).unwrap(),
+        VerifyOutcome::Valid(_)
+    ));
+    // Re-running the registry is a no-op (forward-only contract).
+    let mut conn = store.conn.into_inner().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+}
+
+#[test]
+fn registry_contains_api_keys_exactly_once() {
+    let count = kasirmu_core::migrations::ALL
+        .iter()
+        .filter(|m| m.id == "20261229_api_keys.sql")
+        .count();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn open_on_a_migrated_global_db_file() {
+    // The production constructor: a dedicated WAL connection on the
+    // already-migrated global DB file (audit-sink precedent).
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-keys");
+    let path = scratch.path().join("global.sqlite");
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+    }
+    let store = ApiKeyStore::open(&path).unwrap();
+    let created = store.create(req()).unwrap();
+    assert!(matches!(
+        store.verify(&created.plaintext, now()).unwrap(),
+        VerifyOutcome::Valid(_)
+    ));
+    // A second store on the same file sees the key: the file, not
+    // the process, is the authority.
+    let reopened = ApiKeyStore::open(&path).unwrap();
+    assert_eq!(reopened.list().unwrap().len(), 1);
+}
+
+#[test]
+fn error_display_names_the_refusal_without_secrets() {
+    let cases = [
+        ApiKeyError::InvalidName("must not be empty"),
+        ApiKeyError::InvalidStoreId,
+        ApiKeyError::InvalidCreatedBy,
+        ApiKeyError::InvalidExpiry,
+        ApiKeyError::EmptyPermissions,
+        ApiKeyError::RejectedPermissions(vec!["sales:void".to_string()]),
+        ApiKeyError::DuplicateHash,
+        ApiKeyError::CorruptPermissions,
+    ];
+    for err in cases {
+        let msg = err.to_string();
+        assert!(!msg.is_empty());
+        assert!(!msg.contains("kasir_"), "error must not carry a key: {msg}");
+    }
+    assert!(
+        ApiKeyError::RejectedPermissions(vec!["sales:void".to_string()])
+            .to_string()
+            .contains("sales:void")
+    );
+}
