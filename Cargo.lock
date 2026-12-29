@@ -3913,6 +3913,7 @@ dependencies = [
  "chrono",
  "foundation",
  "hex",
+ "hmac 0.13.0",
  "kasirmu-api",
  "kasirmu-core",
  "kasirmu-test-support",
