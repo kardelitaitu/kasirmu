@@ -897,12 +897,14 @@ async fn not_accepted_send_releases_dedupe_claim_for_all_handlers() {
         PaymentReceiptHandler::with_limiter(client.clone(), "+628111222333", fresh_limiter());
     let event = sale_event("sale-not-accepted", 700);
     receipt.handle(&event).unwrap();
-    wait_for_attempts(&client.attempts, 1).await;
+    wait_queued(&receipt.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 1);
     client
         .accepted
         .store(true, std::sync::atomic::Ordering::SeqCst);
     receipt.handle(&event).unwrap();
-    wait_for_attempts(&client.attempts, 2).await;
+    wait_queued(&receipt.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 2);
     receipt.handle(&event).unwrap();
     wait_queued(&receipt.limiter, 0).await;
     assert_eq!(client.attempt_count(), 2);
@@ -915,12 +917,14 @@ async fn not_accepted_send_releases_dedupe_claim_for_all_handlers() {
     );
     let event = sale_event("sale-not-accepted-order", 700);
     order.handle(&event).unwrap();
-    wait_for_attempts(&client.attempts, 1).await;
+    wait_queued(&order.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 1);
     client
         .accepted
         .store(true, std::sync::atomic::Ordering::SeqCst);
     order.handle(&event).unwrap();
-    wait_for_attempts(&client.attempts, 2).await;
+    wait_queued(&order.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 2);
     order.handle(&event).unwrap();
     wait_queued(&order.limiter, 0).await;
     assert_eq!(client.attempt_count(), 2);
@@ -935,12 +939,14 @@ async fn not_accepted_send_releases_dedupe_claim_for_all_handlers() {
         reason: "sale".into(),
     };
     stock.handle(&adjusted).unwrap();
-    wait_for_attempts(&client.attempts, 1).await;
+    wait_queued(&stock.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 1);
     client
         .accepted
         .store(true, std::sync::atomic::Ordering::SeqCst);
     stock.handle(&adjusted).unwrap();
-    wait_for_attempts(&client.attempts, 2).await;
+    wait_queued(&stock.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 2);
     stock.handle(&adjusted).unwrap();
     wait_queued(&stock.limiter, 0).await;
     assert_eq!(client.attempt_count(), 2);
@@ -1180,4 +1186,110 @@ async fn stock_low_alert_blank_sku_and_reason_become_dash_parameters() {
         "both blank parameters render as the dash placeholder: {}",
         msgs[0].parameters_json
     );
+}
+
+#[tokio::test]
+async fn dedupe_key_distinguishes_remaining_event_content() {
+    // Mutation survivors: the order key's currency, the receipt
+    // key's sale_id and total, and the stock key's sku could each be
+    // dropped from the fingerprint without any test noticing, which
+    // would suppress a genuinely different notification as a
+    // duplicate. The order key's field separator matters too:
+    // sale "sale-1" totalling 23 and sale "sale-" totalling 123
+    // concatenate to the same string without it.
+    let mock = Arc::new(MockNotificationClient::new());
+    let order = order_handler(mock.clone(), Some("+6281234567890"));
+    order.handle(&sale_event("sale-key", 700)).unwrap();
+    let mut other_currency = sale_event("sale-key", 700);
+    other_currency.currency = "USD".into();
+    order.handle(&other_currency).unwrap();
+    order.handle(&sale_event("sale-1", 23)).unwrap();
+    order.handle(&sale_event("sale-", 123)).unwrap();
+    wait_queued(&order.limiter, 0).await;
+    assert_eq!(mock.sent_count(), 4);
+
+    let mock = Arc::new(MockNotificationClient::new());
+    let receipt = receipt_handler(mock.clone(), "+628111222333");
+    receipt.handle(&sale_event("sale-a", 700)).unwrap();
+    receipt.handle(&sale_event("sale-b", 700)).unwrap();
+    receipt.handle(&sale_event("sale-a", 800)).unwrap();
+    wait_queued(&receipt.limiter, 0).await;
+    assert_eq!(mock.sent_count(), 3);
+
+    let mock = Arc::new(MockNotificationClient::new());
+    let stock = stock_handler(mock.clone(), 5, "+6289876543210");
+    let adjusted = StockAdjusted {
+        sku: "COFFEE".into(),
+        delta: -1,
+        new_qty: 3,
+        reason: "sale".into(),
+    };
+    stock.handle(&adjusted).unwrap();
+    stock
+        .handle(&StockAdjusted {
+            sku: "TEA".into(),
+            ..adjusted.clone()
+        })
+        .unwrap();
+    wait_queued(&stock.limiter, 0).await;
+    assert_eq!(mock.sent_count(), 2);
+}
+
+#[tokio::test]
+async fn failed_order_confirmation_releases_dedupe_claim_for_redelivery() {
+    // The receipt and stock handlers' failed-send release is pinned
+    // above; the order handler has its own Err arm. If it kept the
+    // claim, a transient provider failure would suppress the order
+    // confirmation for the whole dedupe window even though nothing
+    // was sent (mutation survivor).
+    let client = ToggleAcceptedClient::new();
+    client
+        .failing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let handler = OrderConfirmationHandler::with_limiter(
+        client.clone(),
+        Some("+6281234567890"),
+        fresh_limiter(),
+    );
+    let event = sale_event("sale-order-retry", 700);
+    handler.handle(&event).unwrap();
+    wait_queued(&handler.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 1);
+    client
+        .failing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    client
+        .accepted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    handler.handle(&event).unwrap();
+    wait_queued(&handler.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 2);
+    // Once accepted, the same event is a duplicate again.
+    handler.handle(&event).unwrap();
+    wait_queued(&handler.limiter, 0).await;
+    assert_eq!(client.attempt_count(), 2);
+}
+
+#[tokio::test]
+async fn duplicate_is_suppressed_while_first_send_is_in_flight() {
+    // The claim is taken synchronously in handle(), before the send
+    // runs: a redelivery arriving while the first send is still
+    // queued behind the concurrency semaphore must not spawn a
+    // second send. A zero-permit limiter holds the first send
+    // in flight deterministically; releasing one permit lets
+    // exactly one attempt through.
+    let client = ToggleAcceptedClient::new();
+    client
+        .accepted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let limiter = NotificationLimiter::new(0, MAX_QUEUED_NOTIFICATIONS);
+    let handler =
+        PaymentReceiptHandler::with_limiter(client.clone(), "+628111222333", Arc::clone(&limiter));
+    let event = sale_event("sale-in-flight", 700);
+    handler.handle(&event).unwrap();
+    handler.handle(&event).unwrap();
+    assert_eq!(client.attempt_count(), 0);
+    limiter.semaphore.add_permits(1);
+    wait_queued(&limiter, 0).await;
+    assert_eq!(client.attempt_count(), 1);
 }
