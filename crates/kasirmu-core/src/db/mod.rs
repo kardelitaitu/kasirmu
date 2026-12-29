@@ -177,6 +177,8 @@ pub mod terminal_overrides;
 pub mod terminal_profiles;
 /// Terminal CRUD (registration, status).
 pub mod terminals;
+/// Transactional outbound-webhook event capture (ADR-89 D2/D3).
+pub mod webhook_capture;
 /// Workspace CRUD.
 pub mod workspaces;
 

@@ -878,12 +878,17 @@ fn init_sql_creates_complete_schema_surface() {
     // registry (authoritative only in the global DB, empty where
     // unused, no tenant_id), with its two store indexes moving
     // the index pin below by exactly two.
+    // 20261230_webhook_events_deliveries.sql adds webhook_events
+    // and webhook_deliveries (+2, 2026-12-30), the ADR-89 D3/D4
+    // capture and delivery ledger (authoritative only in a store
+    // DB, empty where unused, no tenant_id), with its four named
+    // indexes moving the index pin below by exactly four.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        132,
+        134,
         "table surface drifted"
     );
     assert_eq!(
@@ -999,7 +1004,13 @@ fn init_sql_creates_complete_schema_surface() {
         // idx_webhook_endpoints_local_store and
         // idx_webhook_endpoints_local_store_active, the ADR-89
         // registry store lookups (+2).
-        206,
+        // 20261230_webhook_events_deliveries.sql adds 4
+        // (2026-12-30): idx_webhook_events_type_entity (partial
+        // unique, ping exempt), idx_webhook_events_occurred_id,
+        // idx_webhook_deliveries_endpoint_event (unique) and
+        // idx_webhook_deliveries_due, the ADR-89 capture/delivery
+        // ledger indexes (+4).
+        210,
         "index surface drifted"
     );
     assert_eq!(
@@ -1589,14 +1600,17 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // boolean_repair_log from 20261229_boolean_check_constraints,
     // api_keys from 20261229_api_keys (ADR-87 D4) and
     // webhook_endpoints_local from
-    // 20261229_webhook_endpoints_local (ADR-89 D4) -- 132, the
-    // same surface init_sql_creates_complete_schema_surface pins.
+    // 20261229_webhook_endpoints_local (ADR-89 D4), and
+    // webhook_events plus webhook_deliveries from
+    // 20261230_webhook_events_deliveries (ADR-89 D3/D4,
+    // 2026-12-30) -- 134, the same surface
+    // init_sql_creates_complete_schema_surface pins.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        132,
+        134,
         "table surface must be unchanged after upgrade"
     );
 }
