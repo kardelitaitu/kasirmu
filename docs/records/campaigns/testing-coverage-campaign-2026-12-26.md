@@ -18137,3 +18137,53 @@ escaped one arrives as `[\"promotions:edit\"]` and the session then loads with n
 grants at all, which is exactly the symptom the first run of this test showed
 (PermissionDenied naming a role that was supposed to hold the permission).
 
+## Round 357 — the failure arms of the KDS cache refresh and both lease doors (2026-12-30)
+
+The app-lib sweep's dark report still showed real (non-decorator) arms in three
+files, all of them the "unusable state" half of a best-effort path. Four cases,
+one per arm:
+
+- `a_failed_queue_read_keeps_the_previous_snapshot` (kds) — a refresh whose
+  queue read fails (unknown session) logs the failure and RETURNS, leaving the
+  previous snapshot as it was; the sentinel `generated_at` proves nothing was
+  cleared. A reconnecting KDS peer must never be handed a half-built queue.
+- `a_poisoned_snapshot_lock_does_not_fail_the_refresh` (kds) — the snapshot lock
+  is poisoned on purpose from a panicking writer thread; the refresh still
+  completes its read work and swallows the failed write, and the poison is NOT
+  cleared behind the caller's back.
+- `both_lease_doors_survive_a_poisoned_tracker_lock` (tables) — with the lease
+  tracker poisoned, a CLAIM refuses with `Internal` naming the poison (never a
+  panic, never a silent grant), while a RELEASE still succeeds: it cannot resolve
+  the table id from the tracker, so it falls back to the cart id as the lease key
+  and publishes the release. Clearing a lease is the safe direction.
+- `an_unarchivable_request_is_removed_and_the_restore_still_counts` (recovery) —
+  a DIRECTORY occupying the `.done` path makes the archive rename fail, so the
+  consumer removes the request instead; the completed restore is still reported
+  as `Restored` and the blocking directory is untouched.
+
+**Measured (filtered llvm-cov, one module filter per run):** kds.rs 267/288 =
+92.7% -> **272/288 = 94.4%**; tables.rs 239/258 = 92.6% -> **243/258 = 94.2%**;
+recovery.rs 142/159 = 89.3% -> **143/159 = 89.9%**. Suite green: kds 12/12,
+tables 9/9, recovery 20/20.
+
+### A boundary found while looking for the next arm
+
+`commands/tables.rs:77` and `:215` (and the twin `commands/kds.rs:83`) are the
+`tracing::warn!` lines under `if let Err(e) = bus.publish(&event)`. They cannot be
+reached from a test, and not because the event is hard to publish:
+`EventBus::publish` (`platform/kernel/src/event_bus.rs:228-287`) calls every
+handler inside `catch_unwind`, LOGS a handler error or panic, and returns `Ok(())
+unconditionally` — the only early return is "no handlers registered", which is
+also `Ok`. So the `Err` arm of those three `publish` calls is dead code today.
+Not changed here (it is the kernel's contract, not a shell bug), but recorded so
+the next sweep does not count those three lines as reachable headroom.
+
+Process: two of these files could not be verified in the shared checkout because
+another lane was mid-edit on `kasirmu-api`/`kasirmu-local-api` (a new
+`lan_tier` `RouterOptions` field with the LAN embedder not yet updated). Both
+verification and measurement ran from `git archive HEAD` snapshots
+(`/Volumes/External/kasirmu-tmp/worktrees/snap92*`). A batched multi-filter
+measurement script returned 0/288 for every file it had not yet rebuilt; the
+reliable shape is one `cargo llvm-cov` per filter with
+`cargo llvm-cov clean --profraw-only` before each run.
+
