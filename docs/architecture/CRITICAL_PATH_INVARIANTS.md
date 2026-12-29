@@ -112,9 +112,9 @@ check-then-act window is closed):
 
 | Bound | Where | Rejects |
 |---|---|---|
-| Cumulative MONEY (cash/debt split) | `crates/kasirmu-core/src/db/refunds.rs:297` (guard) / `:304` (message) | `refund total X would pay out Y in cash, but sale Z collected ...; kasbon can only be cancelled` |
-| Cumulative QUANTITY | `crates/kasirmu-core/src/db/refunds.rs:437` (guard) / `:441` (message) | `refund qty X exceeds refundable quantity Y for line L` |
-| Per-line MONEY | `crates/kasirmu-core/src/db/refunds.rs:515` (guard) / `:519` (message) | `refund line total X exceeds the Y minor units refundable` |
+| Cumulative MONEY (cash/debt split) | `crates/kasirmu-core/src/db/refunds.rs:298` (guard) / `:305` (message) | `refund total X would pay out Y in cash, but sale Z collected ...; kasbon can only be cancelled` |
+| Cumulative QUANTITY | `crates/kasirmu-core/src/db/refunds.rs:439` (guard) / `:443` (message) | `refund qty X exceeds refundable quantity Y for line L` |
+| Per-line MONEY (cumulative across split refunds) | `crates/kasirmu-core/src/db/refunds.rs:513` (guard) / `:517` (message) | `refund line total X exceeds the Y minor units refundable for line L … (… Z already claimed)` |
 
 The quantity bound exists because the money bound bounds VALUE, never UNITS: a
 cheap enough refund can be repeated for units forever while the running money
@@ -125,12 +125,17 @@ defaulting to `0`, so an unreadable ledger refuses the refund instead of
 admitting an unbounded one.
 
 The quantity bound also depends on filing: `create_refund` stores every line
-under the header `refund.id` (`crates/kasirmu-core/src/db/refunds.rs:550`),
+under the header `refund.id` (`crates/kasirmu-core/src/db/refunds.rs:546`),
 never the caller-claimed `line.refund_id`, because the cumulative-qty SUM
 reaches lines only through the header join — a line filed under a foreign
 refund would be invisible to it and repeat refunds could exceed sold quantity.
 
+The per-line money bound is cumulative, not per refund: `refund_line_claim_ceiling` (`foundation/src/money.rs:61`) caps one refund's claimed line value at the lesser of the pro-rata share of the booked line value (`booked × refund_qty / sold_qty`, floored at zero, plus one minor unit of division tolerance) and `booked + 1 − prior_claimed`, where `prior_claimed` is the value already claimed against that sale line by earlier refunds in the same currency (stored currency spelling trimmed and case-folded, `qty > 0` lines only, the refund under construction excluded). The one-unit tolerance therefore belongs to the whole split-refund sequence, not to each split — ten one-unit refunds of a line booked at 10 over 10 units cannot book 20 — and the final refund absorbs the residual. A zero claim is never refused by this bound, even when prior claims already exceed the booked value. The prior-claimed read fails closed like the quantity read.
+
 **Enforced by:**
+- `crates/kasirmu-core/src/db/refunds_tests.rs:4582` — `split_refunds_conserve_cumulative_line_value`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:4629` — `cumulative_line_tolerance_is_granted_once_and_residual_is_claimable`
+- `foundation/src/money_proptests.rs:398` — `refund_claim_sequence_conserves_booked_value`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:194` — `create_refund_rejects_over_refund`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:481` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
