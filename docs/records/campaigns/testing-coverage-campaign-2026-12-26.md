@@ -18467,3 +18467,65 @@ So the next real raise needs seam 3 of
 `R: Runtime`, so a mock-runtime test can call it). Both change boot plumbing, so
 they need the owner's explicit approval; rounds 95-97 have deliberately not touched
 them.
+
+## Round 363 — the fiscal/legal 0% scare, a durable mount, and the app floor ratchet (2026-12-30)
+
+**A fresh full report first.** A sweep with unrelated red tests normally yields no JSON
+because `cargo llvm-cov nextest --json` aborts on the first failure. Running the tests
+with `--no-report` and then generating the report separately does work:
+
+```
+cargo llvm-cov clean --profraw-only
+CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target cargo llvm-cov nextest \
+  -p kasirmu-app --lib --no-fail-fast --no-report
+cargo llvm-cov report --json --output-path app98.json
+```
+
+That report graded the app at **84.39%** (9798/11610 over
+`apps/desktop-tauri/src`). It is a legitimate *ranking* instrument; it is not floor
+evidence for other crates, because the run only instruments the app's targets and the
+other workspace crates appear at 0.
+
+**The scare.** That report showed `commands/fiscal.rs` at 0/92 and
+`commands/legal_entities.rs` at 0/47 — both at zero, exactly the two files an in-flight
+lane had truncated. `git show HEAD:…` proved HEAD carries both
+`#[cfg(test)] #[path = "…_tests.rs"] mod tests;` tails, so the zero was a **dirty-tree
+artifact** of that moment, not a committed regression. The 139 lines were never lost.
+
+**But the fragility is real, and it is now closed.** `scripts/dev/gen-shell-shims.py`
+derives each shim's test mount from `test_modules` in
+`scripts/shell-shims/manifest.json`. `fiscal` had **no** `test_modules` and
+`legal_entities` declared `mobile` only, so their desktop mounts were hand-added tails
+that the next generator run silently dropped — which is exactly what the lane's
+in-flight edit did. Fixed in `2c35793c8`:
+
+```
+"module": "fiscal",          ->  "test_modules": {"desktop": "fiscal_tests"},
+"test_modules": {"mobile": …} ->  "test_modules": {"desktop": …, "mobile": …}
+```
+
+`python3.12 scripts/dev/gen-shell-shims.py` then produced output **byte-identical** to
+HEAD (no shim file changed), and `verify-shell-shims.py` prints
+`OK (generated shims match manifest)`. The mounts are now generator-owned, so no
+future regen can drop them.
+
+## Floor ratchet: kasirmu-app 50.5 -> 80.0 (`6103c199d`)
+
+The app floor was set from a 52.5% measurement and had not moved while rounds 90-98
+raised the crate from 83.29% to 84.39%. At 50.5 it no longer described the crate at
+all. Raised to **80.0** — a raise only, and deliberately **four** points under the
+measurement rather than the usual two, because the report above is the *lib* target:
+the shell's bin target (`apps/desktop-tauri/src/main.rs`) is not instrumented in a
+`--lib` run, so a two-point margin would be eroded by those uninstrumented lines on
+the first CI workspace run. The block `_ratchet_app_2026_12_30` records the decision,
+the command, the raw report path, and that the remaining ceiling is decorators +
+`configure(&mut tauri::App)` until seam 3 is approved.
+
+**Ranking at 84.39%** (dark lines per file): `setup_lan.rs` 239 (62.1%),
+`setup_daemons.rs` 169 (29.0%), `state.rs` 162 (68.0%), `app_setup.rs` 116 (22.0%),
+`setup_local_api.rs` 86 (33.8%), `commands/local_api_lan.rs` 66 (83.4%),
+`setup_cloud.rs` 38 (17.3%), `app_builder.rs` 25 (0/28) — all `configure`/`build_app`
+bodies or decorators. Among command shims the highest remaining counts are
+`local_api_webhooks` 31 (93.5%, mostly audit-rollback arms already exercised),
+`desktop_link` 21 (86.0%) and `kds` 17 (94.4%, the `HandleSink` pair plus dead publish
+arms).
