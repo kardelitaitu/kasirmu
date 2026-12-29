@@ -3865,3 +3865,43 @@ fn weekly_and_monthly_partial_bucket_cogs_match_daily_sum() {
         "monthly partial bucket must not import out-of-range July cost"
     );
 }
+
+/// Blank/whitespace customer ids are walk-ins, like NULL: they must not
+/// mint phantom customers in the new/returning split. Conservation:
+/// new + returning partitions exactly the distinct real customers with a
+/// completed in-range sale (here one new, one returning).
+#[test]
+fn customer_split_blank_customer_id_is_walk_in_not_phantom() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO customers (id, name, created_at, updated_at) VALUES
+            ('cust-split-new', 'New', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'),
+            ('cust-split-ret', 'Ret', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'),
+            ('', 'Blank', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'),
+            ('   ', 'Spaces', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z'),
+            (char(9), 'Tab', '2026-06-01T00:00:00.000Z', '2026-06-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, customer_id, created_at) VALUES
+            ('csb-ret0', 100, 'USD', 1, 'completed', 'cust-split-ret', '2026-06-15T09:00:00Z'),
+            ('csb-bl0', 100, 'USD', 1, 'completed', '', '2026-06-15T09:00:00Z'),
+            ('csb-new1', 100, 'USD', 1, 'completed', 'cust-split-new', '2026-07-10T09:00:00Z'),
+            ('csb-ret1', 100, 'USD', 1, 'completed', 'cust-split-ret', '2026-07-10T09:00:00Z'),
+            ('csb-bl1', 100, 'USD', 1, 'completed', '', '2026-07-11T09:00:00Z'),
+            ('csb-sp1', 100, 'USD', 1, 'completed', '   ', '2026-07-11T09:00:00Z'),
+            ('csb-tab1', 100, 'USD', 1, 'completed', char(9), '2026-07-11T09:00:00Z'),
+            ('csb-null1', 100, 'USD', 1, 'completed', NULL, '2026-07-11T09:00:00Z');",
+    )
+    .unwrap();
+    let row = store(&conn)
+        .customer_split("2026-07-01", "2026-07-31")
+        .unwrap();
+    assert_eq!(
+        (row.new_count, row.returning_count),
+        (1, 1),
+        "blank, whitespace, tab and NULL ids are walk-ins, not customers"
+    );
+    assert_eq!(
+        row.new_count + row.returning_count,
+        2,
+        "split partitions the distinct real in-range customers exactly"
+    );
+}
