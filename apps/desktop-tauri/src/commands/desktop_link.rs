@@ -175,13 +175,43 @@ pub async fn start_device_pairing(
     device_name: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::desktop_link::PairingSessionStart, AppError> {
-    let ctx = state.bridge_ctx();
-    let machine_id = kasirmu_bridge::license::get_machine_id(&ctx).await?;
+    let machine_id = kasirmu_bridge::license::get_machine_id(&state.bridge_ctx()).await?;
     let base_url = kasirmu_core::attestation::resolved_origin().url;
     let name = device_name.unwrap_or_else(|| "Desktop POS".to_string());
-    kasirmu_core::desktop_link::start_device_pairing(&base_url, &machine_id, &name)
+    let s = kasirmu_core::desktop_link::start_device_pairing(&base_url, &machine_id, &name)
         .await
-        .map_err(AppError::from)
+        .map_err(AppError::from)?;
+    // The server mints exactly one shape (apps/license-server/pairing.go):
+    // an 8-char Crockford code as XXXX-XXXX, a 64-hex poll token, an
+    // RFC 3339 expiry, and an https QR URL on a kasir.mu/ozpos.my.id
+    // host carrying that same code. Passing a malformed reply through
+    // strands the wizard -- a blank/truncated token polls 404 until
+    // expiry, a garbage expiry is NaN in the UI so the session never
+    // refreshes, and a mismatched/downgraded QR sends the operator's
+    // phone to claim a different session. Refuse without echoing the
+    // server-supplied fields.
+    let c = s.code.as_bytes();
+    let code_ok = c.len() == 9
+        && c[4] == b'-'
+        && c.iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(b));
+    let host = s.qr_url.split('/').nth(2).unwrap_or_default();
+    let ok = code_ok
+        && s.qr_url.starts_with("https://")
+        && s.poll_token.len() == 64
+        && s.poll_token.bytes().all(|b| b.is_ascii_hexdigit())
+        && chrono::DateTime::parse_from_rfc3339(&s.expires_at).is_ok()
+        && (["kasir.mu", "ozpos.my.id"].contains(&host)
+            || host.ends_with(".kasir.mu")
+            || host.ends_with(".ozpos.my.id"))
+        && s.qr_url.ends_with(&format!("/pair?code={}", s.code));
+    match ok {
+        true => Ok(s),
+        false => Err(AppError::Internal(
+            "pairing start returned a malformed session".into(),
+        )),
+    }
 }
 
 /// Polls an active device-code pairing session (ADR #56 §2.5 / §5 Q1).
