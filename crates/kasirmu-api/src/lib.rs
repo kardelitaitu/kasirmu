@@ -505,7 +505,27 @@ pub fn router_with_openapi(
         .route(
             "/api/v1/topology/revisions/pull",
             get(routes::topology::topology_pull_handler),
-        )
+        );
+    // SCOPE_LOCAL (ADR-87 D3): local-only operations register ONLY
+    // on the single-tenant mount. The discriminator is the mount's
+    // own declaration, read once here at router construction —
+    // `multi_tenant` is set by the embedder (desktop local API:
+    // false; cloud server and the standalone door: true) and no
+    // request input (header, claim, extension) can reach this
+    // branch, so a cloud request cannot spoof its way onto the
+    // route: on a multi-tenant mount the route does not exist and
+    // answers 404 like any unknown path. The per-request
+    // `SingleTenantSurface` extension was rejected for this: it
+    // would keep the route registered everywhere and gate in the
+    // handler, which is exactly the both-scope-with-refusal shape
+    // D3 forbids. The daily summary needs this because its report
+    // queries carry no tenant predicate (see routes::reports).
+    let protected = if multi_tenant {
+        protected
+    } else {
+        protected.route("/api/v1/reports/daily", get(routes::reports::daily_summary))
+    };
+    let protected = protected
         // Read-tier gate runs INSIDE auth (auth inserts claims first, then
         // this gates GETs against them) — spec 0047 F3.
         // Tenant-claim guard: a token with NO tenant is refused instead of being

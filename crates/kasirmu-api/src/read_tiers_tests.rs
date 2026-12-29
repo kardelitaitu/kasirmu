@@ -127,7 +127,7 @@ fn validate_keys_rejects_wildcards_and_malformed_keys() {
 /// Every allowlist key mints individually: read-map keys (minus
 /// `topology:write`, pinned refused above), grantable + read-class
 /// write keys including the three ADR-87 D7 keys, and the pending-read
-/// three the dashboard/audit presets already carry.
+/// exceptions the dashboard/audit presets already carry.
 #[test]
 fn validate_keys_accepts_every_allowlist_key() {
     for key in [
@@ -137,6 +137,7 @@ fn validate_keys_accepts_every_allowlist_key() {
         "reference:read",
         "plan:read",
         "sales:view",
+        "reports:view",
         // Grantable / read-class WRITE_KEY_MAP keys.
         "products:create",
         "inventory:adjust",
@@ -146,8 +147,8 @@ fn validate_keys_accepts_every_allowlist_key() {
         "sales:status_update",
         "products:upload_images",
         "topology:read",
-        // Pending-read exceptions (Phase 1 routes not landed yet).
-        "reports:view",
+        // Pending-read exceptions (Phase 1 routes not landed yet;
+        // reports:view left this list when ADR-87 D3 routed it).
         "analytics:view",
         "audit:view",
     ] {
@@ -160,7 +161,7 @@ fn validate_keys_accepts_every_allowlist_key() {
             "allowlist key {key} must mint"
         );
     }
-    // The order-push pair and the pending-read three together.
+    // The order-push pair and the dashboard/audit read keys together.
     let pair = vec![
         "sales:process".to_string(),
         "sales:override_price".to_string(),
@@ -732,16 +733,17 @@ fn every_read_key_map_entry_names_a_registered_permission() {
 /// never over-broad — but it is a contract the presets' own tests never checked,
 /// because they assert the key LISTS and not what the keys reach.
 ///
-/// The three keys this currently excludes are pinned explicitly below rather than
-/// silently allowed, so that WIRING a reports route is a deliberate edit here:
-/// when `/api/v1/reports*` lands and gains map entries, this list must shrink, and
-/// the assertion makes that visible instead of letting a real grant stay unusable.
+/// The keys this currently excludes are pinned explicitly below rather than
+/// silently allowed, so that wiring their routes is a deliberate edit here:
+/// `reports:view` left the list when ADR-87 D3 routed the daily summary, and
+/// the assertion made that shrink visible instead of letting a real grant
+/// stay pinned as unusable.
 #[test]
 fn preset_keys_that_gate_no_route_are_pinned_explicitly() {
     // Grants that reach no route YET. Every one is a read key for a surface the
-    // API does not serve (reports, analytics and the audit trail are produced by
-    // the cloud server's email bundle, not exposed as read-tier GETs).
-    const NOT_YET_ROUTED: &[&str] = &["reports:view", "analytics:view", "audit:view"];
+    // API does not serve (analytics and the audit trail are produced by the
+    // cloud server's email bundle, not exposed as read-tier GETs).
+    const NOT_YET_ROUTED: &[&str] = &["analytics:view", "audit:view"];
 
     let mut dead: Vec<&str> = Vec::new();
     for preset in [TERMINAL_PRESET, DASHBOARD_PRESET, AUDIT_PRESET] {
@@ -1537,10 +1539,11 @@ fn every_mutating_route_is_classified() {
     // Mint-allowlist shape (ADR-87 D8, enforced at mint by
     // validate_keys): the pending-read exceptions live in production
     // (PENDING_READ_EXCEPTIONS, the same list mint validation reads);
-    // this census grades them. Dashboard/audit carry
-    // reports/analytics/audit reads whose routes Phase 1 has not
-    // landed yet; each exception must still be unrouted and still
-    // carried by a preset, so the list shrinks deliberately when the
+    // this census grades them. Dashboard/audit carry analytics/audit
+    // reads whose routes have not landed yet (reports:view left the
+    // list when ADR-87 D3 routed it); each exception must still be
+    // unrouted and still carried by a preset, so the list shrinks
+    // deliberately when the
     // routes land instead of rotting.
     let read_keys: BTreeSet<&str> = READ_KEY_MAP.iter().map(|e| e.key).collect();
     for (key, reason) in PENDING_READ_EXCEPTIONS {

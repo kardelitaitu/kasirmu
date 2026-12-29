@@ -10,6 +10,8 @@ pub mod memos;
 pub mod plans;
 pub mod products;
 pub mod refunds;
+/// ADR-87 D3 daily summary (local-only, SCOPE_LOCAL).
+pub mod reports;
 pub mod sales;
 pub mod settings;
 pub mod tax_rates;

@@ -65,6 +65,17 @@ pub const READ_KEY_MAP: &[ReadKeyEntry] = &[
         key: "inventory:view",
         pii: false,
     },
+    // ── Reports (ADR-87 D3, SCOPE_LOCAL) ────────────────────────
+    // Daily summary, registered only on the single-tenant mount;
+    // aggregates only, non-PII, dashboard/audit-carried. The map
+    // entry is mount-independent: on the cloud mount the route is
+    // absent, so the gate never sees the path.
+    ReadKeyEntry {
+        method: "GET",
+        path: "/api/v1/reports/daily",
+        key: "reports:view",
+        pii: false,
+    },
     // ── Categories ───────────────────────────────────────────────
     ReadKeyEntry {
         method: "GET",
@@ -413,7 +424,6 @@ pub const AUDIT_PRESET: &[&str] = &["audit:view", "reports:view"];
 /// [`READ_KEY_MAP`] and the exception here is removed in the same
 /// change, or the census fails.
 pub const PENDING_READ_EXCEPTIONS: &[(&str, &str)] = &[
-    ("reports:view", "reports read route lands in ADR-87 Phase 1"),
     (
         "analytics:view",
         "analytics read route lands in ADR-87 Phase 1",
