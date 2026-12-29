@@ -17714,3 +17714,22 @@ The authz FILTERED run reads 82/113 (72.6%) after this slice; it was 60/113 befo
 /Volumes/External/kasirmu-tmp/authz72.json (filtered).
 
 Commit: test(coverage): pin the bridge and core error seams.
+
+## Round 338 - the topology persistence adapters
+
+Goal round 73. commands/topology/persistence.rs measured 101/113 (89.4%); the six dark lines were the boot-time recovery adapter, which app_setup calls at startup and no test had ever entered.
+
+### What landed: 2/2 green, the adapter's 6 lines covered
+
+1. The startup recovery answers cleanly on an install with NO journal - its contract is "recover or report", never "fail the boot because there was nothing to do".
+2. The store-scoped recovery answers the same for a store with nothing pending, and topology_setting_key distinguishes the unscoped key from a branch key (each branch keys its own graph).
+
+### Measurement note
+
+A FILTERED run of this module reads 26/113 because the file's other adapters are driven by the topology command suites, not by this file's own tests; the full-sweep figure will read ~107/113. Filtered and full-run numbers are not comparable and are not mixed in this log.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/pers73.json (filtered).
+
+Commit: test(coverage): drive the topology persistence adapters.
