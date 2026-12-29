@@ -1298,3 +1298,94 @@ fn get_latest_non_padded_as_of_does_not_select_a_future_rate() {
         }
     ));
 }
+
+#[test]
+fn month_length_table_accepts_31st_only_in_31_day_months() {
+    // Mutation survivors: shrinking the 31-day arm to 30 (refusing
+    // legitimate month-end rates) and stretching the 30-day arm to 31
+    // (storing a nonexistent Apr 31 that sorts after Apr 30 and can
+    // shadow the real month-end rate) both passed every test — no
+    // case ever used a 31st. February is pinned by the leap tests.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    for month in [1, 3, 5, 7, 8, 10, 12] {
+        let date = format!("2026-{month:02}-31");
+        let row = repo
+            .create_exchange_rate("USD", "EUR", 920_000, "ecb", &date)
+            .unwrap_or_else(|e| panic!("{date} is a real date and must be accepted: {e:?}"));
+        assert_eq!(row.effective_date, date);
+    }
+    for month in [4, 6, 9, 11] {
+        let date = format!("2026-{month:02}-31");
+        let err = repo
+            .create_exchange_rate("USD", "EUR", 920_000, "ecb", &date)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "effective_date",
+                    ..
+                }
+            ),
+            "{date} does not exist and must be refused naming effective_date, got {err:?}"
+        );
+    }
+    let err = repo
+        .upsert_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-04-31")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CurrencyError::Validation {
+            field: "effective_date",
+            ..
+        }
+    ));
+    assert_eq!(
+        repo.list_exchange_rates().unwrap().len(),
+        7,
+        "only the seven real month-end rates were stored"
+    );
+}
+
+#[test]
+fn effective_date_digit_widths_are_exact() {
+    // Mutation survivors: widening the year to 2-4 digits or the day
+    // to 3 digits passed every test. The stored form is canonical
+    // either way, so this pins the documented contract — a real
+    // YYYY-MM-DD date, with only the month/day zero-padding optional
+    // (the spelling the command layers accept) — rather than letting
+    // the accepted grammar drift by accident.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    for bad in ["26-01-01", "02026-01-01", "2026-001-01", "2026-01-001"] {
+        let err = repo
+            .create_exchange_rate("USD", "EUR", 920_000, "ecb", bad)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "effective_date",
+                    ..
+                }
+            ),
+            "{bad:?} is not YYYY-MM-DD and must be refused, got {err:?}"
+        );
+    }
+    let err = repo
+        .get_latest_exchange_rate("USD", "EUR", "26-01-01")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CurrencyError::Validation {
+            field: "effective_date",
+            ..
+        }
+    ));
+    assert!(repo.list_exchange_rates().unwrap().is_empty());
+}
