@@ -2843,7 +2843,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1096,
+   "lines": 1105,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2877,6 +2877,7 @@
     "commands::legalentities (4)",
     "commands::license (13)",
     "commands::localapi (10)",
+    "commands::localapilan (4)",
     "commands::localapiwebhooks (7)",
     "commands::localpayment (6)",
     "commands::loyalty (8)",

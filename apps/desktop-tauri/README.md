@@ -52,8 +52,8 @@ apps/desktop-tauri/
     ├── lan_server.rs       # LAN event forwarding for multi-terminal stores
     ├── local_api.rs        # loopback REST server (daemon-residue module)
     ├── sync_bootstrap.rs   # sync daemon wiring at startup
-    ├── state.rs            # AppState (DB, driver registry, scanner cancel channel; **28 `pub` fields** as re-measured 2026-12-30 by `grep -c '^    pub [a-z_]*:' src/state.rs` — run from `apps/desktop-tauri/`; the count was 27 before `local_api_image_dir` landed the same day, 25 before `log_dir` and `logo_picker` landed the same day (an interim 2026-12-29 reading of 25 was a miscount), 24 on 2026-10-11 and the 2026-09-14 reading was 23. A looser `grep -c "^    pub "` reads more because it also catches `pub(crate)` and `pub fn` lines, so use the exact pattern)
-    └── commands/           # 58 production modules as measured 08-09-26; 64 non-test .rs top-level (63 domain + mod.rs) and 79 .rs total as measured 2026-09-14; **67 non-test top-level and 83 .rs total as measured 2026-10-11**; **69 non-test top-level and 149 .rs total as measured 2026-12-30** by `find apps/desktop-tauri/src/commands -maxdepth 1 -name '*.rs' ! -name '*_tests.rs' | wc -l` and `find apps/desktop-tauri/src/commands -name '*.rs' | wc -l` — the tree below names each domain module once
+    ├── state.rs            # AppState (DB, driver registry, scanner cancel channel; **30 `pub` fields** as re-measured 2026-12-30 (28 before the two LAN handle/error fields landed the same day) by `grep -c '^    pub [a-z_]*:' src/state.rs` — run from `apps/desktop-tauri/`; the count was 27 before `local_api_image_dir` landed the same day, 25 before `log_dir` and `logo_picker` landed the same day (an interim 2026-12-29 reading of 25 was a miscount), 24 on 2026-10-11 and the 2026-09-14 reading was 23. A looser `grep -c "^    pub "` reads more because it also catches `pub(crate)` and `pub fn` lines, so use the exact pattern)
+    └── commands/           # 58 production modules as measured 08-09-26; 64 non-test .rs top-level (63 domain + mod.rs) and 79 .rs total as measured 2026-09-14; **67 non-test top-level and 83 .rs total as measured 2026-10-11**; **70 non-test top-level and 152 .rs total as re-measured 2026-12-30** (69/149 earlier the same day, before the LAN doors) by `find apps/desktop-tauri/src/commands -maxdepth 1 -name '*.rs' ! -name '*_tests.rs' | wc -l` and `find apps/desktop-tauri/src/commands -name '*.rs' | wc -l` — the tree below names each domain module once
         ├── analytics.rs    # analytics queries
         ├── audit.rs        # list_audit_log
         ├── auth.rs         # staff_login
@@ -85,6 +85,7 @@ apps/desktop-tauri/
         ├── license.rs      # license status/activation
         ├── lan_peers.rs        # LAN peer pin enrolment (pending approve/reject)
         ├── local_api.rs      # loopback local API server: enable, status, token mint, named-key doors
+        ├── local_api_lan.rs  # LAN local API doors + lifecycle (ADR-88, desktop-only)
         ├── local_api_webhooks.rs # outbound webhook endpoint registry doors (ADR-89, desktop-only)
         ├── local_payment.rs  # local payment-method rails, entity → location (regional slice 6)
         ├── locations.rs        # location-profile CRUD (what store_profiles.rs became)
