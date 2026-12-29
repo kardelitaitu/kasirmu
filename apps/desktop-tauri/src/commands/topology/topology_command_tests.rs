@@ -2911,3 +2911,182 @@ async fn a_pre_fingerprint_ledger_entry_is_removed_rather_than_replayed() {
     );
     let _ = dir;
 }
+
+// ── Template + revision doors (coverage round 319) ────────────────
+
+async fn topology_app() -> tauri::App<tauri::test::MockRuntime> {
+    let state = AppState::for_test();
+    {
+        let mut conn = state.db.lock().await;
+        migrations::run(&mut conn).unwrap();
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+                ('role-topology-writer', 'Topology Writer', 'Write grant', '[\"topology:read\",\"topology:write\",\"audit:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('role-lite', 'Lite', 'Limited', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+             INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+                ('user-writer', 'writer', 'hash', 'Writer', 'role-topology-writer', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('user-lite', 'lite2', 'hash', 'Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+        )
+        .unwrap();
+    }
+    let mut sessions = Vec::new();
+    let mut guard = state.session_store.write().unwrap();
+    for (token, user, role) in [
+        ("writer-token", "user-writer", "role-topology-writer"),
+        ("lite-token", "user-lite", "role-lite"),
+    ] {
+        guard.insert(
+            token.into(),
+            SessionContext::new(
+                user.into(),
+                role.into(),
+                "term-1".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "admin".into(),
+                None,
+                0,
+            ),
+        );
+        sessions.push(token);
+    }
+    drop(guard);
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn topology_template_doors_round_trip_and_delete() {
+    let app = topology_app().await;
+    let name = "Preset A".to_string();
+    let payload = serde_json::json!({"nodes": [{"id": "n1"}], "wires": []});
+
+    save_topology_template(
+        "writer-token".into(),
+        name.clone(),
+        payload.clone(),
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+
+    let loaded = load_topology_template("writer-token".into(), name.clone(), None, app.state())
+        .await
+        .unwrap()
+        .expect("the saved template is readable");
+    assert_eq!(loaded, payload);
+
+    let names = list_topology_templates("writer-token".into(), None, app.state())
+        .await
+        .unwrap();
+    assert!(names.contains(&name), "the template is listed");
+
+    // Overwrite: a branch's template of the same name is replaced, not duplicated.
+    let replaced = serde_json::json!({"nodes": [], "wires": []});
+    save_topology_template(
+        "writer-token".into(),
+        name.clone(),
+        replaced.clone(),
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let reloaded = load_topology_template("writer-token".into(), name.clone(), None, app.state())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reloaded, replaced);
+    assert_eq!(
+        list_topology_templates("writer-token".into(), None, app.state())
+            .await
+            .unwrap()
+            .len(),
+        1,
+        "no duplicate row under the same name"
+    );
+
+    assert!(
+        delete_topology_template("writer-token".into(), name.clone(), None, app.state())
+            .await
+            .unwrap(),
+        "a fresh delete reports true"
+    );
+    assert!(
+        !delete_topology_template("writer-token".into(), name.clone(), None, app.state())
+            .await
+            .unwrap(),
+        "the second delete has nothing to remove"
+    );
+    let gone = load_topology_template("writer-token".into(), name, None, app.state())
+        .await
+        .unwrap();
+    assert!(gone.is_none());
+}
+
+#[tokio::test]
+async fn topology_revision_doors_answer_the_empty_history_typed() {
+    let app = topology_app().await;
+    let revisions = list_topology_revisions("writer-token".into(), None, Some(10), app.state())
+        .await
+        .unwrap();
+    assert!(
+        revisions.is_empty(),
+        "a fresh install has no deploy history"
+    );
+
+    let missing = load_topology_revision("writer-token".into(), None, 99, app.state()).await;
+    // An unknown revision number is served as an EMPTY graph rather than an
+    // error: the diff view can render "nothing changed" without a panic.
+    assert!(missing.is_ok(), "the door answers a graph shape");
+
+    let unpinned = pin_topology_revision("writer-token".into(), None, 1, true, app.state())
+        .await
+        .unwrap();
+    // There is no revision 1 to pin yet, and the door reports that as a
+    // STATUS ("not-found") rather than an error - the settings screen renders
+    // the status verbatim, so the distinction is part of the contract.
+    assert_eq!(unpinned.status, "not-found");
+    assert_eq!(unpinned.revision, 1);
+}
+
+#[tokio::test]
+async fn topology_doors_refuse_a_session_without_the_grant() {
+    let app = topology_app().await;
+    let name = "Preset B".to_string();
+    let payload = serde_json::json!({"nodes": [], "wires": []});
+    for refused in [
+        save_topology_template(
+            "lite-token".into(),
+            name.clone(),
+            payload.clone(),
+            None,
+            app.state(),
+        )
+        .await
+        .map(|_| ()),
+        load_topology_template("lite-token".into(), name.clone(), None, app.state())
+            .await
+            .map(|_| ()),
+        list_topology_templates("lite-token".into(), None, app.state())
+            .await
+            .map(|_| ()),
+        delete_topology_template("lite-token".into(), name.clone(), None, app.state())
+            .await
+            .map(|_| ()),
+        list_topology_revisions("lite-token".into(), None, None, app.state())
+            .await
+            .map(|_| ()),
+        load_topology_revision("lite-token".into(), None, 1, app.state())
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(refused, Err(AppError::PermissionDenied(_))),
+            "{refused:?}"
+        );
+    }
+}

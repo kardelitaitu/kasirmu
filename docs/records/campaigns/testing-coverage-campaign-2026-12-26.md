@@ -17255,3 +17255,28 @@ The 9 remaining dark lines are the #[tauri::command] decorators (7) and three pe
 /Volumes/External/kasirmu-tmp/data55.json.
 
 Commit: test(coverage): drive the data export, import and backup doors.
+
+## Round 319 - the topology template and revision doors
+
+Goal round 56. commands/topology/commands.rs was 96/199 (48.2%): the mounted suite drove save/load/apply/pin, but the four template doors and the two revision reads were never called, and load_topology only through one session fixture.
+
+### What landed: 96/199 -> 189/199 (95.0%), 64/64 green (+3 cases)
+
+1. template CRUD: save -> load (payload equality) -> list contains the name -> OVERWRITE replaces in place (still exactly one listed name) -> delete true -> second delete false -> load None.
+2. revision reads: list_topology_revisions on a fresh install is empty; load_topology_revision(99) answers a graph SHAPE (Ok, not an error - the diff view renders "nothing changed"); pin_topology_revision(1) answers a typed STATUS ("not-found") rather than an error.
+3. gates: a sales:view-only session is PermissionDenied on all six doors (save/load/list/delete template, list/load revision).
+
+The remaining 11 dark lines are the #[tauri::command] decorators plus one settings-key line in the apply path.
+
+### Traps
+
+- The writer role needs audit:view AS WELL AS topology:read|write: list_topology_revisions is gated on the audit family, so a topology-only grant fails with "role 'Topology Writer' lacks audit:view".
+- TopologyRevisionGraphResult derives no Debug and TopologyRevisionPinResult carries the verdict in a STATUS field; assert the field, never format the Ok value.
+- The fixture must be async (state.db is a tokio Mutex): blocking_lock() inside #[tokio::test] panics with "Cannot block the current thread from within a runtime".
+- A foreign lane's mid-edit in crates/kasirmu-core/src/db/payment_gateways.rs (macro_rules inside an impl) broke every cargo command for about a minute; the build recovered when their edit settled.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/topo55.json.
+
+Commit: test(coverage): drive the topology template and revision doors.
