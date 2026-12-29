@@ -958,18 +958,12 @@ pub async fn create_session(
     let (derived_type_key, derived_terminal_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
-        // Live roster row: trashing sets deleted_at but leaves
-        // is_active = 1, and get_user never selects deleted_at, so
-        // instance access alone let a trashed ticket holder mint a
-        // session. Folded into the same uniform denial below, so a
-        // dead account reads identically to no access.
-        let live: bool = db
-            .query_row(
-                "SELECT COUNT(*) > 0 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-                rusqlite::params![verified_user_id],
-                |row| row.get(0),
-            )
-            .map_err(kasirmu_core::CoreError::from)?;
+        // Live roster row via the core seam: trashing sets deleted_at
+        // but leaves is_active = 1, and get_user never selects
+        // deleted_at, so instance access alone let a trashed ticket
+        // holder mint a session. Folded into the same uniform denial
+        // below, so a dead account reads identically to no access.
+        let live = store.user_is_live(&verified_user_id)?;
         if !live
             || !store.verify_instance_access(
                 &args.role_id,
@@ -1556,10 +1550,18 @@ pub async fn verify_pin(
     let db = ctx.lock_global().await;
     // Wave 5: key the limiter by username (the staff_login bucket); keying
     // by user_id gave this door a second, independent PIN-guess allowance.
+    // Dead = missing, through the core liveness seam, checked before
+    // the credential row is read so a dead account's hash is never
+    // loaded and the limiter is never recorded against it.
+    if !Store::new(&db).user_is_live(&session.user_id)? {
+        return Err(BridgeError::Invalid("user not found".into()));
+    }
     let (username, hash): (String, String) = rusqlite::OptionalExtension::optional(db.query_row(
-        "SELECT username, pin_hash FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-        rusqlite::params![session.user_id], |row| Ok((row.get(0)?, row.get(1)?)),
-    ))?.ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
+        "SELECT username, pin_hash FROM users WHERE id = ?1",
+        rusqlite::params![session.user_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ))?
+    .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
 
     record_session_pin_attempt(&Store::new(&db), &username)?;
 

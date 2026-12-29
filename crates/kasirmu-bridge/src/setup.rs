@@ -436,14 +436,18 @@ pub async fn provision_device(
             )
         })?;
         let session = ctx.resolve_session(token)?;
+        // Holder liveness through the core seam; the role is then
+        // read plain. Dead, missing and non-owner all answer the
+        // same PermissionDenied below.
+        let live = store.user_is_live(&session.user_id)?;
         let role_id: Option<String> = db
             .query_row(
-                "SELECT role_id FROM users WHERE id = ?1 AND is_active = 1 AND deleted_at IS NULL",
+                "SELECT role_id FROM users WHERE id = ?1",
                 rusqlite::params![session.user_id],
                 |r| r.get(0),
             )
             .optional()?;
-        if role_id.as_deref() != Some(kasirmu_core::builtin_roles::OWNER) {
+        if !live || role_id.as_deref() != Some(kasirmu_core::builtin_roles::OWNER) {
             return Err(BridgeError::PermissionDenied(
                 "provisioning another terminal requires the owner".into(),
             ));

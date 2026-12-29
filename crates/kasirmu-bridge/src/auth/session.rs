@@ -537,10 +537,16 @@ pub(super) async fn switch_organization_with_clock_and_verifier(
         // (deleted_at set, is_active never cleared) must not trade a
         // pre-death token plus PIN for a fresh session past account
         // revalidation — the verify_pin live-roster predicate.
-        let (username, pin_hash, role_id): (String, String, String) = rusqlite::OptionalExtension::optional(db.query_row(
-            "SELECT username, pin_hash, role_id FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-            rusqlite::params![user_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ))?.ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
+        if !store.user_is_live(&user_id)? {
+            return Err(BridgeError::Invalid("user not found".into()));
+        }
+        let (username, pin_hash, role_id): (String, String, String) =
+            rusqlite::OptionalExtension::optional(db.query_row(
+                "SELECT username, pin_hash, role_id FROM users WHERE id = ?1",
+                rusqlite::params![user_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            ))?
+            .ok_or_else(|| BridgeError::Invalid("user not found".into()))?;
         // Record through the shared per-account limiter before
         // comparing, exactly as verify_pin does: this re-authentication
         // is a PIN-guessing door for whoever holds the live token, and
@@ -715,21 +721,32 @@ pub(super) async fn impersonate_user_scoped_with_clock(
         // is_active only, so a trashed-but-active target would otherwise
         // mint a session resolve_session honours on first use. Refuse
         // here, before the audit event and the mint, exactly as the
-        // unknown-target arm does. The operator's own liveness rides
-        // the same query (fourth column): the capability gate reads the
+        // unknown-target arm does. The operator's own liveness is read
+        // through the same core seam: the capability gate reads the
         // operator through get_user too, and resolve_session's account
         // revalidation skips the first resolve and then windows, so a
         // trashed-but-active operator with a still-valid session would
         // otherwise impersonate a live target. A deactivated operator
         // is already denied by the capability gate; this arm gives the
         // trashed shape the same PermissionDenied, before audit/mint.
-        let target: (String, String, String, bool) = rusqlite::OptionalExtension::optional(db.query_row(
-            "SELECT id, username, role_id, EXISTS(SELECT 1 FROM users WHERE id = ?2 AND deleted_at IS NULL AND is_active = 1) FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
-            rusqlite::params![target_user_id, operator.user_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        ))?.ok_or_else(|| BridgeError::Invalid(format!("no such user: {target_user_id}")))?;
-        if !target.3 {
+        // Target first, operator second, preserving the refusal
+        // precedence the one-statement read had: a dead or unknown
+        // target answers Invalid even when the operator is dead too.
+        if !store.user_is_live(target_user_id)? {
+            return Err(BridgeError::Invalid(format!(
+                "no such user: {target_user_id}"
+            )));
+        }
+        if !store.user_is_live(&operator.user_id)? {
             return Err(BridgeError::PermissionDenied("operator not live".into()));
         }
+        let target: (String, String, String) =
+            rusqlite::OptionalExtension::optional(db.query_row(
+                "SELECT id, username, role_id FROM users WHERE id = ?1",
+                rusqlite::params![target_user_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ))?
+            .ok_or_else(|| BridgeError::Invalid(format!("no such user: {target_user_id}")))?;
 
         // Tenant-isolation guard: the target must be reachable from the
         // operator's authorized store/instance. Impersonation never crosses a
