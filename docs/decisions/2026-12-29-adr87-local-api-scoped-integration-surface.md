@@ -2,7 +2,7 @@
 num: 87
 area: api
 title: "ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network"
-status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices 1-7 landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist + integration presets + image batch alias, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4/D5 API keys incl. IPC doors, handler gate replacement, unified mint with dashboard default (see implementation note); remaining: Phase 3 (LAN, webhooks) and final verification
+status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices 1-7 landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist + integration presets + image batch alias, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4/D5 API keys incl. IPC doors, handler gate replacement, unified mint with dashboard default (see implementation note); remaining: Phase 3 (LAN, webhooks); final verification landed 2026-12-29 (bf707be82)
 ---
 
 # ADR-87: The local API becomes a scoped integration surface
@@ -60,8 +60,7 @@ extensions checked both directions against `READ_KEY_MAP` /
 recipes for the four integration presets; wiki Local-API pages updated
 locally, unpublished). Cloud-only operations merged by the cloud server
 (sync, webhooks, docs, payment) do not yet carry the auth extensions;
-`annotate_auth` is exported for that census. Not yet landed: Phase 3
-(LAN exposure, webhooks) and the final end-to-end verification slice.
+`annotate_auth` is exported for that census. Final verification landed 2026-12-29 (bf707be82): a committed end-to-end test drives a real loopback mount with real global/store SQLite files through key creation, sales/refunds/stock/daily reads, scoped writes without the admin key, refusal taxonomy, revocation, rotation, wrong-store and cloud-mount refusals; the EXTENDING accounting recipe ran verbatim against the same mount shape. Phase 1+2 verdict: good with residuals — cloud-only operations still lack auth extensions, D9 Stage B/C and the OZ_TERMINAL_READ_TIER escape hatch remain release-train work, tier gating is undecided, and the wiki pages are unpublished until this branch merges. Not yet landed: Phase 3 (LAN exposure, webhooks).
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-75 (legacy token full access is loopback-only; this record decides its §5

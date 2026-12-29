@@ -484,9 +484,12 @@ pub const PRESET_NAMES: [&str; 7] = [
 pub const PENDING_READ_EXCEPTIONS: &[(&str, &str)] = &[
     (
         "analytics:view",
-        "analytics read route lands in ADR-87 Phase 1",
+        "no analytics read route yet; mintable pending a future route (ADR-87 Phase 1 landed without one)",
     ),
-    ("audit:view", "audit read route lands in ADR-87 Phase 1"),
+    (
+        "audit:view",
+        "no audit read route yet; mintable pending a future route (ADR-87 Phase 1 landed without one)",
+    ),
 ];
 
 /// Whether `key` may be named in an explicit mint list (ADR-87 D8):
