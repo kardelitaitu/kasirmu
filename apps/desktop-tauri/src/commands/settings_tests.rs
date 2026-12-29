@@ -474,8 +474,6 @@ async fn hardware_settings_round_trip_and_reload_the_registry() {
 /// HAL/startup layer, not behaviour to pin as desired here.
 #[tokio::test]
 async fn hardware_live_reload_registers_only_on_an_accepted_write() {
-    use kasirmu_hal::ReceiptPrinter as _;
-
     let (state, _temp_dir) = settings_state();
     let app = settings_mock_app(state);
     let t = SETTINGS_TOKEN.to_string();
