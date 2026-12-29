@@ -337,6 +337,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             // here would guess which store DB it belongs to. Creation
                             // travels with the discovery handshake instead.
                             let mut applied = None;
+                            let mut outcomes = Vec::new();
                             for store_id in uplink_db_manager.open_store_ids() {
                                 if let Ok(conn) = uplink_db_manager.open_store(&store_id)
                                     && let Ok(db) = conn.lock()
@@ -346,35 +347,49 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         &change.table,
                                         &change.occurred_at,
                                     ) {
-                                        Ok(Some(table)) => applied = Some(table),
-                                        Ok(None) => {}
-                                        Err(e) => tracing::warn!(
-                                            error = %e,
-                                            table_id = %change.table.id,
-                                            "failed to apply a remote table status transition"
-                                        ),
+                                        Ok(Some(table)) => {
+                                            applied = Some(table);
+                                            outcomes.push(TableStatusStoreOutcome::Applied);
+                                        }
+                                        Ok(None) => {
+                                            outcomes.push(TableStatusStoreOutcome::NotApplied);
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                error = %e,
+                                                table_id = %change.table.id,
+                                                "failed to apply a remote table status transition"
+                                            );
+                                            outcomes.push(TableStatusStoreOutcome::ApplyFailed);
+                                        }
                                     }
                                 }
                             }
-                            match applied {
-                                Some(table) => {
-                                    let payload = serde_json::to_value(&table)
-                                        .unwrap_or(serde_json::Value::Null);
-                                    let _ =
-                                        uplink_app_handle.emit("tables:status-changed", payload);
-                                }
-                                None => {
-                                    let _ = uplink_app_handle
-                                        .emit("tables:status-changed", serde_json::Value::Null);
-                                }
+                            // Announce only what landed, like the CRDT and
+                            // lease arms: the emits used to be unconditional,
+                            // so an unknown/stale table, a failed apply, and
+                            // a frame received with no store open all emitted
+                            // a null status payload (ignored by the floor-plan
+                            // listener) plus `tabs:changed`, forcing a reload
+                            // of the floor plan and the open bills for a
+                            // transition that never landed.
+                            if table_status_should_announce(outcomes)
+                                && let Some(table) = applied
+                            {
+                                let payload =
+                                    serde_json::to_value(&table).unwrap_or(serde_json::Value::Null);
+                                let _ = uplink_app_handle.emit("tables:status-changed", payload);
+                                let _ =
+                                    uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
                             }
-                            let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
                         }
                     }
                 } else {
-                    let _ =
-                        uplink_app_handle.emit("tables:status-changed", serde_json::Value::Null);
-                    let _ = uplink_app_handle.emit("tabs:changed", serde_json::Value::Null);
+                    // A table frame this build cannot parse applied
+                    // nothing, so it announces nothing: the old null
+                    // emits forced a floor-plan/open-bills reload for a
+                    // frame that was never understood, let alone landed.
+                    tracing::debug!("dropping an unparseable LAN table event frame");
                 }
             }
         });
@@ -461,6 +476,34 @@ fn crdt_delta_should_announce(outcomes: impl IntoIterator<Item = CrdtStoreOutcom
     outcomes
         .into_iter()
         .any(|outcome| outcome == CrdtStoreOutcome::Applied)
+}
+
+/// What one open store did with a replicated table-status transition.
+/// A store that could not be opened or locked contributes no outcome,
+/// so an empty outcome list means nothing was even attempted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TableStatusStoreOutcome {
+    /// The transition was newer than the local row and applied.
+    Applied,
+    /// Nothing to apply: the table is unknown in this store (creation
+    /// travels with the discovery handshake) or the transition was
+    /// stale/replayed.
+    NotApplied,
+    /// The apply was attempted and failed.
+    ApplyFailed,
+}
+
+/// Whether a replicated table-status transition may be announced to the
+/// UI (`tables:status-changed` with the applied row, plus
+/// `tabs:changed`): only when at least one store actually applied it.
+/// In a multi-store install the table lives in one store and the rest
+/// report `NotApplied` for the same frame, so one `Applied` suffices.
+fn table_status_should_announce(
+    outcomes: impl IntoIterator<Item = TableStatusStoreOutcome>,
+) -> bool {
+    outcomes
+        .into_iter()
+        .any(|outcome| outcome == TableStatusStoreOutcome::Applied)
 }
 
 /// A table-lease transition the tracker accepted, to announce to the UI.

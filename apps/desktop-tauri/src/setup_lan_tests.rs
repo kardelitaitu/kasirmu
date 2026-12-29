@@ -1059,3 +1059,50 @@ fn crdt_delta_applied_by_one_store_is_announced_despite_other_stores() {
         Applied
     ]));
 }
+
+#[test]
+fn table_status_is_announced_only_after_a_store_applies_it() {
+    // The StatusChanged arm used to emit "tables:status-changed" plus
+    // "tabs:changed" unconditionally after the per-store loop, and the
+    // unparseable-frame arm emitted both as null too. The floor-plan
+    // listener ignores a null status payload, but "tabs:changed"
+    // reloads the floor plan and the open bills, so an unknown/stale
+    // table, a failed apply, no open store, or a garbled frame all
+    // forced reloads for a transition that never landed.
+    use TableStatusStoreOutcome::{Applied, ApplyFailed, NotApplied};
+    assert!(
+        !table_status_should_announce([]),
+        "no store attempted the transition: nothing landed, no announcement"
+    );
+    assert!(
+        !table_status_should_announce([NotApplied]),
+        "an unknown or stale table must not be announced"
+    );
+    assert!(
+        !table_status_should_announce([ApplyFailed]),
+        "a transition that failed to apply must not be announced"
+    );
+    assert!(
+        !table_status_should_announce([NotApplied, ApplyFailed]),
+        "not-applied plus failed still means nothing landed"
+    );
+    assert!(
+        table_status_should_announce([Applied]),
+        "an applied transition is announced"
+    );
+}
+
+#[test]
+fn table_status_applied_by_one_store_is_announced_despite_other_stores() {
+    // Multi-store installs: the table lives in one store, so the other
+    // stores report NotApplied for the same frame; one Applied is
+    // enough to announce.
+    use TableStatusStoreOutcome::{Applied, ApplyFailed, NotApplied};
+    assert!(table_status_should_announce([NotApplied, Applied]));
+    assert!(table_status_should_announce([ApplyFailed, Applied]));
+    assert!(table_status_should_announce([
+        NotApplied,
+        ApplyFailed,
+        Applied
+    ]));
+}
