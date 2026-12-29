@@ -331,9 +331,9 @@ Category doors are gated on `products:read`/`products:create`/`products:update`/
 
 ### `commands::exchange_rates` (5)
 
-- **`create_exchange_rate_scoped`** [D+T] — Create an exchange rate in the store resolved from a session token. ADR #7. Codes are trimmed/uppercased; a pair that is the same currency after normalization (e.g. `USD`→`usd`) is refused at the repository with `Validation` on `to_currency`, behind the bridge's verbatim compare.
+- **`create_exchange_rate_scoped`** [D+T] — Create an exchange rate in the store resolved from a session token. ADR #7. Codes are trimmed/uppercased; a pair that is the same currency after normalization (e.g. `USD`→`usd`) is refused at the repository with `Validation` on `to_currency`, behind the bridge's verbatim compare. The effective date is stored canonical zero-padded; impossible dates refuse `Validation` on `effective_date`.
 - **`delete_exchange_rate_scoped`** [D+T] — Delete an exchange rate in the store resolved from a session token. ADR #7.
-- **`get_latest_exchange_rate_scoped`** [D+T] — Return the latest exchange rate for a pair effective on/before the given date (forward fallback), store resolved from a session token. Pair lookups normalize codes the same way, so any accepted spelling reads its own row back.
+- **`get_latest_exchange_rate_scoped`** [D+T] — Return the latest exchange rate for a pair effective on/before the given date (forward fallback), store resolved from a session token. Pair lookups normalize codes the same way, so any accepted spelling reads its own row back. A non-padded as-of date is canonicalized the same way; an impossible one refuses.
 - **`list_exchange_rates_scoped`** [D+T] — List exchange rates in the store resolved from a session token. ADR #7.
 - **`list_latest_exchange_rates_scoped`** [D+T] — The current rate for every pair (CUR-11), store resolved from a session token.
 
@@ -516,14 +516,14 @@ A legal entity is the contracting body an organization registers; tenants hang o
 ### `commands::license` (13)
 
 - **`activate_license`** [D] — Activates a license key for the given email, phone, and machine ID. Inexact minted identities (machine, trial vertical, bundle, fingerprint) are refused locally before seal or server access.
-- **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped). Requires `settings:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the stored api_key is sent, the verdict cache written, or any session dropped — session revalidation is windowed, so the door re-reads the live account directly. Grace-deadline arithmetic saturates at chrono's representable bounds, so a max-adjacent expiry stays within its grace window instead of panicking the verdict.
+- **`check_license_status_scoped`** [D+T] — Checks the license status against the PocketBase license server (session-scoped). Requires `settings:read`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before the stored api_key is sent, the verdict cache written, or any session dropped — session revalidation is windowed, so the door re-reads the live account directly. Grace-deadline arithmetic saturates at chrono's representable bounds, so a max-adjacent expiry stays within its grace window instead of panicking the verdict. On a 401 (revoked/suspended tenant) the signed CRL is still fetched and applied before the error returns.
 - **`get_hardware_fingerprint`** [D] — Retrieves the device-level hardware fingerprint (SPEC-2026-TRIAL-LOCK).
 - **`get_hardware_fingerprint_scoped`** [D] — Session-scoped variant of [`get_hardware_fingerprint`].
-- **`get_license_status`** [D+T] — Analyzes the local license state and returns a comprehensive status response.
+- **`get_license_status`** [D+T] — Analyzes the local license state and returns a comprehensive status response. Malformed expiry and unknown/verdict statuses fail closed as inactive; debug builds forgive only a plain date lapse.
 - **`get_license_status_scoped`** [D] — Session-scoped variant of [`get_license_status`].
 - **`get_machine_id`** [D] — Retrieves the unique hardware identifier for this installation.
 - **`get_machine_id_scoped`** [D] — Session-scoped variant of [`get_machine_id`].
-- **`pause_subscription_scoped`** [D] — Pause the current subscription for 1–3 months (session-scoped).
+- **`pause_subscription_scoped`** [D] — Pause the current subscription for 1–3 months (session-scoped). The server verdict persists locally, so local entitlement doors stop granting immediately.
 - **`renew_license_scoped`** [D] — Renew an existing license subscription with a new license key (session-scoped). Blank tenant means unactivated and empty machine ID remains undecidable; other inexact stored identities refuse, and only an exact tenant in the renewed payload overwrites the stored tenant. A trial key is refused server-side (403) and never renews.
 - **`resume_subscription_scoped`** [D] — Resume a paused subscription (session-scoped).
 - **`test_auth_connection`** [D] — Ping the license server's `/api/health` endpoint to verify reachability.
@@ -926,13 +926,13 @@ compiled cold-boot market profile.
 
 ### `commands::tax` (8)
 
-- **`create_tax_rate_scoped`** [D+T] — Create a tax rate in the store resolved from a session token. ADR #7.
+- **`create_tax_rate_scoped`** [D+T] — Create a tax rate in the store resolved from a session token. ADR #7. Scope: at most one of `legal_entity_id`/`location_id`; a present-but-blank scope id refuses `Validation` naming that field (NULL means unscoped), distinct from the both-set mutual-exclusion refusal.
 - **`delete_tax_rate_scoped`** [D+T] — Delete a tax rate in the store resolved from a session token. Requires `SETTINGS_EDIT` and resource-gates the stored scope arm, so a scoped editor cannot archive another arm's rate. ADR #7.
 - **`get_tax_rate_dependency_counts_scoped`** [D+T] — Get dependency (reference) counts for a tax rate in the store resolved
 - **`list_category_tax_rates_scoped`** [D+T] — List category-to-tax-rate assignments for the store resolved from a session token. ADR #7. Rows follow category-list (name) order, categories with no assignment are omitted, and the rate ids within a row preserve assignment order.
 - **`list_tax_rates_scoped`** [D+T] — List tax rates for the store resolved from a session token. ADR #7.
 - **`set_category_tax_rates_scoped`** [D+T] — Set (replace) the tax rates assigned to a category in the store resolved
-- **`update_tax_rate_scoped`** [D+T] — Update a tax rate in the store resolved from a session token. ADR #7.
+- **`update_tax_rate_scoped`** [D+T] — Update a tax rate in the store resolved from a session token. ADR #7. The same scope rule as create applies.
 
 - **`list_tax_rate_rounding_modes_scoped`** [D+T] — The statutory rounding directive of each named rate row, in one batch read (E1-5).
 

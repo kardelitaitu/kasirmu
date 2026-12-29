@@ -3561,7 +3561,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected fails field grace gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse",
+   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected expiry fails field grace gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse",
    "audited": "2026-12-09"
   },
   {

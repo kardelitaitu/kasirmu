@@ -64,7 +64,7 @@ pub struct CurrencyRepository<'a> {
 - `upsert_exchange_rate()` — Insert or update by currency pair
 - `delete_exchange_rate()` — Remove by ID
 
-Codes are canonicalized (trimmed, uppercased) on write and on pair lookup, so any accepted spelling reads its own row back. `create_exchange_rate`/`upsert_exchange_rate` refuse a pair that is the same currency after normalization (`Validation` on `to_currency`: "from_currency and to_currency must differ") — the repository is the backstop behind the bridge's verbatim compare — and store `source`/`effective_date` trimmed.
+Codes are canonicalized (trimmed, uppercased) on write and on pair lookup, so any accepted spelling reads its own row back. `create_exchange_rate`/`upsert_exchange_rate` refuse a pair that is the same currency after normalization (`Validation` on `to_currency`: "from_currency and to_currency must differ") — the repository is the backstop behind the bridge's verbatim compare — store `source` trimmed, and store `effective_date` in canonical zero-padded `YYYY-MM-DD` form: a non-padded spelling (`2026-8-1`) is accepted and stored padded so lexicographic ordering stays chronological and the `(pair, effective_date)` uniqueness rule cannot be evaded by its twin; an impossible date (`2026-02-30`) is refused `Validation` on `effective_date` at create, upsert, and latest-rate lookup alike.
 
 ### Currency-List Methods
 - `list_currencies()` — Returns all ISO-4217 currencies (`Vec<CurrencyDto>`)
@@ -111,14 +111,14 @@ Conversion to `CoreError` is provided via `From<platform_core::CurrencyError> fo
 
 ## Re-verified 2026-12-09
 
-**Re-anchored 2026-12-29:** the normalization helper shifted the anchors below by seven lines — `DEFAULT_MAX_EXCHANGE_RATES` is now at `modules/currency/src/repository.rs:54`, `list_exchange_rates` at `modules/currency/src/repository.rs:63`, and `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:71`. The dated findings stand as written.
+**Re-anchored 2026-12-29:** the normalization and canonical-date helpers shifted the anchors below — `DEFAULT_MAX_EXCHANGE_RATES` is now at `modules/currency/src/repository.rs:108`, `list_exchange_rates` at `modules/currency/src/repository.rs:117`, and `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:125`. The dated findings stand as written, with their then-current line numbers shortened to `:NN` form.
 
 Nothing on this page had drifted; every method it lists still exists where it says.
 
 - The bound is real: `DEFAULT_MAX_EXCHANGE_RATES` at
-  `modules/currency/src/repository.rs:47` is 500, `list_exchange_rates` at
-  `modules/currency/src/repository.rs:56` delegates to it, and
-  `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:64` clamps its argument
+  `:47` is 500, `list_exchange_rates` at
+  `:56` delegates to it, and
+  `list_exchange_rates_bounded` at `:64` clamps its argument
   to 1–1000 before the `LIMIT`.
 - The rest of the method list is present at the same crate: `list_latest_exchange_rates`,
   `list_exchange_rates_for_pair`, `create_exchange_rate`, `upsert_exchange_rate`,
