@@ -767,8 +767,8 @@ compiled cold-boot market profile.
 
 ### `commands::security` (2)
 
-- **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped). A blank or whitespace-only stored secret reads as no key (`has_key=false`); a padded real secret still counts.
-- **`rotate_encryption_key_scoped`** [D] — Session-scoped variant of [`rotate_encryption_key`].
+- **`get_key_rotation_info_scoped`** [D] — Get the current key rotation status (key age, creation timestamp; session-scoped). Requires `security:manage`; a trashed-but-active caller account is refused `PermissionDenied` before any keyring access — session revalidation is windowed, so the door re-reads the live account directly. A blank or whitespace-only stored secret reads as no key (`has_key=false`); a padded real secret still counts.
+- **`rotate_encryption_key_scoped`** [D] — Rotate (re-generate) the encryption key; the only registered rotation path (the ungated twin is retired). Requires `security:manage`; a trashed-but-active caller account is refused `PermissionDenied` before any keyring access, so a dead account's still-live token cannot rotate the at-rest key.
 
 ### `commands::settings` (18)
 
