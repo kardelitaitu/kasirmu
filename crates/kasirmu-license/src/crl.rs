@@ -114,7 +114,10 @@ pub struct CrlEntry {
     /// serialised: the public CRL and the local cache are hash-only.
     #[serde(default, skip_serializing)]
     pub key: String,
-    /// SHA-256 hex digest of the key.
+    /// SHA-256 hex digest of the key. Defaulted: a legacy entry may
+    /// omit it entirely, in which case the digest is derived from
+    /// the cleartext `key` instead of refusing the whole payload.
+    #[serde(default)]
     pub key_hash: String,
     /// Tenant ID associated with the key if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]

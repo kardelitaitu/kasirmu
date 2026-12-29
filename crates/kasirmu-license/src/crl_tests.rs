@@ -487,3 +487,24 @@ fn crl_payload_omitted_lists_default_and_none_fields_stay_omitted() {
     let round_tripped: CrlEntry = serde_json::from_str(&json).unwrap();
     assert_eq!(round_tripped, entry);
 }
+
+/// A legacy entry may omit `key_hash` entirely, not merely send it
+/// empty: the cleartext is present and the digest is derived from
+/// it. Refusing the whole signed payload over the absent field
+/// would drop every revocation the list carries.
+#[test]
+fn crl_legacy_entry_without_key_hash_field_still_revokes() {
+    let json = r#"{"issuer":"kasir.mu","issued_at":"2026-01-01T00:00:00Z","entries":[{"key":"KEY-LEGACY-ONLY","revoked_at":"2026-01-01T00:00:00Z"}]}"#;
+    let parsed: CrlPayload = serde_json::from_str(json).expect("legacy entry parses");
+    assert!(is_revoked_in_crl_payload(
+        &parsed,
+        Some("KEY-LEGACY-ONLY"),
+        None,
+        None
+    ));
+    assert!(
+        !serde_json::to_string(&parsed)
+            .unwrap()
+            .contains("KEY-LEGACY-ONLY")
+    );
+}
