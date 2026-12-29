@@ -2082,7 +2082,7 @@ either direction.
 
 Every other survivor so far was a lookup helper. `verify-shell-syntax.py`'s `is_shell` is not:
 it decides **which files the gate parses**. Blanking it to `return None` makes the gate parse
-zero files and print a clean tree — the same anti-zero shape as the digest gate, in the gate
+zero files and print a clean tree (superseded 2026-12-29, `82a37718b`: an empty corpus now refuses rc 2 — `verify-shell-syntax.py` ladder rungs 5–6 — so blanking `is_shell` fails loud instead of passing vacuously) — the same anti-zero shape as the digest gate, in the gate
 that parses 63 shell entry points.
 
 The self-test around it is unusually strong (a git-vs-no-git differential, a glued-`fi` case,
