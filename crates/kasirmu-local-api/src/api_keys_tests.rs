@@ -700,3 +700,49 @@ fn restore_of_pre_api_keys_backup_still_works() {
         VerifyOutcome::Unknown
     ));
 }
+
+#[test]
+fn active_count_boundary_null_unparseable_and_offset() {
+    // Exclusive boundary judged in Rust: at `expires_at` the key no
+    // longer counts; NULL never expires; an unparseable stored expiry
+    // does not count (the old text comparison counted `zzz` live);
+    // an offset spelling is judged as the instant it names.
+    let store = store();
+    let mut never = req();
+    never.name = "never".to_string();
+    never.expires_at = None;
+    store.create(never).unwrap();
+    let mut short = req();
+    short.name = "short".to_string();
+    short.expires_at = Some(now() + chrono::Duration::hours(1));
+    store.create(short).unwrap();
+    let garbage = store.create(req()).unwrap();
+    let offset = store.create(req()).unwrap();
+    {
+        let conn = store.lock();
+        conn.execute(
+            "UPDATE api_keys SET expires_at = 'zzz' WHERE id = ?1",
+            rusqlite::params![garbage.metadata.id],
+        )
+        .unwrap();
+        // 18:00+07:00 is 11:00Z, an hour before `now` (12:00Z), though
+        // the text sorts after the stored `now` spelling.
+        conn.execute(
+            "UPDATE api_keys SET expires_at = '2026-12-29T18:00:00+07:00' WHERE id = ?1",
+            rusqlite::params![offset.metadata.id],
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        store.active_count(now()).unwrap(),
+        2,
+        "never-expire + short-lived count; garbage and offset-past do not"
+    );
+    assert_eq!(
+        store
+            .active_count(now() + chrono::Duration::hours(1))
+            .unwrap(),
+        1,
+        "at the short-lived key's expiry instant it no longer counts"
+    );
+}

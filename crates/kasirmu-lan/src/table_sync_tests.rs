@@ -295,6 +295,12 @@ fn a_lease_is_expired_at_its_exact_expiry_instant() {
     assert!(tracker.get_lease("t-exact", expiry - 1).is_some());
     assert!(tracker.get_lease("t-exact", expiry).is_none());
     assert_eq!(tracker.active_leases(expiry).len(), 0);
+    let mut pruned = tracker.clone();
+    pruned.prune_expired(expiry);
+    assert!(
+        pruned.active_leases(expiry - 1).is_empty(),
+        "prune at the boundary removes the lease outright"
+    );
     // A rival acquiring at the exact expiry instant wins the table.
     let granted = tracker
         .try_acquire(table_lock("t-exact", "term-b"), expiry)

@@ -4,6 +4,7 @@
 //! across LAN peer terminals so floor-plan screens update in real time.
 
 use foundation::contracts::{DomainEvent, EventHandler, HandlerType, ModuleResult};
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use kasirmu_core::Table;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -209,7 +210,12 @@ impl TableLeaseTracker {
         }
         if let Some(existing) = self.leases.get(&lock.table_id)
             && existing.terminal_id != lock.terminal_id
-            && existing.expires_at_epoch_ms > now_epoch_ms
+            && deadline_verdict(
+                now_epoch_ms,
+                existing.expires_at_epoch_ms,
+                Boundary::Exclusive,
+            )
+            .is_live()
         {
             return Err(existing.clone());
         }
@@ -233,7 +239,8 @@ impl TableLeaseTracker {
         // A zero TTL states no duration at all — the same omission a missing
         // field spells, which serde already defaults. Granting it as-is
         // returned Ok for a lease expired at the grant instant
-        // (expires_at == now, readers filter expires_at > now), so the
+        // (expires_at == now; readers judge Exclusive, so at the expiry
+        // instant the lease is already dead), so the
         // holder believed it owned the table while peers saw it free.
         let requested_ttl_ms = if lock.lease_ttl_ms == 0 {
             DEFAULT_TABLE_LEASE_TTL_MS
@@ -299,9 +306,9 @@ impl TableLeaseTracker {
     /// Look up the active lease on a table if valid.
     #[must_use]
     pub fn get_lease(&self, table_id: &str, now_epoch_ms: u64) -> Option<&TableLease> {
-        self.leases
-            .get(table_id)
-            .filter(|l| l.expires_at_epoch_ms > now_epoch_ms)
+        self.leases.get(table_id).filter(|l| {
+            deadline_verdict(now_epoch_ms, l.expires_at_epoch_ms, Boundary::Exclusive).is_live()
+        })
     }
 
     /// List all currently active (unexpired) leases.
@@ -309,15 +316,18 @@ impl TableLeaseTracker {
     pub fn active_leases(&self, now_epoch_ms: u64) -> Vec<TableLease> {
         self.leases
             .values()
-            .filter(|l| l.expires_at_epoch_ms > now_epoch_ms)
+            .filter(|l| {
+                deadline_verdict(now_epoch_ms, l.expires_at_epoch_ms, Boundary::Exclusive).is_live()
+            })
             .cloned()
             .collect()
     }
 
     /// Prune expired leases.
     pub fn prune_expired(&mut self, now_epoch_ms: u64) {
-        self.leases
-            .retain(|_, lease| lease.expires_at_epoch_ms > now_epoch_ms);
+        self.leases.retain(|_, lease| {
+            deadline_verdict(now_epoch_ms, lease.expires_at_epoch_ms, Boundary::Exclusive).is_live()
+        });
     }
 }
 

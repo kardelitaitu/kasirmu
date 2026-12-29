@@ -1952,3 +1952,45 @@ fn void_pending_sale_captures_once_and_second_call_adds_no_event() {
     assert!(s.void_pending_sale(&sale.id).is_err());
     assert_eq!(webhook_events(&conn).len(), 2, "no second voided event");
 }
+
+#[test]
+fn find_stale_pending_sales_judges_instants_and_fails_closed_on_garbage() {
+    // Inclusive boundary (at the expiry instant not yet stale) is the
+    // seam's; here the door-level shapes: past is stale, future and
+    // NULL are not, an unparseable stored expiry is stale (the old
+    // text comparison let `zzz` hold its reservation forever), and an
+    // offset spelling is judged as the instant it names.
+    let conn = fresh();
+    let s = store(&conn);
+    let past = seed_pending_sale(&conn, "STALE-PAST");
+    let future = seed_pending_sale(&conn, "STALE-FUTURE");
+    let never = seed_pending_sale(&conn, "STALE-NULL");
+    let garbage = seed_pending_sale(&conn, "STALE-GARBAGE");
+    let offset = seed_pending_sale(&conn, "STALE-OFFSET");
+    let now = chrono::Utc::now();
+    let fmt =
+        |t: chrono::DateTime<chrono::Utc>| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    // One hour ago, spelled at +07:00: the text sorts hours ahead of
+    // `now`, the instant is past.
+    let offset_past = (now - chrono::Duration::hours(1))
+        .with_timezone(&chrono::FixedOffset::east_opt(7 * 3600).unwrap())
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, false);
+    for (sale, expiry) in [
+        (&past, Some(fmt(now - chrono::Duration::minutes(1)))),
+        (&future, Some(fmt(now + chrono::Duration::minutes(30)))),
+        (&never, None),
+        (&garbage, Some("zzz".to_string())),
+        (&offset, Some(offset_past)),
+    ] {
+        conn.execute(
+            "UPDATE sales SET pending_expires_at = ?1 WHERE id = ?2",
+            rusqlite::params![expiry, sale.id],
+        )
+        .unwrap();
+    }
+    let mut stale = s.find_stale_pending_sales().unwrap();
+    stale.sort();
+    let mut expected = vec![past.id.clone(), garbage.id.clone(), offset.id.clone()];
+    expected.sort();
+    assert_eq!(stale, expected);
+}

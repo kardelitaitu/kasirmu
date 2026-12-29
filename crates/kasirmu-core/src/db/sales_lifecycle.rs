@@ -13,6 +13,7 @@
 use super::*;
 use crate::AuditEntry;
 use crate::SaleStatus;
+use foundation::{time_verdict::Boundary, timestamp::expired_stored_deadline_ids};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
 
 // Cross-vertical write contract for this core-owned path: Phase 5 P5.1, checked by
@@ -1182,28 +1183,40 @@ impl Store<'_> {
 
     /// Find all pending sales whose `pending_expires_at` is in the past.
     ///
-    /// ADR-20 §6: uses the partial index `idx_sales_pending_expires` (created
-    /// by migration 096) for efficient lookups. A sale is considered "stale"
-    /// when `pending_expires_at < <now>`, where the 30-min expiry window was set
-    /// at creation time in `complete_sale_deduction`.
-    ///
-    /// The threshold is computed in Rust with `chrono::SecondsFormat::Millis` —
-    /// the same shape the column stores — and passed as a bound, so the
-    /// comparison is text-to-text in one format. An earlier form compared against
-    /// SQL-side `datetime('now')`, whose output is `YYYY-MM-DD HH:MM:SS` (a space
-    /// at index 10) while the column is `…T…Z`; `' '` sorts below `'T'`, so the
-    /// two shapes did not compare like for like. The Rust threshold is what keeps
-    /// that from coming back.
+    /// ADR-20 §6: a sale is considered "stale" once its 30-min expiry
+    /// window (set at creation time in `complete_sale_deduction`) has
+    /// fully passed. The verdict is judged in Rust through the
+    /// time-verdict seam — the seam cannot run in SQL — over the
+    /// pending rows carrying a stamped expiry (the partial index
+    /// `idx_sales_pending_expires` from migration 096 still bounds the
+    /// candidate scan to that set; there is no LIMIT for the filter
+    /// to interact with). Boundary is Inclusive, preserving the
+    /// former SQL spelling exactly: at the expiry instant itself the
+    /// sale is NOT yet stale, one tick later it is. A NULL expiry is
+    /// never stale. An unparseable stored expiry IS stale: the old
+    /// text comparison let a garbage value sorting above `now` (say
+    /// `zzz`) hold its stock reservation forever, so failing closed
+    /// hands the row to the reaper instead. `now` is truncated to
+    /// milliseconds, the precision the column stores and the former
+    /// text threshold carried, so the boundary tick does not move.
     pub fn find_stale_pending_sales(&self) -> Result<Vec<String>, CoreError> {
-        let now_rfc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let now = chrono::DateTime::from_timestamp_millis(chrono::Utc::now().timestamp_millis())
+            .unwrap_or_else(chrono::Utc::now);
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM sales \
-             WHERE status = 'pending' \
-               AND pending_expires_at IS NOT NULL \
-               AND pending_expires_at < ?1",
+            "SELECT id, pending_expires_at FROM sales \
+             WHERE status = 'pending' AND pending_expires_at IS NOT NULL",
         )?;
-        let rows = stmt.query_map(rusqlite::params![now_rfc], |row| row.get(0))?;
-        rows.map(|r| r.map_err(CoreError::from)).collect()
+        let candidates: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()
+            .map_err(CoreError::from)?;
+        // Inclusive: at the expiry instant not yet stale. NULL rows
+        // never reach here; a garbage expiry judges expired.
+        Ok(expired_stored_deadline_ids(
+            candidates,
+            now,
+            Boundary::Inclusive,
+        ))
     }
 
     /// Auto-void all stale pending sales whose `pending_expires_at` has passed.

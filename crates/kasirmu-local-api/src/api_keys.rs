@@ -392,15 +392,28 @@ impl ApiKeyStore {
 
     /// How many keys are live at `now` (not revoked, not expired) —
     /// the count D5's rotation confirm copy names before revoking.
+    /// The expiry verdict is judged in Rust through the seam (the
+    /// seam cannot run in SQL) over the unrevoked keys, Exclusive as
+    /// mint and verify already judge: at `expires_at` the key is
+    /// dead, and NULL is never-expire. An unparseable stored expiry
+    /// does not count as live — the old text comparison counted a
+    /// garbage value sorting above `now` (say `zzz`) as a live key.
     pub fn active_count(&self, now: DateTime<Utc>) -> Result<usize, ApiKeyError> {
         let conn = self.lock();
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM api_keys \
-             WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)",
-            rusqlite::params![fmt_ts(now)],
-            |row| row.get(0),
-        )?;
-        Ok(usize::try_from(count).unwrap_or(0))
+        let mut stmt = conn.prepare("SELECT expires_at FROM api_keys WHERE revoked_at IS NULL")?;
+        let rows = stmt.query_map([], |row| row.get::<_, Option<String>>(0))?;
+        let mut count = 0usize;
+        for row in rows {
+            let live = foundation::timestamp::stored_deadline_live(
+                row?.as_deref(),
+                now,
+                Boundary::Exclusive,
+            );
+            if live {
+                count += 1;
+            }
+        }
+        Ok(count)
     }
 
     /// Verify a presented key at `now`. One index seek by SHA-256

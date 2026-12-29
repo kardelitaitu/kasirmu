@@ -20,6 +20,8 @@ next: none for this module | perf: N/A
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
+
 /// Immutable session scope resolved at authentication time.
 ///
 /// Each field encodes one level of the three-tier resolution hierarchy:
@@ -159,7 +161,8 @@ impl SessionContext {
             // A session whose expiry cannot be evaluated is not a live session.
             match SystemTime::now().duration_since(UNIX_EPOCH) {
                 Ok(d) => match i64::try_from(d.as_secs()) {
-                    Ok(now) => now >= ts,
+                    // Exclusive: at the expiry second already expired.
+                    Ok(now) => deadline_verdict(now, ts, Boundary::Exclusive).is_expired(),
                     // Past 2262: expired-true, as before.
                     Err(_) => true,
                 },

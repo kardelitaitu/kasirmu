@@ -16,6 +16,8 @@
 //! set `oz.tenant_id` LOCAL, exactly like the rest of the `pg` module.
 
 use deadpool_postgres::Pool;
+use foundation::time_verdict::Boundary;
+use foundation::timestamp::{parse_stamp, stored_deadline_live};
 
 use super::PgError;
 
@@ -486,14 +488,22 @@ pub struct ActiveMemoPg {
 /// Read the memos a terminal should currently display, tenant-scoped by RLS
 /// and audience-scoped by the recipient join — the PG twin of
 /// `Store::list_active_for_terminal` (Location stacked above Organization,
-/// newest-published first, expiry checked in the WHERE so an un-swept row
-/// cannot display past its deadline).
+/// newest-published first; expiry judged in Rust through the seam so an
+/// un-swept row cannot display past its deadline).
 pub async fn list_active_memos_for_terminal(
     pool: &Pool,
     tenant_id: &str,
     terminal_id: &str,
     now: &str,
 ) -> Result<Vec<ActiveMemoPg>, PgError> {
+    // An unparseable `now` is a validation error, never a verdict: the
+    // old text comparison against a garbage `now` could display
+    // everything or nothing depending on how it sorted.
+    let now = parse_stamp(now).ok_or_else(|| {
+        PgError::Validation(format!(
+            "list_active_memos_for_terminal: bad `now`: {now:?}"
+        ))
+    })?;
     let mut client = pool
         .get()
         .await
@@ -517,15 +527,21 @@ pub async fn list_active_memos_for_terminal(
              JOIN memo_recipients r ON r.memo_id = m.id AND r.tenant_id = $1
              WHERE m.tenant_id = $1 AND r.terminal_id = $2
                AND m.status = 'published'
-               AND (m.expires_at IS NULL OR m.expires_at > $3)
              ORDER BY (EXISTS (SELECT 1 FROM memo_locations ml WHERE ml.memo_id = m.id)) DESC,
                       m.published_at DESC",
-            &[&tenant_id, &terminal_id, &now],
+            &[&tenant_id, &terminal_id],
         )
         .await
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    // No LIMIT interacts with the expiry filter: every published
+    // recipient row is a candidate and filtering the ordered rows in
+    // place preserves the display ordering exactly.
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
+        let expires_at: Option<String> = row.get("expires_at");
+        if !stored_deadline_live(expires_at.as_deref(), now, Boundary::Exclusive) {
+            continue;
+        }
         let location_ids_csv: Option<String> = row.get("location_ids_csv");
         out.push(ActiveMemoPg {
             id: row.get("id"),
@@ -544,7 +560,7 @@ pub async fn list_active_memos_for_terminal(
             duration: row.get("duration"),
             revision: row.get("revision"),
             published_at: row.get("published_at"),
-            expires_at: row.get("expires_at"),
+            expires_at,
             created_at: row.get("created_at"),
             delivery_status: row.get("delivery_status"),
         });

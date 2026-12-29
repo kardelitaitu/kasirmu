@@ -181,6 +181,48 @@ pub fn parse_half_open_window(
     Ok((starts_at, ends_at))
 }
 
+/// Whether a stored TEXT deadline is live at `now`, judged through
+/// the time-verdict seam, for the doors whose deadline lives in a
+/// database column the seam cannot run inside (memo expiry,
+/// pending-sale expiry, API-key expiry). The stored spelling is
+/// parsed to the instant it names — never text-compared, so an
+/// offset spelling judges as its instant, not as the text it sorts
+/// as. `None` (no deadline stamped) is live: every such door reads
+/// an absent expiry as never-expire, and a door where absence means
+/// something else filters NULL out before calling. An unparseable
+/// stored deadline is NOT live, fail-closed: the former SQL text
+/// comparisons let a garbage value sorting above `now` (say `zzz`)
+/// read as live forever. The boundary stays the caller's to name.
+pub fn stored_deadline_live(
+    deadline: Option<&str>,
+    now: DateTime<Utc>,
+    boundary: crate::time_verdict::Boundary,
+) -> bool {
+    match deadline {
+        None => true,
+        Some(raw) => parse_stamp(raw).is_some_and(|instant| {
+            crate::time_verdict::deadline_verdict(now, instant, boundary).is_live()
+        }),
+    }
+}
+
+/// The ids among owned `(id, stored deadline)` candidate rows whose deadline
+/// is no longer live at `now` under `boundary` — the sweep/reaper
+/// shape of [`stored_deadline_live`]: SQL fetches the candidates
+/// (it cannot run the seam), this judges them, and the caller
+/// transitions exactly these ids. Order is candidate order.
+pub fn expired_stored_deadline_ids(
+    candidates: impl IntoIterator<Item = (String, Option<String>)>,
+    now: DateTime<Utc>,
+    boundary: crate::time_verdict::Boundary,
+) -> Vec<String> {
+    candidates
+        .into_iter()
+        .filter(|(_, deadline)| !stored_deadline_live(deadline.as_deref(), now, boundary))
+        .map(|(id, _)| id)
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "timestamp_tests.rs"]
 mod tests;

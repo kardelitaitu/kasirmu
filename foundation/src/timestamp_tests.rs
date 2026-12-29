@@ -121,3 +121,40 @@ fn half_open_window_parses_offsets_and_refuses_garbage() {
         Err("ends_at")
     );
 }
+
+#[test]
+fn stored_deadline_live_null_boundary_garbage_and_offset() {
+    use crate::time_verdict::Boundary;
+    let at = now(); // 2026-06-01T12:00:00Z
+    // NULL is never-expire under either boundary.
+    assert!(stored_deadline_live(None, at, Boundary::Exclusive));
+    assert!(stored_deadline_live(None, at, Boundary::Inclusive));
+    // Exclusive: dead AT the instant. Inclusive: live through it.
+    let exact = Some("2026-06-01T12:00:00Z");
+    assert!(!stored_deadline_live(exact, at, Boundary::Exclusive));
+    assert!(stored_deadline_live(exact, at, Boundary::Inclusive));
+    // Garbage fails closed; offset spellings judge as instants
+    // (18:00+07:00 is 11:00Z, already past at noon UTC).
+    assert!(!stored_deadline_live(Some("zzz"), at, Boundary::Exclusive));
+    assert!(!stored_deadline_live(
+        Some("2026-06-01T18:00:00+07:00"),
+        at,
+        Boundary::Exclusive
+    ));
+    assert!(stored_deadline_live(
+        Some("2026-06-01T20:00:00+07:00"),
+        at,
+        Boundary::Exclusive
+    ));
+    // The sweep shape: expired ids in candidate order, NULL kept out.
+    let candidates = [
+        ("live".to_string(), Some("2026-06-01T13:00:00Z".to_string())),
+        ("dead".to_string(), Some("2026-06-01T11:00:00Z".to_string())),
+        ("never".to_string(), None),
+        ("garbage".to_string(), Some("zzz".to_string())),
+    ];
+    assert_eq!(
+        expired_stored_deadline_ids(candidates, at, Boundary::Exclusive),
+        vec!["dead".to_string(), "garbage".to_string()]
+    );
+}
