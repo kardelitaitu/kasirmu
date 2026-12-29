@@ -4607,3 +4607,64 @@ async fn scoped_update_staff_refuses_a_blank_or_control_username() {
         );
     }
 }
+
+/// A stored `is_active` outside {0, 1} must never walk the reactivation
+/// door past the staff quota: the quota census counts `is_active = 1`
+/// only, so a 2 / -1 row is outside the counted set, and flipping it to
+/// 1 grows that set exactly like reactivating an inactive member. The
+/// update must refuse and leave the stored value untouched — reading
+/// any nonzero as already-active would skip the quota gate entirely
+/// (core projection twin fixed in 937c5c2bd).
+#[tokio::test]
+async fn scoped_update_staff_refuses_non_boolean_is_active_reactivation() {
+    let conn = crate::testing::temp_conn();
+    seed_global_users(&conn);
+    // Free tier allows one counted staff member; the seeded cashier is
+    // that member, so any reactivation here is over quota.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-legacy', 'legacy', 'hash', 'Legacy', 'role-lite', 2, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let bridge =
+        scoped_state_with_token(conn, "owner-token", "user-owner", "role-owner", "store-a");
+    let ctx = bridge.ctx();
+    for bad in [2_i64, -1] {
+        {
+            let db = ctx.lock_global().await;
+            db.execute(
+                "UPDATE users SET is_active = ?1 WHERE id = 'user-legacy'",
+                [bad],
+            )
+            .unwrap();
+        }
+        let result = update_staff_scoped(
+            "owner-token".into(),
+            UpdateStaffScopedArgs {
+                id: "user-legacy".into(),
+                username: "legacy".into(),
+                display_name: "Legacy".into(),
+                role_id: "role-lite".into(),
+                is_active: true,
+                pin: None,
+                profile: None,
+                assignment: None,
+            },
+            &ctx,
+        )
+        .await;
+        assert!(
+            matches!(result, Err(BridgeError::Core { .. })),
+            "stored is_active={bad} reactivation must refuse, got {result:?}"
+        );
+        let db = ctx.lock_global().await;
+        let stored: i64 = db
+            .query_row(
+                "SELECT is_active FROM users WHERE id = 'user-legacy'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refused reactivation must not rewrite the row");
+    }
+}
