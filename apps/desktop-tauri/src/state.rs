@@ -388,6 +388,28 @@ impl AppState {
             .is_some_and(|h| h.serves(store_id))
     }
 
+    /// The store the local API serves: the running handle's store,
+    /// else the persisted selection the next enable/boot will serve
+    /// (the same projection the status door reports). Credential
+    /// doors gate on this, not the session store: a minted token is
+    /// a credential for the served store, whichever branch the
+    /// caller's session sits in.
+    pub async fn local_api_served_store_id(&self) -> String {
+        let serving = self
+            .local_api
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|h| h.store_id.clone());
+        match serving {
+            Some(store_id) => store_id,
+            None => {
+                let db = self.db.lock().await;
+                crate::local_api::resolve_store_id(&db)
+            }
+        }
+    }
+
     /// Open the DB at `<app_data_dir>/kasir.db`, run migrations, and
     /// create the empty driver registry.
     pub fn new(app: &AppHandle) -> Result<Self, AppError> {

@@ -722,18 +722,35 @@ async fn set_store_target_gate_refuses_store_outside_assignment_branches() {
     );
 
     // Control: the caller's own branch is a legitimate target.
-    authorize_set_store_target(&state, &session, "store-pin")
-        .await
-        .unwrap();
+    authorize_store_target(
+        &state,
+        &session,
+        "store-pin",
+        kasirmu_core::permissions::SETTINGS_EDIT,
+    )
+    .await
+    .unwrap();
     // Another store is outside the assignment branches.
     assert!(matches!(
-        authorize_set_store_target(&state, &session, "store-b").await,
+        authorize_store_target(
+            &state,
+            &session,
+            "store-b",
+            kasirmu_core::permissions::SETTINGS_EDIT
+        )
+        .await,
         Err(AppError::PermissionDenied(_))
     ));
     // Empty resets to the primary store ("default" here), which is also
     // outside this caller's branches — the reset is not a bypass.
     assert!(matches!(
-        authorize_set_store_target(&state, &session, "").await,
+        authorize_store_target(
+            &state,
+            &session,
+            "",
+            kasirmu_core::permissions::SETTINGS_EDIT
+        )
+        .await,
         Err(AppError::PermissionDenied(_))
     ));
 }
@@ -1549,6 +1566,61 @@ async fn mint_wrapper_scope_choices_follow_stage_a() {
             "conflict/unknown scope must be Invalid: {refused:?}"
         );
     }
+}
+
+/// The mint door issues a credential for whichever store the API
+/// serves, so the session-store gate cannot answer for it: a
+/// branch-scoped `settings:edit` holder assigned to store-1 must not
+/// mint a token (full-access included) while the API serves store-b,
+/// exactly as the set-store and named-key doors refuse that target.
+/// Their own branch, and an unrestricted editor, still mint.
+#[tokio::test]
+async fn mint_wrapper_refuses_served_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    let refused = local_api_mint_token_scoped(
+        "branch-token".into(),
+        "foreign".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch editor must not mint for a served store outside their branches: {refused:?}"
+    );
+    // An unrestricted editor mints for the same served store.
+    local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "owner".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    // The branch editor mints once the API serves their own branch.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    local_api_mint_token_scoped(
+        "branch-token".into(),
+        "own".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await
+    .unwrap();
 }
 
 // ── Mutating doors: session/permission gates ───────────────────────

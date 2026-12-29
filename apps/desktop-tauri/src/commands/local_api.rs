@@ -500,29 +500,20 @@ async fn set_port_door(
     run_set_port(state, image_dir()?, port).await
 }
 
-/// Branch-scope gate for the caller-supplied served store.
-///
-/// The command wrapper's session gate evaluates the SESSION store; the
-/// store the API will serve is an argument, so it must ALSO sit inside
-/// the caller's assignment branches — otherwise a branch-scoped
-/// `settings:edit` holder could point the loopback API (and its minted
-/// tokens) at another branch's database. Empty means the primary store,
-/// so the reset is gated on the primary it resolves to, not skipped.
-/// Global assignments and legacy users stay unrestricted (the scoped
-/// checker's documented carve-outs), mirroring the terminals binding fix.
-async fn authorize_set_store_target(
-    state: &AppState,
-    session: &kasirmu_core::session::SessionContext,
-    store_id: &str,
-) -> Result<(), AppError> {
-    authorize_store_target(state, session, store_id, permissions::SETTINGS_EDIT)
-        .await
-        .map(|_| ())
-}
-
 /// Branch-scope gate for a caller-supplied store target under
 /// `permission`; returns the resolved target (empty = primary).
-/// Shared by the served-store switch and the API-key doors.
+/// Shared by the served-store switch, the mint door and the
+/// API-key doors.
+///
+/// The command wrapper's session gate evaluates the SESSION store; a
+/// target store named by (or served for) the call must ALSO sit
+/// inside the caller's assignment branches — otherwise a
+/// branch-scoped `settings:edit` holder could point the loopback
+/// API, or mint a token for it, at another branch's database. Empty
+/// means the primary store, so the reset is gated on the primary it
+/// resolves to, not skipped. Global assignments and legacy users
+/// stay unrestricted (the scoped checker's documented carve-outs),
+/// mirroring the terminals binding fix.
 async fn authorize_store_target(
     state: &AppState,
     session: &kasirmu_core::session::SessionContext,
@@ -585,7 +576,7 @@ async fn set_store_door(
 ) -> Result<LocalApiStatus, AppError> {
     let session = state.resolve_session(token)?;
     require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
-    authorize_set_store_target(state, &session, store_id).await?;
+    authorize_store_target(state, &session, store_id, permissions::SETTINGS_EDIT).await?;
     run_set_store(state, image_dir()?, store_id).await
 }
 
@@ -658,6 +649,13 @@ pub async fn local_api_mint_token_scoped(
 ) -> Result<kasirmu_api::auth::TokenResponse, AppError> {
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    // The token is a credential for the SERVED store, so gate on
+    // that store's branches too, not only the session store (the
+    // set-store/named-key target rule). It carries no store
+    // binding: this judges the store served at mint time, and
+    // secret rotation revokes outstanding tokens.
+    let served = state.local_api_served_store_id().await;
+    authorize_store_target(&state, &session, &served, permissions::SETTINGS_EDIT).await?;
     let scope = local_api::resolve_mint_permissions(preset.as_deref(), full_access)
         .map_err(AppError::Invalid)?;
     let secret = {
@@ -675,7 +673,7 @@ pub async fn local_api_mint_token_scoped(
 // `kasirmu_local_api::api_key_doors`; these wrappers only gate:
 // `settings:edit` to create/revoke, `settings:read` to list, plus
 // the branch-scope check against the key's bound store (mirroring
-// `authorize_set_store_target`). Creation fails closed on audit:
+// `authorize_store_target`). Creation fails closed on audit:
 // the bound store is opened before minting, and an audit failure
 // revokes the just-created key rather than leaving an unaudited
 // live credential. Revocation is the opposite asymmetry — it is
