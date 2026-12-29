@@ -268,7 +268,11 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // permissioned. test_auth_connection_scoped stays session-only, so 7
     // is the whole module; the desktop shell shim gates nothing.
     ("license", 7, &["SETTINGS_EDIT", "SETTINGS_READ"]),
-    ("local_api", 6, &["SETTINGS_EDIT", "SETTINGS_READ"]),
+    // 6 -> 10: the four local-api mutating wrappers (set_enabled, set_port,
+    // set_store, rotate_secret) gained settings:edit gates in the command
+    // body beside their door-helper gates, so the registration sweep reads
+    // them as gated instead of new debt. Key set unchanged.
+    ("local_api", 10, &["SETTINGS_EDIT", "SETTINGS_READ"]),
     // 3 -> 7 at a5212ca5f ("persist payment gateways with at-rest encryption"), which
     // registered four payment_gateways commands on this module: get / list / set /
     // delete gateway config. The KEY SET is unchanged - the pin's SETTINGS_EDIT +
