@@ -51,6 +51,11 @@ mod lan_dial;
 /// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_identity;
+/// Raw LAN event classification (tag/shape, never substring), kept out of
+/// `setup_lan` so it is testable (same reason as `lan_dial`:
+/// `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_raw_event;
 /// Sync-URL derivation from the attested origin, kept out of
 /// `app_setup` so it is testable (same reason as `lan_identity`:
 /// `app_setup` is `cfg(not(test))`).

@@ -9,61 +9,10 @@
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::lan_identity::load_or_create_noise_static;
+use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
 use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use tauri::{Emitter, Manager};
-
-/// What a raw (untagged) LAN line asks the tablet UI to do.
-///
-/// The desktop forwarder serialises CourseFired / SaleCompleted
-/// verbatim, and neither payload carries its event name, so the old
-/// substring dispatch on the event-name string never
-/// fired for a genuine event -- and fired spuriously for any payload
-/// merely mentioning the string (a product name, a note). Classify by
-/// an explicit tag when a producer sends one, otherwise by the
-/// payload shape each producer actually emits; anything else,
-/// including malformed JSON, is Other and emits nothing.
-enum RawLanEvent {
-    CourseFired(serde_json::Value),
-    SaleCompleted,
-    Other,
-}
-
-fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return RawLanEvent::Other;
-    };
-    let Some(obj) = value.as_object() else {
-        return RawLanEvent::Other;
-    };
-    match obj
-        .get("type")
-        .or_else(|| obj.get("event"))
-        .and_then(|v| v.as_str())
-    {
-        Some("order.course_fired") => return RawLanEvent::CourseFired(value),
-        Some("sale.completed") => return RawLanEvent::SaleCompleted,
-        _ => {}
-    }
-    let non_blank = |key: &str| {
-        obj.get(key)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    if !non_blank("sale_id") {
-        return RawLanEvent::Other;
-    }
-    if non_blank("course_id") && obj.get("items").is_some_and(|v| v.is_array()) {
-        return RawLanEvent::CourseFired(value);
-    }
-    if obj.get("line_items").is_some_and(|v| v.is_array())
-        && obj.get("total_minor").is_some_and(|v| v.is_number())
-        && non_blank("currency")
-    {
-        return RawLanEvent::SaleCompleted;
-    }
-    RawLanEvent::Other
-}
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
