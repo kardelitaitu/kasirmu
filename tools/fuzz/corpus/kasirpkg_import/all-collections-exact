@@ -1,0 +1,1 @@
+{"products": [{"sku": "KÖPI-☕", "price_minor": 15000, "ratio": 1.5, "neg": -0.0, "big": 18446744073709551615}], "categories": [{"name": "Drinks"}], "sales": [{"id": "S1", "lines": [{"sku": "A", "qty": 2}, {"sku": "B", "qty": 1}]}], "customers": [{"name": "Ana"}], "users": [{"id": "U1"}], "settings": [{"key": "tax", "value": "11"}]}
