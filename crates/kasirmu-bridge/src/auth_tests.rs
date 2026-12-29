@@ -469,6 +469,44 @@ async fn staff_login_returns_granted_permission_keys() {
 }
 
 #[tokio::test]
+async fn staff_login_with_a_trashed_role_carries_no_permissions() {
+    // A trashed role grants nothing: the holder still authenticates
+    // (the account is live and the PIN correct), but the session must
+    // not carry the trashed role's keys for UI gates to mirror.
+    let conn = crate::testing::temp_conn();
+    let store = Store::new(&conn);
+    store.seed_default_roles().unwrap();
+    let hash = kasirmu_core::auth::hash_pin("1234").unwrap();
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-owner', 'owner', ?1, 'Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [hash],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    let app = test_app(conn);
+    let result = staff_login(
+        &app.ctx(),
+        &StaffLoginArgs {
+            username: "owner".into(),
+            pin: "1234".into(),
+            device_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        result.session.permissions.is_empty(),
+        "trashed role must carry no keys, got {:?}",
+        result.session.permissions
+    );
+}
+
+#[tokio::test]
 async fn create_session_rejects_forged_role_id() {
     // A staff user whose REAL role is role-staff claims role-owner.
     let conn = crate::testing::temp_conn();

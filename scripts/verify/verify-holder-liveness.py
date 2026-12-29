@@ -71,6 +71,17 @@ baseline entries in the same commit (they go stale), which is the
 shrink this census exists to force. Bypass entries are unaffected:
 hand-copied SQL still has to migrate to the seam fn by fn.
 
+ROLE ROOT
+=========
+The same census grades the role half of the seam: a trashed role
+grants nothing. When the tree carries a role-liveness definition
+(`role_is_live` / `get_live_role`), the core `authorize_with` body
+must resolve the role through it (or carry a `roles` deleted_at
+predicate itself), and the definition must still carry the
+`deleted_at IS NULL` half. Either regression is a `role-weak`
+finding that can never be baselined, exactly like a seam-weak
+holder definition.
+
 BASELINE
 ========
 scripts/holder-liveness-baseline.json records today's bypass fns
@@ -386,7 +397,8 @@ def collect_fns(root: Path) -> tuple[list[dict], int]:
             # inside the pre-commit drift-gate budget.
             if not re.search(
                     r"require_|_is_live|live_holder|revalidate_account"
-                    r"|authorize_with|is_active_owner|deleted_at", src):
+                    r"|authorize_with|is_active_owner|deleted_at"
+                    r"|get_live_role", src):
                 continue
             for fn in extract_fns(src):
                 if fn["in_test"] or fn["name"].startswith("test_"):
@@ -425,14 +437,74 @@ def root_is_live(fns: list[dict]) -> bool:
     return False
 
 
+ROLE_LIVE_SQL_RE = re.compile(
+    r"FROM\s+roles\b[^;]*deleted_at\s+IS\s+NULL", re.I | re.S)
+ROLE_SEAM_CALL_RE = re.compile(r"\b(?:get_live_role|role_is_live)\s*\(")
+
+
+def role_root_findings(fns: list[dict]) -> tuple[list[dict], bool]:
+    """(findings, role_root_live) for the role half of the seam.
+
+    Graded only when the tree carries a role-liveness definition:
+    a tree without one has not landed the role seam at all, which
+    the holder census does not grade. Once the definition exists,
+    `authorize_with` resolving through the unfiltered `get_role`
+    again -- or the definition losing its deleted_at half -- is a
+    role-weak finding that cannot be baselined."""
+    defs = [fn for fn in fns
+            if fn["name"] in ("role_is_live", "get_live_role")]
+    if not defs:
+        return [], False
+    findings: list[dict] = []
+    by_name = {fn["name"]: fn for fn in fns}
+
+    def carries_predicate(fn: dict, seen: frozenset = frozenset()) -> bool:
+        if any(ROLE_LIVE_SQL_RE.search(lit)
+               for lit in sql_literals(fn["sql_body"])):
+            return True
+        # Delegation to a helper carrying the predicate counts, one
+        # hop at a time, cycle-safe.
+        for callee in re.findall(r"\b([a-z_][a-z0-9_]*)\s*\(", fn["body"]):
+            target = by_name.get(callee)
+            if target is not None and callee not in seen \
+                    and carries_predicate(target, seen | {callee}):
+                return True
+        return False
+
+    for fn in defs:
+        if not carries_predicate(fn):
+            findings.append({
+                "path": fn["path"], "tier": "role-weak",
+                "fn": fn["name"], "params": param_names(fn["sig"]),
+                "detail": "role-seam-def-without-deleted-at",
+                "line": fn["line"], "count": 1,
+            })
+    live = not findings
+    for fn in fns:
+        if fn["name"] != "authorize_with":
+            continue
+        if ROLE_SEAM_CALL_RE.search(fn["body"]) or any(
+                ROLE_LIVE_SQL_RE.search(lit)
+                for lit in sql_literals(fn["sql_body"])):
+            continue
+        live = False
+        findings.append({
+            "path": fn["path"], "tier": "role-weak",
+            "fn": fn["name"], "params": param_names(fn["sig"]),
+            "detail": "authorize-without-live-role",
+            "line": fn["line"], "count": 1,
+        })
+    return findings, live
+
+
 def classify(fns: list[dict]) -> tuple[list[dict], dict]:
     """(findings, stats). Findings are bypass fns, per-file
     session-only aggregates, and seam-weak definitions; seam doors
     and seam definitions are counted in stats only."""
     live_root = root_is_live(fns)
-    findings: list[dict] = []
+    findings, role_live = role_root_findings(fns)
     stats = {"seam": 0, "seam_def": 0, "bypass": 0, "session_only": 0,
-             "root_live": live_root}
+             "root_live": live_root, "role_root_live": role_live}
     session_by_file: dict[str, dict] = {}
     for fn in fns:
         if SEAM_DEF_RE.match(fn["name"]):
@@ -541,6 +613,15 @@ def grade(findings: list[dict], entries: list[dict]) -> list[str]:
     found = {key_of(f): f for f in findings}
     baselined = {key_of(e): e for e in entries}
     for key, hit in sorted(found.items()):
+        if hit["tier"] == "role-weak":
+            problems.append(
+                f"{hit['path']}:{hit['line']}: fn {hit['fn']} breaks "
+                "the role half of the liveness seam (a trashed role "
+                "must grant nothing): authorize_with must resolve "
+                "through get_live_role / role_is_live and that "
+                "definition must keep its roles deleted_at IS NULL "
+                "half -- this tier cannot be baselined")
+            continue
         if hit["tier"] == "seam-weak":
             problems.append(
                 f"{hit['path']}:{hit['line']}: fn {hit['fn']} is named "
@@ -726,6 +807,33 @@ def self_test() -> int:
         " ctx.require_session_permission(s, P); } inner(ctx, s); }")
     check("nested fn counted once",
           len(found) == 1 and found[0]["count"] == 1)
+    # Role root: definition present but authorize_with resolves
+    # through the unfiltered read again -> role-weak, unbaselinable.
+    role_def = (
+        "fn get_live_role(&self, id: &str) { let q = \"SELECT id FROM"
+        " roles WHERE id = ?1 AND deleted_at IS NULL\"; run(q); }")
+    found, stats = scan(
+        role_def + "fn authorize_with(&self, id: &str) {"
+        " self.user_is_live(id); let r = self.get_role(id); }")
+    check("authorize through get_role is role-weak",
+          any(f["tier"] == "role-weak" for f in found)
+          and not stats["role_root_live"]
+          and len(grade(found, [])) >= 1)
+    found, stats = scan(
+        role_def + "fn authorize_with(&self, id: &str) {"
+        " self.user_is_live(id); let r = self.get_live_role(id); }")
+    check("authorize through get_live_role is role-live",
+          not any(f["tier"] == "role-weak" for f in found)
+          and stats["role_root_live"])
+    # Definition losing its deleted_at half is role-weak too.
+    found, stats = scan(
+        "fn get_live_role(&self, id: &str) { let q = \"SELECT id FROM"
+        " roles WHERE id = ?1\"; run(q); }"
+        "fn authorize_with(&self, id: &str) {"
+        " self.user_is_live(id); let r = self.get_live_role(id); }")
+    check("role seam def without deleted_at is role-weak",
+          any(f["tier"] == "role-weak" for f in found)
+          and not stats["role_root_live"])
     # Baseline shape refusals.
     check("short reason refused",
           load_baseline(_write_tmp({**entry, "reason": "legacy"}))[0]
@@ -824,14 +932,16 @@ def main(argv: list[str]) -> int:
         print(f"verify-holder-liveness: {len(problems)} problem(s); "
               f"seam {stats['seam']} door(s) + {stats['seam_def']} "
               f"definition(s), bypass {stats['bypass']}, session-only "
-              f"{stats['session_only']}, root_live={stats['root_live']}")
+              f"{stats['session_only']}, root_live={stats['root_live']}, "
+              f"role_root_live={stats['role_root_live']}")
         return 1
     print(f"verify-holder-liveness: OK -- {swept} Rust file(s) swept, "
           f"seam {stats['seam']} door(s) + {stats['seam_def']} "
           f"definition(s), bypass {stats['bypass']}, session-only "
           f"{stats['session_only']} in "
           f"{sum(1 for f in findings if f['tier'] == 'session-only')} "
-          f"file(s), root_live={stats['root_live']}, all "
+          f"file(s), root_live={stats['root_live']}, "
+              f"role_root_live={stats['role_root_live']}, all "
           f"{len(entries)} baseline entries current")
     return 0
 

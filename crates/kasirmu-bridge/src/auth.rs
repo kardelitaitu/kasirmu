@@ -538,6 +538,17 @@ async fn staff_login_with(
     };
     let attempt_device = accepted_device.clone().unwrap_or(host_device);
 
+    // The four refusal arms below differ only in reason and whether an
+    // account resolved; the failure event is built once here so the
+    // arms cannot drift on what a refusal records.
+    let record_failure = |reason: &'static str, user_id: Option<&str>| {
+        record_security_event(
+            &store,
+            &SecurityEvent::login_failed(&username, reason, user_id, Some(&attempt_device)),
+            ctx.debug_upgrade,
+        );
+    };
+
     // Check rate limiter (persistent — survives app restarts).
     // Records the attempt — on success (PIN correct) we clear the
     // counter; on failure the attempt stays recorded.
@@ -563,16 +574,7 @@ async fn staff_login_with(
         // A lockout is the strongest brute-force signal the limiter emits, so
         // it is recorded even though no credential was ever compared. No
         // account resolved at this point, hence the None user id.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_RATE_LIMITED,
-                None,
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_RATE_LIMITED, None);
         return Err(BridgeError::Invalid(format!(
             "Too many attempts. Try again in {retry_after}s."
         )));
@@ -585,16 +587,7 @@ async fn staff_login_with(
         let _ = verifier.verify(&args.pin, DUMMY_PIN_HASH)?;
         // Recorded against the attempted name: an unknown-account probe
         // is reconnaissance and the only identity here is the username.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_UNKNOWN_USER,
-                None,
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_UNKNOWN_USER, None);
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     };
 
@@ -609,16 +602,7 @@ async fn staff_login_with(
         let _ = verifier.verify(&args.pin, DUMMY_PIN_HASH)?;
         // The client still hears the uniform message; the distinction lives
         // only in the audit row, which is where it belongs.
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_INACTIVE,
-                Some(&user.id),
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_INACTIVE, Some(&user.id));
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     }
 
@@ -632,16 +616,7 @@ async fn staff_login_with(
             username = %username,
             "staff login: wrong PIN (uniform error returned)"
         );
-        record_security_event(
-            &store,
-            &SecurityEvent::login_failed(
-                &username,
-                SECURITY_REASON_BAD_PIN,
-                Some(&user.id),
-                Some(attempt_device.as_str()),
-            ),
-            ctx.debug_upgrade,
-        );
+        record_failure(SECURITY_REASON_BAD_PIN, Some(&user.id));
         return Err(BridgeError::Invalid("invalid username or PIN".into()));
     }
 
@@ -654,6 +629,16 @@ async fn staff_login_with(
     let role = store
         .get_role(&user.role_id)?
         .ok_or_else(|| BridgeError::Internal(format!("role {} not found", user.role_id)))?;
+
+    // Granted keys ride the session so UI gates mirror the backend
+    // registry. A trashed role grants nothing, so it carries no keys
+    // either; the role row still names the session (identity, not a
+    // grant), and a MISSING row above stays an Internal data fault.
+    let permissions = if store.role_is_live(&role.id)? {
+        role.permission_keys()
+    } else {
+        vec![]
+    };
 
     // L3: the device identity is issued here, not accepted from the caller. A
     // registered id is echoed back unchanged (existing pairings keep working);
@@ -687,10 +672,6 @@ async fn staff_login_with(
         &user.id,
         now_ts + picker::PICKER_TICKET_TTL_SECS,
     );
-
-    // Granted keys ride the session so UI gates mirror the backend
-    // registry (wildcards included) instead of role-name strings.
-    let permissions = role.permission_keys();
 
     Ok(StaffLoginResult {
         session: LoginSession {

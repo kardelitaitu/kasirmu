@@ -160,6 +160,153 @@ fn gate_denies_trashed_but_active_user() {
 }
 
 #[test]
+fn gate_denies_holder_whose_role_is_trashed() {
+    let conn = fresh();
+    seed_users(&conn);
+    // Positive control: alice (live holder, live role-lite) holds sales:view.
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:view")
+            .is_ok()
+    );
+    // soft_delete_role refuses a referenced role, so a trashed-but-held
+    // role arrives only via a crafted write or a sync-applied tombstone.
+    // The ruling: a trashed role grants nothing, exactly as a missing one.
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn).get_role("role-lite").unwrap().is_some(),
+        "fixture: get_role still renders the trashed row for the trash UI"
+    );
+    let err = store(&conn)
+        .require_permission("user-1", "sales:view")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // The scoped sibling funnels through the same authorize_with seam.
+    let err = store(&conn)
+        .require_permission_scoped("user-1", "sales:view", None, None)
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // Restoring the role restores the grant: the holder was never touched.
+    conn.execute(
+        "UPDATE roles SET deleted_at = NULL WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:view")
+            .is_ok()
+    );
+}
+
+#[test]
+fn gate_denies_assignment_role_trashed_even_when_row_role_live() {
+    let conn = fresh();
+    seed_users(&conn);
+    // Assignment-first resolution: alice's row names live role-lite, her
+    // assignment names role-staff. Trashing the ASSIGNMENT role must deny
+    // even though the fallback row role is live and granting.
+    conn.execute(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope)
+         VALUES ('user-1', 'role-staff', 'global', 'all', 'all')",
+        [],
+    )
+    .unwrap();
+    assert!(
+        store(&conn)
+            .require_permission("user-1", "sales:process")
+            .is_ok(),
+        "positive control: assignment role grants before the trash"
+    );
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-staff'",
+        [],
+    )
+    .unwrap();
+    let err = store(&conn)
+        .require_permission("user-1", "sales:process")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+    // No fallback to the live row role either: resolution picked the
+    // assignment role, and that role grants nothing while trashed.
+    let err = store(&conn)
+        .require_permission("user-1", "sales:view")
+        .unwrap_err();
+    assert!(matches!(err, CoreError::PermissionDenied(_)), "got {err:?}");
+}
+
+#[test]
+fn role_is_live_requires_existing_untrashed_row() {
+    let conn = fresh();
+    seed_users(&conn);
+    let s = store(&conn);
+    assert!(s.role_is_live("role-lite").unwrap(), "role-lite is live");
+    assert!(!s.role_is_live("nope").unwrap(), "unknown is not live");
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !s.role_is_live("role-lite").unwrap(),
+        "a trashed role is not live"
+    );
+    assert!(
+        s.get_live_role("role-lite").unwrap().is_none(),
+        "the live read hides the trashed row get_role still renders"
+    );
+}
+
+#[test]
+fn is_active_owner_false_when_owner_role_trashed() {
+    let conn = fresh();
+    seed_users(&conn);
+    assert!(store(&conn).is_active_owner("user-2").unwrap(), "bob live");
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        !store(&conn).is_active_owner("user-2").unwrap(),
+        "a trashed owner role grants no owner door"
+    );
+    let err = store(&conn)
+        .require_permission("user-2", "sales:void")
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::PermissionDenied(_)),
+        "the global wildcard grants nothing from the trash: {err:?}"
+    );
+}
+
+#[test]
+fn seed_default_roles_untrashes_preset_roles() {
+    let conn = fresh();
+    seed_roles(&conn);
+    // A preset role cannot be trashed through the authoring door, so this
+    // state is crafted/sync-applied. The seeder owns preset rows outright:
+    // re-syncing one must also take it out of the trash, or the ruling
+    // above bricks every holder of that preset with no in-app recovery
+    // (the restore door itself sits behind a permission the trashed
+    // owner role no longer grants).
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2025-01-02T00:00:00.000Z' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    store(&conn).seed_default_roles().unwrap();
+    assert!(
+        store(&conn).role_is_live("role-owner").unwrap(),
+        "seeding un-trashes the preset it owns"
+    );
+}
+
+#[test]
 fn gate_denies_user_with_unresolvable_role() {
     let conn = fresh();
     seed_roles(&conn);

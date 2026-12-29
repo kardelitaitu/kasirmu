@@ -809,8 +809,10 @@ fn import_role_authority(
             let role_id = store
                 .assignment_for_user(importer_user_id)?
                 .map_or(importer.role_id, |assignment| assignment.role_id);
+            // The importer's own grants, read live: a trashed role
+            // grants nothing, so it covers no target grant either.
             store
-                .get_role(&role_id)?
+                .get_live_role(&role_id)?
                 .map_or_else(Vec::new, |role| role.permission_keys())
         }
         // The session gate already resolved this account, so a miss here is

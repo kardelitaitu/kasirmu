@@ -56,6 +56,18 @@ pub struct LoginLimits {
     pub max_backoff_secs: u64,
 }
 
+/// Map one `roles` row to [`Role`] for every role read.
+fn role_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Role> {
+    Ok(Role {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        description: row.get("description")?,
+        permissions: row.get("permissions")?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
+
 // ── Preset role seeding + role reads (role AUTHORING: super::roles) ──────
 
 pub mod login;
@@ -99,7 +111,13 @@ impl Store<'_> {
     /// wizard. Uses an upsert on the fixed preset id, so roles that already
     /// exist are re-synced to the preset (name, description, permissions) —
     /// existing databases converge on the current preset model instead of
-    /// keeping stale grants.
+    /// keeping stale grants. The upsert also clears `deleted_at`: a preset
+    /// cannot be trashed through the authoring door, so a trashed preset
+    /// row is crafted or sync-applied, and since a trashed role grants
+    /// nothing ([`Self::role_is_live`]) leaving it trashed would brick
+    /// every holder with no in-app recovery — the restore door sits
+    /// behind a permission the trashed role no longer grants. The seeder
+    /// owns preset rows outright, so it un-trashes what it owns.
     ///
     /// Returns the number of roles that were created or re-synced.
     ///
@@ -116,7 +134,8 @@ impl Store<'_> {
                  ON CONFLICT(id) DO UPDATE SET
                      name = excluded.name,
                      description = excluded.description,
-                     permissions = excluded.permissions",
+                     permissions = excluded.permissions,
+                     deleted_at = NULL",
                 params![
                     role.id,
                     role.name,
@@ -144,16 +163,7 @@ impl Store<'_> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, description, permissions, created_at, updated_at FROM roles\n             WHERE deleted_at IS NULL ORDER BY name",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(Role {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                description: row.get("description")?,
-                permissions: row.get("permissions")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
+        let rows = stmt.query_map([], role_from_row)?;
         rows.map(|r| Ok(r?)).collect()
     }
 
@@ -199,19 +209,75 @@ impl Store<'_> {
     ///
     /// Returns [`CoreError::Db`] if the database query fails.
     pub fn get_role(&self, id: &str) -> Result<Option<Role>, CoreError> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, description, permissions, created_at, updated_at FROM roles WHERE id = ?1",
-        )?;
-        let result = stmt.query_row(params![id], |row| {
-            Ok(Role {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                description: row.get("description")?,
-                permissions: row.get("permissions")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
+        self.role_by_id(id, false)
+    }
+
+    /// Whether this role is a LIVE role: the row exists and is not in
+    /// the trash (`deleted_at IS NULL`).
+    ///
+    /// The role half of the holder-liveness seam ([`Self::user_is_live`]
+    /// is the account half), and the ruling it encodes: **a trashed role
+    /// grants nothing**. `soft_delete_role` refuses a referenced or
+    /// preset role, so a trashed-but-held role arrives only via a
+    /// crafted write or a sync-applied tombstone — but `get_role`
+    /// deliberately does not filter `deleted_at` (the trash renders
+    /// through it), so without this check such a role kept granting
+    /// every permission while `list_roles` hid it from every picker:
+    /// an author-visible grant with no row to revoke. Every
+    /// grant-deciding read asks here instead of trusting `get_role`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails. An unknown
+    /// or trashed role is `Ok(false)`, not an error.
+    pub fn role_is_live(&self, role_id: &str) -> Result<bool, CoreError> {
+        Ok(self.get_live_role(role_id)?.is_some())
+    }
+
+    /// Whether this role row exists AND is in the trash.
+    ///
+    /// Distinct from `!role_is_live`: an ABSENT row is neither live nor
+    /// trashed. The workspace listing resolves role grants against a
+    /// store database that may carry no role rows at all (identity
+    /// lives in the global DB), so it must refuse only the row it can
+    /// prove is trashed and keep its id-based resolution for the rest;
+    /// the global-DB gates use [`Self::role_is_live`] and fail closed
+    /// on absence too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
+    pub fn role_is_trashed(&self, role_id: &str) -> Result<bool, CoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM roles WHERE id = ?1 AND deleted_at IS NOT NULL)",
+            params![role_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Look up a single LIVE role by id: `None` for a missing OR
+    /// trashed row.
+    ///
+    /// The grant-deciding sibling of [`Self::get_role`], which stays
+    /// unfiltered for the trash and roster rendering. A caller that
+    /// turns a role into grants reads here, so a trashed role is
+    /// indistinguishable from a missing one and grants nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::Db`] if the database query fails.
+    pub fn get_live_role(&self, id: &str) -> Result<Option<Role>, CoreError> {
+        self.role_by_id(id, true)
+    }
+
+    fn role_by_id(&self, id: &str, live_only: bool) -> Result<Option<Role>, CoreError> {
+        let sql = if live_only {
+            "SELECT id, name, description, permissions, created_at, updated_at FROM roles WHERE id = ?1 AND deleted_at IS NULL"
+        } else {
+            "SELECT id, name, description, permissions, created_at, updated_at FROM roles WHERE id = ?1"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let result = stmt.query_row(params![id], role_from_row);
         match result {
             Ok(r) => Ok(Some(r)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -382,7 +448,8 @@ impl Store<'_> {
         let role_id = assignment
             .as_ref()
             .map_or(user.role_id.as_str(), |a| a.role_id.as_str());
-        Ok(role_id == crate::builtin_roles::OWNER)
+        // A trashed role grants nothing, the owner door included.
+        Ok(role_id == crate::builtin_roles::OWNER && self.role_is_live(role_id)?)
     }
 
     /// Enforce the subscription tier's staff-user limit before creating a
@@ -651,9 +718,14 @@ impl Store<'_> {
         let role_id = assignment.map_or(user.role_id.as_str(), |a| a.role_id.as_str());
         // Fail closed: an unresolvable role is a denial, never an internal
         // error (a role row deleted out from under a user must not surface
-        // as a crash-adjacent 500 to the frontend).
+        // as a crash-adjacent 500 to the frontend). The read is the LIVE
+        // one: a trashed role grants nothing and denies with the same
+        // not-found message, so the denial does not reveal which state
+        // the row is in — and there is no fallback to the other spelling
+        // (assignment vs row): resolution picked this role, and while it
+        // is trashed it grants nothing.
         let role = self
-            .get_role(role_id)?
+            .get_live_role(role_id)?
             .ok_or_else(|| CoreError::PermissionDenied(format!("role {role_id} not found")))?;
         role.authorize(required)
             .map_err(|e| CoreError::PermissionDenied(e.to_string()))

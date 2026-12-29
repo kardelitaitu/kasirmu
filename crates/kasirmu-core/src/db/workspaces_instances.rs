@@ -114,7 +114,15 @@ impl Store<'_> {
         // are still two copies" defect this tree names elsewhere, and its failure
         // mode is silent — a taxonomy change would not be a compile error here.
         // `the_workspace_bypass_ids_are_the_canonical_ones` pins the set.
-        if platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
+        // A trashed role grants nothing, workspace grants included: the
+        // bypass and the phase-3 type fallback are ROLE grants and die
+        // with the role, while an explicit user assignment (phase 2) is
+        // the user's own grant and survives. Only a row proven trashed
+        // refuses — this listing also runs against a store database
+        // that may carry no role rows, where absence must keep the
+        // id-based resolution (see `role_is_trashed`).
+        let role_trashed = self.role_is_trashed(role_id)?;
+        if !role_trashed && platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
             return self.list_store_instances(store_id, user_id);
         }
 
@@ -139,7 +147,11 @@ impl Store<'_> {
             }
         }
 
-        // 3. Fall back to role-based type access.
+        // 3. Fall back to role-based type access — unless the role is
+        // trashed, in which case its type grant lists nothing.
+        if role_trashed {
+            return Ok(vec![]);
+        }
         self.list_store_instances_by_role(role_id, store_id, user_id)
     }
 
@@ -562,7 +574,11 @@ impl Store<'_> {
         // here. This copy and the one in `list_workspaces_inner` had drifted from
         // the role table in the same way (three dead `admin`/`manager`/`auditor`
         // arms apiece); one predicate now serves both.
-        if platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
+        // A trashed role grants nothing: neither the bypass below nor
+        // the phase-3 type grant admits. An explicit user assignment
+        // (phase 2) is the user's own grant and still admits.
+        let role_trashed = self.role_is_trashed(role_id)?;
+        if !role_trashed && platform_core::rbac::role_bypasses_workspace_assignment(role_id) {
             // Instance must exist and be active in this store.
             let exists: bool = self
                 .conn
@@ -599,7 +615,7 @@ impl Store<'_> {
             |row| row.get(0),
         )?;
 
-        Ok(has_role_access)
+        Ok(has_role_access && !role_trashed)
     }
 }
 

@@ -135,6 +135,42 @@ fn authoring_ceiling_refuses_what_the_author_lacks() {
 }
 
 #[test]
+fn authoring_ceiling_holds_nothing_for_a_trashed_caller_role() {
+    let conn = seeded();
+    let store = Store::new(&conn);
+    // Positive control: the cashier may author the key role-lite holds.
+    enforce_role_authoring_grants(&store, "user-cashier", &["sales:view".to_string()])
+        .expect("live caller role authorizes its own grant");
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    // A trashed role grants nothing, so its holder authors nothing —
+    // the ceiling reads the caller's grants through the live role.
+    let err = enforce_role_authoring_grants(&store, "user-cashier", &["sales:view".to_string()])
+        .expect_err("trashed caller role holds no grants");
+    assert!(
+        matches!(err, StaffPolicyError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    // The Owner exemption is a role grant too: a trashed owner role
+    // (crafted/sync-applied; presets cannot be trashed through the
+    // door) exempts nobody.
+    conn.execute(
+        "UPDATE roles SET deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    let err = enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect_err("trashed owner role is not exempt");
+    assert!(
+        matches!(err, StaffPolicyError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+}
+
+#[test]
 fn caller_reach_scope_refusal_and_fault_arms() {
     let conn = seeded();
     let store = Store::new(&conn);
