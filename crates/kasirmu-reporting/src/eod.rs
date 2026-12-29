@@ -254,15 +254,18 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
     // Payment breakdown — the same rows the totals are summed from, narrowed
     // to the headline currency so a two-currency day cannot print two `cash`
     // rows that look like one method in one currency.
-    let payment_rows: Vec<PaymentBreakdown> = breakdown
-        .iter()
-        .filter(|r| r.currency == currency)
-        .map(|r| PaymentBreakdown {
-            method: r.payment_method.clone(),
-            count: r.sale_count,
-            total: r.total_minor,
-        })
-        .collect();
+    let payment_rows: Vec<PaymentBreakdown> = fold_method_rows(
+        breakdown
+            .iter()
+            .filter(|r| r.currency == currency)
+            .map(|r| PaymentBreakdown {
+                method: r.payment_method.clone(),
+                count: r.sale_count,
+                total: r.total_minor,
+            })
+            .collect(),
+        "other",
+    )?;
 
     let total_sales = headline.as_ref().map_or(0, |s| s.sale_count);
     let total_revenue = headline.as_ref().map_or(0, |s| s.total_minor);
@@ -278,14 +281,17 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
         .iter()
         .filter(|r| r.currency == currency)
         .collect();
-    let receivable_breakdown: Vec<PaymentBreakdown> = receivable_rows
-        .iter()
-        .map(|r| PaymentBreakdown {
-            method: r.method.clone(),
-            count: r.collection_count,
-            total: r.total_minor,
-        })
-        .collect();
+    let receivable_breakdown: Vec<PaymentBreakdown> = fold_method_rows(
+        receivable_rows
+            .iter()
+            .map(|r| PaymentBreakdown {
+                method: r.method.clone(),
+                count: r.collection_count,
+                total: r.total_minor,
+            })
+            .collect(),
+        "cash",
+    )?;
 
     let receivable_collections_count: i64 = receivable_rows
         .iter()
@@ -313,6 +319,42 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
         totals_by_currency: slices,
         mixed_currency,
     })
+}
+
+/// Fold duplicate method rows to one row per tender.
+///
+/// The core breakdown queries COALESCE a NULL method for display
+/// (`other` for sales, `cash` for collections) but GROUP BY the raw
+/// column, so a NULL-method row and a literal `other`/`cash` row would
+/// reach the sheet as two rows with the same method; blank and
+/// case/trim variants split further. Normalize by trimming and ASCII-lowercasing,
+/// file blank under `blank`, and sum with checked arithmetic so an
+/// overflow refuses as [`EodError::TotalOverflow`] rather than wrapping.
+/// Largest total first, method name breaks ties, so the sheet order is
+/// deterministic.
+fn fold_method_rows(
+    rows: Vec<PaymentBreakdown>,
+    blank: &str,
+) -> Result<Vec<PaymentBreakdown>, EodError> {
+    let mut map = std::collections::BTreeMap::new();
+    for r in rows {
+        let m = r.method.trim().to_ascii_lowercase();
+        let e = map
+            .entry(if m.is_empty() { blank.into() } else { m })
+            .or_insert((0_i64, 0_i64));
+        e.0 = e.0.checked_add(r.count).ok_or(EodError::TotalOverflow)?;
+        e.1 = e.1.checked_add(r.total).ok_or(EodError::TotalOverflow)?;
+    }
+    let mut out: Vec<_> = map
+        .into_iter()
+        .map(|(method, (count, total))| PaymentBreakdown {
+            method,
+            count,
+            total,
+        })
+        .collect();
+    out.sort_by(|a, b| b.total.cmp(&a.total).then_with(|| a.method.cmp(&b.method)));
+    Ok(out)
 }
 
 #[cfg(test)]
