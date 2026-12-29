@@ -102,16 +102,9 @@ impl Store<'_> {
         self.conn.execute(
             "INSERT INTO stock_counts (id, count_number, status, count_type, notes, counted_by, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                count.id,
-                count.count_number,
-                count.status.as_str(),
-                count.count_type.as_str(),
-                count.notes,
-                count.counted_by,
-                count.created_at,
-                count.updated_at,
-            ],
+            params![count.id, count.count_number, count.status.as_str(),
+                count.count_type.as_str(), count.notes, count.counted_by,
+                count.created_at, count.updated_at],
         )?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -295,15 +288,8 @@ impl Store<'_> {
         let changed = self.conn.execute(
             "UPDATE stock_counts SET status = ?1, count_type = ?2, notes = ?3, counted_by = ?4, completed_at = ?5, updated_at = ?6
              WHERE id = ?7 AND status NOT IN ('completed','cancelled')",
-            params![
-                count.status.as_str(),
-                count.count_type.as_str(),
-                count.notes,
-                count.counted_by,
-                count.completed_at,
-                count.updated_at,
-                count.id,
-            ],
+            params![count.status.as_str(), count.count_type.as_str(), count.notes,
+                count.counted_by, count.completed_at, count.updated_at, count.id],
         )?;
         if changed == 0 {
             return Err(CoreError::Validation {
@@ -354,10 +340,8 @@ impl Store<'_> {
         self.conn.execute(
             "INSERT INTO stock_count_lines (id, count_id, sku, product_name, expected_qty, counted_qty, difference, notes)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                line.id, line.count_id, line.sku, line.product_name,
-                line.expected_qty, line.counted_qty, line.difference, line.notes,
-            ],
+            params![line.id, line.count_id, line.sku, line.product_name,
+                line.expected_qty, line.counted_qty, line.difference, line.notes],
         )?;
         if let Some(tx) = tx {
             tx.commit()?;
@@ -495,9 +479,7 @@ impl Store<'_> {
                 },
                 other => CoreError::Db(other),
             })?;
-        if status != StockCountStatus::Draft.as_str()
-            && status != StockCountStatus::InProgress.as_str()
-        {
+        if !matches!(status.as_str(), "draft" | "in_progress") {
             return Err(CoreError::Validation {
                 field: "status",
                 message: format!("cannot complete count with status {status}"),
@@ -721,6 +703,22 @@ impl Store<'_> {
 
         let count = Self::claim_stock_count(&tx, count_id, &now)?;
         let lines = Self::stock_count_lines(&tx, count_id)?;
+        // Each counted line claims the product total, so duplicate counted
+        // SKUs applied sequentially are arbitrary last-wins (SKU order only)
+        // and corrupt stock. Refuse; the tx rollback leaves the count open
+        // for the operator to remove/merge the duplicate. SKU-ordered lines
+        // make duplicates adjacent among counted lines.
+        let mut counted_sku: Option<&str> = None;
+        for line in lines.iter().filter(|l| l.counted_qty.is_some()) {
+            if counted_sku == Some(line.sku.as_str()) {
+                let message = format!("duplicate counted line for sku {}", line.sku);
+                return Err(CoreError::Validation {
+                    field: "sku",
+                    message,
+                });
+            }
+            counted_sku = Some(&line.sku);
+        }
 
         for line in &lines {
             if let Some(adjustment) =
