@@ -83,8 +83,6 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
 
-use foundation::time_verdict::{Boundary, deadline_verdict};
-
 use crate::AppState;
 use crate::auth::{ApiTokenClaims, MAX_TERMINAL_TOKEN_HOURS, signing_secret};
 
