@@ -1238,7 +1238,7 @@ are not.** `set_sync_api_key` is called from command lanes both shells reach
 the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key` with an `unwrap_or(false)` fallback), from terminal auth
 (`crates/kasirmu-core/src/sync_auth.rs:521`) and from desktop auto-provisioning <!-- dead-ref: ok: verified 2026-10-19; :472 IS Settings::set_sync_api_key -->
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
-pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:415`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-10-19; cites the set_sync_terminal_secret call at :415; the anchor word on that line belongs to the previous clause -->
+pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:426`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-12-29; cites the set_sync_terminal_secret call at :426; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:292`. Those three keys have a walkable ladder.
 `set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:786`) and
 `set_lan_server_psk` (`platform/core/src/settings/typed.rs:923`) have **no production
@@ -1700,16 +1700,16 @@ at `apps/desktop-tauri/tests/gate_audit.rs:117-121`.
 > runtime behaviour, the thing that makes the wrapper gate observable.
 
 **Which role has to hold `SETTINGS_EDIT` to request a restore.** The permission keys are
-`settings:read` and `settings:edit` (`platform/core/src/rbac.rs:434`, `:436`). Of the built-in
+`SETTINGS_READ` (`settings:read`, `platform/core/src/rbac.rs:479`) and `SETTINGS_EDIT` (`settings:edit`, `platform/core/src/rbac.rs:481`). Of the built-in
 role presets (`platform/core/src/rbac_presets.rs`), the roles that carry `SETTINGS_EDIT` are:
 
 | Role | `SETTINGS_EDIT`? | Evidence |
 |---|---|---|
 | **Owner** | yes — via the `["*"]` wildcard grant | `permissions: &["*"]` at `rbac_presets.rs:75` |
 | **Manager** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:109` |
-| **Admin** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:249` |
-| Staff | **no** — the preset grants neither key | `builtin_roles::STAFF` at `rbac_presets.rs:169-202` |
-| Auditor | **no** — `SETTINGS_READ` only, deliberately | `rbac_presets.rs:327` |
+| **Admin** | yes, explicitly | `permissions::SETTINGS_EDIT` at `rbac_presets.rs:267` |
+| Staff | **no** — the preset grants neither key | `builtin_roles::STAFF` at `rbac_presets.rs:176` |
+| Auditor | **no** — `SETTINGS_READ` only, deliberately | `permissions::SETTINGS_READ` at `rbac_presets.rs:349` |
 
 **COORDINATES RE-MEASURED 2026-10-25 (round 223).** Every line reference in the table above was
 stale, and the verdicts were all still correct — which is the dangerous combination, because a

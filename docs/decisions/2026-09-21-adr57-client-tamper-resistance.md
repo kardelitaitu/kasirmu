@@ -230,7 +230,7 @@ grace window of the tier they legitimately hold: 14 days (Plus/Pro), 30 (Premium
 > record's ceiling claim applies to a *lapsed paid* subscription, not to a Free user.
 > A Free user's exposure is a quota question, not a grace question: see §2.4.
 
-Grace, effective tier, and POS read-only state are evaluated at
+Grace, effective tier, lifecycle state and add-on grants, workspace-type entitlement (list/create/feature-verdict doors), and POS read-only state are evaluated at
 `max(wall clock, monotonic ledger timestamp)` (`effective_now` in
 `crates/kasirmu-core/src/subscription.rs`; the ledger is
 `compute_max_ledger_timestamp`, the maximum ledger **instant** over
