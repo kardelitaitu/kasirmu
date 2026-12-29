@@ -117,6 +117,10 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 
 - **Disabled profile printers unbind live**: switching the main or kitchen printer off in the terminal profile now unregisters it — and its companion cash-drawer kick — immediately on reload instead of leaving it bound until restart; the HAL registry gains matching `unregister_printer`/`unregister_cash_drawer`/`unregister_display`/`unregister_scanner` removals (no-op when absent), and scanner autodetect evicts a stale autodetected scanner from a port another device has claimed.
 
+- **Licence not-yet-valid refusal**: a signed licence payload whose period has not begun (`starts_at` beyond the 300-second clock-skew tolerance), or that was issued in the future (`issued_at` beyond the same tolerance, e.g. a rolled-back clock), is inactive instead of granting early; an empty or unparseable `starts_at`/`issued_at` carries no such bound.
+- **QRIS fixed convenience fee overflow refuses**: a fixed fee (tag 56) past `u64::MAX` now refuses at parse, build, and validate like an overflowing transaction amount, instead of emitting a payload the parser would refuse.
+- **License-server admin addon mutations serialize**: addon add/remove take the per-key activation lock before fetching the key row, so a concurrent activation or second addon change cannot be overwritten by a stale save.
+
 ## [0.0.43] — 2026-12-22
 
 - **Docs correction (2026-12-25):** earlier entries' "FIFO oldest-credit" / "FIFO refund reversal" phrasing (0.0.12 and the ADR-19 entry) is superseded by the ratified split credit rule: full refunds and pending-sale voids restore forward, oldest deduction first; partial refunds credit in reverse, most recent deduction first, offset by units already credited so a sequence of partials telescopes to the full per-location credit. No behaviour changed; the code (`crates/kasirmu-core/src/db/refunds/credit.rs`) already implemented the split rule. See ADR-19 §5.3 as corrected.

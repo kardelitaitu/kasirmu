@@ -31,6 +31,8 @@ Payment processor abstraction for kasir.mu.
 
 ## Status
 
+`webhook.rs` is a planned stub: `UnverifiedWebhookGuard` fails closed (`Unsupported`, terminal — never retryable) on every delivery, signed-shaped or replayed; the `WebhookVerifier` contract requires any future verifier to return `Ok` only for a signature verified against the raw body bytes, with replay deduplication left to the caller.
+
 ✅ `PaymentProcessor` trait defined with the full lifecycle:
 `authorize → capture → refund → void`. Includes a `sale()`
 default implementation (authorize + capture in one call).
