@@ -516,3 +516,37 @@ fn non_boolean_track_serial_refuses_on_get_product() {
         );
     }
 }
+
+/// Stored `is_active` outside {0, 1} (no schema CHECK) must refuse,
+/// never project as active/sellable via `!= 0`: core product
+/// projections already refuse it (exact_bool), so this mapper
+/// disagreeing would report sellable a row core rejects as corrupt.
+#[test]
+fn non_boolean_is_active_refuses_on_get_product() {
+    let conn = fresh();
+    seed_product(&conn, "p-active", "SKU-ACTIVE", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE products SET is_active = ?1 WHERE id = 'p-active'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo.get_product("p-active").unwrap_err();
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} must refuse, got {err:?}"
+        );
+    }
+    for (stored, active) in [(1_i64, true), (0, false)] {
+        conn.execute(
+            "UPDATE products SET is_active = ?1 WHERE id = 'p-active'",
+            rusqlite::params![stored],
+        )
+        .unwrap();
+        assert_eq!(
+            repo.get_product("p-active").unwrap().unwrap().is_active,
+            active
+        );
+    }
+}

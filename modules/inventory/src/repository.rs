@@ -174,7 +174,16 @@ impl<'a> InventoryRepository<'a> {
             // mapper's own note at `image_hash` below records the general hazard: a failed
             // read here returns a silently wrong answer either way, so the only safe
             // default is one that cannot claim the product is sellable.
-            is_active: row.get::<_, i64>(18)? != 0,
+            is_active: match row.get::<_, i64>(18)? {
+                0 => false,
+                1 => true,
+                bad => {
+                    return Err(InventoryError::validation(
+                        "is_active",
+                        format!("0 or 1, got {bad}"),
+                    ));
+                }
+            },
             default_supplier_id: row.get(19)?,
             image_hash: row.get(21)?,
         })
