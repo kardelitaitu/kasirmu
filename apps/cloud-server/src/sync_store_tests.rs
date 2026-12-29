@@ -5192,3 +5192,265 @@ async fn sqlite_snapshot_bounds_and_canonicalizes_row_stamps() {
         "a far-future snapshot stamp must fail the snapshot, not be served"
     );
 }
+
+/// Tenant bookkeeping must answer for the ASKING tenant only, with exact
+/// values. Mutation sweep 2026-12-30 (sync_store/tenant.rs): dropping the
+/// `tenant_id` predicate from the oldest/newest/pending/snapshot queries,
+/// swapping MIN/MAX, counting rows instead of distinct tenants, and
+/// changing the snapshot-version separator all survived the scoped suite,
+/// because every fixture held a single tenant and no assertion pinned an
+/// exact aggregate. Two tenants with interleaved, distinguishable rows
+/// close that hole: any cross-tenant leak moves at least one number here.
+#[tokio::test]
+async fn sqlite_tenant_bookkeeping_is_scoped_to_the_asking_tenant() {
+    let conn = fresh_db();
+    {
+        let guard = conn.lock().await;
+        kasirmu_core::Store::new(&guard)
+            .set_tenant_plan("tenant-a", TenantPlan::Pro)
+            .unwrap();
+        kasirmu_core::Store::new(&guard)
+            .set_tenant_plan("tenant-b", TenantPlan::Free)
+            .unwrap();
+        guard
+            .execute_batch(
+                "INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id) VALUES
+                   ('a1', 'complete_sale', '{}', 'pending', '2026-01-02T00:00:00Z', 'tenant-a'),
+                   ('a2', 'complete_sale', '{}', 'pending', '2026-01-05T00:00:00Z', 'tenant-a'),
+                   ('a3', 'complete_sale', '{}', 'synced',  '2026-01-09T00:00:00Z', 'tenant-a'),
+                   ('b1', 'complete_sale', '{}', 'pending', '2025-12-01T00:00:00Z', 'tenant-b'),
+                   ('b2', 'complete_sale', '{}', 'synced',  '2026-02-01T00:00:00Z', 'tenant-b');
+                 INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, updated_at) VALUES
+                   ('pa1', 'SKU-A1', 'A One', 100, 'USD', 'tenant-a', '2026-01-03T00:00:00Z'),
+                   ('pa2', 'SKU-A2', 'A Two', 100, 'USD', 'tenant-a', '2026-01-07T00:00:00Z'),
+                   ('pb1', 'SKU-B1', 'B One', 100, 'USD', 'tenant-b', '2026-03-01T00:00:00Z');
+                 INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, tenant_id, updated_at) VALUES
+                   ('ta1', 'A Tax', 800, 0, 0, 'tenant-a', '2026-01-04T00:00:00Z'),
+                   ('tb1', 'B Tax 1', 800, 0, 0, 'tenant-b', '2026-03-02T00:00:00Z'),
+                   ('tb2', 'B Tax 2', 900, 0, 0, 'tenant-b', '2026-03-03T00:00:00Z');
+                 INSERT INTO roles (id, name) VALUES ('role-book', 'Bookkeeping Role');
+                 INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, tenant_id, updated_at)
+                   VALUES ('ua1', 'alice-a', '!hash!', 'Alice A', 'role-book', 1, 'tenant-a', '2026-01-06T00:00:00Z');",
+            )
+            .expect("seed two tenants");
+    }
+    let store = SyncStore::sqlite(conn.clone());
+
+    assert_eq!(
+        store.get_tenant_plan("tenant-a").await.unwrap(),
+        Some(TenantPlan::Pro)
+    );
+    assert_eq!(
+        store.get_tenant_plan("tenant-b").await.unwrap(),
+        Some(TenantPlan::Free),
+        "tenant-b's own plan row must answer, not tenant-a's"
+    );
+    assert_eq!(store.get_tenant_plan("tenant-none").await.unwrap(), None);
+
+    assert_eq!(
+        store.oldest_created_at("tenant-a").await.as_deref(),
+        Some("2026-01-02T00:00:00Z"),
+        "oldest is tenant-a's MIN, not tenant-b's earlier row or tenant-a's MAX"
+    );
+    assert_eq!(
+        store.oldest_created_at("tenant-b").await.as_deref(),
+        Some("2025-12-01T00:00:00Z")
+    );
+    assert_eq!(store.oldest_created_at("tenant-none").await, None);
+    assert_eq!(
+        store
+            .newest_created_at("tenant-a")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-09T00:00:00Z"),
+        "newest is tenant-a's MAX across all statuses, not tenant-b's later row"
+    );
+    assert_eq!(
+        store
+            .newest_created_at("tenant-b")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-02-01T00:00:00Z")
+    );
+    assert_eq!(store.newest_created_at("tenant-none").await.unwrap(), None);
+
+    assert_eq!(store.pending_count("tenant-a").await, 2);
+    assert_eq!(store.pending_count("tenant-b").await, 1);
+    assert_eq!(store.pending_count("tenant-none").await, 0);
+    assert_eq!(
+        store.distinct_tenant_count().await,
+        2,
+        "distinct tenants, not the 5 queue rows"
+    );
+
+    assert_eq!(
+        store.snapshot_version("tenant-a").await.unwrap(),
+        "2:2026-01-07T00:00:00Z|1:2026-01-04T00:00:00Z|1:2026-01-06T00:00:00Z",
+        "per-table count:MAX(updated_at) for tenant-a only, in wire format"
+    );
+    assert_eq!(
+        store.snapshot_version("tenant-b").await.unwrap(),
+        "1:2026-03-01T00:00:00Z|2:2026-03-03T00:00:00Z|0:",
+        "tenant-b has no users: the empty segment stays empty"
+    );
+    assert_eq!(
+        store.snapshot_version("tenant-none").await.unwrap(),
+        "0:|0:|0:"
+    );
+
+    // Unreadable queue: the literal sentinel values are the contract other
+    // terminals read, so pin the numbers, not the constant's own name.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute("DROP TABLE offline_queue", [])
+            .expect("drop offline_queue");
+    }
+    assert_eq!(
+        store.pending_count("tenant-a").await,
+        -1,
+        "unreadable depth is -1, never 0 = drained"
+    );
+    assert_eq!(
+        store.distinct_tenant_count().await,
+        0,
+        "the global aggregate reads 0 when unreadable, by design"
+    );
+}
+
+/// The Postgres twin of the SQLite scoping pin above: same two-tenant
+/// fixture, same exact answers, plus the PG-only snapshot-version counter
+/// (absent row = "0", present row = its version verbatim) and the
+/// tenant-GUC refusal arm of `pending_count`.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_integration_tenant_bookkeeping_is_scoped_to_the_asking_tenant() {
+    let Some((pool, db_name)) = throwaway_pool().await else {
+        eprintln!("PG test skipped: cannot create throwaway DB");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable");
+    };
+    let store = SyncStore::postgres(pool.clone());
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute(
+                "INSERT INTO tenant_plans (tenant_id, plan, updated_at) VALUES
+                   ('tenant-a', 'pro', now()::text), ('tenant-b', 'free', now()::text);
+                 INSERT INTO offline_queue (id, action, payload, status, created_at, tenant_id) VALUES
+                   ('a1', 'complete_sale', '{}', 'pending', '2026-01-02T00:00:00Z', 'tenant-a'),
+                   ('a2', 'complete_sale', '{}', 'pending', '2026-01-05T00:00:00Z', 'tenant-a'),
+                   ('a3', 'complete_sale', '{}', 'synced',  '2026-01-09T00:00:00Z', 'tenant-a'),
+                   ('b1', 'complete_sale', '{}', 'pending', '2025-12-01T00:00:00Z', 'tenant-b'),
+                   ('b2', 'complete_sale', '{}', 'synced',  '2026-02-01T00:00:00Z', 'tenant-b');
+                 INSERT INTO snapshot_versions (tenant_id, version) VALUES
+                   ('tenant-a', 7), ('tenant-b', 99);",
+            )
+            .await
+            .expect("seed two tenants");
+    }
+
+    assert_eq!(
+        store.get_tenant_plan("tenant-a").await.unwrap(),
+        Some(TenantPlan::Pro)
+    );
+    assert_eq!(
+        store.get_tenant_plan("tenant-b").await.unwrap(),
+        Some(TenantPlan::Free),
+        "tenant-b's own plan row must answer, not tenant-a's"
+    );
+    assert_eq!(store.get_tenant_plan("tenant-none").await.unwrap(), None);
+
+    assert_eq!(
+        store.oldest_created_at("tenant-a").await.as_deref(),
+        Some("2026-01-02T00:00:00Z")
+    );
+    assert_eq!(
+        store.oldest_created_at("tenant-b").await.as_deref(),
+        Some("2025-12-01T00:00:00Z")
+    );
+    assert_eq!(store.oldest_created_at("tenant-none").await, None);
+    assert_eq!(
+        store
+            .newest_created_at("tenant-a")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-01-09T00:00:00Z")
+    );
+    assert_eq!(
+        store
+            .newest_created_at("tenant-b")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("2026-02-01T00:00:00Z")
+    );
+    assert_eq!(
+        store.newest_created_at("tenant-none").await.unwrap(),
+        None,
+        "an empty queue is Ok(None), not an error"
+    );
+
+    assert_eq!(store.pending_count("tenant-a").await, 2);
+    assert_eq!(store.pending_count("tenant-b").await, 1);
+    assert_eq!(store.pending_count("tenant-none").await, 0);
+    assert_eq!(
+        store.distinct_tenant_count().await,
+        2,
+        "distinct tenants, not the 5 queue rows"
+    );
+
+    assert_eq!(store.snapshot_version("tenant-a").await.unwrap(), "7");
+    assert_eq!(
+        store.snapshot_version("tenant-b").await.unwrap(),
+        "99",
+        "tenant-b's counter must not answer for tenant-a or vice versa"
+    );
+    assert_eq!(
+        store.snapshot_version("tenant-none").await.unwrap(),
+        "0",
+        "no counter row yet means version 0"
+    );
+
+    // A tenant id Postgres cannot store in the GUC must read as unknown
+    // depth, not as a drained queue: without the GUC the COUNT would
+    // match nothing under RLS and report a well-formed 0.
+    assert_eq!(
+        store.pending_count("tenant-\0nul").await,
+        -1,
+        "an unsettable tenant GUC is unknown depth, never 0"
+    );
+
+    // Unreadable queue on a live pool: same literal sentinels as SQLite.
+    {
+        let client = pool.get().await.unwrap();
+        client
+            .batch_execute("DROP TABLE offline_queue")
+            .await
+            .expect("drop offline_queue");
+    }
+    assert_eq!(store.pending_count("tenant-a").await, -1);
+    assert_eq!(store.distinct_tenant_count().await, 0);
+    assert!(store.newest_created_at("tenant-a").await.is_err());
+    assert_eq!(store.oldest_created_at("tenant-a").await, None);
+
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let config = tokio_postgres::Config::from_str(&url).unwrap();
+    let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
+    let admin = deadpool_postgres::Pool::builder(mgr)
+        .max_size(1)
+        .build()
+        .unwrap();
+    let client = admin.get().await.unwrap();
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
+        .await;
+}
