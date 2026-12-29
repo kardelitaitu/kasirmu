@@ -570,6 +570,88 @@ fn oversized_discover_identity_fields_are_not_bound() {
 }
 
 #[test]
+fn uplink_rate_limiter_counts_only_dropped_lines() {
+    // The phase-3 warning cadence keys off `dropped` (first drop, then
+    // every thousandth), so the counter must move exactly once per
+    // refused line and never for an admitted one.
+    let t0 = std::time::Instant::now();
+    let mut limiter = UplinkRateLimiter::new(t0);
+    assert_eq!(limiter.dropped, 0);
+    for _ in 0..120 {
+        assert!(limiter.allow_at(t0));
+    }
+    assert_eq!(limiter.dropped, 0, "admitted lines are not drops");
+    for expected in 1..=3 {
+        assert!(!limiter.allow_at(t0));
+        assert_eq!(limiter.dropped, expected);
+    }
+    // A refill admits again without touching the drop count, and the
+    // next refusal resumes counting from where it left off.
+    let t1 = t0 + std::time::Duration::from_secs(1);
+    assert!(limiter.allow_at(t1));
+    assert_eq!(limiter.dropped, 3);
+    for _ in 0..19 {
+        assert!(limiter.allow_at(t1));
+    }
+    assert!(!limiter.allow_at(t1));
+    assert_eq!(limiter.dropped, 4);
+}
+
+#[test]
+fn discover_identity_length_caps_are_inclusive() {
+    // The caps refuse oversized identity fields; an id exactly at the
+    // cap is a legitimate (if long) identity and must still bind, and
+    // one byte past it must not. Pinning only "huge is refused" would
+    // let an off-by-one shrink the accepted set unnoticed.
+    let at_cap = "d".repeat(MAX_DEVICE_ID_LEN);
+    let sub = subscription_from_discover(vec![], Some(at_cap.clone()))
+        .expect("device id exactly at the cap binds");
+    assert_eq!(sub.device_id.as_deref(), Some(at_cap.as_str()));
+    let past_cap = "d".repeat(MAX_DEVICE_ID_LEN + 1);
+    assert!(
+        subscription_from_discover(vec![], Some(past_cap)).is_none(),
+        "device id one byte past the cap binds nothing"
+    );
+
+    let station_at_cap = "s".repeat(MAX_STATION_ID_LEN);
+    let station_past_cap = "s".repeat(MAX_STATION_ID_LEN + 1);
+    let sub = subscription_from_discover(
+        vec![
+            station_past_cap,
+            station_at_cap.clone(),
+            "grill".to_string(),
+        ],
+        None,
+    )
+    .expect("in-cap stations still subscribe");
+    assert_eq!(
+        sub.station_ids,
+        vec![station_at_cap, "grill".to_string()],
+        "only the past-cap station entry is dropped, order kept"
+    );
+}
+
+#[test]
+fn discover_station_cap_keeps_the_first_entries_in_order() {
+    // Exactly at the cap every station is retained; one past it, the
+    // retained set is the first entries in wire order, not an
+    // arbitrary subset.
+    let stations: Vec<String> = (0..MAX_STATION_IDS)
+        .map(|i| format!("station-{i:02}"))
+        .collect();
+    let sub = subscription_from_discover(stations.clone(), None).expect("subscription");
+    assert_eq!(sub.station_ids, stations, "a full-cap list is kept whole");
+
+    let mut over = stations.clone();
+    over.push("station-overflow".to_string());
+    let sub = subscription_from_discover(over, None).expect("subscription");
+    assert_eq!(
+        sub.station_ids, stations,
+        "the entry past the cap is the one dropped"
+    );
+}
+
+#[test]
 fn fuzz_discover_seam_matches_phase_one_refusals() {
     // The fuzz seam must answer exactly as phase 1 does: a discover
     // line yields its opt-ins and normalised subscription, and every
