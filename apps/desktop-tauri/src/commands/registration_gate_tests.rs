@@ -300,7 +300,13 @@ mod debt;
 /// `local_api_lan_export_cert_scoped`. The four touched no ceiling, which
 /// makes this leg the only thing in the file able to see them. Raising
 /// this floor records that they landed; it does not approve them.
-const REGISTERED_FLOOR: usize = 512;
+/// The 512 -> 514 step, 2026-12-30 (ADR-89 delivery log and requeue
+/// doors, `23453d29b`): two doors arrived ALREADY GATED in
+/// `commands::local_api_webhooks` and moved no ledger row —
+/// `local_api_list_webhook_deliveries_scoped` (SETTINGS_READ) and
+/// `local_api_requeue_webhook_delivery_scoped` (SETTINGS_EDIT). Raising
+/// this floor records that they landed; it does not approve them.
+const REGISTERED_FLOOR: usize = 514;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

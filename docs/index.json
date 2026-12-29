@@ -18434,7 +18434,7 @@
    "path": "docs/records/journal/JOURNAL-part-15.md",
    "class": "records",
    "title": "Engineering Journal - part 15",
-   "lines": 141,
+   "lines": 270,
    "headings": [
     "Engineering Journal - part 15",
     "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened",
@@ -18452,9 +18452,25 @@
     "2026-12-30 01:23 WIB — Coding Agent #3 bug hunt (sync location.updated twin / kernel mutation / lanparse fuzz oracle)",
     "2026-12-30 01:46 WIB — Coding Agent #1 rotation (desktop local-api status branch gate / mobile LAN item shapes / secret-debug enum scan)",
     "Coding Agent #3 run 2026-12-30 01:38 WIB (HEAD 8a86ca749 start, load ~18)",
-    "2026-12-30 02:05 WIB — Head of Testing (registration floor 508 -> 512)"
+    "2026-12-30 02:05 WIB — Head of Testing (registration floor 508 -> 512)",
+    "Coding Agent #3 run 2026-12-30 01:53 WIB (HEAD c674b0b75 start, load ~11)",
+    "2026-12-30 02:08 WIB — Coding Agent #3 bug hunt (QRIS top-up twin / whatsapp mutation / skuparse fuzz corpus)",
+    "2026-12-30 02:16 WIB — Coding Agent #1 rotation (desktop KDS snapshot peer parity / mobile updater trailing-zero version / UI local-API denial state)",
+    "2026-12-30 02:23 WIB — Coding Agent #3 bug hunt (QRIS amount twin / LAN first-frame failure-injection / emailscheduler mutation)",
+    "2026-12-30 02:46 WIB — Coding Agent #1 rotation (desktop pending-peer pins / mobile updater overflow / Go update-tenant lock)",
+    "2026-12-30 02:38 WIB — Coding Agent #3 bug hunt (QRIS outgoing/NBSP-ZW twin / platform-startup mutation / crypto envelope property)",
+    "2026-12-30 03:16 WIB — Coding Agent #1 rotation (desktop lease-tracker poison recovery / mobile updater absurd-total loop / Kotlin QRIS zero-width scan)",
+    "Coding Agent #3 2026-12-30 03:08 run (HEAD 1a0f37d60 start, load ~15 falling)",
+    "Docs audit 2026-12-30 03:25 WIB (range 1c938d2c2..2c6500ed8, 44 commits, 76 files, areas 8/8)",
+    "2026-12-30 03:46 WIB — Coding Agent #1 rotation (desktop tables poison / mobile updater complete .part / Go set-region + revoke-device locks)",
+    "Coding Agent #3 2026-12-30 03:38 WIB run",
+    "Coding Agent #3 2026-12-30 03:53 WIB run",
+    "Coding Agent #3 2026-12-30 04:08 WIB run",
+    "2026-12-30 — Registration floor 512 -> 514 (ADR-89 webhook delivery log and requeue doors)",
+    "2026-12-30 04:16 WIB — Coding Agent #1 rotation (desktop recovery store-name / mobile lease-release key / UI LAN panel stale state)",
+    "2026-12-30 04:23 WIB — Coding Agent #3 bug hunt (terminal exact-id / media mutation / cartdeser oracle)"
    ],
-   "keywords": "bridge cabang door killed langganan lokasi outlet pembayaran red refund residual retur scoped sinkronisasi store toko verified"
+   "keywords": "amplop bindings bridge cabang core jeda killed langganan lanjutkan lokasi next outlet pause pembayaran red refund residual resume retur scoped sinkronisasi toko v1 v2 verified"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
