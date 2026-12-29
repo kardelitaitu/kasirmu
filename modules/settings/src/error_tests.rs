@@ -34,6 +34,11 @@ fn settings_error_from_rusqlite() {
     let rusqlite_err = rusqlite::Error::QueryReturnedNoRows;
     let err = SettingsError::from(rusqlite_err);
     assert!(matches!(err, SettingsError::Db(_)));
+    assert_eq!(
+        format!("{err}"),
+        format!("database error: {}", rusqlite::Error::QueryReturnedNoRows),
+        "the Db display names its layer, like its sibling variants"
+    );
 }
 
 #[test]
@@ -61,6 +66,10 @@ fn settings_error_from_namespace_keeps_the_violation() {
     assert!(
         message.contains("sales") && message.contains("settings"),
         "message must name table and module, got: {message}"
+    );
+    assert!(
+        message.starts_with("namespace error: "),
+        "the Namespace display names its layer, got: {message}"
     );
     assert!(err.source().is_some(), "source chain must stay intact");
 }
