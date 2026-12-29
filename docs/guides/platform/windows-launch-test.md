@@ -37,8 +37,8 @@ cargo run -p kasirmu-cli -- seed-demo --retail --days 30
 cargo run -p kasirmu-cli -- init-db
 
 > ⚠️ **Corrected 09-09-26 — the commands and menus this section listed were not real.**
-> There is no `seeder` binary in the workspace (the 11 `[[bin]]` targets are `kasir`
-> — the CLI — `kasirmu-cloud`, `kasirmu-app`, `kasirmu-mobile`, and seven fuzz bins), and
+> There is no `seeder` binary in the workspace (the app/CLI bins are `kasir`
+> — the CLI — `kasirmu-cloud`, `kasirmu-app`, and `kasirmu-mobile`; `tools/fuzz/Cargo.toml` separately defines eleven fuzz bins), and
 > `--seed-staff` / `--seed-products` / `--seed-workspace` appear nowhere. `kasir seed-demo` is the
 > real thing: the `SeedDemo` variant at `crates/kasirmu-cli/src/cli.rs:173`, dispatched at
 > `crates/kasirmu-cli/src/commands/mod.rs:730` into `run_seed_demo` (was `:183` before
