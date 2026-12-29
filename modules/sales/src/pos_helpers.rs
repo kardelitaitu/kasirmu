@@ -52,9 +52,19 @@ pub const TOPOLOGY_RUNTIME_SETTING_KEY: &str = "oz-pos/topology-runtime";
 /// [`kasirmu_core::timezone::business_date_in_zone`], which is the old behaviour
 /// and never resolves a wrong day rather than guessing an offset.
 pub fn tax_scope_now(store: &Store, location_id: &str) -> kasirmu_core::TaxSaleScope {
+    tax_scope_at(store, location_id, chrono::Utc::now())
+}
+
+/// [`tax_scope_now`] at a named instant, so the business-date boundary
+/// is testable without waiting for midnight in the store's zone.
+pub(crate) fn tax_scope_at(
+    store: &Store,
+    location_id: &str,
+    instant: chrono::DateTime<chrono::Utc>,
+) -> kasirmu_core::TaxSaleScope {
     // ADR #48 (Decision 3): as_of is the location business date, so resolve it in
-    // the store's IANA zone, not raw UTC. The instant stays Utc::now(); only the
-    // zone applied before formatting changes. A missing/corrupt timezone falls
+    // the store's IANA zone, not raw UTC: only the zone applied before
+    // formatting changes, never the instant itself. A missing/corrupt timezone falls
     // back to UTC, which is the old behaviour and never resolves a wrong day.
     let timezone = store
         .get_location_profile(location_id)
@@ -64,7 +74,7 @@ pub fn tax_scope_now(store: &Store, location_id: &str) -> kasirmu_core::TaxSaleS
         .unwrap_or_else(|| "UTC".to_string());
     kasirmu_core::TaxSaleScope {
         location_id: location_id.to_string(),
-        as_of: kasirmu_core::timezone::business_date_in_zone(chrono::Utc::now(), &timezone),
+        as_of: kasirmu_core::timezone::business_date_in_zone(instant, &timezone),
     }
 }
 
