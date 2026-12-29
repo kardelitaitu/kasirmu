@@ -28,7 +28,7 @@ use tokio::sync::Mutex;
 
 use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
 use crate::error::AppError;
-use crate::local_api::{self, LocalApiStatus};
+use crate::local_api::{self, ApiKeyMount, LocalApiStatus, StoreAuditSink};
 use crate::state::AppState;
 use kasirmu_core::permissions;
 
@@ -93,14 +93,14 @@ pub(crate) async fn start_and_store(
     }
     let (configured_port, secret, api_db, api_db_path, store_id) = prepare(state).await?;
     let port = if port == 0 { configured_port } else { port };
-    let sink = local_api::StoreAuditSink::new(api_db.clone(), store_id.clone());
-    let mut handle = local_api::start_with_audit(
-        api_db,
+    let mut handle = local_api::start_with_audit_and_keys(
+        api_db.clone(),
         api_db_path,
         image_dir,
         secret,
         port,
-        Some(Arc::new(sink)),
+        Some(Arc::new(StoreAuditSink::new(api_db, store_id.clone()))),
+        ApiKeyMount::new(state.db_path.clone(), &store_id),
     )
     .await
     .map_err(AppError::Internal)?;

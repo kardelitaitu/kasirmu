@@ -1854,3 +1854,163 @@ fn rotate_secret_revokes_all_api_keys() {
     }
     assert_eq!(store.active_count(chrono::Utc::now()).unwrap(), 0);
 }
+
+// ── ADR-87 D4 sub-slice 4B: named API keys on the local mount ──
+
+/// A migrated global DB file in `dir` plus its key store, with three
+/// keys bound to `store-a`: live, soon-expired (backdated below), and
+/// a second live key for the wrong-store mount. Returns the global
+/// path, the store, and the plaintexts (live, expired, other).
+fn global_with_keys(
+    dir: &std::path::Path,
+) -> (
+    PathBuf,
+    api_keys::ApiKeyStore,
+    (String, String, String),
+    String,
+) {
+    let global_path = dir.join("global.sqlite");
+    let mut conn = Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    drop(conn);
+    let store = api_keys::ApiKeyStore::open(&global_path).unwrap();
+    let now = chrono::Utc::now();
+    let mint = |name: &str| {
+        store
+            .create(api_keys::CreateApiKey {
+                name: name.to_string(),
+                store_id: "store-a".to_string(),
+                permissions: vec!["sales:view".to_string()],
+                expires_at: Some(api_keys::default_expires_at(now)),
+                created_by: "owner-1".to_string(),
+                now,
+            })
+            .unwrap()
+    };
+    let live = mint("accounting");
+    let expired = mint("old-sync");
+    let other = mint("other-sync");
+    // Backdate the expired key's expiry directly (create refuses a
+    // past expiry, as it should).
+    let conn = Connection::open(&global_path).unwrap();
+    conn.execute(
+        "UPDATE api_keys SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1",
+        rusqlite::params![expired.metadata.id],
+    )
+    .unwrap();
+    (
+        global_path,
+        store,
+        (live.plaintext, expired.plaintext, other.plaintext),
+        live.metadata.id,
+    )
+}
+
+async fn get_sales(base: &str, bearer: &str) -> (reqwest::StatusCode, String) {
+    let resp = reqwest::Client::new()
+        .get(format!("{base}/api/v1/sales"))
+        .header("Authorization", format!("Bearer {bearer}"))
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status();
+    let body = resp.text().await.unwrap();
+    (status, body)
+}
+
+#[tokio::test]
+async fn named_keys_authenticate_revoke_expire_and_bind_to_served_store() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-keys");
+    let dir = scratch.path().to_path_buf();
+    let (global_path, store, (live, expired, other), live_id) = global_with_keys(&dir);
+    let secret = "k".repeat(32);
+
+    let handle = start_with_audit_and_keys(
+        Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
+        dir.join("store-a.sqlite"),
+        dir.join("images"),
+        secret.clone(),
+        0,
+        None,
+        ApiKeyMount {
+            global_db_path: global_path.clone(),
+            store_id: "store-a".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}", handle.port);
+
+    // Valid key reads; expired key names its remedy.
+    let (status, _) = get_sales(&base, &live).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "valid key");
+    let (status, body) = get_sales(&base, &expired).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    assert!(body.contains("token_expired"), "{body}");
+
+    // last_used touch lands off the request path (poll, throttled
+    // store primitive is pinned in api_keys_tests).
+    let mut touched = false;
+    for _ in 0..100 {
+        if store
+            .list()
+            .unwrap()
+            .iter()
+            .any(|k| k.id == live_id && k.last_used_at.is_some())
+        {
+            touched = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(touched, "last_used_at never landed");
+
+    // No positive cache: revoke, next request refused.
+    assert!(store.revoke(&live_id, chrono::Utc::now()).unwrap());
+    let (status, body) = get_sales(&base, &live).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    assert!(body.contains("token_revoked"), "{body}");
+    handle.stop_async().await;
+
+    // Same global DB, different served store: the store-a key is
+    // invalid_token here — no oracle code naming the binding.
+    let handle = start_with_audit_and_keys(
+        Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
+        dir.join("store-b.sqlite"),
+        dir.join("images"),
+        secret.clone(),
+        0,
+        None,
+        ApiKeyMount {
+            global_db_path: global_path.clone(),
+            store_id: "store-b".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}", handle.port);
+    let (status, body) = get_sales(&base, &other).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    assert!(body.contains("invalid_token"), "{body}");
+    handle.stop_async().await;
+
+    // Bare start(): no key mount, keys refuse as invalid_token while
+    // JWTs keep working (the unaudited-embedder shape, pinned).
+    let handle = start(
+        Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db())),
+        dir.join("store-a.sqlite"),
+        dir.join("images"),
+        secret.clone(),
+        0,
+    )
+    .await
+    .unwrap();
+    let base = format!("http://127.0.0.1:{}", handle.port);
+    let (status, body) = get_sales(&base, &other).await;
+    assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
+    assert!(body.contains("invalid_token"), "{body}");
+    let token = mint_token(&secret, "script", Some(1)).unwrap().token;
+    let (status, _) = get_sales(&base, &token).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "JWT on bare start");
+    handle.stop_async().await;
+}

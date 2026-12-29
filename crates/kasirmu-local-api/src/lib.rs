@@ -641,6 +641,83 @@ pub fn mint_token(
         .map_err(|e| format!("minting local API token: {e}"))
 }
 
+/// Named API key mount for [`start_with_audit_and_keys`] (ADR-87 D4):
+/// where the authoritative key table lives (the GLOBAL database file)
+/// and which store this server serves (the binding every key is
+/// checked against, fail-closed).
+#[derive(Debug, Clone)]
+pub struct ApiKeyMount {
+    /// Path to the global database file holding `api_keys`.
+    pub global_db_path: PathBuf,
+    /// Store this server serves; keys bound elsewhere refuse.
+    pub store_id: String,
+}
+
+impl ApiKeyMount {
+    /// Mount keys from the global DB file, bound to `store_id`.
+    pub fn new(global_db_path: PathBuf, store_id: &str) -> Self {
+        Self {
+            global_db_path,
+            store_id: store_id.to_string(),
+        }
+    }
+}
+
+/// [`kasirmu_api::api_key_auth::ApiKeyVerifier`] over the global DB's
+/// [`api_keys::ApiKeyStore`], on its dedicated WAL connection. No
+/// positive cache: every verify is one index seek, so revocation
+/// lands on the next request (D4). Store failures fail closed as
+/// `Unknown` — a broken key table grants nothing.
+struct StoreApiKeyVerifier {
+    store: Arc<api_keys::ApiKeyStore>,
+}
+
+impl kasirmu_api::api_key_auth::ApiKeyVerifier for StoreApiKeyVerifier {
+    fn verify(
+        &self,
+        presented: &str,
+        served_store_id: Option<&str>,
+    ) -> kasirmu_api::api_key_auth::ApiKeyOutcome {
+        use kasirmu_api::api_key_auth::ApiKeyOutcome;
+        // Binding first, for every known outcome: a revoked/expired
+        // key bound to another store answers WrongStore (wire:
+        // invalid_token), never a code that oracles which store the
+        // key belongs to. Unknown served store refuses every key.
+        let bound_to_served = |store_id: &str| served_store_id == Some(store_id);
+        match self.store.verify(presented, chrono::Utc::now()) {
+            Ok(api_keys::VerifyOutcome::Valid(key)) if bound_to_served(&key.store_id) => {
+                ApiKeyOutcome::Valid(kasirmu_api::api_key_auth::VerifiedApiKey {
+                    key_id: key.id,
+                    name: key.name,
+                    permissions: key.permissions,
+                })
+            }
+            Ok(api_keys::VerifyOutcome::Valid(_)) => ApiKeyOutcome::WrongStore,
+            Ok(api_keys::VerifyOutcome::Revoked(id)) if bound_to_served(&id.store_id) => {
+                ApiKeyOutcome::Revoked
+            }
+            Ok(api_keys::VerifyOutcome::Revoked(_)) => ApiKeyOutcome::WrongStore,
+            Ok(api_keys::VerifyOutcome::Expired(id)) if bound_to_served(&id.store_id) => {
+                ApiKeyOutcome::Expired
+            }
+            Ok(api_keys::VerifyOutcome::Expired(_)) => ApiKeyOutcome::WrongStore,
+            Ok(api_keys::VerifyOutcome::Unknown) => ApiKeyOutcome::Unknown,
+            Err(e) => {
+                tracing::warn!(error = %e, "local API: API key verification failed; refusing");
+                ApiKeyOutcome::Unknown
+            }
+        }
+    }
+
+    fn touch(&self, key_id: &str) {
+        // Throttled inside the store; called off the request path by
+        // the middleware, and a failure here never fails a request.
+        if let Err(e) = self.store.touch_if_stale(key_id, chrono::Utc::now()) {
+            tracing::warn!(error = %e, "local API: API key last_used touch failed");
+        }
+    }
+}
+
 /// Binds `127.0.0.1:port` and serve the `kasirmu-api` router until the
 /// returned handle is stopped.
 ///
@@ -665,7 +742,8 @@ pub async fn start(
 }
 
 /// [`start`] with the write-audit sink (the merchant-visible record of
-/// API mutations; see [`StoreAuditSink`]).
+/// API mutations; see [`StoreAuditSink`]). No API key mount: `kasir_`
+/// bearers refuse as `invalid_token` on this form.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_with_audit(
     db: Arc<Mutex<Connection>>,
@@ -674,6 +752,38 @@ pub async fn start_with_audit(
     secret: String,
     port: u16,
     audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+) -> Result<LocalApiHandle, String> {
+    start_inner(db, db_path, image_dir, secret, port, audit, None).await
+}
+
+/// [`start_with_audit`] with named API keys accepted (ADR-87 D4): the
+/// verifier opens the global DB at `keys.global_db_path` on its own
+/// WAL connection and checks every key's binding against
+/// `keys.store_id`, fail-closed. The desktop app uses this form;
+/// opening the key store failing refuses the start rather than
+/// serving a surface where keys silently do not work.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_with_audit_and_keys(
+    db: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
+    image_dir: PathBuf,
+    secret: String,
+    port: u16,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    keys: ApiKeyMount,
+) -> Result<LocalApiHandle, String> {
+    start_inner(db, db_path, image_dir, secret, port, audit, Some(keys)).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_inner(
+    db: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
+    image_dir: PathBuf,
+    secret: String,
+    port: u16,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    keys: Option<ApiKeyMount>,
 ) -> Result<LocalApiHandle, String> {
     // LOCALAPI-EMPTY-SECRET-01: an EMPTY secret is not a weak secret, it is two
     // failures at once. `admin_key: Some("")` makes `admin_key_authorised` accept
@@ -691,6 +801,27 @@ pub async fn start_with_audit(
                 .to_owned(),
         );
     }
+
+    // Open the key store BEFORE binding: a mount that promises keys
+    // but cannot read the global DB refuses to start (fail closed,
+    // surfaced to the operator) instead of serving JWT-only silently.
+    let api_keys = match keys {
+        Some(mount) => {
+            let store = api_keys::ApiKeyStore::open(&mount.global_db_path).map_err(|e| {
+                format!(
+                    "opening API key store at {}: {e}",
+                    mount.global_db_path.display()
+                )
+            })?;
+            Some(kasirmu_api::api_key_auth::ApiKeyAuth {
+                verifier: Arc::new(StoreApiKeyVerifier {
+                    store: Arc::new(store),
+                }),
+                served_store_id: Some(mount.store_id),
+            })
+        }
+        None => None,
+    };
 
     // Bind BEFORE building the router so the self-documenting
     // /api/openapi.json handler can advertise the actual port
@@ -737,10 +868,13 @@ pub async fn start_with_audit(
     // actual bound port and registered INSIDE router()'s layer scope
     // (review MED-4: routes appended to the returned Router escape the
     // CORS/security-headers/trace layers).
-    let app = kasirmu_api::router_with_openapi(
+    let app = kasirmu_api::router_with_options(
         api_state,
-        Some(kasirmu_api::spec::local_spec(bound_port)),
-        audit,
+        kasirmu_api::RouterOptions {
+            openapi_json: Some(kasirmu_api::spec::local_spec(bound_port)),
+            audit,
+            api_keys,
+        },
     )
     // C34: the embedded surface must not let a request write a tenant value
     // its OWN boot check will reject. Applied here (outside the router) so it
