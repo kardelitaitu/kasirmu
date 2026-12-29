@@ -217,3 +217,188 @@ fn message_controls_are_escaped_not_emitted_raw() {
     assert!(output.contains(r"\u{1b}"), "{output:?}");
     assert!(output.contains(r"\u{0}"), "{output:?}");
 }
+
+// ── Mutation pins (2026-12-29, Coding Agent #3 slice C) ─────────────
+// A 34-mutant manual batch over this visitor found the segment classes
+// and escape arms below executing without assertions: dropping
+// `passwd`/`apikey`/`authorization`/`credential`/`credentials`, the
+// `api_key`/`private_key`/`privateKey` specials, the message-Debug and
+// rendered-Debug escaping, exact-segment matching, and case-insensitive
+// `api_key` all survived. These tests kill those survivors.
+
+#[test]
+fn every_credential_segment_class_is_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            passwd = "leak-passwd",
+            apikey = "leak-apikey",
+            authorization = "leak-authz",
+            credential = "leak-cred",
+            credentials = "leak-creds",
+            api_key = "leak-api-key",
+            private_key = "leak-private-key",
+            privateKey = "leak-private-key-camel",
+            API_KEY = "leak-api-key-upper",
+            user = "cashier-3"
+        );
+    });
+    for leaked in [
+        "leak-passwd",
+        "leak-apikey",
+        "leak-authz",
+        "leak-cred",
+        "leak-creds",
+        "leak-api-key",
+        "leak-private-key",
+        "leak-private-key-camel",
+        "leak-api-key-upper",
+    ] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in [
+        "passwd",
+        "apikey",
+        "authorization",
+        "credential",
+        "credentials",
+        "api_key",
+        "private_key",
+        "privateKey",
+        "API_KEY",
+    ] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    assert!(
+        output.contains("cashier-3"),
+        "ordinary fields stay: {output:?}"
+    );
+}
+
+// Segments, not substrings: `shipping` contains `pin` and `secretary`
+// contains `secret`, yet neither carries a credential. A substring
+// matcher would redact both and lose ordinary operational fields.
+#[test]
+fn credential_substrings_inside_words_do_not_redact() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            shipping_status = "in-transit",
+            secretary_name = "sari",
+            pint_count = 3_u64
+        );
+    });
+    assert!(output.contains("in-transit"), "{output:?}");
+    assert!(output.contains("sari"), "{output:?}");
+    assert!(output.contains("pint_count=3"), "{output:?}");
+    assert!(!output.contains("[REDACTED]"), "{output:?}");
+}
+
+// A formatted message reaches the visitor through `record_debug`, not
+// `record_str`; that path must escape controls too, or the common
+// `info!("{user_input}")` shape forges log lines.
+#[test]
+fn formatted_message_controls_cannot_forge_a_line() {
+    let output = capture_event(|| {
+        event!(Level::INFO, "first\nsecond\u{1b}[31m forged");
+    });
+    assert!(!output.contains('\n'), "raw newline: {output:?}");
+    assert!(!output.contains('\u{1b}'), "raw ESC: {output:?}");
+    assert!(output.contains(r"first\nsecond"), "{output:?}");
+    assert!(output.contains(r"\u{1b}"), "{output:?}");
+}
+
+/// A `Debug` impl that emits raw control characters, as a hand-written
+/// wrapper type around user input could.
+struct RawControlDebug;
+
+impl std::fmt::Debug for RawControlDebug {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "x\ny\u{1b}z")
+    }
+}
+
+#[test]
+fn debug_field_with_raw_controls_is_escaped() {
+    let output = capture_event(|| {
+        event!(Level::INFO, note = ?RawControlDebug);
+    });
+    assert!(!output.contains('\n'), "raw newline: {output:?}");
+    assert!(!output.contains('\u{1b}'), "raw ESC: {output:?}");
+    assert!(output.contains(r"note=x\ny"), "{output:?}");
+    assert!(output.contains(r"\u{1b}"), "{output:?}");
+}
+
+// `record_f64` is not overridden, so credential redaction for floats
+// rides on the `Visit` default forwarding to `record_debug`. Pin it:
+// a future `record_f64` override must not silently open a leak.
+#[test]
+fn float_credential_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(Level::INFO, secret_score = 9.75_f64, ratio = 1.25_f64);
+    });
+    assert!(!output.contains("9.75"), "float secret leaked: {output:?}");
+    assert!(output.contains("secret_score=[REDACTED]"), "{output:?}");
+    assert!(output.contains("ratio=1.25"), "{output:?}");
+}
+
+// Red (2026-12-29): credential names that segment into an `api`/`key`
+// or `private`/`key` pair anywhere in the name, acronym-led camelCase
+// (`APIToken`, `PINCode`), `passphrase`, and numbered fields
+// (`password1`) all printed in plain text. The exact-name specials
+// (`api_key`, `private_key`, `privateKey`) covered only those three
+// spellings; `api_key_enc` is a real field name in this repo.
+#[test]
+fn compound_and_acronym_credential_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            apiKey = "leak-api-key-camel",
+            api_key_enc = "leak-api-key-enc",
+            my_private_key = "leak-private-prefix",
+            private_key_id = "leak-private-id",
+            APIToken = "leak-api-token-acronym",
+            PINCode = 9876_u64,
+            passphrase = "leak-passphrase",
+            password1 = "leak-password-numbered",
+            v2Token = "leak-v2-token",
+            user = "cashier-4"
+        );
+    });
+    for leaked in [
+        "leak-api-key-camel",
+        "leak-api-key-enc",
+        "leak-private-prefix",
+        "leak-private-id",
+        "leak-api-token-acronym",
+        "9876",
+        "leak-passphrase",
+        "leak-password-numbered",
+        "leak-v2-token",
+    ] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in [
+        "apiKey",
+        "api_key_enc",
+        "my_private_key",
+        "private_key_id",
+        "APIToken",
+        "PINCode",
+        "passphrase",
+        "password1",
+        "v2Token",
+    ] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    assert!(
+        output.contains("cashier-4"),
+        "ordinary fields stay: {output:?}"
+    );
+}
