@@ -445,7 +445,6 @@ pub use db::reports::{
     CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, MonthlyRevenueRow,
     StockAlertEvent, TopProductRow, WeeklyRevenueRow,
 };
-pub use db::sales::validate_sale_charges;
 pub use db::tax::TaxSaleScope;
 pub use db::{ProductWithDetails, RemoteSyncFailure, Store};
 pub use error::{CoreError, CoreErrorKind};
@@ -503,7 +502,7 @@ pub use regional::{
     regional_tax_regime_for_country, statutory_tax_rate_bps_for_country,
     verify_regional_mutation_allowed,
 };
-pub use sale::{Sale, SaleLine};
+pub use sale::{Sale, SaleLine, validate_sale_charges};
 pub use sale_deduction::{
     CompleteSaleResult, LocationAllocation, LocationStock, PartialStockResult, ResolvedShortfall,
     Shortfall, StockDeduction,
