@@ -445,3 +445,52 @@ fn validate_refuses_a_malformed_capability() {
         .expect_err("a capability without a colon must refuse");
     assert!(matches!(err, KernelError::ManifestParseError { .. }));
 }
+
+/// A version with fewer than three components is not SemVer, however
+/// numeric the components are. (Mutation survivor: `!= 3` weakened to
+/// `> 3`, which only the too-many-parts test could see.)
+#[test]
+fn validate_version_too_few_parts_rejected() {
+    for version in ["1", "1.2"] {
+        let manifest = ModuleManifest {
+            id: "test".into(),
+            name: "Test".into(),
+            version: version.into(),
+            description: String::default(),
+            author: String::default(),
+            dependencies: vec![],
+            permissions: vec![],
+            capabilities: vec![],
+            database_namespace: String::default(),
+        };
+        let err = manifest
+            .validate()
+            .expect_err("a short version must refuse");
+        match err {
+            KernelError::ManifestParseError { module, message } => {
+                assert_eq!(module, "test");
+                assert!(
+                    message.contains("semver"),
+                    "version {version:?} must fail as semver, got: {message}"
+                );
+            }
+            other => panic!("expected ManifestParseError, got {other:?}"),
+        }
+    }
+}
+
+/// A manifest that cannot even be parsed has no trustworthy id, so the
+/// error names the `<unknown>` placeholder rather than an empty module
+/// string that would read as a module with a blank id.
+/// (Mutation survivor: placeholder blanked.)
+#[test]
+fn from_json_parse_failure_names_the_unknown_placeholder() {
+    for json in ["{invalid}", r#"{"id":"sales"}"#] {
+        match ModuleManifest::from_json(json) {
+            Err(KernelError::ManifestParseError { module, .. }) => {
+                assert_eq!(module, "<unknown>", "input: {json}");
+            }
+            other => panic!("expected ManifestParseError for {json}, got {other:?}"),
+        }
+    }
+}
