@@ -115,3 +115,7 @@ pub async fn get_active_market_profile_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "regional_tests.rs"]
+mod tests;
