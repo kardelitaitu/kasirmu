@@ -68,7 +68,7 @@ platform/sync/
 
 These are flat files, not directories: `transport/` never existed as a path (`transport.rs` is the HTTP client; `pg_transport.rs` is the PG-side transport), and `queue/` and `crdt/` are the only subdirectories here.
 
-Entity families sync through the queue/appliers path, including locations (`location.created`/`location.deleted` are envelope-keyed; `location.updated` is unkeyed like settings and carries a whole-profile payload), so cloud materialization can count locations against the plan quota.
+Entity families sync through the queue/appliers path, including locations (`location.created`/`location.deleted` are envelope-keyed; `location.updated` is unkeyed like settings and carries a whole-profile payload), so cloud materialization can count locations against the plan quota. A differing `location.created` redelivery conflicts instead of being replay-suppressed (both queue and legacy apply paths), and a receipted `customer.erased` whose scrub is still owed — row present with `erased_at` null or identity fields restored — scrubs despite the receipt; a scrubbed tombstone or absent row stays a benign skip.
 
 ## Usage
 

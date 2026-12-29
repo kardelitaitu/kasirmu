@@ -76,6 +76,11 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Local API LAN foundations** (ADR-88, partial): the keys-only TLS listener, per-peer rate limiting, per-request tier gate, handshake cap and peer/surface audit have landed as backend seams; LAN mode is not yet reachable from the app and stays default-off, so nothing on the LAN can reach the local API yet.
 - **LAN table leases refuse blank identity**: a table lease naming a blank, padded or control-character table/terminal id is refused and stores nothing, so an empty terminal can no longer mint a shared holder.
 - **HAL loopback results name the addressed transaction**: approved capture/refund results now carry the addressed transaction id instead of an attempts-derived one.
+- **Sync location redelivery conflicts on divergent profile**: a same-id `location.created` naming different profile data now conflicts instead of being suppressed as a replay.
+- **Sync customer erasure completes an owed scrub**: a receipted `customer.erased` whose row still carries identity data now scrubs instead of being skipped on the receipt alone.
+- **Topology replication refuses stale cross-boundary revisions**: containment is checked before the duplicate shortcut, so a stale revision outside the tenant/org/branch boundary is refused whole instead of reported as an idempotent skip.
+- **Instance guard refuses wrong-volume measurement**: volume resolution no longer walks past symlink-loop or permission-denied ancestors, so a measurement that cannot name its volume fails instead of green-lighting the wrong one.
+- **Admin feature grants serialize per tenant**: the feature-grants handler now takes the per-tenant lock and re-reads the subscription under it, so a concurrent edit can no longer be overwritten or re-signed from a stale snapshot; a missing fresh record answers 404.
 
 ---
 
