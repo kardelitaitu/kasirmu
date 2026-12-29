@@ -17356,3 +17356,32 @@ Goal round 59. commands/qris_listener.rs had NO desktop test file at all: 0/44 i
 /Volumes/External/kasirmu-tmp/ql58.json. New file apps/desktop-tauri/src/commands/qris_listener_tests.rs, mounted by a tail module block in qris_listener.rs.
 
 Commit: test(coverage): drive the three QRIS listener wrappers.
+
+## Round 323 - the security shim: adapters through an in-memory keyring, doors through their gate
+
+Goal round 60. commands/security.rs was 0/43: the file had NO desktop test at all, even though it keeps three allow(dead_code) adapters "for the sibling test module" that did not exist on this shell.
+
+### What landed: 0/43 -> 41/43 (95.3%), 4/4 green
+
+1. An empty in-memory keyring projects has_key false with no timestamp and no age.
+2. A created key projects has_key true, echoes the timestamp and reports age 0 days.
+3. key_rotation_info_with runs the operation on its own worker thread and surfaces a failing factory verbatim ("no keyring here").
+4. The two scoped doors refuse an auditor with PermissionDenied (security:manage) before any keyring is touched, and a ghost token is InvalidSession.
+
+The 2 remaining dark lines are the two #[tauri::command] decorators.
+
+### Why the adapters are the right target
+
+The doors' happy path opens the real OS keychain, which a unit fixture must not do. The adapters were factored out of the shell precisely so the thread-isolated pipeline and the status projection could be driven through an in-memory keyring, and nothing on this shell had ever called them - the tablet shell has the sibling suite. 95.3% is as much as a headless test can claim here.
+
+### Traps
+
+- kasirmu_core::session::SessionContext, not kasirmu_bridge::session.
+- seed_default_roles is a Store METHOD: Store::new(&conn).seed_default_roles(), not an associated fn on Store.
+- App::state needs tauri::Manager in scope (use tauri::Manager as _;).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/sec59.json.
+
+Commit: test(coverage): drive the security adapters and the key-rotation gate.
