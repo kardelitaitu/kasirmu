@@ -18007,3 +18007,16 @@ Seam 2's second half. `pick_logo_file_scoped` took a concrete `tauri::AppHandle`
 **Measured (filtered llvm-cov, `commands::branding::tests`):** branding.rs 60/99 = 60.6% -> **82/90 = 91.1%** (+22 lines; the denominator shrank by nine because the moved helper no longer carries its own AppHandle plumbing). The eight remaining dark lines are decorators and signature lines.
 
 Lesson: a callback-based plugin API is still a path seam in disguise — **hoist the closure construction to startup and carry the closure on the state**, exactly like the path fields. The door keeps its gates; only the transport moves.
+
+### Round 352 — the key wrappers: the registered gate, not just the door
+
+The ADR-87 D5 key doors were already driven through their `*_door` bodies, but the **registered** surface is the four `local_api_*_keys_scoped` wrappers — and those carry the visible SETTINGS_EDIT / SETTINGS_READ gate the registration sweep reads. They were 40+ dark lines at the tail of `commands/local_api.rs`.
+
+**Tests (2 new, local_api::tests 46 -> 48):**
+
+- `key_wrappers_refuse_a_caller_without_the_grants` — a no-grant session is `PermissionDenied` on create, list, revoke-one and revoke-all; an unknown token is `InvalidSession` (resolution precedes the gate, so the UI can distinguish "sign in again" from "ask your manager").
+- `key_wrappers_create_list_revoke_and_revoke_all` — two independent mints through the wrapper, both visible in the list with no accidental revocation, a single revoke transitions once and reports `false` the second time, and revoke-all counts only the still-live key (1 of 2) and leaves none alive.
+
+**Measured (filtered llvm-cov, `commands::local_api::tests`):** local_api.rs 444/569 = 78.0% -> **499/569 = 87.7%** (+55 lines — the wrapper gates plus the lifecycle arms they pull in; notably more than the wrapper bodies themselves, because a gate that passes reaches the run/enable paths).
+
+Lesson: **the registered wrapper is the door the census grades**, and a suite that only calls the private `*_door` body leaves the wrapper's own gate dark while the ledger says the door is gated. Drive the public function too whenever it takes no AppHandle.

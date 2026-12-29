@@ -2163,3 +2163,141 @@ async fn key_create_expiry_choice_threaded_through_door() {
         "the refused conflict created nothing"
     );
 }
+
+// ── the registered IPC wrappers themselves ───────────────────────
+//
+// The door bodies are driven above, but the wrappers are what the
+// registration list actually exposes: they carry the visible permission
+// gate the registration sweep reads. Calling them here pins that gate
+// (and the door's own second check) without needing an AppHandle — none
+// of the four key wrappers takes one.
+
+#[tokio::test]
+async fn key_wrappers_refuse_a_caller_without_the_grants() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    assert!(matches!(
+        local_api_create_key_scoped(
+            "noperm-token".into(),
+            "k".into(),
+            "store-1".into(),
+            Some("audit".into()),
+            None,
+            false,
+            None,
+            state.clone(),
+        )
+        .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        local_api_list_keys_scoped("noperm-token".into(), "store-1".into(), state.clone()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        local_api_revoke_key_scoped("noperm-token".into(), "key-x".into(), state.clone()).await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        local_api_revoke_all_keys_scoped("noperm-token".into(), "store-1".into(), state.clone())
+            .await,
+        Err(AppError::PermissionDenied(_))
+    ));
+
+    // An unknown session is InvalidSession, not a refusal the UI would show
+    // as "ask your manager": the wrapper resolves before it gates.
+    assert!(matches!(
+        local_api_create_key_scoped(
+            "ghost-token".into(),
+            "k".into(),
+            "store-1".into(),
+            Some("audit".into()),
+            None,
+            false,
+            None,
+            state.clone(),
+        )
+        .await,
+        Err(AppError::InvalidSession)
+    ));
+}
+
+#[tokio::test]
+async fn key_wrappers_create_list_revoke_and_revoke_all() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let first = local_api_create_key_scoped(
+        "local-api-token".into(),
+        "accounting".into(),
+        "store-1".into(),
+        Some("audit".into()),
+        None,
+        false,
+        None,
+        state.clone(),
+    )
+    .await
+    .expect("the owner wrapper must mint");
+    assert!(first.plaintext.starts_with("kasir_"));
+    let second = local_api_create_key_scoped(
+        "local-api-token".into(),
+        "reporting".into(),
+        "store-1".into(),
+        Some("dashboard".into()),
+        None,
+        false,
+        None,
+        state.clone(),
+    )
+    .await
+    .expect("a second key mints independently");
+    assert_ne!(first.key.id, second.key.id);
+
+    let listed =
+        local_api_list_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap();
+    assert_eq!(listed.len(), 2, "both keys are visible: {listed:?}");
+    assert!(
+        listed.iter().all(|k| k.revoked_at.is_none()),
+        "listing must not revoke anything"
+    );
+
+    assert!(
+        local_api_revoke_key_scoped(
+            "local-api-token".into(),
+            first.key.id.clone(),
+            state.clone()
+        )
+        .await
+        .unwrap(),
+        "the first revoke transitions a live key"
+    );
+    assert!(
+        !local_api_revoke_key_scoped(
+            "local-api-token".into(),
+            first.key.id.clone(),
+            state.clone()
+        )
+        .await
+        .unwrap(),
+        "a second revoke of the same key reports no transition"
+    );
+    assert_eq!(
+        local_api_revoke_all_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap(),
+        1,
+        "revoke-all counts only keys that were still live"
+    );
+    let after =
+        local_api_list_keys_scoped("local-api-token".into(), "store-1".into(), state.clone())
+            .await
+            .unwrap();
+    assert!(
+        after.iter().all(|k| k.revoked_at.is_some()),
+        "revoke-all must leave no live key: {after:?}"
+    );
+}
