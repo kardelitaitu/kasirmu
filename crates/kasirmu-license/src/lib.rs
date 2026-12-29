@@ -538,9 +538,14 @@ pub enum LocalPayloadVerdict {
 /// parseable `starts_at` still in the future (beyond the same
 /// five-minute clock-skew tolerance the CRL freshness door allows)
 /// is not yet valid — a scheduled or pre-issued period grants
-/// nothing before it begins. An empty or unparseable `starts_at`
-/// carries no start bound: producers sign an empty string for an
-/// unset record field, so the status verdict governs there. The
+/// nothing before it begins. A parseable `issued_at` beyond the
+/// same tolerance is likewise not yet valid: producers mint it at
+/// signing time, so a future issuance instant means the local
+/// clock sits before the payload was issued (a rolled-back clock
+/// replaying a re-signed payload inside its period). An empty or
+/// unparseable `starts_at`/`issued_at` carries no such bound:
+/// producers sign an empty string for an unset record field, so
+/// the status verdict governs there. The
 /// fourth element is true only for a plain date lapse of a
 /// grant-carrying status — the one case a debug build may forgive.
 pub fn local_payload_verdict(
@@ -579,15 +584,15 @@ pub fn local_payload_verdict(
             false,
         );
     };
+    // Live exactly when the skew-tolerated present is still before
+    // the named instant: the instant lies beyond now + tolerance.
+    let tolerated_now = now
+        .checked_add_signed(chrono::Duration::seconds(
+            crate::crl::CRL_FUTURE_SKEW_TOLERANCE_SECS,
+        ))
+        .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
     if let Ok(starts_at) = chrono::DateTime::parse_from_rfc3339(&payload.starts_at) {
         let starts_at = starts_at.with_timezone(&chrono::Utc);
-        // Live exactly when the skew-tolerated present is still
-        // before the period begins: starts_at beyond now + tolerance.
-        let tolerated_now = now
-            .checked_add_signed(chrono::Duration::seconds(
-                crate::crl::CRL_FUTURE_SKEW_TOLERANCE_SECS,
-            ))
-            .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC);
         if deadline_verdict(tolerated_now, starts_at, Boundary::Exclusive).is_live() {
             return (
                 false,
@@ -595,6 +600,20 @@ pub fn local_payload_verdict(
                 Some(format!(
                     "License is not yet valid. It starts on {}.",
                     starts_at.format("%Y-%m-%d")
+                )),
+                false,
+            );
+        }
+    }
+    if let Ok(issued_at) = chrono::DateTime::parse_from_rfc3339(&payload.issued_at) {
+        let issued_at = issued_at.with_timezone(&chrono::Utc);
+        if deadline_verdict(tolerated_now, issued_at, Boundary::Exclusive).is_live() {
+            return (
+                false,
+                LocalPayloadVerdict::Expired,
+                Some(format!(
+                    "License is not yet valid. It was issued on {}.",
+                    issued_at.format("%Y-%m-%d")
                 )),
                 false,
             );

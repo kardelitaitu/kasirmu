@@ -1166,3 +1166,152 @@ fn local_payload_verdict_refuses_not_yet_valid_starts_at() {
         assert_eq!(verdict, LocalPayloadVerdict::Valid, "{starts_at:?}");
     }
 }
+
+/// Future-`issued_at` refusal: every producer mints `issued_at` at
+/// signing time (the admin grant path signs `starts_at`, itself
+/// `now`), so a parseable `issued_at` beyond the five-minute
+/// clock-skew tolerance means the local clock sits before the
+/// payload was issued — a rolled-back clock replaying a re-signed
+/// payload (renewal, resume, feature-grant refresh) inside its
+/// period, or a payload that does not exist yet. The verdict never
+/// parsed `issued_at`, so both reported Valid. Judged as an
+/// instant with the same tolerance as `starts_at`/the CRL door; an
+/// empty or unparseable value carries no issuance bound, mirroring
+/// the `starts_at` producer shapes.
+#[test]
+fn local_payload_verdict_refuses_future_issued_at() {
+    let now = chrono::DateTime::parse_from_rfc3339("2026-12-30T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let mk = |status: &str, issued_at: &str| SignedSubscriptionPayload {
+        tenant_id: "default".into(),
+        tier_key: "pro".into(),
+        status: status.into(),
+        max_locations: None,
+        max_stores: None,
+        max_pos_instances: 1,
+        allowed_types: vec![],
+        addons: vec![],
+        starts_at: "2026-12-01T00:00:00Z".into(),
+        expires_at: "2027-01-30T00:00:00Z".into(),
+        grace_until: "2027-02-13T00:00:00Z".into(),
+        issued_at: issued_at.into(),
+        is_trial: false,
+        trial_ends_at: None,
+        features: Default::default(),
+    };
+    // Issued tomorrow, period already begun: grants nothing today,
+    // under either grant-carrying status, and is not a
+    // debug-forgivable lapse.
+    for status in ["active", "grace_period"] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk(status, "2026-12-31T00:00:00Z"), now, 14);
+        assert!(!active, "status {status} issued tomorrow must be inactive");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{status}");
+        assert!(!forgivable, "{status}");
+    }
+    // Issued after the period it claims to grant has ended, while
+    // `now` is still inside that period: the issuance instant is
+    // in the future, so the same refusal applies.
+    let (active, verdict, _, forgivable) =
+        local_payload_verdict(&mk("active", "2027-02-01T00:00:00Z"), now, 14);
+    assert!(!active, "issued_at after expires_at must be inactive");
+    assert_eq!(verdict, LocalPayloadVerdict::Expired);
+    assert!(!forgivable);
+    // The skew tolerance is a boundary, not a mood: exactly 300
+    // seconds ahead still activates, 301 refuses — in Z spelling,
+    // in an offset spelling of the same instants, and at
+    // sub-second precision past the boundary alike.
+    for issued_at in ["2026-12-30T00:05:00Z", "2026-12-30T07:05:00+07:00"] {
+        let (active, verdict, _, _) = local_payload_verdict(&mk("active", issued_at), now, 14);
+        assert!(active, "issued_at {issued_at} is within skew tolerance");
+        assert_eq!(verdict, LocalPayloadVerdict::Valid, "{issued_at}");
+    }
+    for issued_at in [
+        "2026-12-30T00:05:01Z",
+        "2026-12-30T07:05:01+07:00",
+        "2026-12-30T00:05:00.500Z",
+    ] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk("active", issued_at), now, 14);
+        assert!(!active, "issued_at {issued_at} is past skew tolerance");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{issued_at}");
+        assert!(!forgivable, "{issued_at}");
+    }
+    // Controls: issued in the past (including after `starts_at`,
+    // the normal re-sign shape), and the empty/unparseable shapes
+    // carrying no issuance bound, stay Valid.
+    for issued_at in [
+        "2026-12-01T00:00:00Z",
+        "2026-12-30T00:00:00Z",
+        "",
+        "not-a-date",
+    ] {
+        let (active, verdict, _, _) = local_payload_verdict(&mk("active", issued_at), now, 14);
+        assert!(active, "issued_at {issued_at:?} must not refuse");
+        assert_eq!(verdict, LocalPayloadVerdict::Valid, "{issued_at:?}");
+    }
+}
+
+/// Exact-second boundaries of the expiry ladder: the paid window
+/// is `[starts_at, expires_at)` and grace is
+/// `[expires_at, expires_at + grace_days)`, so the expiry instant
+/// itself is already grace (never Valid, never forgivable) and
+/// the grace-deadline instant itself is already a plain,
+/// debug-forgivable lapse. One second inside each bound keeps
+/// the earlier verdict, under either grant-carrying status.
+#[test]
+fn local_payload_verdict_exact_second_expiry_boundaries() {
+    let mk = |status: &str| SignedSubscriptionPayload {
+        tenant_id: "default".into(),
+        tier_key: "pro".into(),
+        status: status.into(),
+        max_locations: None,
+        max_stores: None,
+        max_pos_instances: 1,
+        allowed_types: vec![],
+        addons: vec![],
+        starts_at: "2026-12-01T00:00:00Z".into(),
+        expires_at: "2027-01-30T00:00:00Z".into(),
+        grace_until: "2027-02-13T00:00:00Z".into(),
+        issued_at: "2026-12-29T00:00:00Z".into(),
+        is_trial: false,
+        trial_ends_at: None,
+        features: Default::default(),
+    };
+    let at = |rfc3339: &str| {
+        chrono::DateTime::parse_from_rfc3339(rfc3339)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    // One second before expiry: still the paid window.
+    let (active, verdict, _, forgivable) =
+        local_payload_verdict(&mk("active"), at("2027-01-29T23:59:59Z"), 14);
+    assert!(active);
+    assert_eq!(verdict, LocalPayloadVerdict::Valid);
+    assert!(!forgivable);
+    // The expiry instant itself: grace, under either status, and
+    // not a forgivable lapse.
+    for status in ["active", "grace_period"] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk(status), at("2027-01-30T00:00:00Z"), 14);
+        assert!(active, "{status} at expires_at is in grace");
+        assert_eq!(verdict, LocalPayloadVerdict::GracePeriod, "{status}");
+        assert!(!forgivable, "{status}");
+    }
+    // One second before the grace deadline (expires_at + 14d):
+    // still grace.
+    let (active, verdict, _, forgivable) =
+        local_payload_verdict(&mk("active"), at("2027-02-12T23:59:59Z"), 14);
+    assert!(active);
+    assert_eq!(verdict, LocalPayloadVerdict::GracePeriod);
+    assert!(!forgivable);
+    // The grace-deadline instant itself: a plain date lapse.
+    for status in ["active", "grace_period"] {
+        let (active, verdict, _, forgivable) =
+            local_payload_verdict(&mk(status), at("2027-02-13T00:00:00Z"), 14);
+        assert!(!active, "{status} at grace deadline must be inactive");
+        assert_eq!(verdict, LocalPayloadVerdict::Expired, "{status}");
+        assert!(forgivable, "{status}");
+    }
+}
