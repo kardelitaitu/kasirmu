@@ -36,6 +36,13 @@ import {
   listLocalApiKeysScoped,
   revokeLocalApiKeyScoped,
   revokeAllLocalApiKeysScoped,
+  createLocalApiWebhookScoped,
+  listLocalApiWebhooksScoped,
+  updateLocalApiWebhookScoped,
+  setLocalApiWebhookActiveScoped,
+  rotateLocalApiWebhookSecretScoped,
+  deleteLocalApiWebhookScoped,
+  pingLocalApiWebhookScoped,
   type LocalApiStatusDto,
   type LocalApiTokenDto,
 } from '@/api/localApi';
@@ -267,6 +274,86 @@ describe('localApi.ts IPC contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('local_api_revoke_all_keys_scoped', {
       sessionToken: 'tok_api',
       storeId: 'store-1',
+    });
+  });
+
+  it('webhook wrappers map to their commands with exact wire shapes', async () => {
+    const created = { endpoint: { id: 'wh-1', host: 'example.com' }, secret: 'whsec_x' };
+    mockInvoke.mockResolvedValue(created);
+    const result = await createLocalApiWebhookScoped('tok_api', {
+      storeId: 'store-1',
+      name: 'accounting',
+      url: 'https://example.com/hooks',
+      eventTypes: ['sale.completed'],
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_create_webhook_scoped', {
+      sessionToken: 'tok_api',
+      storeId: 'store-1',
+      name: 'accounting',
+      url: 'https://example.com/hooks',
+      destinationClass: 'public_https',
+      eventTypes: ['sale.completed'],
+    });
+    expect(result).toEqual(created);
+
+    mockInvoke.mockResolvedValue([]);
+    await listLocalApiWebhooksScoped('tok_api', 'store-1');
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_list_webhooks_scoped', {
+      sessionToken: 'tok_api',
+      storeId: 'store-1',
+    });
+
+    mockInvoke.mockResolvedValue({ id: 'wh-1' });
+    await updateLocalApiWebhookScoped('tok_api', 'wh-1', {
+      name: 'renamed',
+      url: 'http://localhost:8080/hook',
+      destinationClass: 'private',
+      eventTypes: ['ping'],
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_update_webhook_scoped', {
+      sessionToken: 'tok_api',
+      endpointId: 'wh-1',
+      name: 'renamed',
+      url: 'http://localhost:8080/hook',
+      destinationClass: 'private',
+      eventTypes: ['ping'],
+    });
+
+    await setLocalApiWebhookActiveScoped('tok_api', 'wh-1', false, 'pause');
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_set_webhook_active_scoped', {
+      sessionToken: 'tok_api',
+      endpointId: 'wh-1',
+      active: false,
+      pauseReason: 'pause',
+    });
+    await setLocalApiWebhookActiveScoped('tok_api', 'wh-1', true);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_set_webhook_active_scoped', {
+      sessionToken: 'tok_api',
+      endpointId: 'wh-1',
+      active: true,
+      pauseReason: null,
+    });
+
+    mockInvoke.mockResolvedValue(created);
+    await rotateLocalApiWebhookSecretScoped('tok_api', 'wh-1');
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_rotate_webhook_secret_scoped', {
+      sessionToken: 'tok_api',
+      endpointId: 'wh-1',
+    });
+
+    mockInvoke.mockResolvedValue(true);
+    await expect(deleteLocalApiWebhookScoped('tok_api', 'wh-1')).resolves.toBe(true);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_delete_webhook_scoped', {
+      sessionToken: 'tok_api',
+      endpointId: 'wh-1',
+    });
+
+    const ping = { endpointId: 'wh-1', validated: true, delivered: false, reason: 'delivery_engine_not_yet' };
+    mockInvoke.mockResolvedValue(ping);
+    await expect(pingLocalApiWebhookScoped('tok_api', 'wh-1')).resolves.toEqual(ping);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_ping_webhook_scoped', {
+      sessionToken: 'tok_api',
+      endpointId: 'wh-1',
     });
   });
 

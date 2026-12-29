@@ -33,6 +33,7 @@ import { join, normalize } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { invoke } from '@/dev-mock/tauri-api';
 import { handlers } from '@/dev-mock/core/mockDispatcher';
+import { resetMockTier, setMockTier } from '@/dev-mock/core/mockTier';
 
 // The four that were observed unhandled on the current tree, split by what their
 // BASE handler answers. The rule guarantees only that a handler is found, so names
@@ -175,6 +176,13 @@ const LOCAL_API_CMDS: Array<[string, Record<string, unknown>]> = [
   ['local_api_list_keys_scoped', { storeId: 'store-1' }],
   ['local_api_revoke_key_scoped', { keyId: 'mock-key-1' }],
   ['local_api_revoke_all_keys_scoped', { storeId: 'store-1' }],
+  ['local_api_create_webhook_scoped', { storeId: 'store-1', name: 'preview', url: 'https://example.com/hook', destinationClass: 'public_https', eventTypes: ['ping'] }],
+  ['local_api_list_webhooks_scoped', { storeId: 'store-1' }],
+  ['local_api_update_webhook_scoped', { endpointId: 'mock-webhook-1', name: 'preview', url: 'https://example.com/hook', destinationClass: 'public_https', eventTypes: ['ping'] }],
+  ['local_api_ping_webhook_scoped', { endpointId: 'mock-webhook-1' }],
+  ['local_api_rotate_webhook_secret_scoped', { endpointId: 'mock-webhook-1' }],
+  ['local_api_set_webhook_active_scoped', { endpointId: 'mock-webhook-1', active: false, pauseReason: null }],
+  ['local_api_delete_webhook_scoped', { endpointId: 'mock-webhook-1' }],
 ];
 
 // DEV-MOCK-BRAND-SET-SCOPED-NULL-01 (round 15, 2026-12-24). The brand
@@ -753,6 +761,62 @@ describe('dev-mock scoped command aliasing', () => {
     const flooredMs = Date.parse(floored.expires_at) - before;
     expect(flooredMs).toBeGreaterThanOrEqual(3600_000);
     expect(flooredMs).toBeLessThan(3600_000 + 5 * 60_000);
+  });
+
+  // ADR-89 D9: the mock mirrors the webhook doors — shown-once
+  // secret, host-only list, cap/tier refusals, unknown store/id,
+  // ping never delivered, and rotate-secret must not touch webhooks.
+  it('webhook mock lifecycle mirrors the doors', async () => {
+    const create = (args: Record<string, unknown> = {}) =>
+      invoke<{ endpoint: { id: string; host: string; secretPrefix: string; active: boolean }; secret: string }>(
+        'local_api_create_webhook_scoped',
+        { sessionToken: 'tok', storeId: 'store-1', name: 'hook', url: 'https://example.com/h?token=q', destinationClass: 'public_https', eventTypes: ['sale.completed'], ...args },
+      );
+    const created = await create();
+    expect(created.secret.startsWith('whsec_')).toBe(true);
+    expect(created.endpoint.host).toBe('example.com');
+    expect(created.endpoint.secretPrefix).toBe(created.secret.slice(0, 12));
+    const id = created.endpoint.id;
+
+    const listed = await invoke<Array<{ id: string }>>('local_api_list_webhooks_scoped', { sessionToken: 'tok', storeId: 'store-1' });
+    expect(listed.some((w) => w.id === id)).toBe(true);
+    expect(JSON.stringify(listed)).not.toContain(created.secret);
+    await expect(invoke('local_api_list_webhooks_scoped', { sessionToken: 'tok', storeId: 'store-nope' })).rejects.toThrow(/unknown store/);
+    await expect(create({ storeId: 'store-nope' })).rejects.toThrow(/unknown store/);
+    await expect(create({ url: 'http://example.com/h' })).rejects.toThrow();
+    await expect(create({ eventTypes: ['stock.changed'] })).rejects.toThrow();
+
+    const ping = await invoke<{ validated: boolean; delivered: boolean; reason: string }>(
+      'local_api_ping_webhook_scoped', { sessionToken: 'tok', endpointId: id });
+    expect(ping).toEqual({ endpointId: id, validated: true, delivered: false, reason: 'delivery_engine_not_yet' });
+
+    // Rotating the local API secret revokes keys, never webhooks.
+    await invoke('local_api_rotate_secret_scoped', { sessionToken: 'tok' });
+    const afterRotate = await invoke<Array<{ id: string; active: boolean; secretPrefix: string }>>(
+      'local_api_list_webhooks_scoped', { sessionToken: 'tok', storeId: 'store-1' });
+    const kept = afterRotate.find((w) => w.id === id);
+    expect(kept?.active).toBe(true);
+    expect(kept?.secretPrefix).toBe(created.endpoint.secretPrefix);
+
+    const rotated = await invoke<{ secret: string }>('local_api_rotate_webhook_secret_scoped', { sessionToken: 'tok', endpointId: id });
+    expect(rotated.secret).not.toBe(created.secret);
+
+    await invoke('local_api_set_webhook_active_scoped', { sessionToken: 'tok', endpointId: id, active: false, pauseReason: 'pause' });
+    await expect(invoke('local_api_ping_webhook_scoped', { sessionToken: 'tok', endpointId: id })).rejects.toThrow();
+    await expect(invoke('local_api_delete_webhook_scoped', { sessionToken: 'tok', endpointId: 'nope' })).rejects.toThrow(/not found/);
+    await expect(invoke('local_api_delete_webhook_scoped', { sessionToken: 'tok', endpointId: id })).resolves.toBe(true);
+  });
+
+  it('webhook mock cap mirrors the tier table', async () => {
+    try {
+      setMockTier('free');
+      await expect(invoke('local_api_create_webhook_scoped', {
+        sessionToken: 'tok', storeId: 'store-1', name: 'hook',
+        url: 'https://example.com/h', destinationClass: 'public_https', eventTypes: ['ping'],
+      })).rejects.toThrow(/tier/);
+    } finally {
+      resetMockTier();
+    }
   });
 
   it.each(PAYMENT_GATEWAY_CMDS)('payment gateway %s has an explicit handler, not a fall-through null', async (cmd, args) => {

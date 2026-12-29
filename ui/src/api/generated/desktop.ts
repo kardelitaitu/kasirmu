@@ -1910,6 +1910,41 @@ export const commands = {
 	 */
 	localApiRevokeAllKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("local_api_revoke_all_keys_scoped", { sessionToken, storeId }, options),
 	/**
+	 *  Register a webhook endpoint bound to one store (ADR-89 D9).
+	 *  Active on creation, under the tier cap (Pro 5 / Premium+
+	 *  20 active per store; below Pro refuses). The signing secret
+	 *  is returned exactly once — lists never carry it.
+	 */
+	localApiCreateWebhookScoped: (sessionToken: string, storeId: string, name: string, url: string, destinationClass: string, eventTypes: string[], options?: InvokeOptions) => __TAURI_INVOKE<CreatedWebhookDto_Serialize>("local_api_create_webhook_scoped", { sessionToken, storeId, name, url, destinationClass, eventTypes }, options),
+	/**  List webhook endpoints bound to one store (metadata/host only). */
+	localApiListWebhooksScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<WebhookEndpointDto_Serialize[]>("local_api_list_webhooks_scoped", { sessionToken, storeId }, options),
+	/**
+	 *  Edit a webhook endpoint; destination revalidated, active flag
+	 *  and secret untouched.
+	 */
+	localApiUpdateWebhookScoped: (sessionToken: string, endpointId: string, name: string, url: string, destinationClass: string, eventTypes: string[], options?: InvokeOptions) => __TAURI_INVOKE<WebhookEndpointDto_Serialize>("local_api_update_webhook_scoped", { sessionToken, endpointId, name, url, destinationClass, eventTypes }, options),
+	/**
+	 *  Enable or disable a webhook endpoint. Enabling consults the
+	 *  tier cap; disabling parks it with an optional reason.
+	 */
+	localApiSetWebhookActiveScoped: (sessionToken: string, endpointId: string, active: boolean, pauseReason: string | null, options?: InvokeOptions) => __TAURI_INVOKE<WebhookEndpointDto_Serialize>("local_api_set_webhook_active_scoped", { sessionToken, endpointId, active, pauseReason }, options),
+	/**
+	 *  Rotate an endpoint's signing secret; shown exactly once, the
+	 *  old secret verifies nothing from this moment.
+	 */
+	localApiRotateWebhookSecretScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<CreatedWebhookDto_Serialize>("local_api_rotate_webhook_secret_scoped", { sessionToken, endpointId }, options),
+	/**
+	 *  Delete a webhook endpoint; unknown/other-branch ids answer
+	 *  the not-found shape rather than `false`.
+	 */
+	localApiDeleteWebhookScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("local_api_delete_webhook_scoped", { sessionToken, endpointId }, options),
+	/**
+	 *  Validation-only ping: exists, active, destination shape
+	 *  revalidated. Nothing is delivered yet (`delivered: false`,
+	 *  reason `delivery_engine_not_yet`).
+	 */
+	localApiPingWebhookScoped: (sessionToken: string, endpointId: string, options?: InvokeOptions) => __TAURI_INVOKE<WebhookPingDto>("local_api_ping_webhook_scoped", { sessionToken, endpointId }, options),
+	/**
 	 *  List payables, newest first. `status` optionally filters to one lifecycle
 	 *  state. Requires `payables:view`.
 	 */
@@ -4993,6 +5028,43 @@ export type CreatedApiKeyDto_Serialize = {
 	 *  ever exist outside the caller's hands.
 	 */
 	plaintext: string,
+};
+
+/**
+ *  The create/rotate response: metadata plus the signing secret,
+ *  shown exactly once. `Debug` is manual so a stray log line
+ *  cannot leak it.
+ */
+export type CreatedWebhookDto = CreatedWebhookDto_Serialize | CreatedWebhookDto_Deserialize;
+
+/**
+ *  The create/rotate response: metadata plus the signing secret,
+ *  shown exactly once. `Debug` is manual so a stray log line
+ *  cannot leak it.
+ */
+export type CreatedWebhookDto_Deserialize = {
+	/**  The endpoint's metadata. */
+	endpoint: WebhookEndpointDto_Deserialize,
+	/**
+	 *  The full `whsec_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	secret: string,
+};
+
+/**
+ *  The create/rotate response: metadata plus the signing secret,
+ *  shown exactly once. `Debug` is manual so a stray log line
+ *  cannot leak it.
+ */
+export type CreatedWebhookDto_Serialize = {
+	/**  The endpoint's metadata. */
+	endpoint: WebhookEndpointDto_Serialize,
+	/**
+	 *  The full `whsec_...` plaintext. The only copy that will
+	 *  ever exist outside the caller's hands.
+	 */
+	secret: string,
 };
 
 /**
@@ -16522,6 +16594,118 @@ export type VoidedSummaryRow = {
 export type WebSession = {
 	/**  Bearer token for the `/web/*` surface. */
 	token: string,
+};
+
+/**
+ *  An endpoint's metadata on the IPC wire (camelCase). By
+ *  construction it cannot carry the secret or its ciphertext —
+ *  only the 12-character prefix handle. `host` is derived from the
+ *  stored URL for list/audit display; the full `url` rides along
+ *  for the edit form, and callers must never log or audit it whole.
+ */
+export type WebhookEndpointDto = WebhookEndpointDto_Serialize | WebhookEndpointDto_Deserialize;
+
+/**
+ *  An endpoint's metadata on the IPC wire (camelCase). By
+ *  construction it cannot carry the secret or its ciphertext —
+ *  only the 12-character prefix handle. `host` is derived from the
+ *  stored URL for list/audit display; the full `url` rides along
+ *  for the edit form, and callers must never log or audit it whole.
+ */
+export type WebhookEndpointDto_Deserialize = {
+	/**  Endpoint id (UUID v4); the audit handle. */
+	id: string,
+	/**  The store this endpoint is bound to. */
+	storeId: string,
+	/**  Display label. */
+	name: string,
+	/**  Validated destination URL (may carry a tokenised query). */
+	url: string,
+	/**  Host derived from `url`, never the query. */
+	host: string,
+	/**  Stored destination-class spelling (`public_https`/`private`). */
+	destinationClass: string,
+	/**  Subscribed v1 event types. */
+	eventTypes: string[],
+	/**  First characters of the secret, for telling endpoints apart. */
+	secretPrefix: string,
+	/**  Whether the endpoint is live. */
+	active: boolean,
+	/**  Why it is parked, or `None` while active. */
+	pauseReason?: string | null,
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Last lifecycle-edit timestamp. */
+	updatedAt: string,
+	/**  Who created the endpoint. */
+	createdBy: string,
+	/**  Last successful (2xx) delivery, or `None`. */
+	lastSuccessAt?: string | null,
+	/**  Last failed delivery attempt, or `None`. */
+	lastFailureAt?: string | null,
+	/**  Consecutive dead-lettered deliveries. */
+	consecutiveDeadLetters: number,
+};
+
+/**
+ *  An endpoint's metadata on the IPC wire (camelCase). By
+ *  construction it cannot carry the secret or its ciphertext —
+ *  only the 12-character prefix handle. `host` is derived from the
+ *  stored URL for list/audit display; the full `url` rides along
+ *  for the edit form, and callers must never log or audit it whole.
+ */
+export type WebhookEndpointDto_Serialize = {
+	/**  Endpoint id (UUID v4); the audit handle. */
+	id: string,
+	/**  The store this endpoint is bound to. */
+	storeId: string,
+	/**  Display label. */
+	name: string,
+	/**  Validated destination URL (may carry a tokenised query). */
+	url: string,
+	/**  Host derived from `url`, never the query. */
+	host: string,
+	/**  Stored destination-class spelling (`public_https`/`private`). */
+	destinationClass: string,
+	/**  Subscribed v1 event types. */
+	eventTypes: string[],
+	/**  First characters of the secret, for telling endpoints apart. */
+	secretPrefix: string,
+	/**  Whether the endpoint is live. */
+	active: boolean,
+	/**  Why it is parked, or `None` while active. */
+	pauseReason: string | null,
+	/**  Creation timestamp. */
+	createdAt: string,
+	/**  Last lifecycle-edit timestamp. */
+	updatedAt: string,
+	/**  Who created the endpoint. */
+	createdBy: string,
+	/**  Last successful (2xx) delivery, or `None`. */
+	lastSuccessAt: string | null,
+	/**  Last failed delivery attempt, or `None`. */
+	lastFailureAt: string | null,
+	/**  Consecutive dead-lettered deliveries. */
+	consecutiveDeadLetters: number,
+};
+
+/**
+ *  The ping response. Validation only until the delivery engine
+ *  lands: `delivered` is always `false` and `reason` says why, so
+ *  no caller can mistake a shape check for a delivered ping.
+ */
+export type WebhookPingDto = {
+	/**  The endpoint that was validated. */
+	endpointId: string,
+	/**
+	 *  The endpoint exists, is active, and its destination shape
+	 *  revalidated against its class and the own-listener ports.
+	 */
+	validated: boolean,
+	/**  Always `false` in this slice — nothing was sent. */
+	delivered: boolean,
+	/**  Stable machine reason for non-delivery. */
+	reason: string,
 };
 
 /**  Weekly revenue aggregation. */

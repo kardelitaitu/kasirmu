@@ -12,6 +12,9 @@ import type {
   LocalApiRotateResult_Serialize,
   LocalApiStatus_Serialize,
   TokenResponse,
+  CreatedWebhookDto_Serialize,
+  WebhookEndpointDto_Serialize,
+  WebhookPingDto as GeneratedWebhookPingDto,
 } from './generated/desktop';
 
 /** Status of the embedded local API server (generated, camelCase wire). */
@@ -125,3 +128,91 @@ export const revokeAllLocalApiKeysScoped = (
   sessionToken: string,
   storeId: string,
 ): Promise<number> => commands.localApiRevokeAllKeysScoped(sessionToken, storeId);
+
+/** A webhook endpoint's metadata — never the secret or ciphertext. */
+export type WebhookEndpointDto = WebhookEndpointDto_Serialize;
+
+/** Create/rotate response: metadata plus the secret, shown once. */
+export type CreatedWebhookDto = CreatedWebhookDto_Serialize;
+
+/** Validation-only ping outcome; `delivered` is false until the engine lands. */
+export type WebhookPingDto = GeneratedWebhookPingDto;
+
+/**
+ * Register a webhook endpoint bound to one store (ADR-89 D9,
+ * IPC-only). Active on creation under the tier cap (Pro 5 /
+ * Premium+ 20 active per store; below Pro refuses).
+ * `destinationClass` defaults to 'public_https'; 'private' is the
+ * explicit LAN opt-in. The signing secret comes back exactly once.
+ */
+export const createLocalApiWebhookScoped = (
+  sessionToken: string,
+  input: {
+    storeId: string;
+    name: string;
+    url: string;
+    destinationClass?: string;
+    eventTypes: string[];
+  },
+): Promise<CreatedWebhookDto> =>
+  commands.localApiCreateWebhookScoped(
+    sessionToken,
+    input.storeId,
+    input.name,
+    input.url,
+    input.destinationClass ?? 'public_https',
+    input.eventTypes,
+  );
+
+/** List webhook endpoints bound to one store (metadata/host only). */
+export const listLocalApiWebhooksScoped = (
+  sessionToken: string,
+  storeId: string,
+): Promise<WebhookEndpointDto[]> => commands.localApiListWebhooksScoped(sessionToken, storeId);
+
+/** Edit a webhook endpoint; destination revalidated, secret/active untouched. */
+export const updateLocalApiWebhookScoped = (
+  sessionToken: string,
+  endpointId: string,
+  input: { name: string; url: string; destinationClass?: string; eventTypes: string[] },
+): Promise<WebhookEndpointDto> =>
+  commands.localApiUpdateWebhookScoped(
+    sessionToken,
+    endpointId,
+    input.name,
+    input.url,
+    input.destinationClass ?? 'public_https',
+    input.eventTypes,
+  );
+
+/** Enable (tier-capped) or disable (park, optional reason) an endpoint. */
+export const setLocalApiWebhookActiveScoped = (
+  sessionToken: string,
+  endpointId: string,
+  active: boolean,
+  pauseReason?: string,
+): Promise<WebhookEndpointDto> =>
+  commands.localApiSetWebhookActiveScoped(sessionToken, endpointId, active, pauseReason ?? null);
+
+/** Rotate an endpoint's signing secret; shown exactly once. */
+export const rotateLocalApiWebhookSecretScoped = (
+  sessionToken: string,
+  endpointId: string,
+): Promise<CreatedWebhookDto> =>
+  commands.localApiRotateWebhookSecretScoped(sessionToken, endpointId);
+
+/** Delete a webhook endpoint; unknown/other-branch ids reject not-found. */
+export const deleteLocalApiWebhookScoped = (
+  sessionToken: string,
+  endpointId: string,
+): Promise<boolean> => commands.localApiDeleteWebhookScoped(sessionToken, endpointId);
+
+/**
+ * Validation-only ping: exists, active, destination revalidated.
+ * Nothing is delivered yet — `delivered: false`,
+ * reason 'delivery_engine_not_yet'.
+ */
+export const pingLocalApiWebhookScoped = (
+  sessionToken: string,
+  endpointId: string,
+): Promise<WebhookPingDto> => commands.localApiPingWebhookScoped(sessionToken, endpointId);

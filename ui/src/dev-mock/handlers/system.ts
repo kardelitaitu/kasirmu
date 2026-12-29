@@ -536,6 +536,101 @@ interface MockApiKey {
 
 const localApiKeys: MockApiKey[] = [];
 
+interface MockWebhookInput {
+  storeId?: unknown;
+  endpointId?: unknown;
+  name?: unknown;
+  url?: unknown;
+  destinationClass?: unknown;
+  eventTypes?: unknown;
+  active?: unknown;
+  pauseReason?: unknown;
+}
+
+interface MockWebhook {
+  id: string;
+  storeId: string;
+  name: string;
+  url: string;
+  host: string;
+  destinationClass: string;
+  eventTypes: string[];
+  secretPrefix: string;
+  active: boolean;
+  pauseReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  consecutiveDeadLetters: number;
+}
+
+const localApiWebhooks: MockWebhook[] = [];
+let mockWebhookSeq = 0;
+
+// ADR-89 D9 cap table, mirroring SubscriptionTier::max_webhook_endpoints.
+const MOCK_WEBHOOK_CAPS: Record<string, number> = {
+  free: 0, plus: 0, pro: 5, premium: 20, enterprise: 20,
+};
+const MOCK_WEBHOOK_EVENTS = ['sale.completed', 'sale.voided', 'refund.created', 'ping'];
+
+function mockWebhookCap(): number {
+  return MOCK_WEBHOOK_CAPS[getMockTier()] ?? 0;
+}
+
+function enforceMockWebhookCap(storeId: string): void {
+  const cap = mockWebhookCap();
+  if (cap <= 0) {
+    throw new Error(
+      'webhooks are not available on the current subscription tier (active webhook endpoint cap is 0); upgrade to Pro or above to register endpoints',
+    );
+  }
+  const active = localApiWebhooks.filter((w) => w.storeId === storeId && w.active).length;
+  if (active + 1 > cap) {
+    throw new Error(
+      `active webhook endpoint cap reached for this store: ${active} active of ${cap} allowed (projected ${active + 1}); disable or delete an endpoint first`,
+    );
+  }
+}
+
+function validateMockWebhookInput(input: {
+  name?: unknown; url?: unknown; destinationClass?: unknown; eventTypes?: unknown;
+}): { name: string; url: string; host: string; destinationClass: string; eventTypes: string[] } {
+  const name = String(input.name ?? '').trim();
+  if (!name) throw new Error('invalid webhook endpoint name: must not be empty or contain control characters');
+  const destinationClass = String(input.destinationClass ?? 'public_https');
+  if (destinationClass !== 'public_https' && destinationClass !== 'private') {
+    throw new Error(`unknown destination class: ${destinationClass} (expected public_https or private)`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(String(input.url ?? ''));
+  } catch {
+    throw new Error('webhook destination refused: unparseable_url');
+  }
+  const schemeOk = destinationClass === 'public_https'
+    ? parsed.protocol === 'https:'
+    : parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  if (!schemeOk) throw new Error('webhook destination refused: scheme_not_allowed');
+  const eventTypes = Array.isArray(input.eventTypes) ? [...new Set(input.eventTypes as string[])] : [];
+  if (eventTypes.length === 0) throw new Error('webhook endpoint must subscribe to at least one event type');
+  const rejected = eventTypes.filter((t) => !MOCK_WEBHOOK_EVENTS.includes(t));
+  if (rejected.length > 0) throw new Error(`event types outside the v1 vocabulary: ${rejected.join(', ')}`);
+  return { name, url: parsed.toString(), host: parsed.hostname, destinationClass, eventTypes };
+}
+
+function findMockWebhook(endpointId: unknown): MockWebhook {
+  const webhook = localApiWebhooks.find((w) => w.id === String(endpointId ?? ''));
+  if (!webhook) throw new Error('webhook endpoint not found');
+  return webhook;
+}
+
+function mockWebhookSecret(): string {
+  mockWebhookSeq += 1;
+  return `whsec_${mockWebhookSeq.toString(16).padStart(64, '0')}`;
+}
+
 const localApiHandlers: Record<string, MockHandler> = {
   'local_api_status_scoped': () => snapshotLocalApi(),
   'local_api_set_enabled_scoped': (payload) => {
@@ -656,6 +751,85 @@ const localApiHandlers: Record<string, MockHandler> = {
       }
     }
     return count;
+  },
+  'local_api_create_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const storeId = String(input.storeId ?? '').trim() || primaryStoreId();
+    if (!getMockStores().some((st) => st.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    }
+    const valid = validateMockWebhookInput(input);
+    enforceMockWebhookCap(storeId);
+    const secret = mockWebhookSecret();
+    const now = new Date().toISOString();
+    const endpoint: MockWebhook = {
+      id: `mock-webhook-${mockWebhookSeq}`,
+      storeId,
+      ...valid,
+      secretPrefix: secret.slice(0, 12),
+      active: true,
+      pauseReason: null,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'mock-user',
+      lastSuccessAt: null,
+      lastFailureAt: null,
+      consecutiveDeadLetters: 0,
+    };
+    localApiWebhooks.push(endpoint);
+    return { endpoint: { ...endpoint }, secret };
+  },
+  'local_api_list_webhooks_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const storeId = String(input.storeId ?? '').trim() || primaryStoreId();
+    if (!getMockStores().some((st) => st.id === storeId)) {
+      throw new Error(`unknown store: ${storeId}`);
+    }
+    return localApiWebhooks.filter((w) => w.storeId === storeId).map((w) => ({ ...w }));
+  },
+  'local_api_update_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    Object.assign(webhook, validateMockWebhookInput(input), { updatedAt: new Date().toISOString() });
+    return { ...webhook };
+  },
+  'local_api_set_webhook_active_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    const active = Boolean(input.active);
+    if (active && !webhook.active) enforceMockWebhookCap(webhook.storeId);
+    webhook.active = active;
+    webhook.pauseReason = active ? null : (typeof input.pauseReason === 'string' ? input.pauseReason : null);
+    webhook.updatedAt = new Date().toISOString();
+    return { ...webhook };
+  },
+  'local_api_rotate_webhook_secret_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    const secret = mockWebhookSecret();
+    webhook.secretPrefix = secret.slice(0, 12);
+    webhook.updatedAt = new Date().toISOString();
+    return { endpoint: { ...webhook }, secret };
+  },
+  'local_api_delete_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    localApiWebhooks.splice(localApiWebhooks.indexOf(webhook), 1);
+    return true;
+  },
+  'local_api_ping_webhook_scoped': (payload) => {
+    const raw = (payload ?? {}) as { args?: MockWebhookInput } & MockWebhookInput;
+    const input = raw.args ?? raw;
+    const webhook = findMockWebhook(input.endpointId);
+    if (!webhook.active) throw new Error('webhook endpoint is disabled; enable it before pinging');
+    validateMockWebhookInput(webhook);
+    return { endpointId: webhook.id, validated: true, delivered: false, reason: 'delivery_engine_not_yet' };
   },
   'local_api_mint_token_scoped': (payload) => {
     const raw = (payload ?? {}) as {
