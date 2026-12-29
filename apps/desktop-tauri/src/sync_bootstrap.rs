@@ -407,7 +407,7 @@ async fn resolve_terminal_credentials(
         .terminal_id
         .unwrap_or_else(|| terminal_id.clone());
     let device_secret = registration.device_secret?;
-    let conn = db.lock().await;
+    let mut conn = db.lock().await;
     // Registration took network time: an operator who configured sync
     // (with its own terminal pairing) while it was in flight wins, so
     // re-ask under the same lock the pairing persist takes — the
@@ -419,12 +419,18 @@ async fn resolve_terminal_credentials(
         );
         return None;
     }
-    if let Err(e) = Settings::set_sync_terminal_id(&conn, &paired_id) {
-        tracing::warn!(error = %e, "persisting terminal pairing id failed");
-        return None;
-    }
-    if let Err(e) = Settings::set_sync_terminal_secret(&conn, &device_secret) {
-        tracing::warn!(error = %e, "persisting terminal device secret failed");
+    // One transaction: a secret write failing after the id landed would
+    // leave (new id, old secret) stored — a mismatched pair that still
+    // resolves, so later launches would reuse it instead of re-pairing.
+    let persisted = (|| -> Result<(), CoreError> {
+        let tx = conn.transaction()?;
+        Settings::set_sync_terminal_id(&tx, &paired_id)?;
+        Settings::set_sync_terminal_secret(&tx, &device_secret)?;
+        tx.commit()?;
+        Ok(())
+    })();
+    if let Err(e) = persisted {
+        tracing::warn!(error = %e, "persisting terminal pairing failed");
         return None;
     }
     tracing::info!(terminal_id = %paired_id, "paired sync terminal with server");

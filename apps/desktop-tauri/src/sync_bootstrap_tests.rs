@@ -641,3 +641,101 @@ async fn operator_pairing_saved_during_registration_is_never_clobbered() {
     );
     assert!(!Settings::is_sync_enabled(&conn).unwrap());
 }
+
+#[tokio::test]
+async fn a_failed_secret_persist_never_leaves_a_half_written_pairing() {
+    // Re-pairing writes the new terminal id and its device secret as two
+    // separate settings writes. If the secret write fails after the id
+    // landed, the stored pair becomes (new id, OLD secret): the new id
+    // resolves to a real row, so every later launch reuses that mismatched
+    // pair and client-credentials minting fails forever instead of
+    // re-pairing. The pairing persist must be atomic — both writes land
+    // or neither does, leaving the previous pair intact for a retry.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    {
+        // The stale pairing being replaced: its id names no terminal row,
+        // so the bootstrap re-pairs under the device's mirrored row.
+        let conn = db.try_lock().unwrap();
+        Settings::set_sync_terminal_id(&conn, "0123456789abcdef0123456789abcdef").unwrap();
+        Settings::set_sync_terminal_secret(&conn, "old-secret").unwrap();
+    }
+    let server_db = db.clone();
+    let task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 16 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_string();
+            let body = match path.as_str() {
+                "/health" => r#"{"status":"ok"}"#.to_string(),
+                "/api/v1/terminals" => {
+                    // The secret write will fail at persist time (disk /
+                    // DB fault modelled as an aborting trigger installed
+                    // while registration is in flight, after the stored
+                    // pairing was read); the id write is unaffected.
+                    let conn = server_db.lock().await;
+                    conn.execute_batch(
+                        "CREATE TRIGGER fail_secret_insert BEFORE INSERT ON settings \
+                         WHEN NEW.key = 'sync_terminal_secret' \
+                         BEGIN SELECT RAISE(ABORT, 'secret write failed'); END; \
+                         CREATE TRIGGER fail_secret_update BEFORE UPDATE ON settings \
+                         WHEN NEW.key = 'sync_terminal_secret' \
+                         BEGIN SELECT RAISE(ABORT, 'secret write failed'); END;",
+                    )
+                    .unwrap();
+                    drop(conn);
+                    let terminal_id = request
+                        .split("\r\n\r\n")
+                        .nth(1)
+                        .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+                        .and_then(|v| v["terminal_id"].as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    format!(
+                        "{{\"terminal_id\":\"{terminal_id}\",\"device_secret\":\"new-secret\"}}"
+                    )
+                }
+                _ => r#"{"token":{"token":"jwt-fallback","expires_at":null,"token_id":"t9"}}"#
+                    .to_string(),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            if path == "/api/v1/tokens" {
+                break;
+            }
+        }
+    });
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    task.abort();
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("0123456789abcdef0123456789abcdef"),
+        "a failed secret persist must roll the new terminal id back too — \
+         the previous pairing stays intact so the next launch re-pairs"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("old-secret"),
+        "the previous secret must survive the failed re-pair untouched"
+    );
+}
