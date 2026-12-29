@@ -8986,7 +8986,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
     let create = |name: &str, currency: &str, created_at: &str, updated_at: &str| {
         OfflineQueueItem::new(
             "location.created",
-            &serde_json::json!({
+            serde_json::json!({
                 "id": "loc-div-1",
                 "name": name,
                 "address": "1 Main St",
@@ -9075,7 +9075,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
             "created_at": "2025-06-02T10:00:00.000Z",
             "updated_at": "2025-06-02T10:00:00.000Z"}),
     ] {
-        let item = OfflineQueueItem::new("location.created", &variant.to_string());
+        let item = OfflineQueueItem::new("location.created", variant.to_string());
         let error = queue
             .apply_remote_atomic(&store, &item)
             .expect_err("a single-field divergence must not be receipt-suppressed");
@@ -9089,7 +9089,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
     // currency spelling and the origin's primary flag: benign.
     let twin = OfflineQueueItem::new(
         "location.created",
-        &serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
+        serde_json::json!({"id": "loc-div-1", "name": "Branch One Renamed",
             "address": "1 Main St", "tax_id": "TAX-1", "currency": "idr",
             "timezone": "Asia/Jakarta", "is_primary": true,
             "created_at": "2025-06-02T10:00:00.000Z",
@@ -9121,7 +9121,7 @@ fn differing_location_created_redelivery_conflicts_despite_the_effect_receipt() 
         .unwrap();
     let legacy_divergent = OfflineQueueItem::new(
         "location.created",
-        &serde_json::json!({"id": "loc-div-legacy", "name": "Legacy One",
+        serde_json::json!({"id": "loc-div-legacy", "name": "Legacy One",
             "address": "1 Main St", "tax_id": "TAX-1", "currency": "USD",
             "timezone": "Asia/Jakarta", "is_primary": false,
             "created_at": born, "updated_at": born})
@@ -9185,7 +9185,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.created",
-                    &profile("Branch One", "IDR", born, born),
+                    profile("Branch One", "IDR", born, born),
                 ),
             )
             .unwrap()
@@ -9198,7 +9198,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.updated",
-                    &profile("Branch One", "IDR", born, born),
+                    profile("Branch One", "IDR", born, born),
                 ),
             )
             .unwrap(),
@@ -9207,10 +9207,8 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
 
     // Same version stamp, different currency: divergence, not a
     // stale replay. The upsert alone would keep-first silently.
-    let same_version = OfflineQueueItem::new(
-        "location.updated",
-        &profile("Branch One", "USD", born, born),
-    );
+    let same_version =
+        OfflineQueueItem::new("location.updated", profile("Branch One", "USD", born, born));
     let error = queue
         .apply_remote_atomic(&store, &same_version)
         .expect_err("a same-version differing update must not be silently keep-firsted");
@@ -9229,7 +9227,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
     // overwrite the landed profile wholesale either.
     let other_incarnation = OfflineQueueItem::new(
         "location.updated",
-        &profile(
+        profile(
             "Other Branch",
             "USD",
             "2025-06-02T10:00:00.000Z",
@@ -9259,7 +9257,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.updated",
-                    &profile(
+                    profile(
                         "Branch One Renamed",
                         "IDR",
                         born,
@@ -9275,7 +9273,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
                 &store,
                 &OfflineQueueItem::new(
                     "location.updated",
-                    &profile("Branch One", "IDR", born, born),
+                    profile("Branch One", "IDR", born, born),
                 ),
             )
             .unwrap(),
@@ -9295,13 +9293,13 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
     // effect key, so the item receipt is the only skip standing.
     let mut final_update = OfflineQueueItem::new(
         "location.updated",
-        &profile("Branch One Final", "IDR", born, "2025-06-01T12:00:00.000Z"),
+        profile("Branch One Final", "IDR", born, "2025-06-01T12:00:00.000Z"),
     );
     final_update.id = "loc-upd-item-1".into();
     assert!(queue.apply_remote_atomic(&store, &final_update).unwrap());
     let mut divergent_redelivery = OfflineQueueItem::new(
         "location.updated",
-        &profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+        profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
     );
     divergent_redelivery.id = "loc-upd-item-1".into();
     let error = queue
@@ -9316,7 +9314,7 @@ fn differing_location_updated_conflicts_instead_of_silent_keep_first() {
     // Conflicts there too instead of the upsert's keep-first.
     let legacy_divergent = OfflineQueueItem::new(
         "location.updated",
-        &profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
+        profile("Branch One Final", "USD", born, "2025-06-01T12:00:00.000Z"),
     );
     assert!(
         matches!(
@@ -10502,7 +10500,7 @@ fn receipted_customer_erasure_still_scrubs_a_row_that_landed_later() {
     let tombstone = |erased_at: &str| {
         OfflineQueueItem::new(
             "customer.erased",
-            &serde_json::json!({"customer_id": "cust-owed-1", "erased_at": erased_at}).to_string(),
+            serde_json::json!({"customer_id": "cust-owed-1", "erased_at": erased_at}).to_string(),
         )
     };
     let stamp = "2026-12-26T00:00:00.000Z";

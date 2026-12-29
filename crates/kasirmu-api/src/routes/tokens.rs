@@ -413,6 +413,11 @@ pub async fn create_token_handler(
     }
 }
 
+// Mint-scope refusal: `(status, error_code, rejected_keys)`, the
+// tuple `resolve_mint_permissions` returns to short-circuit the
+// response (rejected keys empty when the refusal names no key).
+type MintScopeRefusal = (StatusCode, &'static str, Vec<String>);
+
 /// Resolve the mint scope for an admin-key mint (ADR-87 D8/D9
 /// Stage A). Exactly one scope choice may be expressed:
 ///
@@ -444,7 +449,7 @@ pub async fn create_token_handler(
 /// key).
 fn resolve_mint_permissions(
     body: &CreateTokenRequest,
-) -> Result<Option<Vec<String>>, (StatusCode, &'static str, Vec<String>)> {
+) -> Result<Option<Vec<String>>, MintScopeRefusal> {
     let conflict = || {
         (
             StatusCode::UNPROCESSABLE_ENTITY,

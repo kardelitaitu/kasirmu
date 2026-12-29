@@ -22,7 +22,7 @@
 //! that client follows no redirects — a 302 is a delivery failure, so a
 //! public host cannot bounce a request onto an internal one.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 
