@@ -596,12 +596,7 @@ fn snapshot_live_database(db_path: &Path, snapshot: &Path) -> Result<(), CoreErr
             snapshot.display()
         )));
     }
-    let name = snapshot
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let temporary = snapshot.with_file_name(format!("{name}.tmp-{}", uuid::Uuid::now_v7()));
+    let temporary = temp_sibling(snapshot, "tmp");
 
     let staged = match copy_through_wal(db_path, &temporary) {
         Ok(()) => match verify_file(&temporary) {
@@ -683,12 +678,13 @@ fn copy_bytes(db_path: &Path, destination: &Path) -> Result<(), CoreError> {
 
 /// Path of the pre-restore snapshot for a live database.
 pub fn pre_restore_snapshot_path(db_path: &Path) -> PathBuf {
-    let name = db_path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    db_path.with_file_name(format!("{name}{PRE_RESTORE_SUFFIX}"))
+    sibling_with_suffix(db_path, PRE_RESTORE_SUFFIX)
+}
+
+/// `path`'s file name with `suffix` appended, in the same directory.
+fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!("{name}{suffix}"))
 }
 
 /// Whether two paths name the same file on disk.
@@ -755,12 +751,7 @@ pub fn path_targets_live_database(live_db: &Path, path: &Path) -> bool {
 
 /// Path of a sidecar (`-wal` / `-shm`) belonging to a database file.
 fn sidecar_path(db_path: &Path, extension: &str) -> PathBuf {
-    let name = db_path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    db_path.with_file_name(format!("{name}{extension}"))
+    sibling_with_suffix(db_path, extension)
 }
 
 /// Remove the `-wal` / `-shm` companions a WAL open leaves beside a staged or
@@ -838,14 +829,7 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
     //    writes to that path, so staging afterwards copied the just-written
     //    snapshot of the live database over itself: success was reported,
     //    nothing was restored, and the undo copy was destroyed.
-    let temporary = {
-        let name = db_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        db_path.with_file_name(format!("{name}.restore-{}", uuid::Uuid::now_v7()))
-    };
+    let temporary = temp_sibling(db_path, "restore");
     let staged = (|| -> Result<(), CoreError> {
         // Through the WAL, like the snapshot in step 3: a candidate from a
         // crashed terminal may hold its newest commits only in its -wal
@@ -939,34 +923,7 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
             // the operator their data was safe at the exact moment it was not --
             // the worst untruth available during a restore, because it stops them
             // reaching for the snapshot they would need.
-            let rollback: Result<(), String> = if had_live {
-                std::fs::copy(&snapshot, db_path)
-                    .map(|_| ())
-                    .map_err(|copy_err| {
-                        format!(
-                            "the pre-restore snapshot '{}' could NOT be put back ({copy_err})",
-                            snapshot.display()
-                        )
-                    })
-            } else {
-                // No live database existed, so removing the half-swapped file
-                // restores the absent state. `NotFound` IS success here: the goal
-                // was "not there".
-                std::fs::remove_file(db_path)
-                    .or_else(|remove_err| {
-                        if remove_err.kind() == std::io::ErrorKind::NotFound {
-                            Ok(())
-                        } else {
-                            Err(remove_err)
-                        }
-                    })
-                    .map_err(|remove_err| {
-                        format!(
-                            "the partially-written database at '{}' could NOT be removed ({remove_err})",
-                            db_path.display()
-                        )
-                    })
-            };
+            let rollback = rollback_restore(&snapshot, db_path, had_live);
 
             Err(CoreError::Internal(match rollback {
                 Ok(()) if had_live => format!(
@@ -988,6 +945,59 @@ pub fn restore_from(candidate: &Path, db_path: &Path) -> Result<CandidateReport,
             }))
         }
     }
+}
+
+/// Put the pre-restore snapshot back (or restore absence) after a failed swap.
+///
+/// Never a copy over the live path in place: that truncates through any
+/// hard-link alias of the swapped-in file, leaves a torn database if it dies
+/// mid-copy, and pairs the restored main file with the failed candidate's
+/// `-wal`/`-shm` verify sidecars, whose frames the next boot would apply to
+/// the wrong database. Stage beside the live path, clear the sidecars, and
+/// rename over it, like every other promotion in this file. The snapshot is
+/// copied byte for byte, never verified: it may legitimately hold the corrupt
+/// bytes that were the reason for restoring in the first place.
+fn rollback_restore(snapshot: &Path, db_path: &Path, had_live: bool) -> Result<(), String> {
+    let fail = |e: std::io::Error| {
+        format!(
+            "the pre-restore snapshot '{}' could NOT be put back ({e})",
+            snapshot.display()
+        )
+    };
+    if !had_live {
+        let removed = std::fs::remove_file(db_path).or_else(|e| {
+            (e.kind() == std::io::ErrorKind::NotFound)
+                .then_some(())
+                .ok_or(e)
+        });
+        remove_sidecars(db_path);
+        return removed.map_err(|e| {
+            format!(
+                "the partially-written database at '{}' could NOT be removed ({e})",
+                db_path.display()
+            )
+        });
+    }
+    let temporary = temp_sibling(db_path, "rollback");
+    let staged = std::fs::copy(snapshot, &temporary).and_then(|_| {
+        platform_core::file_hardening::harden_file(&temporary)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+    });
+    if let Err(e) = staged {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(fail(e));
+    }
+    remove_sidecars(db_path);
+    std::fs::rename(&temporary, db_path).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        fail(e)
+    })
+}
+
+/// A uniquely-named temporary sibling of `path`, for stage-then-rename writes
+/// in the live database's own directory (same filesystem, so rename is atomic).
+fn temp_sibling(path: &Path, tag: &str) -> PathBuf {
+    sibling_with_suffix(path, &format!(".{tag}-{}", uuid::Uuid::now_v7()))
 }
 
 #[cfg(test)]
