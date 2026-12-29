@@ -16435,7 +16435,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 18532,
+   "lines": 18581,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16818,7 +16818,8 @@
     "Round 362 — the webhook tick's own-port set and the unopenable-store skip (2026-12-30)",
     "The app-lib ceiling, quantified (decision needed)",
     "Round 363 — the fiscal/legal 0% scare, a durable mount, and the app floor ratchet (2026-12-30)",
-    "Floor ratchet: kasirmu-app 50.5 -> 80.0 (6103c199d)"
+    "Floor ratchet: kasirmu-app 50.5 -> 80.0 (6103c199d)",
+    "Round 364 — both enable-audit rollback arms, and a red shell-size gate on HEAD (2026-12-30)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi src still stok struk tauri tmp toko v1"
   },

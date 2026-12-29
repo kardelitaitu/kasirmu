@@ -18529,3 +18529,52 @@ bodies or decorators. Among command shims the highest remaining counts are
 `local_api_webhooks` 31 (93.5%, mostly audit-rollback arms already exercised),
 `desktop_link` 21 (86.0%) and `kds` 17 (94.4%, the `HandleSink` pair plus dead publish
 arms).
+
+## Round 364 — both enable-audit rollback arms, and a red shell-size gate on HEAD (2026-12-30)
+
+**The slice.** `local_api_webhooks.rs` at 550/588 = 93.5% still had the enable door's
+audit-rollback block dark (:417-:429). Enable is fail-closed on audit: the transition
+has already happened, so a failed audit row must restore the *prior* state. Two cases
+appended to `local_api_webhooks_tests.rs` (13 -> 15 green):
+
+**`enable_rolls_a_parked_endpoint_back_when_the_audit_write_fails`** — park the
+endpoint through the door with a pause reason, block every `audit_log` insert with a
+`BEFORE INSERT … RAISE(ABORT)` trigger, then enable: the door errors with
+`endpoint left as it was`, the endpoint is inactive again **and its original pause
+reason survives the revert**.
+
+**`enable_audit_failure_leaves_an_already_active_endpoint_alone`** — the other arm
+(`prior.active == true`): nothing to revert, so only the error surfaces and the
+endpoint stays active with no pause reason.
+
+**Measured (same-filter pair, `local_api_webhooks`):** 550/588 = 93.5% ->
+565/588 = **96.1%** (+15 lines: :417-:429, zero newly dark).
+
+**The commit was blocked by a red HEAD, not by its own content.** The pre-commit
+`verify-shell-size.py` gate failed on the commit tree:
+
+```
+verify-shell-size: desktop_commands measured 8148 vs ceiling 8142 (+6 over) [60 files]
+```
+
+That is true at `git archive HEAD` too (verified in a temp copy), so the drift came
+from the webhook lane's `23453d29b` (real ping/requeue doors) and it blocked **every**
+commit on the branch. The gate's rule is explicit: a shell ceiling may be raised only
+paired with a bridge extraction, otherwise lower the count. Raised ceilings are not
+mine to launder, so the repair lowered the count instead — by deleting provable dead
+code:
+
+- `commands/products_images.rs` carried `resolve_image_path(&tauri::AppHandle, &str)`
+  behind `#[allow(dead_code)]` with the note "retained by the Wave-A S8 extraction
+  contract". No caller exists anywhere in `apps/` or `crates/`; the bridge pipeline
+  reproduces the layout from the injected root. Deleted (`36e43bcb5`).
+- `image_path_under` survives as the shell-side **layout record** the suite pins
+  (`<root>/images/{hash16}.webp`), now `#[cfg(test)]` so it is not dead in the lib.
+
+Measured after: `desktop_commands 8140 vs ceiling 8142 (-2, headroom 2)` — gate OK,
+and the removal also deletes six permanently-dark lines from the app's denominator.
+
+**Trap, third occurrence:** dropping `Manager` from the shim's imports broke the
+sibling tests' `app.path()` with eleven `E0599` errors. The fix is the established
+one — `use tauri::Manager as _;` in the test file only (same repair as `health_tests`
+and `local_api_command_tests`).
