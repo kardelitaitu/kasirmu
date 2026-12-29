@@ -139,7 +139,9 @@ fn capture_in_tx(
         "INSERT INTO webhook_events \
          (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
          VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6) \
-         ON CONFLICT(type, entity_id) WHERE type <> 'ping' DO NOTHING",
+         ON CONFLICT(type, entity_id) \
+         WHERE type IN ('sale.completed', 'sale.voided', 'refund.created') \
+         DO NOTHING",
         params![event_id, event_type, entity_id, store_id, occurred_at, body],
     )?;
     Ok(())

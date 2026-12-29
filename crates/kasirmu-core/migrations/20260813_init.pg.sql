@@ -390,6 +390,15 @@ BEGIN
         EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'users_new', 'users');
     END IF;
 
+    -- 'webhook_events_new' -> 'webhook_events'   (20261230_webhook_stock_product_events.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'webhook_events_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'webhook_events')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'webhook_events_new', 'webhook_events');
+    END IF;
+
     -- 'user_location_access'.'store_id' -> 'location_id'   (20260906_rename_store_to_location.sql)
     IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'user_location_access'
@@ -953,6 +962,11 @@ BEGIN
             ('webhook_endpoints_local', 'last_success_at', 'TEXT', NULL::text, false),
             ('webhook_endpoints_local', 'last_failure_at', 'TEXT', NULL::text, false),
             ('webhook_endpoints_local', 'consecutive_dead_letters', 'BIGINT', '0', true),
+            ('webhook_disabled_intervals', 'id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'endpoint_id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'store_id', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'disabled_from', 'TEXT', NULL::text, true),
+            ('webhook_disabled_intervals', 'disabled_until', 'TEXT', NULL::text, false),
             ('webhook_events', 'id', 'TEXT', NULL::text, true),
             ('webhook_events', 'type', 'TEXT', NULL::text, true),
             ('webhook_events', 'entity_id', 'TEXT', NULL::text, true),
@@ -961,11 +975,6 @@ BEGIN
             ('webhook_events', 'occurred_at', 'TEXT', NULL::text, true),
             ('webhook_events', 'body', 'TEXT', NULL::text, true),
             ('webhook_events', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('webhook_disabled_intervals', 'id', 'TEXT', NULL::text, true),
-            ('webhook_disabled_intervals', 'endpoint_id', 'TEXT', NULL::text, true),
-            ('webhook_disabled_intervals', 'store_id', 'TEXT', NULL::text, true),
-            ('webhook_disabled_intervals', 'disabled_from', 'TEXT', NULL::text, true),
-            ('webhook_disabled_intervals', 'disabled_until', 'TEXT', NULL::text, false),
             ('exchange_rates', 'id', 'TEXT', NULL::text, true),
             ('exchange_rates', 'from_currency', 'TEXT', NULL::text, true),
             ('exchange_rates', 'to_currency', 'TEXT', NULL::text, true),
@@ -3625,13 +3634,24 @@ CREATE TABLE IF NOT EXISTS webhook_endpoints_local (
         CHECK (consecutive_dead_letters >= 0)
 );
 
-CREATE TABLE IF NOT EXISTS webhook_events (
+CREATE TABLE IF NOT EXISTS webhook_disabled_intervals (
+    id             TEXT PRIMARY KEY,  -- UUID v4
+    endpoint_id    TEXT NOT NULL CHECK (length(endpoint_id) > 0),
+    store_id       TEXT NOT NULL CHECK (length(store_id) > 0),
+    disabled_from  TEXT NOT NULL,
+    disabled_until TEXT,              -- NULL while still disabled
+    CHECK (disabled_until IS NULL OR disabled_until >= disabled_from)
+);
+
+CREATE TABLE IF NOT EXISTS "webhook_events" (
     id            TEXT PRIMARY KEY,  -- evt_<uuid v7>
     type          TEXT NOT NULL
         CHECK (type IN ('sale.completed', 'sale.voided',
-                        'refund.created', 'ping')),
+                        'refund.created', 'ping',
+                        'stock.changed', 'stock.low',
+                        'product.updated', 'product.deleted')),
     entity_id     TEXT NOT NULL CHECK (length(entity_id) > 0),
-    -- Ping target only; NULL for the three money events. No FK:
+    -- Ping target only; NULL for money and v1.1 events. No FK:
     -- the registry is authoritative in the global DB, so this
     -- store-DB copy of that table is empty by design.
     endpoint_id   TEXT,
@@ -3643,16 +3663,8 @@ CREATE TABLE IF NOT EXISTS webhook_events (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_webhook_events_type_entity
-    ON webhook_events(type, entity_id) WHERE type <> 'ping';
-
-CREATE TABLE IF NOT EXISTS webhook_disabled_intervals (
-    id             TEXT PRIMARY KEY,  -- UUID v4
-    endpoint_id    TEXT NOT NULL CHECK (length(endpoint_id) > 0),
-    store_id       TEXT NOT NULL CHECK (length(store_id) > 0),
-    disabled_from  TEXT NOT NULL,
-    disabled_until TEXT,              -- NULL while still disabled
-    CHECK (disabled_until IS NULL OR disabled_until >= disabled_from)
-);
+    ON webhook_events(type, entity_id)
+    WHERE type IN ('sale.completed', 'sale.voided', 'refund.created');
 
 CREATE TABLE IF NOT EXISTS exchange_rates (
     id              TEXT PRIMARY KEY,
