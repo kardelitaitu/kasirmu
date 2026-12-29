@@ -59,9 +59,11 @@ pub const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 /// `Retry-After` honoured up to this cap (D7).
 pub const RETRY_AFTER_CAP: Duration = Duration::from_secs(3600);
 
-/// Delivered rows (and their then-unreferenced events) prune
-/// after this retention.
-pub const DELIVERED_RETENTION: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Terminal rows (delivered, dead-lettered, cancelled) and their
+/// then-unreferenced events prune after this retention. The
+/// dead-letter arm is also the requeue window: inside it a dead
+/// letter and its event are kept for manual requeue (D3/D7).
+pub const TERMINAL_RETENTION: Duration = Duration::from_secs(30 * 24 * 3600);
 
 /// Drain knobs the shell supplies per tick.
 #[derive(Debug, Clone)]
@@ -567,14 +569,25 @@ fn record_outcome(
 }
 
 fn prune(store: &Connection, now: DateTime<Utc>) -> Result<(), DeliveryError> {
-    let cutoff = fmt_ts(now - chrono::Duration::from_std(DELIVERED_RETENTION).unwrap_or_default());
+    let cutoff = fmt_ts(now - chrono::Duration::from_std(TERMINAL_RETENTION).unwrap_or_default());
+    // Terminal rows prune past the retention: delivered by its
+    // delivery time, dead-lettered/cancelled by the transition
+    // that parked them there (updated_at, stamped by every
+    // dead-letter and cancel write; a requeue moves the row back
+    // to pending, out of this delete entirely). Pending and
+    // delivering rows never prune — a parked delivery resumes
+    // inside its age window however long the endpoint was off,
+    // and the sweep, not the prune, dead-letters it past 7 days.
     store.execute(
-        "DELETE FROM webhook_deliveries WHERE status='delivered' AND delivered_at < ?1",
+        "DELETE FROM webhook_deliveries \
+         WHERE (status='delivered' AND delivered_at < ?1) \
+            OR (status IN ('dead_letter', 'cancelled') AND updated_at < ?1)",
         [&cutoff],
     )?;
-    // Events prune only when nothing references them: a pending or
-    // dead-lettered delivery inside its requeue window keeps its
-    // event (D3).
+    // Events prune only when nothing references them: a pending
+    // delivery, or a dead letter still inside its requeue window
+    // (not yet past the retention above), keeps its event however
+    // old the event itself is (D3).
     store.execute(
         "DELETE FROM webhook_events WHERE occurred_at < ?1 \
          AND id NOT IN (SELECT event_id FROM webhook_deliveries)",

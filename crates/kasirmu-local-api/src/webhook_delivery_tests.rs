@@ -715,3 +715,188 @@ async fn licence_pause_is_not_a_disable_window() {
     drain_repeatedly(&f, &sender, t0 + chrono::Duration::seconds(30), 4).await;
     assert_eq!(sent_ids(&sender), ["evt_1", "evt_2"]);
 }
+
+// ── ADR-89 residual (3): terminal-row prune ───────────────────────
+
+#[allow(clippy::too_many_arguments)]
+fn insert_delivery(
+    f: &Fixture,
+    id: &str,
+    event_id: &str,
+    status: &str,
+    updated_at: DateTime<Utc>,
+    window_started_at: DateTime<Utc>,
+    next_attempt_at: DateTime<Utc>,
+) {
+    f.store
+        .execute(
+            "INSERT INTO webhook_deliveries \
+             (id, endpoint_id, event_id, status, attempts, next_attempt_at, \
+              lease_until, last_error, window_started_at, delivered_at, \
+              created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, 1, ?5, NULL, NULL, ?6, NULL, ?7, ?7)",
+            rusqlite::params![
+                id,
+                f.endpoint_id,
+                event_id,
+                status,
+                ts(next_attempt_at),
+                ts(window_started_at),
+                ts(updated_at),
+            ],
+        )
+        .unwrap();
+}
+
+fn event_exists(store: &Connection, event_id: &str) -> bool {
+    store
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM webhook_events WHERE id = ?1)",
+            [event_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 1
+}
+
+#[tokio::test]
+async fn prune_terminal_rows_after_30_days_keeps_live_and_recent() {
+    // D3/D7: dead_letter/cancelled prune after the same 30-day
+    // retention as delivered; pending/delivering never prune, and
+    // an event referenced by a recent dead letter (inside its
+    // requeue window) is kept however old the event is.
+    let f = fixture();
+    let t0 = now();
+    let days = |d: i64| t0 - chrono::Duration::days(d);
+    for (event, entity) in [
+        ("evt_dead_old", "s1"),
+        ("evt_dead_recent", "s2"),
+        ("evt_dead_edge", "s3"),
+        ("evt_cancel_old", "s4"),
+        ("evt_cancel_recent", "s5"),
+        ("evt_pending", "s6"),
+        ("evt_delivering", "s7"),
+    ] {
+        // Occurred before endpoint creation: fan-out skips these,
+        // so only the rows inserted below exist.
+        insert_event(&f.store, event, "sale.completed", entity, days(40));
+    }
+    insert_delivery(
+        &f,
+        "d1",
+        "evt_dead_old",
+        "dead_letter",
+        days(31),
+        days(38),
+        days(31),
+    );
+    insert_delivery(
+        &f,
+        "d2",
+        "evt_dead_recent",
+        "dead_letter",
+        days(1),
+        days(8),
+        days(1),
+    );
+    insert_delivery(
+        &f,
+        "d3",
+        "evt_dead_edge",
+        "dead_letter",
+        days(30),
+        days(37),
+        days(30),
+    );
+    insert_delivery(
+        &f,
+        "d4",
+        "evt_cancel_old",
+        "cancelled",
+        days(31),
+        days(38),
+        days(31),
+    );
+    insert_delivery(
+        &f,
+        "d5",
+        "evt_cancel_recent",
+        "cancelled",
+        days(1),
+        days(8),
+        days(1),
+    );
+    insert_delivery(
+        &f,
+        "d6",
+        "evt_pending",
+        "pending",
+        days(40),
+        days(1),
+        t0 + chrono::Duration::hours(1),
+    );
+    insert_delivery(
+        &f,
+        "d7",
+        "evt_delivering",
+        "delivering",
+        days(40),
+        days(1),
+        days(1),
+    );
+    f.store
+        .execute(
+            "UPDATE webhook_deliveries SET lease_until = ?1 WHERE id = 'd7'",
+            [ts(t0 + chrono::Duration::hours(1))],
+        )
+        .unwrap();
+    let sender = Arc::new(RecordingSender::default());
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), t0)
+        .await
+        .unwrap();
+    assert!(sender.sent().is_empty());
+    assert_eq!(
+        status_of(&f.store, "evt_dead_old"),
+        None,
+        "old dead letter pruned"
+    );
+    assert_eq!(
+        status_of(&f.store, "evt_cancel_old"),
+        None,
+        "old cancelled pruned"
+    );
+    assert_eq!(
+        status_of(&f.store, "evt_dead_recent").as_deref(),
+        Some("dead_letter"),
+        "recent dead letter kept for requeue"
+    );
+    assert_eq!(
+        status_of(&f.store, "evt_dead_edge").as_deref(),
+        Some("dead_letter"),
+        "exactly at retention is not past it"
+    );
+    assert_eq!(
+        status_of(&f.store, "evt_cancel_recent").as_deref(),
+        Some("cancelled")
+    );
+    assert_eq!(
+        status_of(&f.store, "evt_pending").as_deref(),
+        Some("pending"),
+        "pending never prunes"
+    );
+    assert_eq!(
+        status_of(&f.store, "evt_delivering").as_deref(),
+        Some("delivering"),
+        "delivering never prunes"
+    );
+    assert!(
+        !event_exists(&f.store, "evt_dead_old"),
+        "unreferenced old event pruned"
+    );
+    assert!(!event_exists(&f.store, "evt_cancel_old"));
+    assert!(
+        event_exists(&f.store, "evt_dead_recent"),
+        "event with a recent dead letter kept"
+    );
+    assert!(event_exists(&f.store, "evt_pending"));
+}
