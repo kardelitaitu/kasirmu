@@ -2036,3 +2036,474 @@ async fn extending_7_8_recipes_run_verbatim_against_real_lan_bind() {
         "python recipe reads the seeded sale over verified TLS"
     );
 }
+
+// ── Coverage slice C: refusal arms ──────────────────────────────────
+
+/// Each bind-failure kind names a different operator remedy:
+/// DHCP-moved address, port held by another process, permission,
+/// and the generic fallback carrying the OS error.
+#[test]
+fn bind_failure_message_names_each_kind() {
+    for (kind, needle) in [
+        (std::io::ErrorKind::AddrNotAvailable, "not assigned"),
+        (std::io::ErrorKind::AddrInUse, "already in use"),
+        (std::io::ErrorKind::PermissionDenied, "permission"),
+        (std::io::ErrorKind::Other, "binding failed"),
+    ] {
+        let err = std::io::Error::new(kind, "synthetic");
+        let msg = bind_failure_message("cannot start LAN mode", ip(LAN_BIND), 3100, &err);
+        assert!(msg.contains("cannot start LAN mode"), "{msg}");
+        assert!(msg.contains("192.168.1.50:3100"), "{msg}");
+        assert!(msg.contains(needle), "kind {kind:?}: {msg}");
+    }
+}
+
+/// Stored settings values are read leniently where the save door
+/// is strict: only `1`/`true` enable, a garbage bind is preserved
+/// for the UI to show and repair, and an out-of-range port falls
+/// back to the default instead of binding a privileged port.
+#[test]
+fn read_lan_settings_value_matrix() {
+    let conn = migrated_conn();
+    for (raw, enabled) in [
+        ("1", true),
+        ("true", true),
+        (" true ", true),
+        ("TRUE", false),
+        ("yes", false),
+        ("2", false),
+        ("", false),
+    ] {
+        kasirmu_core::Settings::set(&conn, SETTINGS_LAN_ENABLED, raw).unwrap();
+        assert_eq!(
+            read_lan_settings(&conn).unwrap().enabled,
+            enabled,
+            "enabled={raw:?}"
+        );
+    }
+    for (raw, port) in [
+        (" 3200 ", 3200),
+        ("1024", 1024),
+        ("65535", 65535),
+        ("0", DEFAULT_LAN_PORT),
+        ("1023", DEFAULT_LAN_PORT),
+        ("65536", DEFAULT_LAN_PORT),
+        ("-1", DEFAULT_LAN_PORT),
+        ("3100.5", DEFAULT_LAN_PORT),
+    ] {
+        kasirmu_core::Settings::set(&conn, SETTINGS_LAN_PORT, raw).unwrap();
+        assert_eq!(read_lan_settings(&conn).unwrap().port, port, "port={raw:?}");
+    }
+    // A stored garbage bind reads back (trimmed) so Settings can
+    // show and repair it; validation is the save/start doors' job.
+    kasirmu_core::Settings::set(&conn, SETTINGS_LAN_BIND, " kasirmu.local ").unwrap();
+    assert_eq!(
+        read_lan_settings(&conn).unwrap().bind.as_deref(),
+        Some("kasirmu.local")
+    );
+}
+
+/// The start-time re-validation doors, directly: an empty or
+/// whitespace secret refuses, and a hand-built config cannot
+/// smuggle a public bind, the terminal port, or a privileged port.
+#[test]
+fn refuse_empty_secret_and_revalidate_config_direct() {
+    assert!(refuse_empty_secret("").is_err());
+    assert!(refuse_empty_secret("   ").is_err());
+    assert!(refuse_empty_secret("install-secret").is_ok());
+
+    for (bind, port) in [
+        ("8.8.8.8", 3100),
+        ("127.0.0.1", 3100),
+        (LAN_BIND, 9180),
+        (LAN_BIND, 80),
+        (LAN_BIND, 0),
+    ] {
+        assert!(
+            revalidate_config(LanConfig {
+                bind: ip(bind),
+                port
+            })
+            .is_err(),
+            "bind={bind} port={port} must refuse at start"
+        );
+    }
+    assert_eq!(
+        revalidate_config(LanConfig {
+            bind: ip(LAN_BIND),
+            port: 3100
+        })
+        .unwrap(),
+        LanConfig {
+            bind: ip(LAN_BIND),
+            port: 3100
+        }
+    );
+}
+
+struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for DropFlag {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// A handle whose serve/flusher tasks park forever, so stop paths
+/// are exercised without a socket. Returns the handle, the
+/// shutdown receiver, and the task/flusher drop flags.
+#[allow(clippy::type_complexity)]
+fn manual_lan_handle(
+    bind: IpAddr,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+) -> (
+    LanApiHandle,
+    tokio::sync::oneshot::Receiver<()>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    let task_dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flusher_dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let task = tokio::spawn({
+        // Constructed before the spawn so an abort that lands
+        // before the first poll still drops the flag.
+        let flag = DropFlag(task_dropped.clone());
+        async move {
+            let _flag = flag;
+            std::future::pending::<()>().await;
+        }
+    });
+    let flusher = tokio::spawn({
+        let flag = DropFlag(flusher_dropped.clone());
+        async move {
+            let _flag = flag;
+            std::future::pending::<()>().await;
+        }
+    });
+    let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    (
+        LanApiHandle {
+            bind,
+            port: DEFAULT_LAN_PORT,
+            base_url: format!("https://{bind}:{DEFAULT_LAN_PORT}/api/v1"),
+            fingerprint: "AA:BB".to_string(),
+            fingerprint_sha256: "aabb".to_string(),
+            cert_pem: "-----BEGIN CERTIFICATE-----\n".to_string(),
+            store_id: STORE_ID.to_string(),
+            shutdown,
+            task,
+            audit,
+            flusher: Some(flusher),
+        },
+        shutdown_rx,
+        task_dropped,
+        flusher_dropped,
+    )
+}
+
+async fn wait_dropped(flag: &std::sync::Arc<std::sync::atomic::AtomicBool>, what: &str) {
+    let waited = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !flag.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(waited.is_ok(), "{what} must be aborted, not abandoned");
+}
+
+/// `record_security_event` writes through the handle's own sink
+/// (detail capped), is a no-op without one, and the sync `stop`
+/// signals shutdown and aborts both tasks.
+#[tokio::test]
+async fn record_security_event_and_sync_stop_on_manual_handle() {
+    let collector = Arc::new(SecurityCollector::default());
+    let (handle, mut shutdown_rx, task_dropped, flusher_dropped) = manual_lan_handle(
+        ip(LAN_BIND),
+        Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>),
+    );
+    handle.record_security_event("lan_disabled", &"x".repeat(300));
+    let events = collector.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "lan_disabled");
+    assert_eq!(events[0].surface, "lan");
+    assert_eq!(events[0].peer_ip, None);
+    assert_eq!(events[0].count, 1);
+    assert_eq!(events[0].first_at, events[0].last_at);
+    assert_eq!(
+        events[0].detail.as_deref().map(|d| d.chars().count()),
+        Some(256),
+        "detail capped at 256 chars"
+    );
+
+    handle.stop();
+    assert!(shutdown_rx.try_recv().is_ok(), "shutdown signalled");
+    wait_dropped(&task_dropped, "serve task").await;
+    wait_dropped(&flusher_dropped, "summary flusher").await;
+
+    // No sink: recording is a silent no-op, stop still works.
+    let (handle, _rx, task_dropped, _flusher_dropped) = manual_lan_handle(ip(LAN_BIND), None);
+    handle.record_security_event("cert_rotated", "detail");
+    handle.stop();
+    wait_dropped(&task_dropped, "serve task").await;
+}
+
+/// `stop_async` aborts a serve task that ignores the graceful
+/// signal after its bounded window, flusher included, so an
+/// immediate re-bind cannot race a zombie listener.
+#[tokio::test]
+async fn stop_async_aborts_stuck_task_and_flusher() {
+    let (handle, _rx, task_dropped, flusher_dropped) = manual_lan_handle(ip(LAN_BIND), None);
+    tokio::time::timeout(std::time::Duration::from_secs(15), handle.stop_async())
+        .await
+        .expect("stop_async returns after its bounded graceful window");
+    wait_dropped(&task_dropped, "stuck serve task").await;
+    wait_dropped(&flusher_dropped, "summary flusher").await;
+}
+
+/// Identity/key preparation refuses every unusable global DB
+/// before anything binds: missing directory, directory-as-file,
+/// unmigrated file, corrupt rows, and a SAN-moved bind.
+#[test]
+fn prepare_identity_and_keys_refuses_bad_global_db() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-lan-prepare-faults");
+    let bind = ip(LAN_BIND);
+    let refused =
+        |path: PathBuf| match prepare_identity_and_keys(&ApiKeyMount::new(path, STORE_ID), bind) {
+            Ok(_) => panic!("unusable global DB must refuse"),
+            Err(e) => e,
+        };
+
+    let err = refused(scratch.path().join("no-such-dir").join("global.db"));
+    assert!(err.contains("opening global database"), "{err}");
+    let err = refused(scratch.path().to_path_buf());
+    assert!(!err.is_empty());
+
+    // A file that was never migrated has no settings table: the
+    // identity read fault refuses instead of minting over it.
+    let err = refused(scratch.path().join("unmigrated.db"));
+    assert!(err.contains("LAN TLS identity refused"), "{err}");
+
+    // Corrupt stored rows refuse with the rotate remedy.
+    let corrupt_path = scratch.path().join("corrupt.db");
+    {
+        let mut conn = rusqlite::Connection::open(&corrupt_path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+        kasirmu_core::Settings::set(&conn, tls_identity::SETTINGS_LAN_TLS_CERT, "garbage").unwrap();
+        kasirmu_core::Settings::set(&conn, tls_identity::SETTINGS_LAN_TLS_KEY, "garbage").unwrap();
+    }
+    let err = refused(corrupt_path);
+    assert!(err.contains("rotate"), "{err}");
+
+    // Identity minted for another bind: SAN mismatch refuses.
+    let moved_path = scratch.path().join("moved.db");
+    {
+        let mut conn = rusqlite::Connection::open(&moved_path).unwrap();
+        kasirmu_core::migrations::run(&mut conn).unwrap();
+        tls_identity::load_or_create_identity(&conn, ip("192.168.1.51")).unwrap();
+    }
+    let err = refused(moved_path);
+    assert!(err.contains("does not cover"), "{err}");
+}
+
+/// The lifecycle audit helpers' quiet arms: no event when nothing
+/// was created, no sink, and the IPv6 detail spelling.
+#[tokio::test]
+async fn lifecycle_audit_helpers_quiet_arms() {
+    let conn = migrated_conn();
+    let identity = tls_identity::load_or_create_identity(&conn, ip(LAN_BIND)).unwrap();
+    let collector = Arc::new(SecurityCollector::default());
+    let sink: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>> =
+        Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>);
+
+    // Not created (a load, not a mint): no cert_generated event.
+    record_cert_generated(&sink, &identity, false);
+    assert!(collector.take().is_empty());
+    // Created but no sink: nothing to write to, no panic.
+    record_cert_generated(&None, &identity, true);
+    // Created with a sink: fingerprint detail.
+    record_cert_generated(&sink, &identity, true);
+    let events = collector.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "cert_generated");
+    assert_eq!(
+        events[0].detail.as_deref(),
+        Some(identity.fingerprint_sha256().as_str())
+    );
+
+    // A refused start with no sink records nowhere; with a sink
+    // the detail is capped.
+    record_lan_start(&None, &Err::<LanApiHandle, String>("boom".to_string()));
+    record_lan_start(&sink, &Err::<LanApiHandle, String>("y".repeat(300)));
+    let events = collector.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "lan_start_failed");
+    assert_eq!(
+        events[0].detail.as_deref().map(|d| d.chars().count()),
+        Some(256)
+    );
+
+    // IPv6 bind detail is bracketed in the lan_enabled event.
+    let (handle, _rx, _task, _flusher) = manual_lan_handle(ip("fd00::1"), None);
+    record_lan_start(&sink, &Ok(handle));
+    let events = collector.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "lan_enabled");
+    assert_eq!(events[0].detail.as_deref(), Some("[fd00::1]:3100"));
+}
+
+/// Restart edges without a socket: both starts failing surfaces
+/// the original error annotated with the rollback failure, a
+/// loopback failure never attempts the LAN future, and disabled
+/// surfaces restart to nothing.
+#[tokio::test]
+async fn restart_failure_edges_without_sockets() {
+    let mut servers = LocalApiServers::default();
+    servers.stop_all_async().await;
+
+    let err = servers
+        .restart_lan(
+            async { Err::<LanApiHandle, String>("new bind exploded".to_string()) },
+            Some(async { Err::<LanApiHandle, String>("old bind gone".to_string()) }),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("new bind exploded"), "original: {err}");
+    assert!(err.contains("old bind gone"), "rollback named: {err}");
+    assert!(err.contains("LAN mode is down"), "{err}");
+    assert!(servers.lan.is_none());
+
+    // Loopback failure: the LAN future is never polled, so a
+    // half-switched register cannot serve the new store on LAN.
+    let lan_polled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let err = servers
+        .restart_all(
+            async { Err::<Option<LocalApiHandle>, String>("loopback down".to_string()) },
+            {
+                let lan_polled = lan_polled.clone();
+                async move {
+                    lan_polled.store(true, std::sync::atomic::Ordering::Release);
+                    Ok::<Option<LanApiHandle>, String>(None)
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(err.contains("loopback down"), "{err}");
+    assert!(
+        !lan_polled.load(std::sync::atomic::Ordering::Acquire),
+        "LAN start must not be attempted after a loopback failure"
+    );
+    assert!(servers.loopback.is_none() && servers.lan.is_none());
+
+    // Both surfaces disabled: restart succeeds with nothing up.
+    servers
+        .restart_all(
+            async { Ok::<Option<LocalApiHandle>, String>(None) },
+            async { Ok::<Option<LanApiHandle>, String>(None) },
+        )
+        .await
+        .unwrap();
+    assert!(servers.loopback.is_none() && servers.lan.is_none());
+}
+
+/// An IPv6 ULA bind serves with a bracketed base URL and audit
+/// detail, through the production mount on the test seam.
+#[tokio::test]
+async fn ipv6_lan_start_base_url_and_audit_detail() {
+    let fx = fixture("kasirmu-local-api-lan-ipv6").await;
+    let collector = Arc::new(SecurityCollector::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let handle = start_lan_on_listener(
+        fx.api_db.clone(),
+        fx.api_path.clone(),
+        fx.dir.join("images"),
+        fx.secret.clone(),
+        Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>),
+        ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
+        LanConfig {
+            bind: ip("fd00::1"),
+            port: DEFAULT_LAN_PORT,
+        },
+        paid_tier(),
+        listener,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        handle.base_url,
+        format!("https://[fd00::1]:{}/api/v1", handle.port)
+    );
+    let events = collector.take();
+    let enabled = events
+        .iter()
+        .find(|e| e.kind == "lan_enabled")
+        .expect("lan_enabled recorded");
+    assert_eq!(
+        enabled.detail.as_deref(),
+        Some(format!("[fd00::1]:{}", handle.port).as_str())
+    );
+    handle.stop_async().await;
+}
+
+/// The test seam refuses exactly like production start — empty
+/// secret and public bind — and audits each refusal.
+#[tokio::test]
+async fn start_lan_on_listener_refuses_empty_secret_and_public_bind() {
+    let fx = fixture("kasirmu-local-api-lan-seam-refusals").await;
+    let collector = Arc::new(SecurityCollector::default());
+    for (secret, bind) in [
+        ("   ".to_string(), LAN_BIND),
+        (fx.secret.clone(), "8.8.8.8"),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let result = start_lan_on_listener(
+            fx.api_db.clone(),
+            fx.api_path.clone(),
+            fx.dir.join("images"),
+            secret,
+            Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>),
+            ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
+            LanConfig {
+                bind: ip(bind),
+                port: DEFAULT_LAN_PORT,
+            },
+            paid_tier(),
+            listener,
+        )
+        .await;
+        assert!(result.is_err(), "bind={bind} must refuse through the seam");
+    }
+    let events = collector.take();
+    assert_eq!(events.len(), 2, "each refusal audited: {events:?}");
+    assert!(events.iter().all(|e| e.kind == "lan_start_failed"));
+}
+
+/// An image directory that cannot be created refuses the start
+/// before serving, naming the step.
+#[tokio::test]
+async fn lan_start_refuses_uncreatable_image_dir() {
+    let fx = fixture("kasirmu-local-api-lan-image-dir").await;
+    let blocker = fx.dir.join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let err = match start_lan_on_listener(
+        fx.api_db.clone(),
+        fx.api_path.clone(),
+        blocker.join("images"),
+        fx.secret.clone(),
+        None,
+        ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
+        LanConfig {
+            bind: ip(LAN_BIND),
+            port: DEFAULT_LAN_PORT,
+        },
+        paid_tier(),
+        listener,
+    )
+    .await
+    {
+        Ok(_) => panic!("an uncreatable image dir must refuse the start"),
+        Err(e) => e,
+    };
+    assert!(err.contains("creating image dir"), "{err}");
+}

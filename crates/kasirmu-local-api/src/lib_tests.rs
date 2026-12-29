@@ -2076,3 +2076,478 @@ async fn mint_token_scoped_carries_permissions_claim() {
         .unwrap();
     assert_eq!(claims.permissions, None);
 }
+
+// ── Coverage slice C: refusal arms ──────────────────────────────────
+
+/// `serves` answers only for the store the handle actually
+/// serves; a bare `start` handle (unknown store) serves nothing
+/// by this test, and the sync `stop` aborts the serve task.
+#[tokio::test]
+async fn handle_serves_and_sync_stop() {
+    struct DropFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
+    let task = tokio::spawn({
+        // Constructed before the spawn so an abort that lands
+        // before the first poll still drops the flag.
+        let flag = DropFlag(dropped.clone());
+        async move {
+            let _flag = flag;
+            std::future::pending::<()>().await;
+        }
+    });
+    let handle = LocalApiHandle {
+        port: 3099,
+        base_url: "http://127.0.0.1:3099/api/v1".to_string(),
+        store_id: Some("store-a".to_string()),
+        shutdown,
+        task,
+    };
+    assert!(handle.serves("store-a"));
+    assert!(!handle.serves("store-b"));
+    assert!(!handle.serves(""));
+    handle.stop();
+    assert!(shutdown_rx.try_recv().is_ok(), "shutdown signalled");
+    let aborted = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !dropped.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(aborted.is_ok(), "sync stop aborts the serve task");
+
+    let (shutdown, _rx) = oneshot::channel::<()>();
+    let bare = LocalApiHandle {
+        port: 0,
+        base_url: String::new(),
+        store_id: None,
+        shutdown,
+        task: tokio::spawn(async {}),
+    };
+    assert!(
+        !bare.serves("store-a"),
+        "unknown serving store serves nothing"
+    );
+    bare.stop_async().await;
+}
+
+/// The dedicated global connection carries the same pragmas as
+/// the store connections, and an unopenable path refuses naming
+/// the path instead of serving against a phantom database.
+#[test]
+fn open_global_connection_pragmas_and_refusals() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-global-conn");
+    let path = scratch.path().join("global.db");
+    let conn = open_global_connection(&path).unwrap();
+    let journal: String = conn
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .unwrap();
+    assert_eq!(journal.to_lowercase(), "wal");
+    let fk: i64 = conn
+        .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+        .unwrap();
+    assert_eq!(fk, 1, "foreign keys enforced");
+    let busy: i64 = conn
+        .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+        .unwrap();
+    assert_eq!(busy, 5000);
+    drop(conn);
+
+    let missing = scratch.path().join("no-such-dir").join("global.db");
+    let err = match open_global_connection(&missing) {
+        Ok(_) => panic!("a global DB in a missing directory must refuse"),
+        Err(e) => e,
+    };
+    assert!(err.contains("global.db"), "path named: {err}");
+    assert!(
+        open_global_connection(scratch.path()).is_err(),
+        "directory refuses"
+    );
+}
+
+/// The owned-connection store door returns a migrated connection
+/// and the exact path it opened, agreeing with the shared wrapper.
+#[test]
+fn open_store_connection_roundtrip() {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-store-conn");
+    let manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    let (conn, path) = open_store_connection(&manager, "default").unwrap();
+    assert!(path.exists(), "store db file created: {}", path.display());
+    let tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'settings'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 1, "connection is migrated");
+    drop(conn);
+
+    let (_shared, shared_path) = open_api_store_connection(&manager, "default").unwrap();
+    assert_eq!(shared_path, path, "both doors open the same store file");
+}
+
+/// Store resolution degrades, never fails: no tables at all, a
+/// whitespace-padded configured id, and a blank setting all land
+/// on the primary store.
+#[test]
+fn store_resolution_degrades_without_tables_or_blank_setting() {
+    let bare = Connection::open_in_memory().unwrap();
+    assert_eq!(primary_store_id(&bare), "default");
+    assert!(!store_exists(&bare, "default"));
+    assert_eq!(resolve_store_id(&bare), "default");
+
+    let global = kasirmu_core::migrations::fresh_db();
+    global
+        .execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) \
+             VALUES ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x')",
+            [],
+        )
+        .unwrap();
+    assert!(store_exists(&global, "store-b"));
+    assert!(!store_exists(&global, ""));
+    assert!(!store_exists(&global, "store-c"));
+
+    kasirmu_core::Settings::set(&global, SETTINGS_STORE, "  store-b  ").unwrap();
+    assert_eq!(
+        resolve_store_id(&global),
+        "store-b",
+        "configured id trimmed"
+    );
+    kasirmu_core::Settings::set(&global, SETTINGS_STORE, "   ").unwrap();
+    assert_eq!(
+        resolve_store_id(&global),
+        "default",
+        "blank setting degrades"
+    );
+}
+
+/// Settings value matrix at the exact boundaries: only the
+/// literal `1` enables, and the port range is inclusive.
+#[test]
+fn enabled_and_port_value_matrix() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    for (raw, enabled) in [("1", true), (" 1", false), ("01", false), ("true", false)] {
+        kasirmu_core::Settings::set(&conn, SETTINGS_ENABLED, raw).unwrap();
+        assert_eq!(is_enabled(&conn).unwrap(), enabled, "enabled={raw:?}");
+    }
+    for (raw, port) in [
+        (" 8080 ", 8080),
+        ("1024", 1024),
+        ("65535", 65535),
+        ("1023", DEFAULT_PORT),
+        ("65536", DEFAULT_PORT),
+        ("0", DEFAULT_PORT),
+    ] {
+        kasirmu_core::Settings::set(&conn, SETTINGS_PORT, raw).unwrap();
+        assert_eq!(resolve_port(&conn).unwrap(), port, "port={raw:?}");
+    }
+}
+
+/// `bearer_claims` is the foreign-tenant guard's eyes: anything
+/// that is not a valid Bearer token under this secret is `None`,
+/// never an error that would change the router's 401 taxonomy.
+#[tokio::test]
+async fn bearer_claims_matrix() {
+    let secret = "s".repeat(32);
+    let token = mint_token(&secret, "guard-subject", Some(1)).unwrap().token;
+    let headers_with = |value: axum::http::HeaderValue| {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(axum::http::header::AUTHORIZATION, value);
+        headers
+    };
+
+    assert!(
+        bearer_claims(&axum::http::HeaderMap::new(), &secret)
+            .await
+            .is_none()
+    );
+    for raw in [
+        format!("Basic {token}"),
+        format!("bearer {token}"),
+        "Bearer not-a-token".to_string(),
+        "Bearer ".to_string(),
+    ] {
+        let headers = headers_with(axum::http::HeaderValue::from_str(&raw).unwrap());
+        assert!(
+            bearer_claims(&headers, &secret).await.is_none(),
+            "{raw:?} must not yield claims"
+        );
+    }
+    // A non-UTF8 header value is not a token either.
+    let headers = headers_with(axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+    assert!(bearer_claims(&headers, &secret).await.is_none());
+
+    let headers =
+        headers_with(axum::http::HeaderValue::from_str(&format!("Bearer {token}")).unwrap());
+    let claims = bearer_claims(&headers, &secret)
+        .await
+        .expect("valid bearer");
+    assert_eq!(claims.sub, "guard-subject");
+    assert!(
+        bearer_claims(&headers, &"t".repeat(32)).await.is_none(),
+        "a token under another secret yields no claims"
+    );
+}
+
+/// The host guard's authority fallback and missing-host refusal,
+/// end to end: an absolute-form request names its authority, and
+/// an HTTP/1.0 request with no Host at all is refused by name.
+#[tokio::test]
+async fn host_guard_authority_fallback_and_missing_host() {
+    let (dir, _scratch) = temp_image_dir("host-authority");
+    let db = Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()));
+    let handle = start(db, PathBuf::from(":memory:"), dir, "m".repeat(32), 0)
+        .await
+        .unwrap();
+    let port = handle.port;
+
+    let response = raw_http(
+        port,
+        &format!("GET http://127.0.0.1:{port}/api/v1/health HTTP/1.1\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "loopback authority served: {response}"
+    );
+
+    let response = raw_http(
+        port,
+        "GET http://attacker.example/api/v1/health HTTP/1.1\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        response.starts_with("HTTP/1.1 400") && response.contains("invalid_host"),
+        "foreign authority refused: {response}"
+    );
+
+    let response = raw_http(
+        port,
+        "GET /api/v1/health HTTP/1.0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(
+        response.contains("missing_host"),
+        "host-less request refused by name: {response}"
+    );
+
+    handle.stop_async().await;
+}
+
+/// Rotation faults roll back whole: inside a caller transaction,
+/// and when the key revoke fails, the old secret stays persisted.
+#[test]
+fn rotate_secret_faults_roll_back() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let original = load_or_create_secret(&conn).unwrap();
+
+    conn.execute_batch("BEGIN").unwrap();
+    let err = rotate_secret(&conn).expect_err("rotation inside a transaction must refuse");
+    conn.execute_batch("ROLLBACK").unwrap();
+    assert!(err.contains("persisting"), "{err}");
+    assert_eq!(load_or_create_secret(&conn).unwrap(), original);
+
+    // The revoke half fails: the secret write rolls back with it,
+    // so keys are never left alive under a secret the operator
+    // believes they killed — nor killed under the old one.
+    conn.execute(
+        "INSERT INTO api_keys \
+         (id, name, store_id, key_hash, key_prefix, permissions, \
+          created_at, expires_at, revoked_at, last_used_at, created_by) \
+         VALUES ('key-1', 'sync', 'store-a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'kasir_abcdef', '[\"sales:view\"]', \
+                 '2026-01-01T00:00:00.000Z', NULL, NULL, NULL, 'owner-1')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER refuse_api_key_revoke BEFORE UPDATE ON api_keys \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+    )
+    .unwrap();
+    let err = rotate_secret(&conn).expect_err("a failed revoke must fail the rotation");
+    assert!(err.contains("revoking API keys"), "{err}");
+    assert_eq!(
+        load_or_create_secret(&conn).unwrap(),
+        original,
+        "failed rotation leaves the old secret persisted"
+    );
+
+    // A pre-keys database (no api_keys table) rotates cleanly
+    // with nothing to revoke.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let original = load_or_create_secret(&conn).unwrap();
+    conn.execute_batch("DROP TABLE api_keys").unwrap();
+    let rotated = rotate_secret(&conn).unwrap();
+    assert_eq!(rotated.revoked_api_keys, 0);
+    assert_ne!(rotated.secret, original);
+}
+
+/// The rotation outcome's Debug never carries the fresh secret.
+#[test]
+fn rotated_secret_debug_redacts() {
+    let rotated = RotatedSecret {
+        secret: "fresh-secret-value".to_string(),
+        revoked_api_keys: 3,
+    };
+    let debug = format!("{rotated:?}");
+    assert!(
+        !debug.contains("fresh-secret-value"),
+        "Debug leaked: {debug}"
+    );
+    assert!(debug.contains("redacted"), "{debug}");
+    assert!(debug.contains('3'), "revoked count shown: {debug}");
+}
+
+/// Mint expiry floor: a zero or negative request clamps to one
+/// hour at this door (the IPC mint must not issue a dead token).
+#[tokio::test]
+async fn mint_token_expiry_floor_is_one_hour() {
+    let secret = "f".repeat(32);
+    for hours in [Some(0), Some(-5)] {
+        let resp = mint_token(&secret, "floor", hours).unwrap();
+        let claims = kasirmu_api::auth::validate_token_with_secret(&resp.token, Some(&secret))
+            .await
+            .unwrap();
+        assert_eq!(
+            claims.exp as i64 - claims.iat as i64,
+            3600,
+            "hours={hours:?}"
+        );
+    }
+    let resp = mint_token(&secret, "default", None).unwrap();
+    let claims = kasirmu_api::auth::validate_token_with_secret(&resp.token, Some(&secret))
+        .await
+        .unwrap();
+    assert_eq!(
+        claims.exp as i64 - claims.iat as i64,
+        DEFAULT_TOKEN_HOURS * 3600
+    );
+}
+
+/// The verifier binds before it oracles: revoked/expired keys
+/// bound elsewhere answer WrongStore exactly like a valid one,
+/// an unknown served store refuses everything, and a broken key
+/// table fails closed as Unknown (touch included).
+#[test]
+fn verifier_outcomes_bind_before_oracle_and_fail_closed() {
+    use kasirmu_api::api_key_auth::{ApiKeyOutcome, ApiKeyVerifier as _};
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-verifier");
+    let dir = scratch.path().to_path_buf();
+    let (global_path, store, (live, expired, _other), live_id) = global_with_keys(&dir);
+    let revoked = store
+        .create(api_keys::CreateApiKey {
+            name: "revoked".to_string(),
+            store_id: "store-a".to_string(),
+            permissions: vec!["sales:view".to_string()],
+            expires_at: Some(api_keys::default_expires_at(chrono::Utc::now())),
+            created_by: "owner-1".to_string(),
+            now: chrono::Utc::now(),
+        })
+        .unwrap();
+    assert!(
+        store
+            .revoke(&revoked.metadata.id, chrono::Utc::now())
+            .unwrap()
+    );
+
+    let verifier = StoreApiKeyVerifier {
+        store: Arc::new(store),
+    };
+    match verifier.verify(&live, Some("store-a")) {
+        ApiKeyOutcome::Valid(key) => {
+            assert_eq!(key.key_id, live_id);
+            assert_eq!(key.name, "accounting");
+            assert_eq!(key.permissions, vec!["sales:view".to_string()]);
+        }
+        other => panic!("valid key on its store: {other:?}"),
+    }
+    assert!(matches!(
+        verifier.verify(&live, Some("store-b")),
+        ApiKeyOutcome::WrongStore
+    ));
+    assert!(matches!(
+        verifier.verify(&live, None),
+        ApiKeyOutcome::WrongStore
+    ));
+    assert!(matches!(
+        verifier.verify(&revoked.plaintext, Some("store-a")),
+        ApiKeyOutcome::Revoked
+    ));
+    assert!(matches!(
+        verifier.verify(&revoked.plaintext, Some("store-b")),
+        ApiKeyOutcome::WrongStore
+    ));
+    assert!(matches!(
+        verifier.verify(&expired, Some("store-a")),
+        ApiKeyOutcome::Expired
+    ));
+    assert!(matches!(
+        verifier.verify(&expired, Some("store-b")),
+        ApiKeyOutcome::WrongStore
+    ));
+    assert!(matches!(
+        verifier.verify("kasir_not-a-real-key", Some("store-a")),
+        ApiKeyOutcome::Unknown
+    ));
+    verifier.touch(&live_id);
+
+    // Break the key table under the verifier: verification fails
+    // closed and the touch failure is swallowed, never a grant.
+    let conn = Connection::open(&global_path).unwrap();
+    conn.execute_batch("DROP TABLE api_keys").unwrap();
+    drop(conn);
+    assert!(matches!(
+        verifier.verify(&live, Some("store-a")),
+        ApiKeyOutcome::Unknown
+    ));
+    verifier.touch(&live_id);
+}
+
+/// A key mount whose global DB cannot open refuses the start
+/// before binding, and the port stays free for the retry.
+#[tokio::test]
+async fn start_with_keys_refuses_unopenable_global_db() {
+    let (dir, _scratch) = temp_image_dir("keys-unopenable");
+    let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+    let db = Arc::new(Mutex::new(kasirmu_core::migrations::fresh_db()));
+
+    let err = match start_with_audit_and_keys(
+        db.clone(),
+        PathBuf::from(":memory:"),
+        dir.join("images"),
+        "k".repeat(32),
+        port,
+        None,
+        ApiKeyMount::new(dir.join("no-such-dir").join("global.db"), "store-a"),
+    )
+    .await
+    {
+        Ok(_) => panic!("an unopenable key store must refuse the start"),
+        Err(e) => e,
+    };
+    assert!(err.contains("opening API key store"), "{err}");
+
+    let handle = start(
+        db,
+        PathBuf::from(":memory:"),
+        dir.join("images"),
+        "k".repeat(32),
+        port,
+    )
+    .await
+    .expect("the refused start never bound the port");
+    assert_eq!(handle.port, port);
+    handle.stop_async().await;
+}
