@@ -500,3 +500,24 @@ fn trim_borders_fully_transparent_image_returns_original_with_alpha() {
     assert_eq!(cropped.to_rgba8().get_pixel(0, 0).0[3], 0);
     assert_eq!(cropped.to_rgba8().get_pixel(39, 29).0[3], 0);
 }
+
+#[test]
+fn centre_and_smart_crop_round_the_vertical_offset() {
+    // Mutation survivors: flooring or ceiling the vertical offset
+    // passed because every pinned fixture had even slack. 100x201 ->
+    // 1:1 leaves 101px of slack: centre rounds 50.5 up to row 51
+    // (floor would start at 50), smart rounds 35.35 down to row 35
+    // (ceil would start at 36).
+    let img = image::DynamicImage::ImageRgb8(row_colour_image(100, 201));
+    let target = Some(ImageDimensions::new(1, 1));
+
+    let centre = auto_crop_img(img.clone(), CropMode::CenterCrop, target).unwrap();
+    assert_eq!((centre.width(), centre.height()), (100, 100));
+    assert_eq!(centre.to_rgb8().get_pixel(0, 0).0[0], 51);
+    assert_eq!(centre.to_rgb8().get_pixel(0, 99).0[0], 150);
+
+    let smart = auto_crop_img(img, CropMode::Smart, target).unwrap();
+    assert_eq!((smart.width(), smart.height()), (100, 100));
+    assert_eq!(smart.to_rgb8().get_pixel(0, 0).0[0], 35);
+    assert_eq!(smart.to_rgb8().get_pixel(0, 99).0[0], 134);
+}
