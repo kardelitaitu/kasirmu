@@ -370,6 +370,20 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
                 p.currency
             )));
         }
+        // A padded identity lands verbatim as a row no reader
+        // exact-matches (the queue arms refuse the same shape, and the
+        // twin applier refuses it here too): a padded SKU is a product
+        // purchase-order creation and receiving can never resolve, so
+        // its stock can never land. Refusing keeps the whole snapshot
+        // visible as refused instead of counting a phantom product as
+        // imported.
+        if p.id.as_deref().is_some_and(|id| id.trim() != id) || p.sku.trim() != p.sku {
+            return Err(CoreError::Internal(format!(
+                "snapshot product has whitespace-padded id or sku (id='{}', sku='{}')",
+                p.id.as_deref().unwrap_or_default(),
+                p.sku
+            )));
+        }
         if p.sku.chars().count() > 50 || p.name.chars().count() > 255 {
             return Err(CoreError::Internal(format!(
                 "snapshot product '{}' has oversize sku or name ({} / {} chars, caps 50 / 255)",
@@ -410,6 +424,12 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
                 "snapshot tax rate has blank id or name".to_owned(),
             ));
         }
+        if r.id.trim() != r.id {
+            return Err(CoreError::Internal(format!(
+                "snapshot tax rate has whitespace-padded id '{}'",
+                r.id
+            )));
+        }
     }
     let mut seen_usernames = std::collections::HashSet::new();
     let mut seen_user_ids = std::collections::HashSet::new();
@@ -421,6 +441,13 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
         {
             return Err(CoreError::Internal(format!(
                 "snapshot user '{}' has blank id/username/display_name/role_id",
+                u.username
+            )));
+        }
+        if u.id.as_deref().is_some_and(|id| id.trim() != id) || u.username.trim() != u.username {
+            return Err(CoreError::Internal(format!(
+                "snapshot user has whitespace-padded id or username (id='{}', username='{}')",
+                u.id.as_deref().unwrap_or_default(),
                 u.username
             )));
         }

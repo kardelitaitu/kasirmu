@@ -497,6 +497,42 @@ fn apply_snapshot_rejects_blank_required_fields() {
 }
 
 #[test]
+fn apply_snapshot_rejects_padded_identities() {
+    // Twin parity with platform-sync `import_snapshot_rejects_padded_identities`:
+    // a whitespace-padded identity names no stored row. The upsert lands it
+    // verbatim as a distinct product/user/rate no exact-match reader finds —
+    // for a product that means purchase-order creation (which validates the
+    // trimmed SKU) and receiving (`product_id_by_sku`, exact) can never
+    // resolve it, so stock for that item can never land, while the import
+    // counts the phantom row as written. Refuse before the transaction
+    // opens, whole snapshot, like the blank/duplicate guards above.
+    let cases = [
+        // Padded product SKU.
+        r#"{"version":1,"products":[{"id":"p1","sku":" TEA ","name":"Tea","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#,
+        // Padded product id.
+        r#"{"version":1,"products":[{"id":" p1 ","sku":"TEA","name":"Tea","price_minor":100,"currency":"USD","track_serial":false,"is_active":true}],"tax_rates":[],"users":[]}"#,
+        // Padded tax-rate id.
+        r#"{"version":1,"products":[],"tax_rates":[{"id":" t-1 ","name":"VAT","rate_bps":1100,"is_default":false,"is_inclusive":false}],"users":[]}"#,
+        // Padded username.
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":"u1","username":" bob ","display_name":"Bob","role_id":"cashier","is_active":true}]}"#,
+        // Padded user id.
+        r#"{"version":1,"products":[],"tax_rates":[],"users":[{"id":" u1 ","username":"bob","display_name":"Bob","role_id":"cashier","is_active":true}]}"#,
+    ];
+    for json in cases {
+        let conn = crate::migrations::fresh_db();
+        seed_snapshot_role(&conn, "cashier");
+        let store = Store::new(&conn);
+        assert!(
+            apply_snapshot(&store, &snapshot_from_json(json)).is_err(),
+            "padded identity must refuse: {json}"
+        );
+        assert_eq!(count_rows(&conn, "products"), 0, "{json}");
+        assert_eq!(count_rows(&conn, "tax_rates"), 0, "{json}");
+        assert_eq!(count_rows(&conn, "users"), 0, "{json}");
+    }
+}
+
+#[test]
 fn apply_snapshot_rejects_oversize_sku_and_name() {
     // The local door refuses sku > 50 chars and name > 255 chars; the
     // bulk path must not smuggle in rows no other door would accept.
