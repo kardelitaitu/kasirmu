@@ -785,6 +785,27 @@ async fn unregister_drawer_display_and_scanner_remove_only_their_id() {
     reg.unregister_scanner("never-existed").await;
 }
 
+#[test]
+fn claimed_scanner_ids_evicts_only_port_scanners_on_claimed_ports() {
+    let existing = vec![
+        "scanner:serial:COM7".to_string(),
+        "scanner:bt:COM9".to_string(),
+        "scanner:usb:SN-1".to_string(),
+        "scanner:serial:COM3".to_string(),
+    ];
+    // Case-insensitive, matching port_is_claimed: a profile saved as
+    // "com7" claims the port enumeration called COM7.
+    assert_eq!(
+        claimed_scanner_ids(&existing, &["com7".to_string(), "COM9".to_string()]),
+        ["scanner:serial:COM7", "scanner:bt:COM9"]
+    );
+    assert!(claimed_scanner_ids(&existing, &[]).is_empty());
+    assert!(
+        claimed_scanner_ids(&existing, &["  ".to_string()]).is_empty(),
+        "a blank claim is an unconfigured device, not a claim on every port"
+    );
+}
+
 // ── EDC terminal lifecycle: unregister / loopback / resilient ────────
 
 #[tokio::test]

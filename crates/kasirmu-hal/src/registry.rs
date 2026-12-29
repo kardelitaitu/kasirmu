@@ -357,6 +357,14 @@ impl DriverRegistry {
             })
             .collect();
 
+        // A port claimed since the last enumeration (e.g. the operator
+        // just bound it to a printer in settings) must also evict the
+        // scanner an earlier autodetect bound there: exclusion only
+        // stops new registrations, and a stale scanner entry would keep
+        // offering — and opening — the printer's port.
+        for id in claimed_scanner_ids(&self.scanner_ids().await, claimed) {
+            self.unregister_scanner(&id).await;
+        }
         let mut found = Vec::new();
         for (id, driver) in scanner_registration_plan(usb, serial, bluetooth, claimed) {
             self.register_scanner(&id, driver).await;
@@ -633,6 +641,24 @@ fn scanner_registration_plan<T>(
 /// enumeration and `com7` from a saved profile. Blank entries are not
 /// claims: an unconfigured device records an empty port, which must not
 /// veto every scanner on the machine.
+/// Registered scanner ids whose port is now claimed by another device.
+///
+/// Only the port-derived families (`scanner:serial:<port>`,
+/// `scanner:bt:<port>`) can collide with a configured device; a USB HID
+/// scanner id carries a serial, not a port, and is never evicted here.
+fn claimed_scanner_ids(existing: &[String], claimed: &[String]) -> Vec<String> {
+    existing
+        .iter()
+        .filter(|id| {
+            ["scanner:serial:", "scanner:bt:"]
+                .iter()
+                .find_map(|prefix| id.strip_prefix(prefix))
+                .is_some_and(|port| port_is_claimed(port, claimed))
+        })
+        .cloned()
+        .collect()
+}
+
 fn port_is_claimed(port: &str, claimed: &[String]) -> bool {
     claimed
         .iter()
