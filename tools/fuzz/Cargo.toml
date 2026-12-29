@@ -44,7 +44,7 @@ cargo-fuzz = true
 #   lua-fuzz            - enables lua_sandbox (kasirmu-lua already in base deps).
 [features]
 kasirmu-core-fuzz   = ["dep:kasirmu-core", "kasirmu-core/fuzz", "dep:aead", "dep:aes-gcm", "dep:zstd"]
-kasirmu-plugin-fuzz = ["kasirmu-core-fuzz", "dep:kasirmu-plugin", "dep:toml"]
+kasirmu-plugin-fuzz = ["kasirmu-core-fuzz", "dep:kasirmu-plugin", "dep:toml", "dep:zip"]
 platform-sync-fuzz  = ["kasirmu-core-fuzz", "dep:platform-sync"]
 kasirmu-lan-fuzz    = ["kasirmu-core-fuzz", "dep:kasirmu-lan"]
 lua-fuzz            = []
@@ -91,6 +91,11 @@ serde = "1"
 # production does not ship, so duplicate-key / unknown-field
 # evidence did not transfer to the real door.
 toml = { version = "1.1", optional = true }
+# Direct dep for kasirpkg_parse: its reference oracle opens the same
+# bytes with the zip crate production uses (container layer shared,
+# policy layer re-derived in the harness). Must match the root
+# workspace pin (zip = "4").
+zip = { version = "4", optional = true }
 
 [[bin]]
 name = "sku_parse"

@@ -2,128 +2,456 @@
 //!
 //! Feeds arbitrary bytes to `KasirpkArchive::from_bytes` — the same entry
 //! classification, manifest validation, and resource-limit enforcement that
-//! a future package installer would run over an untrusted archive. The
-//! parser must:
+//! a future package installer would run over an untrusted archive.
 //!
-//!   * never panic on any byte sequence (traversal names, absurd sizes,
-//!     compression-ratio bombs, malformed zip headers),
-//!   * reject path-traversal entries, and
-//!   * enforce the archive resource limits (entry count, compressed /
-//!     uncompressed sizes, compression ratio).
+//! Oracle (strengthened 2026-12-29): the previous target only ran
+//! invariants on `Ok` and discarded every `Err`. That passes a parser
+//! that refuses valid archives, accepts a traversal/reserved/symlink
+//! entry the invariants did not name, swaps or truncates entry bytes,
+//! or misclassifies scripts — as long as nothing panics. The verdict
+//! is now checked exactly, both ways, against an independent
+//! reference computed in the harness:
 //!
-//! A panic here is a real bug in the hardened parser — the fuzz gate in
-//! CI uploads the crashing input as an artifact.
+//! * The harness opens the same bytes with the `zip` crate (the
+//!   container layer is shared; what is under test is the policy
+//!   layer above it) and re-derives the verdict from the documented
+//!   rules: at most 512 central-directory entries (directories
+//!   included in the count, then skipped — but their names are
+//!   sanitised like any other entry), entry-name sanitisation
+//!   (absolute/UNC/drive prefixes, empty/dot/dotdot components,
+//!   Windows-rewritten components, reserved device names including
+//!   `CONIN$`/`CONOUT$` and `COM0`/`LPT0`, control/bidi/Windows-
+//!   illegal characters, decomposed-form names), no duplicate entry
+//!   under exact or case-folded identity, no file/directory ancestor
+//!   collision, exactly one `manifest.json` basename and no
+//!   case-variant lookalike, no case-variant flattened script or
+//!   migration basename, no non-regular unix file type (symlink,
+//!   fifo, device, socket) when a mode is recorded, per-entry caps
+//!   (8 MiB compressed, 16 MiB uncompressed, compression ratio at
+//!   most exactly 100x), 64 MiB total uncompressed, and a manifest
+//!   that is a JSON object without duplicate keys at any depth
+//!   carrying non-blank string `id`/`name`/`version`.
+//! * A reference-invalid archive must refuse; a reference-valid one
+//!   must open, and on `Ok` every observable must match the
+//!   reference exactly: entry names in archive order, classification
+//!   and stored filename, entry bytes by exact name, first-wins
+//!   filename lookup, `scripts()`/`migrations()`, the parsed
+//!   manifest value, and the archive path.
+//!
+//! Known residual the reference deliberately mirrors rather than
+//! widens: decomposed-form detection covers the combining-mark
+//! ranges the parser names; a decomposed name built from marks
+//! outside those ranges (some Hebrew/Arabic/Indic points) is
+//! accepted by both. Widening that honestly needs a normalisation
+//! table, not a longer range list that would refuse scripts whose
+//! marks have no composed form.
 //!
 //! This target requires the `kasirmu-plugin-fuzz` feature:
 //!   `cargo fuzz run --features kasirmu-plugin-fuzz kasirpkg_parse`
+//! Seed corpus: `corpus/kasirpkg_parse/`.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 
-// When kasirmu-plugin-fuzz feature is not enabled, compile a no-op stub so the
-// binary still links cleanly without pulling in kasirmu-plugin's C deps.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+use std::collections::{HashMap, HashSet};
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+use std::io::Read;
+
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+const MAX_ENTRIES: usize = 512;
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+const MAX_ARCHIVE_BYTES: u64 = 128 * 1024 * 1024;
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+const MAX_ENTRY_COMPRESSED: u64 = 8 * 1024 * 1024;
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+const MAX_ENTRY_UNCOMPRESSED: u64 = 16 * 1024 * 1024;
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+const MAX_TOTAL_UNCOMPRESSED: u64 = 64 * 1024 * 1024;
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+const MAX_RATIO: u64 = 100;
+
+/// Reference entry-name sanitisation, from the documented rules.
+/// Returns the normalised (forward-slash) name when acceptable.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_sanitise(name: &str) -> Option<String> {
+    let normalised = name.replace('\\', "/");
+    if normalised.starts_with("//") || normalised.starts_with('/') {
+        return None;
+    }
+    if normalised.len() >= 2 && normalised.as_bytes()[1] == b':' {
+        return None;
+    }
+    if normalised.chars().any(|c| {
+        matches!(c,
+            '\u{300}'..='\u{36f}'
+            | '\u{1ab0}'..='\u{1aff}'
+            | '\u{1dc0}'..='\u{1dff}'
+            | '\u{20d0}'..='\u{20ff}'
+            | '\u{fe20}'..='\u{fe2f}'
+            | '\u{1100}'..='\u{11ff}'
+            | '\u{a960}'..='\u{a97f}'
+            | '\u{d7b0}'..='\u{d7ff}')
+            || c.is_control()
+            || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return None;
+    }
+    for component in normalised.split('/') {
+        if matches!(component, "" | "." | "..")
+            || component.ends_with('.')
+            || component.ends_with(' ')
+            || component.contains(':')
+        {
+            return None;
+        }
+        let stem = component
+            .split('.')
+            .next()
+            .unwrap_or(component)
+            .to_ascii_uppercase();
+        let reserved = matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+        if reserved {
+            return None;
+        }
+    }
+    Some(normalised)
+}
+
+/// Reference manifest parse: strict JSON (duplicate keys refused at
+/// any depth, trailing content refused) plus usable identity.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_manifest(data: &[u8]) -> Option<serde_json::Value> {
+    struct Strict(serde_json::Value);
+
+    impl<'de> serde::Deserialize<'de> for Strict {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct Visitor;
+            impl<'de> serde::de::Visitor<'de> for Visitor {
+                type Value = Strict;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON value without duplicate object keys")
+                }
+                fn visit_bool<E>(self, v: bool) -> Result<Strict, E> {
+                    Ok(Strict(serde_json::Value::Bool(v)))
+                }
+                fn visit_i64<E>(self, v: i64) -> Result<Strict, E> {
+                    Ok(Strict(serde_json::Value::Number(v.into())))
+                }
+                fn visit_u64<E>(self, v: u64) -> Result<Strict, E> {
+                    Ok(Strict(serde_json::Value::Number(v.into())))
+                }
+                fn visit_f64<E>(self, v: f64) -> Result<Strict, E>
+                where
+                    E: serde::de::Error,
+                {
+                    serde_json::Number::from_f64(v)
+                        .map(|n| Strict(serde_json::Value::Number(n)))
+                        .ok_or_else(|| E::custom("invalid manifest number"))
+                }
+                fn visit_str<E>(self, v: &str) -> Result<Strict, E> {
+                    Ok(Strict(serde_json::Value::String(v.to_owned())))
+                }
+                fn visit_string<E>(self, v: String) -> Result<Strict, E> {
+                    Ok(Strict(serde_json::Value::String(v)))
+                }
+                fn visit_none<E>(self) -> Result<Strict, E> {
+                    Ok(Strict(serde_json::Value::Null))
+                }
+                fn visit_unit<E>(self) -> Result<Strict, E> {
+                    Ok(Strict(serde_json::Value::Null))
+                }
+                fn visit_seq<A>(self, mut seq: A) -> Result<Strict, A::Error>
+                where
+                    A: serde::de::SeqAccess<'de>,
+                {
+                    let mut items = Vec::new();
+                    while let Some(item) = seq.next_element::<Strict>()? {
+                        items.push(item.0);
+                    }
+                    Ok(Strict(serde_json::Value::Array(items)))
+                }
+                fn visit_map<A>(self, mut map: A) -> Result<Strict, A::Error>
+                where
+                    A: serde::de::MapAccess<'de>,
+                {
+                    let mut object = serde_json::Map::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        if object.contains_key(&key) {
+                            return Err(serde::de::Error::custom("duplicate manifest key"));
+                        }
+                        let value = map.next_value::<Strict>()?;
+                        object.insert(key, value.0);
+                    }
+                    Ok(Strict(serde_json::Value::Object(object)))
+                }
+            }
+            deserializer.deserialize_any(Visitor)
+        }
+    }
+
+    let value = serde_json::from_slice::<Strict>(data).ok()?.0;
+    let object = value.as_object()?;
+    for field in ["id", "name", "version"] {
+        match object.get(field) {
+            Some(serde_json::Value::String(text)) if !text.trim().is_empty() => {}
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+#[derive(Debug, PartialEq)]
+enum RefKind {
+    Manifest,
+    Script,
+    Migration,
+    Other,
+}
+
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+struct RefEntry {
+    name: String,
+    filename: String,
+    kind: RefKind,
+    data: Vec<u8>,
+}
+
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+struct RefArchive {
+    entries: Vec<RefEntry>,
+    manifest: serde_json::Value,
+}
+
+/// The harness reference verdict: `None` must refuse, `Some` must
+/// open with exactly these entries.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference(data: &[u8]) -> Option<RefArchive> {
+    if data.len() as u64 > MAX_ARCHIVE_BYTES {
+        return None;
+    }
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
+
+    let mut entries: Vec<RefEntry> = Vec::new();
+    let mut manifest: Option<serde_json::Value> = None;
+    let mut total_uncompressed: u64 = 0;
+    let mut folded_paths: HashSet<String> = HashSet::new();
+    let mut flattened_scripts: HashMap<String, String> = HashMap::new();
+    let mut flattened_migrations: HashMap<String, String> = HashMap::new();
+
+    for i in 0..archive.len() {
+        if i >= MAX_ENTRIES {
+            return None;
+        }
+        let mut file = archive.by_index(i).ok()?;
+
+        // A recorded unix file type must be regular or directory;
+        // symlink/fifo/device/socket entries refuse. Writers that
+        // record only permission bits (type bits zero) stay legal.
+        if let Some(mode) = file.unix_mode() {
+            let file_type = mode & 0o170000;
+            if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
+                return None;
+            }
+        }
+
+        if file.is_dir() {
+            // Directories are skipped, not stored — but the name is
+            // still sanitised (one trailing slash stripped).
+            reference_sanitise(file.name().strip_suffix('/').unwrap_or(file.name()))?;
+            continue;
+        }
+
+        let name = reference_sanitise(file.name())?;
+        let filename = name.rsplit('/').next().unwrap_or(&name).to_string();
+
+        if entries.iter().any(|e| e.name == name) {
+            return None;
+        }
+        if manifest.is_some() && filename == "manifest.json" {
+            return None;
+        }
+        let folded = name.to_lowercase();
+        if folded_paths.contains(&folded) {
+            return None;
+        }
+        let ancestor_collision = folded
+            .match_indices('/')
+            .any(|(j, _)| folded_paths.contains(&folded[..j]))
+            || folded_paths.iter().any(|seen| {
+                seen.len() > folded.len()
+                    && seen.starts_with(folded.as_str())
+                    && seen.as_bytes()[folded.len()] == b'/'
+            });
+        if ancestor_collision {
+            return None;
+        }
+        folded_paths.insert(folded);
+
+        if filename != "manifest.json" && filename.eq_ignore_ascii_case("manifest.json") {
+            return None;
+        }
+        let flattened = if filename.ends_with(".lua") {
+            Some(&mut flattened_scripts)
+        } else if filename.ends_with(".sql") {
+            Some(&mut flattened_migrations)
+        } else {
+            None
+        };
+        if let Some(seen) = flattened {
+            match seen.get(&filename.to_lowercase()) {
+                Some(first) if *first != filename => return None,
+                Some(_) => {}
+                None => {
+                    seen.insert(filename.to_lowercase(), filename.clone());
+                }
+            }
+        }
+
+        if file.compressed_size() > MAX_ENTRY_COMPRESSED
+            || file.size() > MAX_ENTRY_UNCOMPRESSED
+            || file.size() > file.compressed_size().max(1).saturating_mul(MAX_RATIO)
+        {
+            return None;
+        }
+        let mut contents = Vec::new();
+        file.by_ref()
+            .take(MAX_ENTRY_UNCOMPRESSED + 1)
+            .read_to_end(&mut contents)
+            .ok()?;
+        if contents.len() as u64 > MAX_ENTRY_UNCOMPRESSED {
+            return None;
+        }
+        total_uncompressed = total_uncompressed.checked_add(contents.len() as u64)?;
+        if total_uncompressed > MAX_TOTAL_UNCOMPRESSED {
+            return None;
+        }
+
+        let kind = if filename == "manifest.json" {
+            manifest = Some(reference_manifest(&contents)?);
+            RefKind::Manifest
+        } else if filename.ends_with(".lua") {
+            RefKind::Script
+        } else if filename.ends_with(".sql") {
+            RefKind::Migration
+        } else {
+            RefKind::Other
+        };
+        entries.push(RefEntry {
+            name,
+            filename,
+            kind,
+            data: contents,
+        });
+    }
+
+    Some(RefArchive {
+        entries,
+        manifest: manifest?,
+    })
+}
+
 #[cfg(feature = "kasirmu-plugin-fuzz")]
 fuzz_target!(|data: &[u8]| {
-    // `from_bytes` runs the full parse: zip open, entry classification,
-    // resource-limit checks, and manifest.json validation. Errors are the
-    // expected outcome for most inputs. An Ok result is the stronger
-    // claim and the oracle checks it: discarding the result would let a
-    // parser that accepts traversal names, oversized entries, or a
-    // second manifest pass this target forever, as long as it never
-    // panicked. Every invariant below is one the parser documents
-    // (PLG-01 entry-name sanitisation, PLG-06 resource limits, single
-    // manifest with a usable identity).
-    use kasirmu_plugin::package::KasirpkEntry;
-    let Ok(archive) = kasirmu_plugin::package::KasirpkArchive::from_bytes(data, "fuzz.kasirpkg")
-    else {
+    use kasirmu_plugin::package::{KasirpkArchive, KasirpkEntry};
+
+    let expected = reference(data);
+    let result = KasirpkArchive::from_bytes(data, "fuzz.kasirpkg");
+
+    let Some(expected) = expected else {
+        assert!(
+            result.is_err(),
+            "reference-invalid archive must refuse, got Ok with {} entries",
+            result.map(|a| a.len()).unwrap_or(0)
+        );
         return;
     };
+    let archive = match result {
+        Ok(archive) => archive,
+        Err(e) => panic!("reference-valid archive must open, got {e}"),
+    };
 
-    assert!(archive.len() <= 512, "entry-count cap crossed on Ok");
-    let manifest = archive.manifest().expect("Ok archive carries a manifest");
-    let manifest = manifest.as_object().expect("manifest is a JSON object");
-    for field in ["id", "name", "version"] {
-        let value = manifest
-            .get(field)
-            .and_then(|v| v.as_str())
-            .unwrap_or_else(|| panic!("manifest field {field} is a string on Ok"));
-        assert!(!value.trim().is_empty(), "manifest field {field} non-blank");
-    }
-
-    let mut folded_names = std::collections::HashSet::new();
-    let mut manifest_entries = 0usize;
-    let mut total_uncompressed = 0u64;
-    for (name, entry) in archive.entries() {
-        assert!(!name.contains('\\'), "stored name normalised: {name:?}");
-        assert!(!name.starts_with('/'), "no absolute entry: {name:?}");
-        for component in name.split('/') {
-            assert!(
-                !matches!(component, "" | "." | ".."),
-                "no empty/dot/dotdot component: {name:?}"
-            );
-            assert!(
-                !component.ends_with('.') && !component.ends_with(' '),
-                "no Windows-rewritten component: {name:?}"
-            );
-            assert!(!component.contains(':'), "no ADS colon: {name:?}");
-        }
-        assert!(
-            !name.chars().any(|c| {
-                c.is_control()
-                    || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
-                    || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            }),
-            "no Windows-illegal/control/bidi character: {name:?}"
-        );
-        assert!(
-            folded_names.insert(name.to_lowercase()),
-            "no case-folded duplicate entry: {name:?}"
-        );
-
-        let filename = name.rsplit('/').next().unwrap_or(name);
-        match entry {
-            KasirpkEntry::Manifest(_) => {
-                manifest_entries += 1;
-                assert_eq!(filename, "manifest.json");
-            }
-            KasirpkEntry::Script(script) => {
-                assert_eq!(script, filename);
-                assert!(
-                    filename.ends_with(".lua"),
-                    "script classification: {name:?}"
-                );
-            }
-            KasirpkEntry::Migration(migration) => {
-                assert_eq!(migration, filename);
-                assert!(
-                    filename.ends_with(".sql"),
-                    "migration classification: {name:?}"
-                );
-            }
-            KasirpkEntry::Other(other) => {
-                assert_eq!(other, filename);
-                assert!(
-                    !filename.ends_with(".lua") && !filename.ends_with(".sql"),
-                    "other classification: {name:?}"
-                );
-            }
-        }
-
-        let contents = archive
-            .read_entry_exact(name)
-            .unwrap_or_else(|| panic!("listed entry readable by exact name: {name:?}"));
-        assert!(
-            contents.len() as u64 <= 16 * 1024 * 1024,
-            "per-entry uncompressed cap crossed on Ok: {name:?}"
-        );
-        total_uncompressed += contents.len() as u64;
-    }
-    assert_eq!(manifest_entries, 1, "exactly one manifest entry on Ok");
-    assert!(
-        total_uncompressed <= 64 * 1024 * 1024,
-        "total uncompressed cap crossed on Ok"
+    assert_eq!(archive.path(), std::path::Path::new("fuzz.kasirpkg"));
+    assert_eq!(archive.len(), expected.entries.len(), "entry count");
+    assert_eq!(archive.is_empty(), expected.entries.is_empty());
+    assert_eq!(
+        archive.manifest(),
+        Some(&expected.manifest),
+        "manifest fidelity"
     );
+
+    let mut scripts = Vec::new();
+    let mut migrations = Vec::new();
+    for (stored, (name, entry)) in expected.entries.iter().zip(archive.entries()) {
+        assert_eq!(name, &stored.name, "entry name/order fidelity");
+        match (&stored.kind, entry) {
+            (RefKind::Manifest, KasirpkEntry::Manifest(value)) => {
+                assert_eq!(value, &expected.manifest, "manifest entry fidelity");
+            }
+            (RefKind::Script, KasirpkEntry::Script(filename)) => {
+                assert_eq!(filename, &stored.filename, "script filename fidelity");
+                scripts.push(stored.filename.as_str());
+            }
+            (RefKind::Migration, KasirpkEntry::Migration(filename)) => {
+                assert_eq!(filename, &stored.filename, "migration filename fidelity");
+                migrations.push(stored.filename.as_str());
+            }
+            (RefKind::Other, KasirpkEntry::Other(filename)) => {
+                assert_eq!(filename, &stored.filename, "other filename fidelity");
+            }
+            (kind, entry) => panic!("classification mismatch: reference {kind:?}, got {entry:?}"),
+        }
+        assert_eq!(
+            archive.read_entry_exact(&stored.name),
+            Some(stored.data.as_slice()),
+            "entry bytes by exact name: {:?}",
+            stored.name
+        );
+        assert_eq!(
+            archive.read_entry(&stored.name),
+            Some(stored.data.as_slice()),
+            "entry bytes by exact-name lookup: {:?}",
+            stored.name
+        );
+    }
+    assert_eq!(archive.scripts(), scripts, "scripts() fidelity");
+    assert_eq!(archive.migrations(), migrations, "migrations() fidelity");
+    assert_eq!(archive.has_scripts(), !scripts.is_empty());
+    assert_eq!(archive.has_migrations(), !migrations.is_empty());
+
+    // Filename lookup is first-wins among entries sharing a basename.
+    let mut first_by_filename: HashMap<&str, &[u8]> = HashMap::new();
+    for stored in &expected.entries {
+        first_by_filename
+            .entry(stored.filename.as_str())
+            .or_insert(stored.data.as_slice());
+    }
+    for (filename, bytes) in first_by_filename {
+        // An exact stored name equal to the filename beats the index;
+        // that entry is itself in the map under its own name, and if
+        // it is not the first with this basename the exact door wins.
+        let exact = expected
+            .entries
+            .iter()
+            .find(|e| e.name == filename)
+            .map(|e| e.data.as_slice());
+        assert_eq!(
+            archive.read_entry(filename),
+            Some(exact.unwrap_or(bytes)),
+            "first-wins filename lookup: {filename:?}"
+        );
+    }
 });
 
 #[cfg(not(feature = "kasirmu-plugin-fuzz"))]
