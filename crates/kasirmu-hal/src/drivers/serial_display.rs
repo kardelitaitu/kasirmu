@@ -97,7 +97,18 @@ impl SerialCustomerDisplay {
     /// Returns a driver for every serial port matched via
     /// `crate::transport::serial::KNOWN_SERIAL_ADAPTERS`.
     pub fn discover_all() -> Vec<Self> {
-        let ports = match serial::probe_ports(true) {
+        Self::from_probe(serial::probe_ports(true))
+    }
+
+    /// Map a probe result to lazy drivers. Split from
+    /// [`Self::discover_all`] because the mapping is the part that can
+    /// go wrong — model/serial swapped, a non-default baud, a port
+    /// opened during discovery — while the enumeration around it needs
+    /// real ports to reach. A failed probe is an empty discovery, never
+    /// a panic: discovery runs in the setup wizard, where one broken
+    /// enumeration must not take the rest down.
+    fn from_probe(probed: Result<Vec<serial::SerialPortInfo>, HalError>) -> Vec<Self> {
+        let ports = match probed {
             Ok(p) => p,
             Err(_) => return Vec::new(),
         };
