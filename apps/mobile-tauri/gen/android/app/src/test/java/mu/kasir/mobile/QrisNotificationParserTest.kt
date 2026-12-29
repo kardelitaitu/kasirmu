@@ -1098,6 +1098,71 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun zeroWidthInsideWordsDoesNotHideRejectPhrases() {
+        // Twin of the Rust parser's obfuscated-reject test: a
+        // zero-width format character inside a word is ambiguous --
+        // spaced, it separates joined words ("isi\u200Bsaldo" ->
+        // "isi saldo"); stripped, it rejoins a split word
+        // ("mem\u200Bbayar" -> "membayar"). The scan used to keep
+        // only the spaced reading, so "Anda mem\u200Bbayar
+        // Rp 50.000. Transaksi berhasil." and a split "ga\u200Cgal"
+        // matched no reject phrase while still carrying the plain
+        // payment keywords, and money that left (or never settled)
+        // read as money arriving. Both readings are scanned now;
+        // either one matching a refusal refuses. Refusing is
+        // fail-safe: manual confirmation.
+        for (text in listOf(
+            // Split outgoing subject/auxiliary forms, no ke
+            // destination for the direction pattern to catch.
+            "Anda mem\u200Bbayar Rp 50.000. Transaksi berhasil.",
+            "Anda sudah mem\u00ADbayar Rp 50.000, transaksi berhasil",
+            "Kamu mengi\u2060rim Rp 50.000. Transaksi berhasil.",
+            // Split non-settled / negated / promo words.
+            "Pembayaran QRIS Rp 50.000 ga\u200Cgal",
+            "Pembayaran QRIS Rp 50.000 tidak diter\u200Bima",
+            "Pembayaran QRIS Rp 50.000 pro\uFEFFmo",
+            // Split direction phrase and verb.
+            "Transfer ke\u200Bluar Rp 50.000 berhasil",
+            "Trans\u200Bfer Rp 50.000 ke BUDI berhasil",
+            // Top-up split both ways: joined words separated by
+            // the format character, and one word split by it.
+            "Top\u200Bup DANA Rp 50.000 berhasil diterima",
+            "Topu\u200Bp DANA Rp 50.000 berhasil diterima",
+            "Isi\u200Bsaldo OVO Rp 50.000 berhasil diterima",
+            "Isi sal\u200Bdo OVO Rp 50.000 berhasil diterima",
+            // Split outgoing spend.
+            "Belan\u200Bja QRIS Rp 50.000 berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled incoming payment still parses when its own
+        // words carry the same characters, including a payment
+        // keyword split by one: normalisation must not refuse
+        // money that did arrive.
+        val settled = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "QRIS\u00A0masuk Rp 50.000 dari BUDI berhasil diterima",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+        val splitKeyword = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "Dana diter\u200Bima Rp 50.000 dari BUDI",
+            postTime = 1726400000000L
+        )
+        assertNotNull(splitKeyword)
+        assertEquals(50000L, splitKeyword!!.amountMinor)
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",
