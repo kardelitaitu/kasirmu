@@ -2841,7 +2841,7 @@
    "path": "docs/guides/developer/api-reference.md",
    "class": "claims",
    "title": "API Reference — kasir.mu",
-   "lines": 1108,
+   "lines": 1096,
    "headings": [
     "API Reference — kasir.mu",
     "Identity exactness",
@@ -2875,7 +2875,6 @@
     "commands::legalentities (4)",
     "commands::license (13)",
     "commands::localapi (10)",
-    "commands::localapiwebhooks (7)",
     "commands::localapiwebhooks (7)",
     "commands::localpayment (6)",
     "commands::loyalty (8)",
@@ -2917,7 +2916,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create default delete desktop device dinamis directly door every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped secret server session set sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create default delete desktop device dinamis directly door every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota rate read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
