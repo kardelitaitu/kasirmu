@@ -18662,4 +18662,27 @@ Seven cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs`
 Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **397/441 = 90.0% -> 418/441 = 94.8%** (+21, denominator unchanged). Remaining dark: 16 lines — six decorators at :589-:652, the image-dir error at :233 (needs an injected handle with `Err`, since `state.local_api_image_dir` is set before `manage`), the two rollback-restored single returns at :415/:508, `:492`, the `restore_identity_rows` failure block at :520-:525, `:534`, and `:78`.
 
 **An audit arm that cannot fire.** The first attempt at :207 blocked `audit_log` inserts and asserted the rotation stood — it passed and covered nothing. Reading `emit_security` shows why: `AuditSink::record_security(&sink, …)` returns a value nobody consumes and the block ends `Ok::<(), String>(())`, so the `Err` arm at :207 is reachable ONLY through `open_api_store_connection` failing, not through a failed row write. The worthless test was replaced by the store-as-directory case, which does reach it. Lesson: when a "failure" injection changes no published behaviour, the arm may be unreachable by design — read the error plumbing before trusting the test.
+### Round 369 — the plateau measured, the registration floor repaired, and the app floor ratcheted (2026-12-30)
+
+No new test cases this round; the round was instrument work plus one repair, because the ranking finally showed where the remaining lines actually are.
+
+**Fresh app-lib ranking** (`cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report` + `cargo llvm-cov report`, 992 passed / 1 skipped): **10165/12213 = 83.23% over 86 files**. The top of the dark table is now entirely structural:
+
+| File | dark | % | Why it is dark |
+|---|---|---|---|
+| `setup_lan.rs` | 272 | 68.7 | `configure(&mut tauri::App)` — MockRuntime cannot call it |
+| `state.rs` | 186 | 68.0 | `AppState::new` + `tauri_logo_picker` + `start_plugin_watcher` |
+| `setup_daemons.rs` | 181 | 29.0 | its two sweeps are tested; the daemon wiring is `configure` |
+| `app_setup.rs` | 124 | 22.0 | `configure` / `build_and_manage_state` |
+| `setup_local_api.rs` | 98 | 33.8 | `configure` + the daemon loop body |
+| `setup_cloud.rs` | 43 | 17.3 | `configure` |
+| `app_builder.rs` | 28 | 0.0 | `build_app` |
+
+Below them the command shims are decorator-only: `commands/staff.rs` 16 dark for 16 doors, `settings.rs` 17/17, `sync.rs` 16/16, `reports.rs` 25/25, `inventory.rs` 24/24, `pos.rs` 19/19 — one dark line per `#[tauri::command]` (the attribute line is never executed when the door is called directly). `ipc_specta.rs`'s 11 dark lines are `emit_kds_orders_changed` (Wry `AppHandle`) plus the body of the `#[ignore]`d binding generator. The crate is at its structural ceiling; the only remaining lever of size is the seam-3 split of `configure`, which still needs the owner's decision.
+
+**Red HEAD repaired** — the registration pin read 514 against a floor of 512. The two additions are `23453d29b` ("real webhook ping, delivery log and requeue doors"): `local_api_list_webhook_deliveries_scoped` and `local_api_requeue_webhook_delivery_scoped`, both already gated (`settings:read` / `settings:edit`), so they moved no ceiling and no ledger row — exactly the blind spot the floor exists for. `REGISTERED_FLOOR` 512 -> 514 with a dated paragraph naming both and a journal entry (`1a5e67227`).
+
+**Floor ratchet** (`ba0ced4f9`): `kasirmu-app` 80.0 -> **81.0**, recorded as `_ratchet_app_2026_12_30b` on a two-run pair — 10165/12213 = 83.23% and 10159/12207 = 83.22%. The denominators differ by six lines in **one** file (`commands/local_api_lan.rs`) because a foreign lane was editing it between the runs; all 85 other files are line-identical. `verify-coverage-floors.py --self-test` passes (LADDER OK, 10 shell rungs).
+
+**Foreign collision recorded:** a lane adding LAN discovery fields to `crates/kasirmu-local-api` (`LanRunningFacts.discovery_error/discovery_running`, a fifth `persist_lan_settings` argument) left the shared tree uncompilable twice mid-round; the response was the usual poll — `cargo check -p kasirmu-app --lib --quiet` every 20s until green — then the sweep. The first pair attempt (04:40) died on that break and produced no data.
 
