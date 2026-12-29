@@ -30,9 +30,11 @@ next: none | perf: N/A
 //! (tenant_id, key), so the ledger must be too). Isolating which arm and which
 //! door is exercised: `sales_tenant_tests.rs`.
 
+use std::collections::HashMap;
+
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -44,6 +46,9 @@ use kasirmu_core::{Cart, CartLine, CoreError, Money, Sale, SaleStatus, Sku};
 
 use crate::AppState;
 use crate::auth::ApiTokenClaims;
+use crate::routes::integration_list::{
+    SaleDetailDto, get_sale_detail_sqlite, list_sales_sqlite, parse_list_query,
+};
 
 // ── Error mapping ─────────────────────────────────────────────────────
 
@@ -447,9 +452,55 @@ pub async fn create_sale(
     }
 }
 
+/// List sales, keyset-paged on `(updated_at, id)` (ADR-87 D1).
+///
+/// Query: `since`/`until` RFC3339 on `updated_at` as `[since,
+/// until)`, `status` as a comma-separated list of RAW stored values
+/// to match, `limit` (default 100, clamped `1..=500`), and `after`,
+/// the opaque cursor a previous response returned as `next_after`.
+/// Malformed values answer 400. Status is served as the raw stored
+/// string, and the contract is at-least-once: overlap the watermark
+/// on each poll and upsert by `id`.
+pub async fn list_sales(
+    State(state): State<AppState>,
+    Extension(claims): Extension<ApiTokenClaims>,
+    Query(params): Query<HashMap<String, String>>,
+) -> Response {
+    let query = match parse_list_query(&params, true) {
+        Ok(q) => q,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
+    let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
+    if let Some(pool) = &state.pg {
+        return match crate::pg::list_sales_pg(pool, tenant_id, &query).await {
+            Ok(page) => Json(page).into_response(),
+            Err(e) => e.into_response(),
+        };
+    }
+    let db = state.db.lock().await;
+    match list_sales_sqlite(&db, tenant_id, &query) {
+        Ok(page) => Json(page).into_response(),
+        Err(e) => {
+            tracing::error!("sales list failed: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "internal error"})),
+            )
+                .into_response()
+        }
+    }
+}
+
 /// Get a single sale by id, including all line items.
 ///
-/// Returns JSON `null` when the sale is not found.
+/// Returns JSON `null` when the sale is not found. Status is the
+/// raw stored string (ADR-87 D1), same DTO as the list.
 pub async fn get_sale(
     State(state): State<AppState>,
     Extension(claims): Extension<ApiTokenClaims>,
@@ -457,19 +508,22 @@ pub async fn get_sale(
 ) -> Response {
     let tenant_id = claims.tenant_id.as_deref().unwrap_or("default");
     if let Some(pool) = &state.pg {
-        return match crate::pg::get_sale(pool, tenant_id, &id).await {
-            Ok(Some(sale)) => Json(Some(sale)).into_response(),
-            Ok(None) => Json(None as Option<Sale>).into_response(),
+        return match crate::pg::get_sale_detail_pg(pool, tenant_id, &id).await {
+            Ok(sale) => Json(sale).into_response(),
             Err(e) => e.into_response(),
         };
     }
     let db = state.db.lock().await;
-    let store = Store::new(&db);
-
-    match store.get_sale_for_tenant(tenant_id, &id) {
-        Ok(Some(sale)) => Json(Some(sale)).into_response(),
-        Ok(None) => Json(None as Option<Sale>).into_response(),
-        Err(e) => store_error_response(e),
+    match get_sale_detail_sqlite(&db, tenant_id, &id) {
+        Ok(sale) => Json(sale as Option<SaleDetailDto>).into_response(),
+        Err(e) => {
+            tracing::error!("sale detail failed: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({"error": "internal error"})),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -551,3 +605,7 @@ mod idempotency_tests;
 #[cfg(test)]
 #[path = "sales_tenant_tests.rs"]
 mod tenant_tests;
+
+#[cfg(test)]
+#[path = "sales_list_tests.rs"]
+mod list_tests;

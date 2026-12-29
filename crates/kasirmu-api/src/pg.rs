@@ -145,6 +145,16 @@ pub use sales::{
     materialize_sale_tx, record_unguarded_sale, release_sale_idempotency, update_sale_status,
 };
 
+// ── Sales/refunds lists (ADR-87 D1) ────────────────────────────────
+
+#[path = "pg/sales_list.rs"]
+mod sales_list;
+pub use sales_list::{get_sale_detail_pg, list_sales_pg};
+
+#[path = "pg/refunds.rs"]
+mod refunds;
+pub use refunds::list_refunds_pg;
+
 // ── Exchange rates ───────────────────────────────────────────────────
 
 #[path = "pg/exchange_rates.rs"]

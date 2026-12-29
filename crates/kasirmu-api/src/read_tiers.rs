@@ -90,11 +90,27 @@ pub const READ_KEY_MAP: &[ReadKeyEntry] = &[
         pii: false,
     },
     // ── Sales ────────────────────────────────────────────────────
+    // ADR-87 D1 list: bulk customer/user/payment data, PII-flagged
+    // like the single-sale read it pages over.
+    ReadKeyEntry {
+        method: "GET",
+        path: "/api/v1/sales",
+        key: "sales:view",
+        pii: true,
+    },
     ReadKeyEntry {
         method: "GET",
         path: "/api/v1/sales/{id}",
         key: "sales:view",
         pii: true, // customer refs + notes can ride sale payloads
+    },
+    // ADR-87 D1 refunds list: same key (a refund is a sale-ledger
+    // read), PII because reason/note are cashier free text.
+    ReadKeyEntry {
+        method: "GET",
+        path: "/api/v1/refunds",
+        key: "sales:view",
+        pii: true,
     },
     // ── Memos (API-A) ────────────────────────────────────────────
     // This route is on the protected router but was MISSING from this map, and
