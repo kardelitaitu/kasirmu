@@ -5434,6 +5434,48 @@ fn a_crdt_envelope_unknown_fields_refuse_on_pull_instead_of_dropping() {
     );
 }
 
+/// A NESTED envelope side (an old row from before the conflict depth
+/// guard, or a peer that wrapped a merge twice) must flatten on pull
+/// exactly as `resolve_stock_crdt` flattens it on re-merge. The applier
+/// walk pushed the side verbatim, so a nested HYBRID side -- inner
+/// `local`/`remote` plus its own `{sku, delta}` -- deserialised as just
+/// that own delta (unknown fields ignored): the inner deltas were
+/// silently dropped while the delivery receipted as applied, and a
+/// plain nested side quarantined whole, losing its valid sibling too.
+/// Flattening also names the same ADR-78 effect as the flattened
+/// redelivery of the same union, so replay cannot double-apply it.
+#[test]
+fn a_nested_crdt_envelope_side_flattens_on_pull_and_replay_dedupes() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    let queue = SyncQueue::new();
+
+    let nested = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":4},"remote":{"sku":"COFFEE","delta":5},"sku":"COFFEE","delta":3},"remote":null}"#,
+    );
+    assert!(queue.apply_remote_atomic(&store, &nested).unwrap());
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        62,
+        "50 + inner local 4 + inner remote 5 + the nested envelope's own delta 3"
+    );
+
+    // The same union redelivered flattened (what a re-merge produces)
+    // under a fresh id is the same effect: deduped, not re-applied.
+    let flattened = OfflineQueueItem::new(
+        "stock.adjusted",
+        r#"{"merge_type":"crdt_delta","local":{"sku":"COFFEE","delta":4},"remote":{"sku":"COFFEE","delta":5},"extra":[{"sku":"COFFEE","delta":3}]}"#,
+    );
+    assert_ne!(flattened.id, nested.id);
+    assert!(
+        !queue.apply_remote_atomic(&store, &flattened).unwrap(),
+        "flattened redelivery of a nested union must dedupe by effect"
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 62);
+}
+
 /// Negative refund LINE money (`unit_minor` / `line_minor`) had the same
 /// classification hole the negative total had. Sale-present, the schema
 /// CHECKs (`unit_minor >= 0`, `line_minor >= 0`) stop the row only as a
