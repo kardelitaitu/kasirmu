@@ -64,6 +64,36 @@ impl DriverRegistry {
         self.drawers.write().await.insert(id.to_owned(), driver);
     }
 
+    /// Unregister the printer under `id`, together with its companion
+    /// cash drawer (`drawer:kick:<id>`).
+    ///
+    /// The companion drawer kicks through this printer's RJ11 port, so it
+    /// must not outlive the printer binding: a stale kick entry would keep
+    /// opening the drawer of a printer the operator disabled. A standalone
+    /// drawer registered under its own id is untouched. Removing an id
+    /// that was never registered is a no-op, mirroring
+    /// [`Self::unregister_terminal`], so config reloads can unregister
+    /// defensively.
+    pub async fn unregister_printer(&self, id: &str) {
+        self.printers.write().await.remove(id);
+        self.drawers.write().await.remove(&companion_drawer_id(id));
+    }
+
+    /// Unregister the cash drawer under `id`. No-op when absent.
+    pub async fn unregister_cash_drawer(&self, id: &str) {
+        self.drawers.write().await.remove(id);
+    }
+
+    /// Unregister the customer display under `id`. No-op when absent.
+    pub async fn unregister_display(&self, id: &str) {
+        self.displays.write().await.remove(id);
+    }
+
+    /// Unregister the barcode scanner under `id`. No-op when absent.
+    pub async fn unregister_scanner(&self, id: &str) {
+        self.scanners.write().await.remove(id);
+    }
+
     /// Look up a scanner by id. Returns `None` if no scanner is registered.
     pub async fn scanner(&self, id: &str) -> Option<Arc<dyn BarcodeScanner>> {
         self.scanners.read().await.get(id).cloned()

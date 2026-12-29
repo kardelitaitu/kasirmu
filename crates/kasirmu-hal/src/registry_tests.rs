@@ -720,6 +720,71 @@ fn port_discovery_ids_trim_and_never_end_in_a_bare_colon() {
     );
 }
 
+// ── Printer/drawer/display/scanner unregister ────────────────────────
+
+#[tokio::test]
+async fn unregister_printer_removes_companion_drawer_but_not_siblings() {
+    let reg = DriverRegistry::default();
+    for id in ["default", "kitchen"] {
+        reg.register_printer(id, Arc::new(MockReceiptPrinter::new()))
+            .await;
+        reg.register_cash_drawer(
+            &format!("drawer:kick:{id}"),
+            Arc::new(MockCashDrawer::new()),
+        )
+        .await;
+    }
+    // A standalone drawer under its own id is not the printer's companion.
+    reg.register_cash_drawer("standalone", Arc::new(MockCashDrawer::new()))
+        .await;
+
+    reg.unregister_printer("default").await;
+    assert!(
+        reg.printer("default").await.is_none(),
+        "a disabled printer must no longer resolve"
+    );
+    assert!(
+        reg.cash_drawer("default").await.is_none(),
+        "the companion kick drawer must not outlive its printer"
+    );
+    assert!(
+        reg.printer("kitchen").await.is_some(),
+        "siblings stay bound"
+    );
+    assert!(reg.cash_drawer("drawer:kick:kitchen").await.is_some());
+    assert!(reg.cash_drawer("standalone").await.is_some());
+
+    // Defensive double-unregister and unknown ids are no-ops.
+    reg.unregister_printer("default").await;
+    reg.unregister_printer("never-existed").await;
+    assert_eq!(reg.printer_ids().await, ["kitchen"]);
+}
+
+#[tokio::test]
+async fn unregister_drawer_display_and_scanner_remove_only_their_id() {
+    let reg = DriverRegistry::default();
+    reg.register_cash_drawer("drawer-a", Arc::new(MockCashDrawer::new()))
+        .await;
+    reg.register_display(
+        "display-a",
+        Arc::new(crate::drivers::mock::MockCustomerDisplay::new()),
+    )
+    .await;
+    reg.register_scanner("scanner-a", Arc::new(MockBarcodeScanner::new()))
+        .await;
+
+    reg.unregister_cash_drawer("drawer-a").await;
+    reg.unregister_display("display-a").await;
+    reg.unregister_scanner("scanner-a").await;
+    assert!(reg.cash_drawer("drawer-a").await.is_none());
+    assert!(reg.display("display-a").await.is_none());
+    assert!(reg.scanner("scanner-a").await.is_none());
+
+    reg.unregister_cash_drawer("drawer-a").await;
+    reg.unregister_display("never-existed").await;
+    reg.unregister_scanner("never-existed").await;
+}
+
 // ── EDC terminal lifecycle: unregister / loopback / resilient ────────
 
 #[tokio::test]
