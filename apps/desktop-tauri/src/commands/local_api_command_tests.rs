@@ -2668,3 +2668,292 @@ async fn rotate_secret_wrapper_rotates_and_gates() {
         "rotation needs settings:edit: {lite:?}"
     );
 }
+
+// ── ADR-88 Slice 6 residual: LAN restart hook ─────────────────────
+//
+// LAN is independent of the loopback toggle (ADR-88 D2), so a store
+// switch or secret rotation must restart a running LAN listener onto
+// the new served state even when loopback is stopped. A restart
+// failure must surface (the mutation stands, LAN stops with
+// `last_error` set) rather than report success while LAN silently
+// serves the old store/secret.
+
+/// State with a running LAN listener serving `store-1` and loopback
+/// stopped, or `None` when this machine has no assigned private
+/// interface to bind (CI sandboxes; the LAN door tests skip the
+/// same way). File-backed global DB: the identity, tier provider,
+/// and API-key mount all open it by path.
+async fn lan_running_state() -> Option<(
+    AppState,
+    std::path::PathBuf,
+    kasirmu_test_support::ScratchDir,
+    String,
+    u16,
+)> {
+    let bind = local_api::lan::suggested_bind()?;
+    // Probe both ports at once so the LAN and loopback ports cannot
+    // collide with each other.
+    let lan_probe = std::net::TcpListener::bind((bind, 0)).ok()?;
+    let lan_port = lan_probe.local_addr().ok()?.port();
+    let loopback_probe = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let loopback_port = loopback_probe.local_addr().ok()?.port();
+    drop(lan_probe);
+    drop(loopback_probe);
+
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-lan-hook");
+    let global_path = scratch.path().join("global.db");
+    let mut conn = rusqlite::Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch(
+        "INSERT OR REPLACE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+            ('store-1', 'One', '', '', 'USD', 'UTC', 1, 'x', 'x'),
+            ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x');",
+    )
+    .unwrap();
+    kasirmu_core::Settings::set(&conn, local_api::SETTINGS_STORE, "store-1").unwrap();
+    kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &loopback_port.to_string())
+        .unwrap();
+    local_api::lan_doors::persist_lan_settings(&conn, true, Some(&bind.to_string()), lan_port)
+        .unwrap();
+
+    let image_dir = scratch.path().join("images");
+    let mut state = AppState::for_test();
+    state.db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+    state.db_path = global_path;
+    state.db_manager = platform_core::StoreDatabaseManager::new(
+        scratch.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    state.local_api_image_dir = Ok(image_dir.clone());
+    {
+        let _op = state.local_api_op.lock().await;
+        crate::commands::local_api_lan::boot_start_lan(&state, image_dir.clone()).await;
+    }
+    assert_eq!(
+        lan_serving(&state).await.map(|(store, _, _)| store),
+        Some("store-1".to_string()),
+        "fixture LAN must start serving store-1; last_error={:?}",
+        state.local_api_lan_last_error.lock().await
+    );
+    Some((state, image_dir, scratch, bind.to_string(), lan_port))
+}
+
+/// `(store_id, bind, port)` of the running LAN handle, if any.
+async fn lan_serving(state: &AppState) -> Option<(String, String, u16)> {
+    state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| (h.store_id.clone(), h.bind.to_string(), h.port))
+}
+
+async fn stop_lan_for_test(state: &AppState) {
+    let handle = state.local_api_lan.lock().await.take();
+    if let Some(handle) = handle {
+        handle.stop_async().await;
+    }
+}
+
+#[tokio::test]
+async fn lan_hook_set_store_restarts_running_lan_onto_new_store() {
+    let Some((state, image_dir, _scratch, bind, lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    // Loopback is stopped: LAN independence (D2) means the switch
+    // must still move the LAN listener, not just persist for boot.
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let s = run_set_store(&state, image_dir.clone(), "store-b")
+        .await
+        .unwrap();
+    assert!(!s.running && s.store_id == "store-b");
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-b".to_string(), bind.clone(), lan_port)),
+        "LAN must restart onto the switched store on its own bind/port"
+    );
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_none(),
+        "successful LAN restart clears last_error"
+    );
+
+    // With loopback running, switching back restarts both listeners.
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    let s = run_set_store(&state, image_dir.clone(), "").await.unwrap();
+    assert!(s.running && s.store_id == "store-1");
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-1".to_string(), bind, lan_port))
+    );
+    // No-change save (both listeners already serve store-1) must
+    // restart neither: the stale last_error witness survives only
+    // if the LAN restart was skipped.
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let s = run_set_store(&state, image_dir.clone(), "").await.unwrap();
+    assert!(s.running && s.store_id == "store-1");
+    assert_eq!(
+        state.local_api_lan_last_error.lock().await.as_deref(),
+        Some("stale"),
+        "no-change store save must not restart LAN"
+    );
+    run_set_enabled(&state, image_dir, false).await.unwrap();
+    stop_lan_for_test(&state).await;
+}
+
+#[test]
+fn lan_hook_restart_failure_message_names_standing_mutation() {
+    // Deterministic seam for the surfacing contract, independent of
+    // whether this machine has a LAN interface for the full tests.
+    let err = lan_restart_failure("store switch", AppError::Internal("bind raced".into()));
+    assert!(matches!(err, AppError::Internal(_)));
+    let message = err.to_string();
+    assert!(
+        message.contains("store switch succeeded and stands"),
+        "{message}"
+    );
+    assert!(
+        message.contains("LAN") && message.contains("stopped"),
+        "{message}"
+    );
+    assert!(message.contains("re-enable LAN"), "{message}");
+    assert!(message.contains("bind raced"), "{message}");
+}
+
+#[tokio::test]
+async fn lan_hook_rotate_secret_restarts_running_lan() {
+    let Some((state, image_dir, _scratch, bind, lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    // A stale last_error only clears when the restart success path
+    // runs, so it witnesses the restart the handle shape cannot
+    // (same store/bind/port before and after a rotation).
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let result = run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    assert!(!result.status.running, "loopback stays stopped");
+    let new_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    assert_ne!(old_secret, new_secret);
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-1".to_string(), bind.clone(), lan_port)),
+        "LAN must still be running after the rotation restart"
+    );
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_none(),
+        "rotation must restart LAN (clearing last_error), not leave it on the old secret"
+    );
+
+    // With loopback running, rotation restarts both listeners.
+    run_set_enabled(&state, image_dir.clone(), true)
+        .await
+        .unwrap();
+    *state.local_api_lan_last_error.lock().await = Some("stale".into());
+    let result = run_rotate_secret(&state, image_dir.clone()).await.unwrap();
+    assert!(result.status.running);
+    assert_eq!(
+        lan_serving(&state).await,
+        Some(("store-1".to_string(), bind, lan_port))
+    );
+    assert!(state.local_api_lan_last_error.lock().await.is_none());
+    run_set_enabled(&state, image_dir, false).await.unwrap();
+    stop_lan_for_test(&state).await;
+}
+
+#[tokio::test]
+async fn lan_hook_rotate_failure_surfaces_and_stops_lan() {
+    let Some((state, image_dir, _scratch, _bind, _lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    let old_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    // Served store unopenable for a fresh connection: the LAN
+    // restart cannot start. Loopback is stopped, so rotation is
+    // the leaked-secret recovery path and must still rotate; the
+    // LAN failure then surfaces instead of silently succeeding
+    // with LAN serving the old secret.
+    let store_file = image_dir.parent().unwrap().join("store-store-1.sqlite");
+    std::fs::rename(&store_file, store_file.with_extension("sqlite.bak")).unwrap();
+    std::fs::create_dir(&store_file).unwrap();
+
+    let err = run_rotate_secret(&state, image_dir).await.unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    let message = err.to_string();
+    assert!(
+        message.contains("secret rotation succeeded and stands"),
+        "{message}"
+    );
+    assert!(
+        message.contains("LAN") && message.contains("stopped"),
+        "{message}"
+    );
+    let new_secret = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    assert_ne!(old_secret, new_secret, "the rotation stands");
+    assert_eq!(lan_serving(&state).await, None, "LAN is stopped, not stale");
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_some(),
+        "LAN status must carry the restart failure"
+    );
+}
+
+#[tokio::test]
+async fn lan_hook_set_store_failure_surfaces_and_stops_lan() {
+    let Some((state, image_dir, _scratch, _bind, _lan_port)) = lan_running_state().await else {
+        eprintln!("no assigned private interface; skipping LAN hook arm");
+        return;
+    };
+    // Corrupt the stored TLS identity after LAN started: the switch
+    // itself is valid (target opens, loopback stopped), but the LAN
+    // restart refuses the corrupt identity. The switch stands, LAN
+    // stops with last_error, and the caller hears about it.
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(
+            &db,
+            local_api::tls_identity::SETTINGS_LAN_TLS_CERT,
+            "garbage",
+        )
+        .unwrap();
+    }
+    let err = run_set_store(&state, image_dir, "store-b")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+    let message = err.to_string();
+    assert!(
+        message.contains("store switch succeeded and stands"),
+        "{message}"
+    );
+    assert!(
+        message.contains("LAN") && message.contains("stopped"),
+        "{message}"
+    );
+    assert_eq!(lan_serving(&state).await, None, "LAN is stopped, not stale");
+    assert!(
+        state.local_api_lan_last_error.lock().await.is_some(),
+        "LAN status must carry the restart failure"
+    );
+    let db = state.db.lock().await;
+    assert_eq!(
+        kasirmu_core::Settings::get(&db, local_api::SETTINGS_STORE).unwrap(),
+        Some("store-b".to_string()),
+        "the persisted switch stands"
+    );
+}

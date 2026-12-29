@@ -18,6 +18,14 @@
 //! after auth), so the wrappers only add path resolution. Every transition holds
 //! `AppState::local_api_op` for its full check-then-act sequence, so a
 //! toggle can never interleave with the boot auto-start daemon.
+//!
+//! Store switches and secret rotations also restart a running LAN
+//! listener (ADR-88 Slice 6) under the same op lock, even when
+//! loopback is stopped — LAN is independent of the loopback toggle
+//! (D2), so its serve state must not keep the old store/secret. A
+//! LAN restart failure leaves LAN stopped with `last_error` set and
+//! surfaces as an error naming that the switch/rotation itself
+//! stands; it never reports success over a stale LAN listener.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -292,6 +300,40 @@ async fn run_set_port(
     .await
 }
 
+/// Error for a LAN restart that failed after the loopback mutation
+/// already succeeded: the mutation stands (rolling it back would
+/// resurrect the old store/secret the operator just left), LAN is
+/// stopped rather than stale, and the remedy is re-enabling LAN.
+fn lan_restart_failure(change: &str, err: AppError) -> AppError {
+    AppError::Internal(format!(
+        "{change} succeeded and stands, but the LAN listener could not \
+         restart onto the new served state and is now stopped; re-enable \
+         LAN in Settings after fixing the cause (LAN status carries the \
+         last error): {err}"
+    ))
+}
+
+/// Restart a running LAN listener after a store switch / secret
+/// rotation succeeded (callers hold the op lock; a stopped LAN is a
+/// no-op). `already_serving` skips the restart when LAN already
+/// serves that store, so a no-change store save drops neither
+/// listener's clients. Failure surfaces via [`lan_restart_failure`].
+async fn restart_lan_after_served_change(
+    state: &AppState,
+    change: &str,
+    already_serving: Option<&str>,
+) -> Result<(), AppError> {
+    if let Some(target) = already_serving {
+        let serving = state.local_api_lan.lock().await;
+        if serving.as_ref().is_some_and(|h| h.store_id == target) {
+            return Ok(());
+        }
+    }
+    crate::commands::local_api_lan::restart_lan_for_served_change(state)
+        .await
+        .map_err(|err| lan_restart_failure(change, err))
+}
+
 /// Secret rotation. Logic body of the scoped command.
 async fn run_rotate_secret(
     state: &AppState,
@@ -307,6 +349,10 @@ async fn run_rotate_secret(
     // while reporting Err: old tokens/admin key dead, server down.
     // Stopped rotation needs no preflight: it is also the recovery
     // path for a leaked secret and must not depend on store health.
+    // That holds even when LAN is running: refusing here would leave
+    // the leaked secret serving on LAN, so rotate first and let the
+    // LAN restart below stop LAN (surfacing the error) if it cannot
+    // come back up on the new secret.
     if state.local_api.lock().await.is_some() {
         prepare(state).await?;
     }
@@ -337,6 +383,11 @@ async fn run_rotate_secret(
             .map_err(|e| AppError::Internal(format!("restoring secret: {e}")))
     })
     .await?;
+    // LAN holds the old secret in its serve state too, independent
+    // of loopback: restart it onto the new secret (no-op when LAN
+    // is stopped). On failure the rotation stands and LAN is
+    // stopped — never silently serving the rotated-away secret.
+    restart_lan_after_served_change(state, "secret rotation", None).await?;
     Ok(LocalApiRotateResult {
         status,
         revoked_api_keys: u32::try_from(revoked_api_keys).unwrap_or(u32::MAX),
@@ -347,7 +398,9 @@ async fn run_rotate_secret(
 /// = back to the primary store. When the server is running it restarts
 /// against the newly selected store's database (the served DB lives in
 /// the serve state, not the socket — same restart shape as a port
-/// change).
+/// change). A running LAN listener restarts onto the new store too,
+/// even when loopback is stopped or already serves it (LAN may have
+/// diverged); LAN already serving the target is left untouched.
 async fn run_set_store(
     state: &AppState,
     image_dir: PathBuf,
@@ -382,6 +435,11 @@ async fn run_set_store(
     // does a stopped set (which only persists for enable/boot).
     if state.local_api_serves(&target).await {
         persist(state, local_api::SETTINGS_STORE, store_id).await?;
+        // Loopback needs no restart, but a diverged LAN listener
+        // still serves the old store: move it (skipped when LAN
+        // already serves the target, so a true no-change save
+        // drops neither listener's clients).
+        restart_lan_after_served_change(state, "store switch", Some(&target)).await?;
         return build_status(state).await;
     }
     // Validate before mutating: a registered store whose database
@@ -395,11 +453,15 @@ async fn run_set_store(
     // If the restart still fails after preflight (bind race), restore
     // the previous selection and restart the old server: a failed
     // switch must not kill the working API or leave boot auto-start
-    // retrying the new store while the port is dead.
-    restart_or_roll_back(state, image_dir, None, async {
+    // retrying the new store while the port is dead. LAN is only
+    // restarted after the switch stands: a rolled-back switch
+    // leaves LAN serving the restored store, which is correct.
+    let status = restart_or_roll_back(state, image_dir, None, async {
         persist(state, local_api::SETTINGS_STORE, &previous).await
     })
-    .await
+    .await?;
+    restart_lan_after_served_change(state, "store switch", Some(&target)).await?;
+    Ok(status)
 }
 
 /// Report whether the local API is enabled/running and on which port.
@@ -555,7 +617,11 @@ async fn require_permission_on_served_store(
 /// new target; a
 /// target whose database cannot be opened is refused before the
 /// persisted setting or the running server is touched, and a restart
-/// failure restores the previous selection + old server.
+/// failure restores the previous selection + old server. A running
+/// LAN listener restarts onto the new store as well (even when
+/// loopback is stopped); if that restart fails, the switch stands,
+/// LAN is stopped with its last error set, and the failure is
+/// reported instead of a silent success over the old store.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_set_store_scoped(
@@ -608,6 +674,10 @@ async fn set_store_door(
 /// server restarted before the error is reported. If restoring the
 /// old secret also fails, the rotated secret stands persisted and
 /// the server is restarted serving it, still reporting the failure.
+/// A running LAN listener restarts onto the new secret too (even
+/// when loopback is stopped); if that restart fails, the rotation
+/// stands, LAN is stopped with its last error set, and the failure
+/// is reported instead of a silent success over the old secret.
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_rotate_secret_scoped(

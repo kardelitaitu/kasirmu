@@ -23,13 +23,12 @@
 //! provider, consulted on every request, so a downgrade lands
 //! without a restart and this file never re-checks tier on reads.
 //!
-//! Residual hook owed in `commands::local_api` (not edited here):
-//! store-switch and secret-rotation restart loopback only. After
-//! either succeeds, under the same op lock, LAN must restart onto
-//! the new served store / secret (or stop with `last_error` set)
-//! via [`restart_lan_for_served_change`]. Until then a running LAN
-//! listener keeps serving its start-time store; rotated-away keys
-//! still refuse because key rows are revoked in the global DB.
+//! Store-switch and secret-rotation in `commands::local_api` call
+//! [`restart_lan_for_served_change`] after either succeeds, under
+//! the same op lock, so a running LAN listener moves onto the new
+//! served store / secret (or stops with `last_error` set and the
+//! failure surfaced) instead of silently serving its start-time
+//! state. That holds even when loopback is stopped (D2).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -210,12 +209,11 @@ async fn emit_security(state: &AppState, kind: &str, detail: &str) {
 }
 
 /// Restart LAN onto the current served store/secret after a
-/// loopback store-switch or secret rotation. Callers hold the op
-/// lock. This is the hook `commands::local_api` owes (see module
-/// docs); boot/update/rotate use their own paths. A stopped or
-/// disabled LAN is left alone; a restart failure leaves LAN down
-/// with `last_error` set and returns the error — never a listener
-/// silently serving the old store.
+/// store-switch or secret rotation in `commands::local_api`.
+/// Callers hold the op lock; boot/update/rotate use their own
+/// paths. A stopped or disabled LAN is left alone; a restart
+/// failure leaves LAN down with `last_error` set and returns the
+/// error — never a listener silently serving the old store.
 pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<(), AppError> {
     let running = state
         .local_api_lan
@@ -230,7 +228,11 @@ pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<()
         return Ok(());
     };
     stop_lan(state, false).await;
-    match start_lan_and_store(state, image_dir_for(state)?, config).await {
+    let result = match image_dir_for(state) {
+        Ok(image_dir) => start_lan_and_store(state, image_dir, config).await,
+        Err(e) => Err(e),
+    };
+    match result {
         Ok(()) => {
             set_last_error(state, None).await;
             Ok(())
