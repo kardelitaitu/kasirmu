@@ -1169,3 +1169,132 @@ fn list_latest_same_to_currency_pairs_do_not_shadow_each_other() {
     let gbp = rows.iter().find(|r| r.from_currency == "GBP").unwrap();
     assert_eq!(gbp.rate_millionths, 1_170_000);
 }
+
+#[test]
+fn non_padded_effective_date_is_canonicalized_and_cannot_shadow_newer_rate() {
+    // The command/API layers validate with chrono "%Y-%m-%d", which
+    // accepts non-zero-padded forms like "2026-8-1". Stored verbatim,
+    // that string sorts AFTER "2026-12-01" lexicographically, so
+    // latest-rate selection resurrects the stale August rate in
+    // January; it also evades the (pair, effective_date) uniqueness
+    // rule against its padded twin. The repository must store one
+    // canonical spelling per date.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let row = repo
+        .create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-8-1")
+        .unwrap();
+    assert_eq!(row.effective_date, "2026-08-01", "stored canonically");
+    assert!(
+        repo.create_exchange_rate("USD", "EUR", 910_000, "ecb", "2026-08-01")
+            .is_err(),
+        "padded and non-padded spellings of one date are the same row"
+    );
+    let replaced = repo
+        .upsert_exchange_rate("USD", "EUR", 910_000, "ecb", "2026-8-1")
+        .unwrap();
+    assert_eq!(replaced.effective_date, "2026-08-01");
+    assert_eq!(repo.list_exchange_rates().unwrap().len(), 1);
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-12-01")
+        .unwrap();
+    let latest = repo
+        .get_latest_exchange_rate("USD", "EUR", "2027-01-01")
+        .unwrap()
+        .expect("a rate must be selectable");
+    assert_eq!(latest.rate_millionths, 920_000, "December rate is current");
+    assert_eq!(latest.effective_date, "2026-12-01");
+}
+
+#[test]
+fn invalid_effective_date_is_refused_by_create_and_upsert() {
+    // Only non-emptiness was checked here; a nonsense date that slips
+    // past a caller (rate-sync feeds an external date straight into
+    // upsert) sorts arbitrarily and can shadow or hide real rates.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "GBP", "826", "Pound", 2, "\u{a3}");
+    for bad in [
+        "2026-02-30",
+        "2026-02-29",
+        "1900-02-29",
+        "2026-13-01",
+        "2026-00-10",
+        "2026-01-00",
+        "2026-01-32",
+        "not-a-date",
+        "2026/01/01",
+        "2026-01-01T00:00:00",
+    ] {
+        let err = repo
+            .create_exchange_rate("USD", "EUR", 920_000, "ecb", bad)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "effective_date",
+                    ..
+                }
+            ),
+            "create must refuse {bad:?} naming effective_date, got {err:?}"
+        );
+    }
+    let err = repo
+        .upsert_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-02-30")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CurrencyError::Validation {
+            field: "effective_date",
+            ..
+        }
+    ));
+    assert!(
+        repo.list_exchange_rates().unwrap().is_empty(),
+        "refused dates store nothing"
+    );
+    // Real leap days still pass, including the 400-year rule.
+    let row = repo
+        .create_exchange_rate("USD", "EUR", 920_000, "ecb", "2024-2-29")
+        .unwrap();
+    assert_eq!(row.effective_date, "2024-02-29");
+    let row = repo
+        .create_exchange_rate("USD", "GBP", 790_000, "ecb", "2000-02-29")
+        .unwrap();
+    assert_eq!(row.effective_date, "2000-02-29");
+}
+
+#[test]
+fn get_latest_non_padded_as_of_does_not_select_a_future_rate() {
+    // Twin of the write path: a non-padded as-of compares greater
+    // than every padded date in its year, so the December rate
+    // counted as already effective in August.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    repo.create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-08-02")
+        .unwrap();
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-12-01")
+        .unwrap();
+    let found = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-8-15")
+        .unwrap()
+        .expect("August rate must be selectable");
+    assert_eq!(found.rate_millionths, 900_000);
+    assert_eq!(found.effective_date, "2026-08-02");
+    let err = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-02-30")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        CurrencyError::Validation {
+            field: "effective_date",
+            ..
+        }
+    ));
+}
