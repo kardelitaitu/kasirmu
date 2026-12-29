@@ -1081,3 +1081,60 @@ fn pair_lookups_normalize_currency_codes() {
     assert_eq!(pair.len(), 1);
     assert_eq!(pair[0].id, row.id);
 }
+
+#[test]
+fn smallest_positive_rate_is_accepted_by_create_and_upsert() {
+    // Survivor: tightening either write path to `rate_millionths <= 1`
+    // passed every test, because no fixture used the smallest valid
+    // rate. 1 millionth (0.000001) is strictly positive and is the
+    // resolution floor rate-sync can legitimately persist (5e-7 rounds
+    // to it), so both twins must accept and store it verbatim.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    let row = repo
+        .create_exchange_rate("USD", "EUR", 1, "manual", "2026-06-28")
+        .unwrap();
+    assert_eq!(row.rate_millionths, 1);
+    assert_eq!(row.display_rate(), "0.000001");
+    let row = repo
+        .upsert_exchange_rate("USD", "EUR", 1, "manual", "2026-06-29")
+        .unwrap();
+    assert_eq!(row.rate_millionths, 1);
+    let found = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-07-01")
+        .unwrap()
+        .expect("the 1-millionth rate must be selectable");
+    assert_eq!(found.id, row.id);
+    assert_eq!(found.rate_millionths, 1);
+}
+
+#[test]
+fn get_latest_trims_a_padded_as_of_date() {
+    // Survivor: dropping the as-of trim passed every test. Untrimmed,
+    // " 2026-07-01 " sorts before every clean date, so the
+    // on-or-before arm matches nothing and the forward fallback
+    // returns the EARLIEST rate instead of the current one -- a stale
+    // rate silently applied at checkout.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    let repo = CurrencyRepository::new(&conn);
+    repo.create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-06-01")
+        .unwrap();
+    let current = repo
+        .create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-06-28")
+        .unwrap();
+    for as_of in [" 2026-07-01 ", " 2026-06-28 "] {
+        let found = repo
+            .get_latest_exchange_rate("USD", "EUR", as_of)
+            .unwrap()
+            .expect("padded as-of must still select a rate");
+        assert_eq!(
+            found.id, current.id,
+            "as_of {as_of:?} picks the current rate"
+        );
+        assert_eq!(found.rate_millionths, 920_000);
+    }
+}

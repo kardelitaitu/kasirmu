@@ -51,6 +51,18 @@ fn accepts_the_top_of_the_bounded_range() {
     assert_eq!(rate_to_millionths(999_999_999.0), Some(999_999_999_000_000));
 }
 
+#[test]
+fn accepts_rates_between_9e9_and_the_1e10_bound() {
+    // Survivor: lowering the magnitude bound from 1e10 to 9e9 passed
+    // every test, because the largest accepted fixture was ~1e9. The
+    // documented bound is 1e10, so a rate in (9e9, 1e10) must still
+    // convert exactly instead of being dropped as absurd.
+    assert_eq!(
+        rate_to_millionths(9_500_000_000.0),
+        Some(9_500_000_000_000_000)
+    );
+}
+
 // ── Daemon behaviour tests ───────────────────────────────────────────
 //
 // Moved here from the inline `mod tests` block in `rate_sync.rs` (C28).
