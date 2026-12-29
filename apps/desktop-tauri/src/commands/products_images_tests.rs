@@ -159,3 +159,34 @@ fn set_image_media_root_refuses_when_cache_dir_unresolved() {
     let root = PathBuf::from("/cache/kasirmu");
     assert_eq!(require_media_root(Some(root.clone())).unwrap(), root);
 }
+
+#[test]
+fn image_path_under_refuses_non_canonical_hashes() {
+    let root = PathBuf::from("/cache/kasirmu");
+    assert_eq!(
+        image_path_under(root.clone(), "aaaa1111bbbb2222").unwrap(),
+        PathBuf::from("/cache/kasirmu/images/aaaa1111bbbb2222.webp")
+    );
+    // hash16 is producer-minted lowercase hex (sha256_hex16); anything else
+    // must refuse rather than join, or a poisoned hash escapes the media
+    // root via traversal / absolute / separator components.
+    for bad in [
+        "",
+        "                ",
+        "../../abcd1234xx",
+        "..\\..\\abcd123456",
+        "/etc/passwd12345",
+        "aaaa1111/bbbb222",
+        "aaaa1111bbbb222",
+        "aaaa1111bbbb22222",
+        "gggg1111bbbb2222",
+        "AAAA1111BBBB2222",
+        "aaaa1111bbbb222\0",
+    ] {
+        let err = image_path_under(root.clone(), bad).unwrap_err();
+        assert!(
+            matches!(err, AppError::Core { .. }),
+            "{bad:?} must refuse, got {err:?}"
+        );
+    }
+}

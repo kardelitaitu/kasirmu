@@ -470,7 +470,11 @@ pub fn router_with_openapi(
             "/api/v1/memos/{memo_id}/ack",
             post(routes::memos::ack_memo_handler),
         )
-        .route("/api/v1/sales", post(routes::sales::create_sale))
+        .route(
+            "/api/v1/sales",
+            get(routes::sales::list_sales).post(routes::sales::create_sale),
+        )
+        .route("/api/v1/refunds", get(routes::refunds::list_refunds))
         .route("/api/v1/sales/{id}", get(routes::sales::get_sale))
         .route(
             "/api/v1/sales/{id}/status",

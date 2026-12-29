@@ -7,10 +7,16 @@ async fn ping_returns_pong() {
 
 #[tokio::test]
 async fn version_has_populated_fields() {
+    // Exact identity, not just non-empty: the compile-time constants are
+    // resolved in this shell so the About dialog answers with the desktop
+    // values, and a swapped or copy-pasted argument (name/version, or
+    // rust_version/target, which no assertion read before) must fail here
+    // rather than ship a dialog that misreports the build.
     let v = version().await.unwrap();
-    assert!(!v.name.is_empty());
-    assert!(!v.version.is_empty());
-    assert!(!v.target.is_empty());
+    assert_eq!(v.name, env!("CARGO_PKG_NAME"));
+    assert_eq!(v.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(v.rust_version, env!("CARGO_PKG_RUST_VERSION"));
+    assert_eq!(v.target, option_env!("TARGET").unwrap_or("unknown"));
 }
 
 // ── VersionInfo struct tests ─────────────────────────────────────
@@ -91,19 +97,24 @@ async fn version_scoped_reports_the_version_for_a_live_session() {
     let v = version_scoped("live-token".into(), app.state())
         .await
         .unwrap();
+    // The scoped door threads the same shell identity constants as the
+    // unscoped one; pin every field in position, as in
+    // version_has_populated_fields, so the two doors cannot drift apart.
+    assert_eq!(v.name, env!("CARGO_PKG_NAME"));
     assert_eq!(v.version, env!("CARGO_PKG_VERSION"));
-    assert!(!v.name.is_empty());
-    assert!(!v.target.is_empty());
+    assert_eq!(v.rust_version, env!("CARGO_PKG_RUST_VERSION"));
+    assert_eq!(v.target, option_env!("TARGET").unwrap_or("unknown"));
 }
 
 #[tokio::test]
 async fn version_scoped_rejects_an_unknown_session() {
     // Fail closed: no session, no version — the same gate the bridge twin runs.
     let app = scoped_state_with_session("live-token");
+    let refused = version_scoped("ghost-token".into(), app.state()).await;
     assert!(
-        version_scoped("ghost-token".into(), app.state())
-            .await
-            .is_err()
+        matches!(refused, Err(AppError::InvalidSession)),
+        "an unknown session is an invalid-session refusal, not an internal \
+         fault the caller would retry: {refused:?}"
     );
 }
 

@@ -407,3 +407,227 @@ fn tax_scope_now_names_the_location_and_a_business_date() {
         scope.as_of
     );
 }
+
+#[test]
+fn runtime_stock_targets_reject_every_single_field_near_miss() {
+    // Mutation pin: dropping any one conjunct of either route shape
+    // (from_port, to_port, relationship) survived — the fixture's
+    // wrong routes each differed in several fields at once, so no
+    // single check was load-bearing. Each near-miss below differs
+    // from a qualifying route in exactly one field; if that field's
+    // check is dropped, stock deduction routes to its warehouse.
+    let stock = |target: &str| {
+        serde_json::json!({"source_instance_id": "pos-main", "from_port_id": "stock-out",
+         "to_port_id": "stock-in", "relationship_type": "stock-routing",
+         "target_instance_id": target})
+    };
+    let retail = |target: &str| {
+        serde_json::json!({"source_instance_id": "pos-main", "from_port_id": "operation-out",
+         "to_port_id": "operation-in", "relationship_type": "generic",
+         "target_node_kind": "warehouse", "target_instance_id": target})
+    };
+    let mut routes = vec![stock("wh-good"), retail("wh-retail")];
+    for (field, wrong) in [
+        ("source_instance_id", "other-pos"),
+        ("from_port_id", "operation-out"),
+        ("to_port_id", "operation-in"),
+        ("relationship_type", "generic"),
+    ] {
+        let mut near = stock(&format!("wh-bad-stock-{field}"));
+        near[field] = serde_json::json!(wrong);
+        routes.push(near);
+    }
+    for (field, wrong) in [
+        ("source_instance_id", "other-pos"),
+        ("from_port_id", "stock-out"),
+        ("to_port_id", "stock-in"),
+        ("relationship_type", "stock-routing"),
+        ("target_node_kind", "kds"),
+    ] {
+        let mut near = retail(&format!("wh-bad-retail-{field}"));
+        near[field] = serde_json::json!(wrong);
+        routes.push(near);
+    }
+    // A qualifying route with no usable target names no warehouse:
+    // absent and non-string targets are skipped, never defaulted.
+    let mut no_target = stock("wh-bad-absent");
+    no_target
+        .as_object_mut()
+        .unwrap()
+        .remove("target_instance_id");
+    routes.push(no_target);
+    let mut numeric_target = stock("wh-bad-numeric");
+    numeric_target["target_instance_id"] = serde_json::json!(42);
+    routes.push(numeric_target);
+
+    let plan = serde_json::json!({ "routes": routes });
+    assert_eq!(
+        runtime_stock_target_instances(&plan, "pos-main"),
+        vec!["wh-good".to_string(), "wh-retail".to_string()],
+        "only the two fully qualifying routes route stock"
+    );
+    assert!(
+        runtime_stock_target_instances(
+            &serde_json::json!({"routes": {"not": "an array"}}),
+            "pos-main"
+        )
+        .is_empty(),
+        "a non-array routes value routes nowhere"
+    );
+}
+
+#[test]
+fn resolve_runtime_stock_targets_reads_the_stored_plan_for_that_store() {
+    // Mutation pin: resolving the LAST target instead of the first
+    // survived — the stored-plan success path had no test, only the
+    // missing/corrupt arms. Route order is allocation priority, so
+    // the singular door must name the first warehouse, and another
+    // store's plan must not leak into this store's routing.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let plan = serde_json::json!({"routes": [
+        {"source_instance_id": "pos-main", "from_port_id": "stock-out",
+         "to_port_id": "stock-in", "relationship_type": "stock-routing",
+         "target_instance_id": "wh-first"},
+        {"source_instance_id": "pos-main", "from_port_id": "operation-out",
+         "to_port_id": "operation-in", "relationship_type": "generic",
+         "target_node_kind": "warehouse", "target_instance_id": "wh-second"},
+    ]});
+    let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/store-1");
+    kasirmu_core::Settings::set(&conn, &key, &plan.to_string()).unwrap();
+
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-1", "pos-main").unwrap(),
+        vec!["wh-first".to_string(), "wh-second".to_string()]
+    );
+    assert_eq!(
+        resolve_runtime_stock_target(&conn, "store-1", "pos-main").unwrap(),
+        Some("wh-first".to_string()),
+        "the preferred warehouse is the first route, not the last"
+    );
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-2", "pos-main").unwrap(),
+        Vec::<String>::new(),
+        "store-1's plan does not route store-2's stock"
+    );
+    assert_eq!(
+        resolve_runtime_stock_target(&conn, "store-2", "pos-main").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn catalog_unit_price_plain_product_exact_money() {
+    // Mutation pin: returning None for a plain (non-variant) product
+    // survived — only variant and unknown SKUs were pinned. A plain
+    // product read as free-text would let any caller price pass
+    // without the override privilege, so its exact catalog money
+    // (minor units and currency) is the assertion.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('plain', 'PLAIN-PRODUCT', 'Plain', 777, 'EUR', 'retail'),
+                    ('parent2', 'PARENT2', 'Parent2', 1000, 'USD', 'retail');
+         INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+             VALUES ('var-eur', 'PARENT2', 'Euro', 'EURO-VAR', 555, 'EUR');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let eur: Currency = "EUR".parse().unwrap();
+    assert_eq!(
+        catalog_unit_price(&store, "PLAIN-PRODUCT").unwrap(),
+        Some(Money {
+            minor_units: 777,
+            currency: eur
+        })
+    );
+    assert_eq!(
+        catalog_unit_price(&store, "EURO-VAR").unwrap(),
+        Some(Money {
+            minor_units: 555,
+            currency: eur
+        }),
+        "a priced variant keeps its own currency, not the parent's"
+    );
+}
+
+#[test]
+fn build_preview_cart_refuses_mixed_currencies_and_bad_codes() {
+    // Mutation pin: pricing every line in the first line's currency,
+    // and swallowing the cart's line refusal, both survived — no
+    // preview fixture mixed currencies. A EUR line previewed at par
+    // in a USD cart predicts a payable the checkout refuses.
+    let line = |sku: &str, minor: i64, cur: &str| PreviewCartLine {
+        sku: sku.into(),
+        qty: 1,
+        unit_price_minor: minor,
+        unit_price_currency: cur.into(),
+    };
+    for lines in [
+        vec![line("SKU-1", 1_000, "USD"), line("SKU-2", 500, "EUR")],
+        vec![line("SKU-1", 500, "EUR"), line("SKU-2", 1_000, "USD")],
+    ] {
+        assert!(
+            matches!(
+                build_preview_cart(&lines, 0),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "mixed-currency preview must refuse, not convert at par"
+        );
+    }
+    assert!(matches!(
+        build_preview_cart(&[line("SKU-1", 100, "NOPE!")], 0),
+        Err(PosHelperError::Invalid(msg)) if msg == "invalid currency code: NOPE!"
+    ));
+    // A negative discount is no discount, never a surcharge.
+    let cart = build_preview_cart(&[line("SKU-1", 1_000, "USD")], -25).unwrap();
+    assert_eq!(cart.discount_percent(), 0);
+    assert_eq!(cart.total().map(|m| m.minor_units), Some(1_000));
+}
+
+#[test]
+fn line_unit_price_exact_minor_units() {
+    // Mutation pin: line_unit_price returning minor+1 survived —
+    // only its currency was asserted. The exact minor units are
+    // what the cart charges.
+    let eur: Currency = "EUR".parse().unwrap();
+    assert_eq!(
+        line_unit_price(500, Some("EUR"), usd()).unwrap(),
+        Money {
+            minor_units: 500,
+            currency: eur
+        }
+    );
+    assert_eq!(
+        line_unit_price(350, None, usd()).unwrap(),
+        Money {
+            minor_units: 350,
+            currency: usd()
+        }
+    );
+}
+
+#[test]
+fn tax_scope_at_resolves_the_location_business_date() {
+    // Mutation pin: resolving as_of in UTC instead of the location's
+    // zone survived — the existing pin checks only the date shape.
+    // 17:30 UTC is already tomorrow in Jakarta (UTC+7), so a UTC
+    // resolution prices tax at yesterday's rate on the boundary day.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO locations (id, name, timezone)
+             VALUES ('loc-jkt', 'Jakarta store', 'Asia/Jakarta'),
+                    ('loc-utc', 'UTC store', 'UTC');",
+    )
+    .unwrap();
+    let instant = chrono::DateTime::parse_from_rfc3339("2026-01-01T17:30:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let store = Store::new(&conn);
+    assert_eq!(tax_scope_at(&store, "loc-jkt", instant).as_of, "2026-01-02");
+    assert_eq!(tax_scope_at(&store, "loc-utc", instant).as_of, "2026-01-01");
+    assert_eq!(
+        tax_scope_at(&store, "loc-missing", instant).as_of,
+        "2026-01-01",
+        "a missing location falls back to the UTC business date"
+    );
+}

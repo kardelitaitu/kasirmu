@@ -22,27 +22,40 @@ mod app_builder;
 mod app_setup;
 pub mod ipc_specta;
 /// Long-lived background daemons (session, memo, audit, sync).
-#[cfg(not(test))]
+/// Compiled in test builds too (like the desktop shell) so the
+/// schedule/prune logic pinned in `setup_daemons_tests` runs;
+/// nothing calls `configure` under test.
+#[cfg_attr(test, allow(dead_code))]
 mod setup_daemons;
 /// LAN phases (image download cache, LAN peer client).
 #[cfg(not(test))]
 mod setup_lan;
 
 /// The audit retention sweep's tier gate, kept out of
-/// `setup_daemons` so it is testable (same reason as `sync_origin`:
-/// `setup_daemons` is `cfg(not(test))`).
+/// `setup_daemons` so the gate is testable in isolation (the
+/// desktop twin lives inside its `setup_daemons`).
 #[cfg_attr(test, allow(dead_code))]
 mod audit_retention;
 /// All `#[tauri::command]` handlers.
 pub mod commands;
 /// Single error type for every Tauri command.
 pub mod error;
+/// The hardware-profile load gate, kept out of `app_setup` so it is
+/// testable (same reason as `sync_origin`: `app_setup` is
+/// `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod hardware_profile_load;
 /// LAN KDS ticket construction, kept out of `setup_lan` so it is testable
 /// (same reason as `sync_origin`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod kds_ticket;
 /// The LAN client's reconnect ladder, kept out of `setup_lan` so it is testable.
 mod lan_backoff;
+/// CRDT delta announcement decisions (announce only batches this store
+/// accepted), kept out of `setup_lan` so they are testable (same reason
+/// as `lan_table_lease`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_crdt;
 /// The LAN client's dial decision (unreadable-key refusal), kept out of
 /// `setup_lan` so it is testable (same reason as `lan_backoff`).
 #[cfg_attr(test, allow(dead_code))]
@@ -51,6 +64,16 @@ mod lan_dial;
 /// (same reason as `lan_backoff`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_identity;
+/// Raw LAN event classification (tag/shape, never substring), kept out of
+/// `setup_lan` so it is testable (same reason as `lan_dial`:
+/// `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_raw_event;
+/// Table-lease announcement decisions (announce only tracker-accepted
+/// transitions), kept out of `setup_lan` so they are testable (same reason
+/// as `lan_raw_event`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_table_lease;
 /// Sync-URL derivation from the attested origin, kept out of
 /// `app_setup` so it is testable (same reason as `lan_identity`:
 /// `app_setup` is `cfg(not(test))`).
@@ -107,7 +130,9 @@ static TEST_MANIFEST_DIRECTIVES: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win
 use crate::error::AppError;
 
 /// Global hook for Android WorkManager to nudge the tablet sync daemon.
-#[cfg(not(test))]
+/// Compiled in test builds because `setup_daemons` is; only the
+/// Android JNI entry points below read it.
+#[cfg_attr(test, allow(dead_code))]
 static SYNC_WAKEUP_HOOK: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>> =
     std::sync::OnceLock::new();
 

@@ -383,18 +383,102 @@ pub(super) fn build_base_schemas() -> Value {
                 "updated_at": { "type": "string", "format": "date-time", "description": "ISO-8601 last-update timestamp" }
             }
         },
+        "SaleLineDetail": {
+            "type": "object",
+            "description": "A sale line as served on SaleDetail (the request-side SaleLineItem is the narrower create shape).",
+            "required": ["id", "sale_id", "sku", "qty", "unit_price", "line_total", "line_position", "tax_amount", "tax_rate_id", "tax_breakdown_json", "serial_number", "course", "modifiers_json"],
+            "properties": {
+                "id": { "type": "string", "description": "Line row ID" },
+                "sale_id": { "type": "string", "description": "Owning sale ID" },
+                "sku": { "type": "string" },
+                "qty": { "type": "integer", "format": "int64" },
+                "unit_price": { "$ref": "#/components/schemas/Money" },
+                "line_total": { "$ref": "#/components/schemas/Money" },
+                "line_position": { "type": "integer", "format": "int64", "description": "1-indexed position within the sale" },
+                "tax_amount": { "$ref": "#/components/schemas/Money" },
+                "tax_rate_id": { "type": ["string", "null"] },
+                "tax_breakdown_json": { "type": ["string", "null"], "description": "Per-rate tax breakdown as a JSON array string" },
+                "serial_number": { "type": ["string", "null"] },
+                "course": { "type": ["string", "null"] },
+                "modifiers_json": { "type": ["string", "null"], "description": "Modifier choices as a JSON array string" }
+            }
+        },
         "SaleDetail": {
             "type": "object",
-            "required": ["id", "status", "lines", "total", "created_at"],
+            "description": "Full sale detail. Every property is always present; nullable fields are null when unrecorded. `status` is the RAW stored string (ADR-87 D1): known values include pending/active/completed/voided/refunded, and a value this build does not model is surfaced verbatim, never remapped — clients must tolerate unknown statuses.",
+            "required": ["id", "status", "total", "line_count", "currency", "payment_method", "tendered_minor", "user_id", "created_at", "updated_at", "lines", "discount_percent", "discount_label", "subtotal", "tax_total", "customer_id", "base_currency", "base_total_minor", "tender_rate_millionths", "tip_minor", "service_charge_minor", "version"],
             "properties": {
                 "id": { "type": "string", "description": "Unique sale ID" },
-                "status": { "type": "string", "enum": ["pending", "active", "completed", "voided"], "description": "Current sale status" },
-                "lines": { "type": "array", "items": { "$ref": "#/components/schemas/SaleLineItem" }, "description": "Line items with computed line_total" },
+                "status": { "type": "string", "description": "Raw stored status string, verbatim (see schema description)" },
                 "total": { "$ref": "#/components/schemas/Money" },
+                "line_count": { "type": "integer", "format": "int64" },
+                "currency": { "type": "string", "description": "ISO 4217 currency code for all monetary values in this sale" },
+                "payment_method": { "type": ["string", "null"], "description": "Payment method used (cash, card, other), or null" },
+                "tendered_minor": { "type": ["integer", "null"], "format": "int64", "description": "Amount tendered in minor units, or null" },
+                "user_id": { "type": ["string", "null"], "description": "Cashier user ID, or null" },
+                "created_at": { "type": "string", "format": "date-time" },
+                "updated_at": { "type": "string", "format": "date-time", "description": "Last update; the sales-list ordering and cursor key" },
+                "lines": { "type": "array", "items": { "$ref": "#/components/schemas/SaleLineDetail" }, "description": "Line items in positional order" },
+                "discount_percent": { "type": "integer", "format": "int64" },
+                "discount_label": { "type": ["string", "null"] },
                 "subtotal": { "$ref": "#/components/schemas/Money" },
                 "tax_total": { "$ref": "#/components/schemas/Money" },
-                "created_at": { "type": "string", "format": "date-time" },
-                "updated_at": { "type": "string", "format": "date-time" }
+                "customer_id": { "type": ["string", "null"], "description": "Linked customer ID, or null" },
+                "base_currency": { "type": ["string", "null"], "description": "Original tender currency (multi-currency sales only)" },
+                "base_total_minor": { "type": ["integer", "null"], "format": "int64" },
+                "tender_rate_millionths": { "type": ["integer", "null"], "format": "int64" },
+                "tip_minor": { "type": "integer", "format": "int64" },
+                "service_charge_minor": { "type": "integer", "format": "int64" },
+                "version": { "type": "integer", "format": "int64", "description": "Optimistic concurrency version" }
+            }
+        },
+        "ListSalesResponse": {
+            "type": "object",
+            "description": "One keyset page of GET /api/v1/sales, (updated_at, id) ascending. At-least-once contract: updated_at is app-maintained and a row can move between polls, so restart each poll slightly before your watermark and upsert by id. `next_after` is an opaque cursor — pass it back verbatim as `after`; never parse or construct one.",
+            "required": ["sales", "has_more", "next_after"],
+            "properties": {
+                "sales": { "type": "array", "items": { "$ref": "#/components/schemas/SaleDetail" } },
+                "has_more": { "type": "boolean", "description": "Whether another page follows. Always present." },
+                "next_after": { "type": ["string", "null"], "description": "Opaque cursor for the next page; null on the last page. Always present." }
+            }
+        },
+        "RefundLineDetail": {
+            "type": "object",
+            "required": ["id", "refund_id", "sale_line_id", "sku", "qty", "unit_price", "line_total", "created_at"],
+            "properties": {
+                "id": { "type": "string", "description": "Line row ID" },
+                "refund_id": { "type": "string", "description": "Owning refund ID" },
+                "sale_line_id": { "type": "string", "description": "Original sale line ID" },
+                "sku": { "type": "string" },
+                "qty": { "type": "integer", "format": "int64" },
+                "unit_price": { "$ref": "#/components/schemas/Money" },
+                "line_total": { "$ref": "#/components/schemas/Money" },
+                "created_at": { "type": "string", "format": "date-time" }
+            }
+        },
+        "RefundDetail": {
+            "type": "object",
+            "description": "One refund with its lines. Refunds have no status and no updated_at: they are append-only, so created_at is the feed order. reason/note are cashier free text (PII-flagged route).",
+            "required": ["id", "sale_id", "total", "reason", "note", "processed_by", "created_at", "lines"],
+            "properties": {
+                "id": { "type": "string", "description": "Unique refund ID" },
+                "sale_id": { "type": "string", "description": "Original sale ID" },
+                "total": { "$ref": "#/components/schemas/Money" },
+                "reason": { "type": "string" },
+                "note": { "type": "string" },
+                "processed_by": { "type": "string", "description": "Staff user ID who processed the refund" },
+                "created_at": { "type": "string", "format": "date-time", "description": "Creation time; the refunds-list ordering and cursor key" },
+                "lines": { "type": "array", "items": { "$ref": "#/components/schemas/RefundLineDetail" } }
+            }
+        },
+        "ListRefundsResponse": {
+            "type": "object",
+            "description": "One keyset page of GET /api/v1/refunds, (created_at, id) ascending. At-least-once contract: overlap your watermark on each poll and upsert by id. `next_after` is an opaque cursor — pass it back verbatim as `after`; never parse or construct one.",
+            "required": ["refunds", "has_more", "next_after"],
+            "properties": {
+                "refunds": { "type": "array", "items": { "$ref": "#/components/schemas/RefundDetail" } },
+                "has_more": { "type": "boolean", "description": "Whether another page follows. Always present." },
+                "next_after": { "type": ["string", "null"], "description": "Opaque cursor for the next page; null on the last page. Always present." }
             }
         },
         "SaleStatusResponse": {
@@ -503,7 +587,7 @@ pub(super) fn build_base_parameters() -> Value {
             "in": "query",
             "required": false,
             "schema": { "type": "string" },
-            "description": "Keyset cursor: the SKU a previous response returned as next_after. Omit it to start from the first page."
+            "description": "Opaque keyset cursor: the next_after value a previous response returned. Pass it back verbatim; never parse or construct one. Omit it to start from the first page."
         },
         "PaginationOffset": {
             "name": "offset",

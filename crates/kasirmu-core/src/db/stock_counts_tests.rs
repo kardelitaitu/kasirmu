@@ -1737,3 +1737,63 @@ fn count_updates_and_removal_join_a_caller_transaction() {
         "a rolled-back removal keeps the line"
     );
 }
+
+/// Duplicate counted lines for one SKU are ambiguous: each line states the
+/// product's total counted quantity, so applying both sequentially against
+/// the live baseline is arbitrary last-wins (lines sort by SKU only) and
+/// silently corrupts stock. Completion must refuse, roll back untouched,
+/// and succeed exactly once after the operator removes the duplicate.
+#[test]
+fn complete_stock_count_refuses_duplicate_counted_sku_lines() {
+    let conn = fresh_conn();
+    let s = Store::new(&conn);
+    seed_user(&conn, "user-1");
+    seed_product(&conn, "SKU-DUP", "Dup Product");
+    let pid: String = conn
+        .query_row("SELECT id FROM products WHERE sku='SKU-DUP'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    seed_inventory(&conn, &pid, 10);
+    s.create_stock_count(&wave2_count("c-dup", StockCountStatus::InProgress))
+        .unwrap();
+    s.add_count_line(&wave2_line("l-dup1", "c-dup", "SKU-DUP", 10, Some(7), -3))
+        .unwrap();
+    s.add_count_line(&wave2_line("l-dup2", "c-dup", "SKU-DUP", 10, Some(5), -5))
+        .unwrap();
+
+    let err = s.complete_stock_count("c-dup", Some("user-1")).unwrap_err();
+    assert_eq!(wave2_field(err), "sku");
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id=?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 10, "refused completion must not adjust stock");
+    assert_eq!(s.list_stock_adjustments().unwrap(), Vec::new());
+    assert_eq!(
+        s.get_stock_count("c-dup").unwrap().unwrap().status,
+        StockCountStatus::InProgress,
+        "refusal rolls the completion claim back"
+    );
+
+    s.remove_count_line("l-dup2").unwrap();
+    let adjustments = s.complete_stock_count("c-dup", Some("user-1")).unwrap();
+    assert_eq!(adjustments.len(), 1);
+    assert_eq!(
+        (adjustments[0].previous_qty, adjustments[0].adjusted_qty),
+        (10, 7)
+    );
+    // Replay: a second completion is refused and adjusts nothing again.
+    assert!(s.complete_stock_count("c-dup", Some("user-1")).is_err());
+    let qty: i64 = conn
+        .query_row(
+            "SELECT qty FROM inventory WHERE product_id=?1",
+            params![pid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(qty, 7, "delta counted-expected applied exactly once");
+}

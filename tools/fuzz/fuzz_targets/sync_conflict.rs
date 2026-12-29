@@ -9,6 +9,22 @@
 //! re-nest a stock `crdt_delta` envelope (the depth guard the appliers
 //! depend on: they read exactly one envelope level).
 //!
+//! Oracle (strengthened 2026-12-29): the previous target discarded the
+//! `resolve_lww` / `resolve_version_lww` / `resolve_sale_lww` results
+//! (`let _ =`) and checked the dispatched winner's action only, so a
+//! flipped tie-break, a wrong status rank, a version comparison
+//! reading the wrong field, or a stock merge silently dropping a
+//! delta would all have passed. Every strategy is now checked against
+//! an exact reference winner (the whole item, byte for byte), the
+//! dispatch gate (tenant / entity / unknown-action quarantine) and
+//! family routing are checked exactly, and the stock envelope must
+//! equal the reference flatten-dedupe of both payloads — every leaf
+//! delta present exactly once, in order, with the winner metadata
+//! (retry/v maxima, local origin fields) pinned. The reference
+//! encodes the documented contracts in `conflict.rs` (remote wins
+//! ties, unknown status ranks below active, lose-no-fact flattening);
+//! it is a regression oracle, not a second implementation to drift.
+//!
 //! Input grammar (structure-aware, so mutations stay inside the
 //! payload JSON instead of dying on an outer envelope):
 //!
@@ -38,9 +54,11 @@ use libfuzzer_sys::fuzz_target;
 use kasirmu_core::offline::OfflineQueueItem;
 #[cfg(feature = "platform-sync-fuzz")]
 use platform_sync::conflict::{
-    is_known_sync_action, resolve_conflict, resolve_lww, resolve_sale_lww, resolve_stock_crdt,
-    resolve_version_lww,
+    conflict_entity, is_known_sync_action, resolve_conflict, resolve_lww, resolve_sale_lww,
+    resolve_stock_crdt, resolve_version_lww,
 };
+#[cfg(feature = "platform-sync-fuzz")]
+use platform_sync::queue::ResolvedItem;
 
 /// Every dispatch family plus the quarantine cases: unknown/future
 /// actions and names that merely resemble a family prefix.
@@ -78,66 +96,314 @@ fn item(action: &str, payload: &[u8], created_at: &str, retry_count: i64) -> Off
     it
 }
 
+// ── Exact reference winners ──────────────────────────────────────────
+
+/// Created-at LWW: local iff strictly later, remote on tie.
+#[cfg(feature = "platform-sync-fuzz")]
+fn expected_lww<'a>(
+    local: &'a OfflineQueueItem,
+    remote: &'a OfflineQueueItem,
+) -> &'a OfflineQueueItem {
+    if local.created_at > remote.created_at {
+        local
+    } else {
+        remote
+    }
+}
+
+#[cfg(feature = "platform-sync-fuzz")]
+fn payload_version(payload: &str) -> Option<i64> {
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    v.get("version")?.as_i64()
+}
+
+/// Version LWW: higher integer `version` wins, remote on tie; a side
+/// carrying a version beats a side without; neither falls back to
+/// created-at LWW. Non-integer versions (string/float/huge) count as
+/// absent.
+#[cfg(feature = "platform-sync-fuzz")]
+fn expected_version_lww<'a>(
+    local: &'a OfflineQueueItem,
+    remote: &'a OfflineQueueItem,
+) -> &'a OfflineQueueItem {
+    match (
+        payload_version(&local.payload),
+        payload_version(&remote.payload),
+    ) {
+        (Some(lv), Some(rv)) if lv > rv => local,
+        (Some(_), Some(_)) => remote,
+        (Some(_), None) => local,
+        (None, Some(_)) => remote,
+        (None, None) => expected_lww(local, remote),
+    }
+}
+
+#[cfg(feature = "platform-sync-fuzz")]
+fn status_rank(payload: &str) -> usize {
+    let status = serde_json::from_str::<serde_json::Value>(payload)
+        .ok()
+        .and_then(|v| v.get("status").and_then(|s| s.as_str()).map(String::from))
+        .unwrap_or_default();
+    // active < pending < completed < voided < refunded; anything
+    // else (missing, non-string, garbled) ranks below active.
+    match status.as_str() {
+        "active" => 1,
+        "pending" => 2,
+        "completed" => 3,
+        "voided" => 4,
+        "refunded" => 5,
+        _ => 0,
+    }
+}
+
+/// Sale LWW: most advanced status wins regardless of clock/version;
+/// equal rank falls back to version LWW.
+#[cfg(feature = "platform-sync-fuzz")]
+fn expected_sale_lww<'a>(
+    local: &'a OfflineQueueItem,
+    remote: &'a OfflineQueueItem,
+) -> &'a OfflineQueueItem {
+    let (lr, rr) = (status_rank(&local.payload), status_rank(&remote.payload));
+    if lr > rr {
+        local
+    } else if rr > lr {
+        remote
+    } else {
+        expected_version_lww(local, remote)
+    }
+}
+
+/// Assert a strategy returned exactly the reference winner and echoed
+/// both inputs untouched.
+#[cfg(feature = "platform-sync-fuzz")]
+fn assert_exact(
+    resolved: &ResolvedItem,
+    local: &OfflineQueueItem,
+    remote: &OfflineQueueItem,
+    expected: &OfflineQueueItem,
+    strategy: &str,
+) {
+    assert_eq!(
+        resolved.local.as_ref(),
+        Some(local),
+        "{strategy}: local echo must be the input"
+    );
+    assert_eq!(
+        resolved.remote.as_ref(),
+        Some(remote),
+        "{strategy}: remote echo must be the input"
+    );
+    assert_eq!(
+        &resolved.winner, expected,
+        "{strategy}: winner must be exactly the reference item"
+    );
+}
+
+// ── Stock envelope reference ─────────────────────────────────────────
+
+#[cfg(feature = "platform-sync-fuzz")]
+fn is_envelope(value: &serde_json::Value) -> bool {
+    value.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta")
+}
+
+#[cfg(feature = "platform-sync-fuzz")]
+fn push_side(side: &serde_json::Value, deltas: &mut Vec<serde_json::Value>) {
+    if is_envelope(side) {
+        collect_deltas(side, deltas);
+    } else {
+        deltas.push(side.clone());
+    }
+}
+
+/// Lose-no-fact flattening: `local`, `remote`, `extra` (array or a
+/// preserved non-array side), legacy `local_extra`/`remote_extra`,
+/// then any residual top-level fields as one side.
+#[cfg(feature = "platform-sync-fuzz")]
+fn collect_deltas(envelope: &serde_json::Value, deltas: &mut Vec<serde_json::Value>) {
+    for key in ["local", "remote"] {
+        if let Some(side) = envelope.get(key) {
+            push_side(side, deltas);
+        }
+    }
+    if let Some(extra) = envelope.get("extra") {
+        match extra.as_array() {
+            Some(extras) => {
+                for extra in extras {
+                    push_side(extra, deltas);
+                }
+            }
+            None => push_side(extra, deltas),
+        }
+    }
+    for key in ["local_extra", "remote_extra"] {
+        if let Some(side) = envelope.get(key) {
+            push_side(side, deltas);
+        }
+    }
+    if let Some(object) = envelope.as_object() {
+        let residual: serde_json::Map<String, serde_json::Value> = object
+            .iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "merge_type" | "local" | "remote" | "extra" | "local_extra" | "remote_extra"
+                )
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !residual.is_empty() {
+            deltas.push(serde_json::Value::Object(residual));
+        }
+    }
+}
+
+#[cfg(feature = "platform-sync-fuzz")]
+fn flatten(payload: &str) -> Vec<serde_json::Value> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return vec![serde_json::Value::Null];
+    };
+    if !is_envelope(&value) {
+        return vec![value];
+    }
+    let mut deltas = Vec::new();
+    collect_deltas(&value, &mut deltas);
+    deltas
+}
+
+/// The exact envelope payload a stock merge of the pair must produce:
+/// both sides flattened, exact duplicates collapsed keeping first
+/// occurrence, first two deltas in `local`/`remote`, rest in `extra`.
+#[cfg(feature = "platform-sync-fuzz")]
+fn expected_stock_payload(local: &OfflineQueueItem, remote: &OfflineQueueItem) -> String {
+    let mut deltas = flatten(&local.payload);
+    deltas.extend(flatten(&remote.payload));
+    let mut seen = std::collections::HashSet::new();
+    deltas.retain(|delta| seen.insert(delta.to_string()));
+
+    let mut env = serde_json::Map::new();
+    let mut extras = Vec::new();
+    for (i, delta) in deltas.into_iter().enumerate() {
+        match i {
+            0 => {
+                env.insert("local".to_string(), delta);
+            }
+            1 => {
+                env.insert("remote".to_string(), delta);
+            }
+            _ => extras.push(delta),
+        }
+    }
+    if !extras.is_empty() {
+        env.insert("extra".to_string(), serde_json::Value::Array(extras));
+    }
+    env.insert(
+        "merge_type".to_string(),
+        serde_json::Value::String("crdt_delta".into()),
+    );
+    serde_json::Value::Object(env).to_string()
+}
+
+/// Leaf delta strings carried by an envelope payload, in slot order.
+#[cfg(feature = "platform-sync-fuzz")]
+fn envelope_leaves(payload: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(payload).expect("envelope parses");
+    let mut leaves = Vec::new();
+    for key in ["local", "remote"] {
+        if let Some(side) = v.get(key) {
+            leaves.push(side.to_string());
+        }
+    }
+    if let Some(extras) = v.get("extra").and_then(|e| e.as_array()) {
+        leaves.extend(extras.iter().map(ToString::to_string));
+    }
+    leaves
+}
+
 #[cfg(feature = "platform-sync-fuzz")]
 fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
-    // The dispatched resolver plus every strategy directly: a strategy
-    // must be total over arbitrary payloads even for an action family
-    // dispatch would never route to it.
-    let resolved = resolve_conflict(local, remote);
-    let _ = resolve_lww(local, remote);
-    let _ = resolve_version_lww(local, remote);
-    let _ = resolve_sale_lww(local, remote);
+    // Every strategy directly, checked exactly: a strategy must be
+    // total over arbitrary payloads even for an action family
+    // dispatch would never route to it, and must pick the reference
+    // winner — not merely avoid panicking.
+    assert_exact(
+        &resolve_lww(local, remote),
+        local,
+        remote,
+        expected_lww(local, remote),
+        "resolve_lww",
+    );
+    assert_exact(
+        &resolve_version_lww(local, remote),
+        local,
+        remote,
+        expected_version_lww(local, remote),
+        "resolve_version_lww",
+    );
+    assert_exact(
+        &resolve_sale_lww(local, remote),
+        local,
+        remote,
+        expected_sale_lww(local, remote),
+        "resolve_sale_lww",
+    );
+
+    // Stock merge: exact envelope, exact metadata, convergence.
     let stock = resolve_stock_crdt(local, remote);
-
-    // The winner is one of the pair (or, for stock, a merged row
-    // carrying the local action) — never an invented third action.
-    assert!(
-        resolved.winner.action == local.action || resolved.winner.action == remote.action,
-        "winner action {:?} is neither local {:?} nor remote {:?}",
-        resolved.winner.action,
-        local.action,
-        remote.action
-    );
-
-    // Unknown actions quarantine: they must never win over a known
-    // local item, whatever their payload claims.
-    if is_known_sync_action(&local.action) && !is_known_sync_action(&remote.action) {
-        assert_eq!(
-            resolved.winner.payload, local.payload,
-            "unknown remote action {:?} won a conflict",
-            remote.action
-        );
-    }
-
-    // Stock merge invariants: the winner payload is always a parseable
-    // one-level crdt_delta envelope (no slot is itself an envelope),
-    // and merging the winner with itself is a payload fixed point
-    // (converged replicas must not grow or double-count deltas).
-    let env: serde_json::Value =
-        serde_json::from_str(&stock.winner.payload).expect("stock winner payload must parse");
+    assert_eq!(stock.local.as_ref(), Some(local), "stock: local echo");
+    assert_eq!(stock.remote.as_ref(), Some(remote), "stock: remote echo");
     assert_eq!(
-        env.get("merge_type").and_then(|m| m.as_str()),
-        Some("crdt_delta"),
-        "stock winner must be a crdt_delta envelope"
+        stock.winner.payload,
+        expected_stock_payload(local, remote),
+        "stock winner must carry every distinct leaf delta exactly once, in order"
     );
-    for key in ["local", "remote"] {
-        if let Some(side) = env.get(key) {
-            assert_ne!(
-                side.get("merge_type").and_then(|m| m.as_str()),
-                Some("crdt_delta"),
-                "stock envelope slot {key} re-nested an envelope"
-            );
-        }
-    }
-    if let Some(extras) = env.get("extra").and_then(|e| e.as_array()) {
-        for side in extras {
-            assert_ne!(
-                side.get("merge_type").and_then(|m| m.as_str()),
-                Some("crdt_delta"),
-                "stock envelope extra re-nested an envelope"
-            );
-        }
-    }
+    assert_eq!(stock.winner.action, local.action, "stock: local action");
+    assert_eq!(
+        stock.winner.retry_count,
+        local.retry_count.max(remote.retry_count),
+        "stock: retry_count is the max"
+    );
+    assert_eq!(stock.winner.v, local.v.max(remote.v), "stock: v is the max");
+    assert_eq!(
+        stock.winner.last_error,
+        local
+            .last_error
+            .clone()
+            .or_else(|| remote.last_error.clone()),
+        "stock: last_error prefers local"
+    );
+    assert_eq!(stock.winner.status, local.status, "stock: local status");
+    assert_eq!(
+        stock.winner.created_at, local.created_at,
+        "stock: local created_at"
+    );
+    assert_eq!(stock.winner.synced_at, None, "stock: never pre-synced");
+    assert_eq!(
+        stock.winner.tenant_id, local.tenant_id,
+        "stock: local tenant"
+    );
+    assert_eq!(
+        stock.winner.priority, local.priority,
+        "stock: local priority"
+    );
+    assert_eq!(
+        stock.winner.origin_terminal_id, local.origin_terminal_id,
+        "stock: local origin"
+    );
+    assert_eq!(stock.winner.sale_id, local.sale_id, "stock: local sale_id");
+    assert!(!stock.winner.id.is_empty(), "stock: fresh id present");
+
+    // Convergence: merging in the opposite order carries the same
+    // multiset of leaf deltas (slot order may differ).
+    let swapped = resolve_stock_crdt(remote, local);
+    let mut leaves = envelope_leaves(&stock.winner.payload);
+    let mut swapped_leaves = envelope_leaves(&swapped.winner.payload);
+    leaves.sort();
+    swapped_leaves.sort();
+    assert_eq!(
+        leaves, swapped_leaves,
+        "stock merge must converge to the same delta multiset either order"
+    );
+
     // No-growth over repeated self-merges, NOT string equality: a
     // malformed payload carrying a huge float (fuzz seeds
     // stock-float-drift / stock-float-oscillation: 46 nines, 60
@@ -146,25 +412,80 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
     // refuses (a bare number is not a stock delta), so it is not a
     // production defect; what must NOT happen is delta growth —
     // converged replicas listing the same fact more times per merge.
-    let slot_count = |payload: &str| {
-        let v: serde_json::Value = serde_json::from_str(payload).expect("envelope parses");
-        ["local", "remote"]
-            .iter()
-            .filter(|k| v.get(k).is_some())
-            .count()
-            + v.get("extra")
-                .and_then(|e| e.as_array())
-                .map_or(0, Vec::len)
-    };
     let mut current = stock.winner.clone();
     for _ in 0..3 {
         let next = resolve_stock_crdt(&current, &current).winner;
         assert_eq!(
-            slot_count(&next.payload),
-            slot_count(&current.payload),
+            envelope_leaves(&next.payload).len(),
+            envelope_leaves(&current.payload).len(),
             "stock self-merge must not grow the delta count"
         );
         current = next;
+    }
+
+    // Dispatch, exactly: tenant mismatch, cross-entity pairs, and
+    // unknown actions on either side quarantine to the local item;
+    // otherwise the local action's family strategy decides.
+    let resolved = resolve_conflict(local, remote);
+    let quarantined = local.tenant_id != remote.tenant_id
+        || conflict_entity(&local.action) != conflict_entity(&remote.action)
+        || !is_known_sync_action(&local.action)
+        || !is_known_sync_action(&remote.action);
+    if quarantined {
+        assert_exact(
+            &resolved,
+            local,
+            remote,
+            local,
+            "resolve_conflict quarantine",
+        );
+    } else if local.action.starts_with("stock.") {
+        // Stock dispatch produces the same merge as the direct call
+        // (fresh id aside, so compare payload and metadata).
+        assert_eq!(resolved.local.as_ref(), Some(local), "dispatch: local echo");
+        assert_eq!(
+            resolved.remote.as_ref(),
+            Some(remote),
+            "dispatch: remote echo"
+        );
+        assert_eq!(
+            resolved.winner.payload, stock.winner.payload,
+            "stock dispatch must produce the stock merge"
+        );
+        assert_eq!(
+            resolved.winner.retry_count, stock.winner.retry_count,
+            "stock dispatch retry_count"
+        );
+        assert_eq!(resolved.winner.v, stock.winner.v, "stock dispatch v");
+    } else {
+        let expected = if local.action.starts_with("sale.")
+            || matches!(
+                local.action.as_str(),
+                "complete_sale" | "void_sale" | "refund_sale" | "finalize_sale"
+            ) {
+            expected_sale_lww(local, remote)
+        } else if local.action.starts_with("product.")
+            || local.action.starts_with("category.")
+            || local.action.starts_with("tax.")
+            || local.action.starts_with("user.")
+            || local.action.starts_with("staff.")
+            || local.action.starts_with("location.")
+            || local.action.starts_with("setting.")
+            || local.action.starts_with("settings.")
+            || local.action.starts_with("preference.")
+        {
+            expected_version_lww(local, remote)
+        } else {
+            // payment.recorded: known, own entity, created-at LWW.
+            expected_lww(local, remote)
+        };
+        assert_exact(
+            &resolved,
+            local,
+            remote,
+            expected,
+            "resolve_conflict dispatch",
+        );
     }
 }
 

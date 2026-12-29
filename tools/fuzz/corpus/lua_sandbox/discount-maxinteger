@@ -1,0 +1,2 @@
+function apply_discount(_) return { percent = math.maxinteger } end
+-- probe 4 padding: seed length selects its boundary probe, do not trim xxxxxxxxxxxxxxxxxxxxxxxxx

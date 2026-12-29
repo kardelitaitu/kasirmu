@@ -8,7 +8,7 @@ an ADR in this directory (`docs/decisions/`). Each ADR follows the
 its header. Some ADRs have a companion `*.status.md` file with a fuller
 implementation-status walkthrough.
 
-- Numbered ADRs run **#1–#86** and are the primary record. Re-derive the ceiling rather than
+- Numbered ADRs run **#1–#87** and are the primary record. Re-derive the ceiling rather than
   trusting it: `ls docs/decisions/*adr*.md | sed 's/.*adr\([0-9]*\).*/\1/' | sort -n | tail -1`
   → `72` (measured 2026-12-15; the pinned figures rotted in turn — 52 when this line was written,
   61 at the 2026-09-28 reading, 65 at the 2026-10-11 one, 68 at 09:25 on 2026-12-08, 70 at 16:52 on
@@ -144,6 +144,7 @@ implementation-status walkthrough.
 | 84 | [Unified threat model](./2026-12-26-adr84-unified-threat-model.md) | Accepted (2026-12-26) — records implemented posture: actors, boundaries (IPC, settings ingest, sync, licence, web BFF, CI signing, at rest, audit), residual risks and open questions |
 | 85 | [LAN trust model](./2026-12-26-adr85-lan-trust-model.md) | Accepted (2026-12-26) — PSK is the shop boundary, Noise XXpsk3 only, identity asserted then bound, rotation is revocation; per-terminal identity open |
 | 86 | [TLS and transport policy](./2026-12-26-adr86-tls-transport-policy.md) | Accepted (2026-12-26) — no silent downgrade: require_tls tri-state fail-closed, migration 421 same-domain https, plain http loopback-only, HSTS both hosts |
+| 87 | [The local API becomes a scoped integration surface](./2026-12-29-adr87-local-api-scoped-integration-surface.md) | Accepted (2026-12-29) — owner approved Phase 1 + Phase 2: sales/refunds/stock/daily read endpoints (daily local-only via new SCOPE_LOCAL), named store-bound API keys (IPC-only mint, rotate revokes all), write-scope census with 9 grantable ops and 3 new keys granted to no staff preset, scope replaces the install-secret admin factor, mint allowlist, legacy sunset stages A-C deciding ADR-75 §5; LAN/webhooks Phase 3 |
 | — | [BRIDGE-7 — the hardware commands take a session but name no permission](./2026-10-23-bridge7-hardware-permission-gap.md) | Closed (2026-11-10) — Option B adopted and shipped; `print_kasbon_settlement_slip_scoped` gated on `receivables:view` permission |
 
 ## Research notes

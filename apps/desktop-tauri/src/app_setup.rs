@@ -49,7 +49,7 @@ fn init_logging_and_panic_hook(app: &tauri::App) {
     // retention) when it is writable, stdout when it is not. This is
     // the first statement so every later log line in `setup` — recovery,
     // at-rest key, migrations — reaches the file.
-    let log_dir = match app.path().app_log_dir() {
+    let log_dir = match state::resolve_log_dir(app.path().app_log_dir()) {
         Ok(dir) => Some(dir),
         Err(error) => {
             eprintln!("[kasirmu] app log dir unavailable ({error}); logging to stdout only");

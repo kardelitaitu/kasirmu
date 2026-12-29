@@ -1,0 +1,140 @@
+//! Table-lease announcement decisions for the tablet LAN client.
+//!
+//! `setup_lan.rs` is compiled only for the real app (`#[cfg(not(test))]`), so
+//! the lease receive arms lived where no test could reach them (same
+//! extraction as `lan_dial` and `lan_raw_event`).
+//!
+//! The desktop LAN server re-broadcasts every uplink frame to the other
+//! peers before its own lease tracker judges it, so a tablet can receive a
+//! lock frame the store already refused: a second terminal's acquire while
+//! the first lease is live, or a foreign/stale release. Forwarding those
+//! frames whole to the UI showed the refused terminal as the holder (and
+//! let a foreign release clear the holder's conflict warning) while the
+//! desktop tracker and its discovery payload kept naming the holder. The
+//! tablet therefore keeps its own tracker replica and announces only the
+//! transitions that replica accepts, mirroring the desktop uplink arms.
+
+use kasirmu_lan::{
+    TableLease, TableLeaseTracker, TableLockAcquired, TableLockReleased, TableSyncEvent,
+};
+
+/// A table-lease transition the tracker accepted, to announce to the UI.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TableLeaseAnnouncement {
+    Acquired(TableLockAcquired),
+    Released(TableLockReleased),
+}
+
+/// Apply one replicated table-lease event to the lease tracker replica.
+///
+/// Only a transition the tracker ACCEPTED is returned for announcement; a
+/// refused acquire or a non-holder release returns `None` and leaves the
+/// tracked holder untouched. Non-lease events return `None`.
+pub(crate) fn apply_table_lease_event(
+    tracker: &mut TableLeaseTracker,
+    event: &TableSyncEvent,
+    now_ms: u64,
+) -> Option<TableLeaseAnnouncement> {
+    match event {
+        TableSyncEvent::LockAcquired(lock) => match tracker.try_acquire(lock.clone(), now_ms) {
+            Ok(_) => Some(TableLeaseAnnouncement::Acquired(lock.clone())),
+            Err(holder) => {
+                tracing::warn!(
+                    table_id = %lock.table_id,
+                    holder = %holder.terminal_id,
+                    requester = %lock.terminal_id,
+                    "refusing a replicated table lock held by another terminal"
+                );
+                None
+            }
+        },
+        TableSyncEvent::LockReleased(rel) => {
+            if release_tracked_lease(tracker, rel, now_ms) {
+                Some(TableLeaseAnnouncement::Released(rel.clone()))
+            } else {
+                tracing::warn!(
+                    table_id = %rel.table_id,
+                    terminal = %rel.terminal_id,
+                    "refusing a replicated table release from a non-holder"
+                );
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Release the tracked lease a release frame names, holder-checked.
+///
+/// A claim is keyed by the table id, but the tablet release door carries
+/// only the cart/tab id, which the claim named in `held_cart_id` — resolve
+/// that shape to the tracked table before releasing, or a legitimate
+/// holder release would be refused as foreign and the lease would linger
+/// in the replica until TTL expiry, refusing the next holder meanwhile.
+fn release_tracked_lease(
+    tracker: &mut TableLeaseTracker,
+    rel: &TableLockReleased,
+    now_ms: u64,
+) -> bool {
+    if tracker.release(rel) {
+        return true;
+    }
+    let Some(held_table_id) = tracker
+        .active_leases(now_ms)
+        .into_iter()
+        .find(|lease| {
+            lease.held_cart_id.as_deref() == Some(rel.table_id.as_str())
+                && lease.terminal_id == rel.terminal_id
+        })
+        .map(|lease| lease.table_id)
+    else {
+        return false;
+    };
+    tracker.release(&TableLockReleased {
+        table_id: held_table_id,
+        terminal_id: rel.terminal_id.clone(),
+        released_at: rel.released_at.clone(),
+    })
+}
+
+/// Reconcile the tracker replica with a discovery snapshot.
+///
+/// The snapshot is the desktop tracker's accepted set at (re)connect, so it
+/// replaces whatever this tablet tracked before the connection dropped:
+/// leases absent from the snapshot are gone, and each snapshot lease is
+/// re-acquired with its REMAINING ttl (never a fresh full ttl, which would
+/// extend a lease the holder may already have let lapse). Returns the
+/// snapshot leases that were accepted and may be announced to the UI;
+/// expired or conflicting snapshot entries are dropped silently.
+pub(crate) fn reconcile_discovered_leases(
+    tracker: &mut TableLeaseTracker,
+    leases: &[TableLease],
+    now_ms: u64,
+) -> Vec<TableLease> {
+    *tracker = TableLeaseTracker::new();
+    let mut announced = Vec::new();
+    for lease in leases {
+        let Some(remaining_ttl_ms) = lease.expires_at_epoch_ms.checked_sub(now_ms) else {
+            continue;
+        };
+        if remaining_ttl_ms == 0 {
+            continue;
+        }
+        let lock = TableLockAcquired {
+            table_id: lease.table_id.clone(),
+            terminal_id: lease.terminal_id.clone(),
+            terminal_label: lease.terminal_label.clone(),
+            held_cart_id: lease.held_cart_id.clone(),
+            lease_ttl_ms: remaining_ttl_ms,
+            acquired_at: lease.acquired_at.clone(),
+        };
+        if tracker.try_acquire(lock, now_ms).is_ok() {
+            announced.push(lease.clone());
+        }
+    }
+    announced
+}
+
+#[cfg(test)]
+#[path = "lan_table_lease_tests.rs"]
+mod tests;

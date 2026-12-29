@@ -1123,3 +1123,69 @@ fn recovery_refuses_a_hard_link_alias_of_the_live_database() {
         "the newest commit must still be the live state"
     );
 }
+
+/// A failed post-swap re-verify leaves the candidate at the live path with
+/// the sidecars its WAL-mode verify open created beside it. Rolling back by
+/// copying the snapshot OVER that file in place pairs the restored main file
+/// with the candidate's `-wal`/`-shm` (next boot applies foreign frames to
+/// the restored database, or finds it torn), truncates through any hard-link
+/// alias of the swapped-in file, and a crash mid-copy leaves a torn live
+/// database. The rollback must stage + rename like every other promotion in
+/// this file, and clear the failed candidate's sidecars.
+#[test]
+fn recovery_rollback_clears_failed_verify_sidecars_and_never_copies_through_an_alias() {
+    let scratch = Scratch::new("rollback-sidecars");
+    let live = scratch.join("live.db");
+    let snapshot = pre_restore_snapshot_path(&live);
+    // State at failed re-verify: candidate content at the live path, its
+    // verify sidecars beside it, snapshot holding the original.
+    live_db(&live, "candidate");
+    live_db(&snapshot, "original");
+    hot_sidecars(&live);
+    #[cfg(unix)]
+    let alias = scratch.join("alias.db");
+    #[cfg(unix)]
+    std::fs::hard_link(&live, &alias).unwrap();
+
+    rollback_restore(&snapshot, &live, true).unwrap();
+
+    for extension in ["-wal", "-shm"] {
+        assert!(
+            !sidecar_path(&live, extension).exists(),
+            "the failed candidate's {extension} must not pair with the restored database"
+        );
+    }
+    assert_eq!(marker(&live), "original");
+    assert_eq!(
+        marker(&snapshot),
+        "original",
+        "the snapshot survives rollback"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        marker(&alias),
+        "candidate",
+        "rollback must rename over the live path, not truncate through its alias"
+    );
+}
+
+/// The no-live-database rollback arm removes the half-swapped file but must
+/// also clear its verify sidecars: a stale `-wal` left beside an absent path
+/// would pair with whatever database next boot creates there.
+#[test]
+fn recovery_rollback_to_absent_clears_failed_verify_sidecars() {
+    let scratch = Scratch::new("rollback-absent-sidecars");
+    let live = scratch.join("live.db");
+    live_db(&live, "candidate");
+    hot_sidecars(&live);
+
+    rollback_restore(&pre_restore_snapshot_path(&live), &live, false).unwrap();
+
+    assert!(!live.exists(), "the half-swapped file must be removed");
+    for extension in ["-wal", "-shm"] {
+        assert!(
+            !sidecar_path(&live, extension).exists(),
+            "the failed candidate's {extension} must not outlive the absent state"
+        );
+    }
+}

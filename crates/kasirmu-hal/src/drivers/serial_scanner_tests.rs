@@ -276,11 +276,16 @@ fn driver_poll_accepts_cr_lf_and_crlf() {
 
 #[test]
 fn driver_poll_returns_none_when_the_port_stays_silent() {
-    let (mut scanner, _counter) = connected(vec![]);
-    let started = std::time::Instant::now();
+    let (mut scanner, counter) = connected(vec![]);
     let out = poll_once(&mut scanner, 60);
     assert!(out.expect("poll ok").is_none());
-    assert!(started.elapsed() < Duration::from_secs(3));
+    // One read, exactly: elapsed<3s against a 60ms timeout let a
+    // spin-to-deadline loop (~30 reads) pass.
+    assert_eq!(
+        counter.reads.load(Ordering::SeqCst),
+        1,
+        "a silent port must end the empty poll on the first would-block"
+    );
 }
 
 #[test]

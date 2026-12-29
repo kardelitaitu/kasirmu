@@ -1352,6 +1352,85 @@ fn padded_product_created_identities_refuse_instead_of_landing_verbatim() {
     }
 }
 
+#[test]
+fn control_bearing_product_created_identities_refuse_instead_of_landing_verbatim() {
+    // Twin of the snapshot reference-identity refusal: the queue door
+    // refused blank/padded category_id/barcode/product_type (and sku)
+    // but let an interior control character through, because the
+    // extractors hand-rolled trim checks instead of the shared
+    // identity gate every other pull arm uses. A control-bearing
+    // category orphans the product, a control-bearing barcode occupies
+    // the UNIQUE barcode slot with a code no scanner read can match
+    // (blocking the real product), a control-bearing product_type
+    // exact-matches no tracks-inventory/KDS comparison, and a
+    // control-bearing sku is a distinct product no sale or deletion
+    // naming the real sku resolves -- all receipted as applied.
+    // Permanent Validation naming the field, no product, no receipt,
+    // on BOTH dispatchers.
+    let base = |extra: &str| {
+        format!(
+            r#"{{"sku":"COLA","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0{extra}}}"#
+        )
+    };
+    let cases: Vec<(String, &str)> = vec![
+        (base(r#","category_id":"cat\u0001-1""#), "category_id"),
+        (base(r#","barcode":"899\n1234""#), "barcode"),
+        (base(r#","product_type":"ret\u007fail""#), "product_type"),
+        (
+            r#"{"sku":"CO\u0001LA","name":"Cola","price_minor":100,"currency":"IDR","initial_stock":0}"#
+                .to_string(),
+            "sku",
+        ),
+    ];
+    for (i, (payload, want_field)) in cases.iter().enumerate() {
+        for legacy in [false, true] {
+            let conn = kasirmu_core::migrations::fresh_db();
+            let store = Store::new(&conn);
+            let queue = SyncQueue::new();
+            let it = item("product.created", payload, &format!("pcc{i}-{legacy}"));
+            let result = if legacy {
+                #[allow(deprecated)]
+                queue.apply_remote(&store, &it).map(|_| ())
+            } else {
+                queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+            };
+            match result {
+                Err(CoreError::Validation { field, message }) => {
+                    assert_eq!(field, *want_field, "payload {payload} (legacy={legacy})");
+                    assert!(
+                        message.contains("control"),
+                        "refusal must name the control fault: {message}"
+                    );
+                }
+                other => panic!(
+                    "control-bearing {want_field} (legacy={legacy}): expected Validation, got {other:?}"
+                ),
+            }
+            assert_eq!(count(&conn, "products"), 0, "legacy={legacy}");
+            assert_eq!(count(&conn, "sync_applied_items"), 0, "legacy={legacy}");
+        }
+    }
+    // Control: an interior space is a producer-mintable spelling (a
+    // spaced SKU), so the gate refuses controls, not interior
+    // whitespace.
+    for legacy in [false, true] {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let store = Store::new(&conn);
+        let queue = SyncQueue::new();
+        let payload =
+            r#"{"sku":"TEA 1","name":"Tea","price_minor":100,"currency":"IDR","initial_stock":0}"#;
+        let it = item("product.created", payload, "pcc-spaced");
+        let result = if legacy {
+            #[allow(deprecated)]
+            queue.apply_remote(&store, &it).map(|_| ())
+        } else {
+            queue.apply_remote_atomic_full(&store, &it).map(|_| ())
+        };
+        result.unwrap_or_else(|e| panic!("spaced sku (legacy={legacy}) must apply: {e:?}"));
+        assert_eq!(count(&conn, "products"), 1, "legacy={legacy}");
+    }
+}
+
 /// Message pins for the envelope identity gate after its move onto
 /// `foundation::identity::classify_identity`: blank still reads
 /// "empty", padding still reads "whitespace-padded", an interior
@@ -1484,6 +1563,51 @@ fn product_sku_extractors_preserve_spaced_sku_and_refuse_padding() {
                 );
             }
             other => panic!("payload {payload}: expected Validation, got {other:?}"),
+        }
+    }
+}
+
+/// Tombstone identities carrying an interior control character name
+/// no stored row, exactly like the padded spellings: the absent-
+/// tolerant call sites would receipt the delivery as already
+/// satisfied while the product stayed sellable and the customer
+/// stayed unscrubbed. Both extractors must refuse permanently,
+/// keeping each arm's exact field and message, while a spaced SKU
+/// (producer-mintable) still extracts verbatim.
+#[test]
+fn tombstone_extractors_refuse_interior_control_identities() {
+    for sku in ["TEA\u{1}1", "TEA\t1", "TEA\u{7f}1"] {
+        let payload = serde_json::json!({ "sku": sku });
+        match product_delete_sku(&payload) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "payload", "sku {sku:?}");
+                assert_eq!(
+                    message, "invalid pull payload: product.deleted requires a non-empty sku",
+                    "sku {sku:?}"
+                );
+            }
+            other => panic!("sku {sku:?}: expected Validation, got {other:?}"),
+        }
+    }
+    let spaced = serde_json::json!({ "sku": "TEA 1" });
+    assert_eq!(product_delete_sku(&spaced).unwrap(), "TEA 1");
+
+    let item = OfflineQueueItem::new("customer.erased", "{}");
+    for customer_id in ["cust\u{1}1", "cust\t1", "cust\u{7f}1"] {
+        let payload = serde_json::json!({
+            "customer_id": customer_id,
+            "erased_at": "2026-12-26T00:00:00.000Z"
+        });
+        match customer_erasure_identity(&payload, &item) {
+            Err(CoreError::Validation { field, message }) => {
+                assert_eq!(field, "payload", "customer_id {customer_id:?}");
+                assert_eq!(
+                    message,
+                    "invalid pull payload: customer.erased requires a non-empty customer_id",
+                    "customer_id {customer_id:?}"
+                );
+            }
+            other => panic!("customer_id {customer_id:?}: expected Validation, got {other:?}"),
         }
     }
 }

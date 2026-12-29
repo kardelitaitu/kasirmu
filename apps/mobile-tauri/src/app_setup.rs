@@ -272,11 +272,18 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
             let conn = state.db.lock().await;
             let store = kasirmu_core::db::Store::new(&conn);
             (
-                match (&base_dir, &terminal_id) {
-                    (Some(base_dir), Some(terminal_id)) => {
-                        platform_startup::hardware::load_profile(&conn, terminal_id, base_dir)
-                    }
-                    (None, _) => {
+                // The load/refuse decision lives in
+                // `hardware_profile_load`, where it is testable;
+                // this phase only logs the refusal.
+                match crate::hardware_profile_load::decide_hardware_profile_load(
+                    base_dir.as_deref(),
+                    terminal_id.as_deref(),
+                ) {
+                    crate::hardware_profile_load::HardwareProfileLoad::Load {
+                        base_dir,
+                        terminal_id,
+                    } => platform_startup::hardware::load_profile(&conn, terminal_id, base_dir),
+                    crate::hardware_profile_load::HardwareProfileLoad::RefuseNoAbsoluteBaseDir => {
                         tracing::warn!(
                             db_path = %state.db_path.display(),
                             "database path has no absolute directory; registering no \
@@ -285,7 +292,7 @@ fn spawn_hardware_bootstrap(app: &tauri::App) {
                         );
                         None
                     }
-                    (Some(_), None) => {
+                    crate::hardware_profile_load::HardwareProfileLoad::RefuseTerminalId => {
                         // The refused id itself is not logged: it is
                         // blank, control-carrying, or path-shaped by
                         // construction, so it has no safe spelling.

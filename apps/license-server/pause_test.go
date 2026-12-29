@@ -466,3 +466,102 @@ func TestPauseSubscription_RefusesNonActiveTenant(t *testing.T) {
 		t.Errorf("active tenant: subscription status = %q, want paused", got)
 	}
 }
+
+// ── Stale-snapshot pause clobber ────────────────────────────────────
+//
+// handlePause fetched the active subscription with no tenant lock
+// (unlike handleResume and the web pause), and pauseSubscription
+// saved the whole in-memory record. A renewal / web-pause / revoke
+// landing between fetch and save was overwritten by the stale
+// snapshot: renewed expires_at and signed payload rewound, an
+// existing pause window moved, or a revoked subscription resurrected
+// to paused (from where resume would reactivate it). The pause core
+// must re-read the row and refuse unless it is still active, and
+// must pause the fresh row so a renewal that landed meanwhile is
+// preserved.
+
+func TestPauseSubscription_RefusesStaleSnapshotAfterRenewAndPause(t *testing.T) {
+	resetRateLimiters()
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+
+	tenantID := "pausestale00001" // 15 chars
+	seedTenant(t, app, tenantID, "pause-stale-key-0001", "active")
+	seedSubscriptionForPause(t, app, tenantID, "plus", "active")
+
+	// The snapshot handlePause fetched before the concurrent writes.
+	stale := webResumeSub(t, app, tenantID)
+
+	// Meanwhile the tenant renews (paid period extended a year, fresh
+	// signed payload) and pauses via the web portal.
+	now := time.Now().UTC()
+	current := webResumeSub(t, app, tenantID)
+	renewedExpiry := current.GetDateTime("expires_at").Time().AddDate(1, 0, 0)
+	pausedUntil := now.AddDate(0, 1, 0)
+	current.Set("expires_at", renewedExpiry)
+	current.Set("signed_payload", "renewed-payload")
+	current.Set("status", "paused")
+	current.Set("paused_at", now)
+	current.Set("paused_until", pausedUntil)
+	if err := app.Save(current); err != nil {
+		t.Fatalf("renew + web pause: %v", err)
+	}
+
+	// The stale snapshot must now be refused, not applied.
+	if _, err := pauseSubscription(app, stale, 3, now.Add(time.Hour)); err == nil {
+		t.Fatal("stale snapshot pause must be refused, got nil error")
+	}
+
+	after := webResumeSub(t, app, tenantID)
+	if got := after.GetString("status"); got != "paused" {
+		t.Errorf("existing pause must survive stale pause: status = %q, want paused", got)
+	}
+	if got := after.GetDateTime("expires_at").Time(); !got.Equal(renewedExpiry) {
+		t.Errorf("renewed expiry must not be rewound: got %v, want %v", got, renewedExpiry)
+	}
+	if got := after.GetString("signed_payload"); got != "renewed-payload" {
+		t.Errorf("renewed signed payload must not be rewound: got %q", got)
+	}
+	if got := after.GetDateTime("paused_until").Time(); got.Sub(pausedUntil) > 2*time.Second || pausedUntil.Sub(got) > 2*time.Second {
+		t.Errorf("existing pause window must not move: got %v, want %v", got, pausedUntil)
+	}
+}
+
+func TestPauseSubscription_StaleSnapshotPreservesRenewalWhenStillActive(t *testing.T) {
+	resetRateLimiters()
+	app, _ := setupDirectApp(t)
+	defer app.Cleanup()
+
+	tenantID := "pausestale00002" // 15 chars
+	seedTenant(t, app, tenantID, "pause-stale-key-0002", "active")
+	seedSubscriptionForPause(t, app, tenantID, "plus", "active")
+
+	stale := webResumeSub(t, app, tenantID)
+
+	// A renewal lands after the snapshot; the subscription is still
+	// active, so pausing remains legitimate — but it must pause the
+	// fresh row, not rewind the renewal.
+	current := webResumeSub(t, app, tenantID)
+	renewedExpiry := current.GetDateTime("expires_at").Time().AddDate(1, 0, 0)
+	current.Set("expires_at", renewedExpiry)
+	current.Set("signed_payload", "renewed-payload")
+	if err := app.Save(current); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+
+	now := time.Now().UTC()
+	if _, err := pauseSubscription(app, stale, 1, now); err != nil {
+		t.Fatalf("pause of still-active subscription must succeed: %v", err)
+	}
+
+	after := webResumeSub(t, app, tenantID)
+	if got := after.GetString("status"); got != "paused" {
+		t.Errorf("status = %q, want paused", got)
+	}
+	if got := after.GetDateTime("expires_at").Time(); !got.Equal(renewedExpiry) {
+		t.Errorf("renewed expiry must be preserved: got %v, want %v", got, renewedExpiry)
+	}
+	if got := after.GetString("signed_payload"); got != "renewed-payload" {
+		t.Errorf("renewed signed payload must be preserved: got %q", got)
+	}
+}

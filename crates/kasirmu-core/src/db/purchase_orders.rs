@@ -367,7 +367,7 @@ impl Store<'_> {
                 params![
                     line_id,
                     id,
-                    line.sku,
+                    line.sku.trim(),
                     line.product_name,
                     line.qty,
                     line.unit_cost_minor,
@@ -377,7 +377,7 @@ impl Store<'_> {
             created_lines.push(PurchaseOrderLine {
                 id: line_id,
                 po_id: id.clone(),
-                sku: line.sku.clone(),
+                sku: line.sku.trim().to_owned(),
                 product_name: line.product_name.clone(),
                 qty: line.qty,
                 unit_cost_minor: line.unit_cost_minor,
@@ -528,17 +528,16 @@ impl Store<'_> {
         // `received` is therefore reachable ONLY through the receive verbs, and it
         // is terminal: stock has moved, so the only correct repair is a new order
         // (or an explicit return path, which does not exist yet).
-        if new_status == "received" {
+        if !match current.as_str() {
+            "draft" => matches!(new_status, "draft" | "pending" | "approved" | "cancelled"),
+            "pending" => matches!(new_status, "pending" | "approved" | "cancelled"),
+            "approved" | "cancelled" => current == new_status,
+            _ => false,
+        } {
+            let message = format!("cannot move a {current} purchase order to {new_status}");
             return Err(CoreError::Validation {
                 field: "status",
-                message: "use receive_purchase_order to receive an order, not a status change"
-                    .into(),
-            });
-        }
-        if current == "received" {
-            return Err(CoreError::Validation {
-                field: "status",
-                message: "a received purchase order is terminal; create a new order instead".into(),
+                message,
             });
         }
 

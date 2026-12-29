@@ -19,6 +19,7 @@ use super::appliers_payloads::{
 use super::appliers_refund::refund_already_applied;
 use super::appliers_stock::stock_movement_already_applied;
 use super::appliers_validation::{normalised_currency, parse_pull_currency};
+use super::{optional_payload_str, product_created_sku};
 
 /// Whether this database already contains the payment the payload describes,
 /// decided by the payment's OWN durable row (checklist C4).
@@ -175,6 +176,18 @@ pub(super) fn refuse_conflicting_complete_sale_lines(
 /// stock credit it would otherwise repeat. While the sale is
 /// absent the receipt suppresses as before.
 ///
+/// `product.created` is the catalog cell: the receipt
+/// (`product:<sku>:create`) proves a create landed, so a same-SKU
+/// redelivery describing a DIFFERENT product (two terminals created
+/// the SKU independently) compares against the stored row with the
+/// same predicate `create_product_if_absent_with_tx` uses, and
+/// Conflicts instead of being receipt-suppressed while each terminal
+/// keeps selling at its own price. An absent row (deleted since)
+/// stays suppressed -- the recreate hazard pinned in the queue
+/// tests -- and an identical redelivery stays a benign skip. Only
+/// receipted deliveries compare: a first delivery runs the arm,
+/// which owns validation and the same comparison.
+///
 /// finalize/void have no content to compare, only status: when a
 /// receipt already exists (consumed while the sale was absent) and
 /// the sale has since landed in a status the effect does not
@@ -262,6 +275,67 @@ pub(super) fn refuse_conflicting_redelivery(
                 return Ok(sale_present);
             }
             Ok(false)
+        }
+        "product.created" if already_receipted => {
+            let Ok(payload) = serde_json::from_str::<Value>(&item.payload) else {
+                return Ok(false);
+            };
+            let Ok(sku) = product_created_sku(&payload) else {
+                return Ok(false);
+            };
+            // Field extraction mirrors the arm exactly, sentinels
+            // included: a redelivery missing name/price/currency
+            // describes a different product than any landed row and
+            // Conflicts below. A present-but-malformed optional field
+            // is payload drift the arm would refuse; with a receipt
+            // standing the arm never runs, so the refusal surfaces
+            // here instead of being suppressed with the delivery.
+            let name = payload["name"].as_str().unwrap_or("");
+            let price_minor = payload["price_minor"].as_i64().unwrap_or(-1);
+            let currency = normalised_currency(payload["currency"].as_str().unwrap_or(""));
+            let category_id = optional_payload_str(&payload, "category_id")?;
+            let barcode = optional_payload_str(&payload, "barcode")?;
+            let product_type = optional_payload_str(&payload, "product_type")?;
+            type ProductRow = (String, i64, String, Option<String>, Option<String>, String);
+            let existing: Option<ProductRow> = conn
+                .query_row(
+                    "SELECT name, price_minor, currency, category_id, barcode, product_type                      FROM products WHERE sku = ?1",
+                    rusqlite::params![sku],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            match existing {
+                None => Ok(false),
+                Some((
+                    existing_name,
+                    existing_price,
+                    existing_currency,
+                    existing_category,
+                    existing_barcode,
+                    existing_type,
+                )) if existing_name == name.trim()
+                    && existing_price == price_minor
+                    && normalised_currency(&existing_currency) == currency
+                    && existing_category.as_deref() == category_id
+                    && existing_barcode.as_deref() == barcode
+                    && product_type.is_none_or(|sent| existing_type == sent) =>
+                {
+                    Ok(false)
+                }
+                Some(_) => Err(CoreError::Conflict {
+                    entity: "product",
+                    field: "sku",
+                }),
+            }
         }
         "complete_sale" => {
             if let Ok(payload) = serde_json::from_str::<SalePayload>(&item.payload) {

@@ -893,3 +893,74 @@ fn non_owner_table_release_is_not_announced_as_released() {
             .is_empty()
     );
 }
+
+#[test]
+fn lease_frames_are_not_rebroadcast_before_the_tracker_verdict() {
+    // The uplink handler used to re-broadcast the raw frame to every
+    // other peer BEFORE judging it, so a refused acquire (another
+    // terminal holds the lease) and a foreign release were announced
+    // to peers even though this terminal's tracker refused them --
+    // a peer whose replica had not seen the holder accepted the
+    // refused terminal as holder. Lease frames must defer the
+    // re-broadcast until the verdict; everything else (including a
+    // table frame this build cannot parse, which a newer peer may
+    // still understand) keeps the immediate re-broadcast.
+    let lock = serde_json::to_string(&table_lock_event("terminal-b")).unwrap();
+    let release = serde_json::to_string(&table_release_event("terminal-b")).unwrap();
+    assert!(
+        uplink_rebroadcast_deferred(&lock),
+        "a lock-acquired frame must wait for the tracker verdict: {lock}"
+    );
+    assert!(
+        uplink_rebroadcast_deferred(&release),
+        "a lock-released frame must wait for the tracker verdict: {release}"
+    );
+    assert!(
+        uplink_rebroadcast_deferred(&format!("  {lock}  ")),
+        "surrounding whitespace must not smuggle a lease frame past the gate"
+    );
+    for frame in [
+        r#"{"type":"table.claim_requested"}"#,
+        r#"{"type":"table.future_variant","table_id":"t1"}"#,
+        r#"{"type":"kds.order_ready"}"#,
+        "not json at all",
+        "",
+    ] {
+        assert!(
+            !uplink_rebroadcast_deferred(frame),
+            "non-lease frames keep the immediate re-broadcast: {frame:?}"
+        );
+    }
+}
+
+#[test]
+fn refused_lease_transition_has_no_rebroadcast_to_make() {
+    // Composition pin for the uplink wiring: a deferred frame is
+    // re-broadcast only on an accepted announcement, so a refused
+    // acquire / foreign release produces neither a UI announcement
+    // nor a peer re-broadcast, while the holder's own transitions do.
+    let tracker = lease_tracker();
+    let now_ms = 1_800_000_000_000;
+    let accepted = table_lock_event("terminal-a");
+    assert!(uplink_rebroadcast_deferred(
+        &serde_json::to_string(&accepted).unwrap()
+    ));
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &accepted, now_ms),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &table_lock_event("terminal-b"), now_ms + 1_000),
+        None,
+        "refused acquire: no announcement, hence no re-broadcast"
+    );
+    assert_eq!(
+        apply_uplink_table_lease(&tracker, &table_release_event("terminal-b"), now_ms + 2_000),
+        None,
+        "foreign release: no announcement, hence no re-broadcast"
+    );
+    assert!(matches!(
+        apply_uplink_table_lease(&tracker, &table_release_event("terminal-a"), now_ms + 3_000),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+}

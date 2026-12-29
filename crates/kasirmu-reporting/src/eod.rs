@@ -201,10 +201,33 @@ pub fn build_eod_report(db: &rusqlite::Connection) -> Result<EodReport, EodError
     // slice does not carry the day's money either: it headlines only when
     // there are no collections, or when it shares their currency, so a
     // voided USD sale cannot filter an IDR collection off the sheet.
-    let collection_currency = collections
-        .iter()
-        .max_by_key(|c| c.total_minor)
-        .map(|c| c.currency.clone());
+    // Collections arrive one row per (method, currency), so the
+    // currency carrying the day's collection money is the largest
+    // per-currency TOTAL, folded like the sales slices above — the
+    // largest single row would headline a 60 000 USD collection over
+    // 80 000 IDR split across two methods and filter the larger
+    // total off the receivable block. The code breaks ties, the
+    // same rule the slices use.
+    let mut collection_totals: Vec<(String, i64)> = Vec::new();
+    for c in &collections {
+        match collection_totals
+            .iter_mut()
+            .find(|(currency, _)| currency == &c.currency)
+        {
+            Some((_, total)) => *total = add(*total, c.total_minor)?,
+            None => collection_totals.push((c.currency.clone(), c.total_minor)),
+        }
+    }
+    let collection_currency = collection_totals
+        .into_iter()
+        .reduce(|best, next| {
+            if next.1 > best.1 || (next.1 == best.1 && next.0 < best.0) {
+                next
+            } else {
+                best
+            }
+        })
+        .map(|(currency, _)| currency);
     let headline = slices
         .iter()
         .find(|s| s.sale_count > 0)

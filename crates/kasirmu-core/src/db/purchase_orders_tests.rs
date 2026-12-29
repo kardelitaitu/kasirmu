@@ -336,11 +336,15 @@ fn po_draft_to_pending_to_approved() {
 }
 
 #[test]
-fn po_cancel_then_reopen_then_receive() {
+fn po_cancelled_is_terminal_and_cannot_be_received() {
+    // PO-STATUS-RESURRECTION-01. `update_po_status` blocked only
+    // `-> received` and `received -> *`, so a cancelled order could be
+    // moved back to `approved` and then received: stock and a payable
+    // posted against an order the system had closed. Cancelled is
+    // terminal, like received.
     let conn = fresh();
     seed_supplier(&conn);
     seed_product(&conn);
-
     let lines = vec![CreatePoLineInput {
         sku: "SKU-001".into(),
         product_name: "Widget".into(),
@@ -350,30 +354,30 @@ fn po_cancel_then_reopen_then_receive() {
     let po = store(&conn)
         .create_purchase_order("PO-REOPEN", "sup-po", "", "", None, &lines)
         .unwrap();
-
-    // Cancel first
     let cancelled = store(&conn)
         .update_po_status(&po.order.id, "cancelled")
         .unwrap();
     assert_eq!(cancelled.order.status, "cancelled");
 
-    // Now try to receive while cancelled — should fail
+    for target in ["draft", "pending", "approved", "received"] {
+        let err = store(&conn)
+            .update_po_status(&po.order.id, target)
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "status"),
+            "cancelled -> {target} must be refused, got {err:?}"
+        );
+    }
     let err = store(&conn)
         .receive_purchase_order(&po.order.id)
         .unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "status"));
 
-    // Reopen: set back to approved
-    let reopened = store(&conn)
-        .update_po_status(&po.order.id, "approved")
+    let still = store(&conn)
+        .get_purchase_order(&po.order.id)
+        .unwrap()
         .unwrap();
-    assert_eq!(reopened.order.status, "approved");
-
-    // Now receive should work
-    let received = store(&conn).receive_purchase_order(&po.order.id).unwrap();
-    assert_eq!(received.order.status, "received");
-
-    // Verify inventory (seed = 10, +3 = 13)
+    assert_eq!(still.order.status, "cancelled");
     let stock: i64 = conn
         .query_row(
             "SELECT qty FROM inventory WHERE product_id='prod-po'",
@@ -381,7 +385,55 @@ fn po_cancel_then_reopen_then_receive() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(stock, 13);
+    assert_eq!(stock, 10, "a cancelled order must never move stock");
+}
+
+#[test]
+fn po_illegal_status_transitions_are_refused() {
+    // PO-STATUS-RESURRECTION-01, the rest of the table: no regressions
+    // out of pending/approved, and an approved order leaves only via
+    // the receive verbs (the UI offers cancel only from draft/pending).
+    // Legal edges stay: draft -> pending/approved/cancelled and
+    // pending -> approved/cancelled, pinned by the lifecycle tests.
+    let conn = fresh();
+    let sid = seed_supplier(&conn);
+    let cases: &[(&[&str], &str)] = &[
+        (&["pending"], "draft"),
+        (&["approved"], "draft"),
+        (&["approved"], "pending"),
+        (&["approved"], "cancelled"),
+    ];
+    for (i, (setup, target)) in cases.iter().enumerate() {
+        let po = store(&conn)
+            .create_purchase_order(&format!("PO-ILLEGAL-{i}"), &sid, "", "", None, &[])
+            .unwrap();
+        for step in *setup {
+            store(&conn).update_po_status(&po.order.id, step).unwrap();
+        }
+        let err = store(&conn)
+            .update_po_status(&po.order.id, target)
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "status"),
+            "{} -> {target} must be refused, got {err:?}",
+            setup.last().unwrap()
+        );
+        let still = store(&conn)
+            .get_purchase_order(&po.order.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(still.order.status, *setup.last().unwrap());
+    }
+
+    // Same-state replay is an idempotent no-op, so a retried status
+    // write does not fail after it already landed.
+    let po = store(&conn)
+        .create_purchase_order("PO-REPLAY", &sid, "", "", None, &[])
+        .unwrap();
+    for step in ["pending", "pending", "approved", "approved"] {
+        let updated = store(&conn).update_po_status(&po.order.id, step).unwrap();
+        assert_eq!(updated.order.status, step);
+    }
 }
 
 #[test]
@@ -1368,11 +1420,11 @@ fn receive_refuses_a_receipt_whose_sum_would_overflow() {
 /// WHAT IS GUARDED, verified rather than assumed:
 ///
 ///   * Sequential. Both doors re-read the order through `get_purchase_order` and
-///     refuse anything whose status is not `approved` (purchase_orders.rs:550,
-///     :672), so a second receive is refused and stock does not move twice. This
+///     refuse anything whose status is not `approved` (purchase_orders.rs:575,
+///     :697), so a second receive is refused and stock does not move twice. This
 ///     test is that guarantee.
 ///   * Concurrent. Each status UPDATE is a compare-and-set carrying
-///     `AND status='approved'` (purchase_orders.rs:579, :704), so a second
+///     `AND status='approved'` (purchase_orders.rs:602, :727), so a second
 ///     receive that read `approved` in the same window matches zero rows and is
 ///     refused instead of adjusting the same lines twice. The transaction is
 ///     still DEFERRED (`unchecked_transaction()`), so two connections can both
@@ -1881,4 +1933,430 @@ fn money_ceiling_po_subtotal_above_ceiling_refused() {
         count, 0,
         "no PO row may exist when the total is over the ceiling"
     );
+}
+
+// ── Receiving conservation (Coding Agent #3 property slice, 2026-12-29) ──
+//
+// Receiving is single-shot (`approved` -> `received`, terminal), so the
+// conservation law is per call, not across partial receives: for every
+// line `received + damaged + short == ordered`, stock grows by exactly
+// the good quantity per SKU (summed over lines naming the same SKU), an
+// over-receive is refused wholly (no header flip, no line columns, no
+// stock — and the order stays receivable), and no second receive, in
+// either verb, moves stock again.
+
+fn recv_cons_stock(conn: &Connection, product_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT qty FROM inventory WHERE product_id = ?1",
+        params![product_id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+fn recv_cons_seed_second_stock(conn: &Connection) {
+    seed_second_product(conn);
+    conn.execute(
+        "INSERT INTO inventory (product_id, qty) VALUES ('prod-po-2', 7)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES (?1, ?2, 7, ?3)",
+        params![
+            "prod-po-2",
+            crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID,
+            "2025-01-01T00:00:00.000Z"
+        ],
+    )
+    .unwrap();
+}
+
+fn recv_cons_approved(
+    conn: &Connection,
+    po_number: &str,
+    lines: &[CreatePoLineInput],
+) -> PurchaseOrderWithLines {
+    let po = store(conn)
+        .create_purchase_order(po_number, "sup-po", "", "", None, lines)
+        .unwrap();
+    store(conn)
+        .update_po_status(&po.order.id, "approved")
+        .unwrap();
+    po
+}
+
+fn recv_cons_next(state: &mut u64) -> u64 {
+    *state = state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
+    *state >> 33
+}
+
+#[test]
+fn receive_conservation_property_seeded() {
+    for seed in 0..24u64 {
+        let conn = fresh();
+        seed_supplier(&conn);
+        seed_product(&conn); // SKU-001 / prod-po, 10 on hand
+        recv_cons_seed_second_stock(&conn); // SKU-002 / prod-po-2, 7 on hand
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64 ^ seed.wrapping_mul(0x2545_f491_4f6c_dd1d);
+
+        let line_count = 1 + (recv_cons_next(&mut rng) % 4) as usize;
+        let mut create_lines = Vec::new();
+        for _ in 0..line_count {
+            // Both SKUs recur, so same-SKU lines must sum into one stock.
+            let sku = if recv_cons_next(&mut rng).is_multiple_of(2) {
+                "SKU-001"
+            } else {
+                "SKU-002"
+            };
+            create_lines.push(CreatePoLineInput {
+                sku: sku.into(),
+                product_name: "Item".into(),
+                qty: (recv_cons_next(&mut rng) % 13) as i64, // 0..=12
+                unit_cost_minor: 100,
+            });
+        }
+        let po = recv_cons_approved(&conn, &format!("PO-CONS-{seed}"), &create_lines);
+
+        // A lawful receipt: per line received + damaged <= ordered; some
+        // lines omitted from the input entirely (fully short).
+        let mut inputs: Vec<ReceivePoLineInput> = Vec::new();
+        let mut expected: Vec<(i64, i64)> = Vec::new(); // (received, damaged)
+        for line in &po.lines {
+            if recv_cons_next(&mut rng).is_multiple_of(5) {
+                expected.push((0, 0));
+                continue;
+            }
+            let received = (recv_cons_next(&mut rng) % (line.qty as u64 + 1)) as i64;
+            let damaged = (recv_cons_next(&mut rng) % ((line.qty - received) as u64 + 1)) as i64;
+            inputs.push(ReceivePoLineInput {
+                line_id: line.id.clone(),
+                received_qty: received,
+                damaged_qty: damaged,
+            });
+            expected.push((received, damaged));
+        }
+
+        // Every third case first attempts an over-receive on line one: it
+        // must be refused wholly and leave the order receivable.
+        if seed % 3 == 0 {
+            let first = &po.lines[0];
+            let err = store(&conn)
+                .receive_purchase_order_with_lines(
+                    &po.order.id,
+                    &[ReceivePoLineInput {
+                        line_id: first.id.clone(),
+                        received_qty: first.qty + 1,
+                        damaged_qty: 0,
+                    }],
+                )
+                .unwrap_err();
+            assert!(
+                matches!(err, CoreError::Validation { field, .. } if field == "qty"),
+                "seed {seed}: over-receive must refuse on qty, got {err:?}"
+            );
+            let after = store(&conn)
+                .get_purchase_order(&po.order.id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(after.order.status, "approved", "seed {seed}");
+            assert!(
+                after
+                    .lines
+                    .iter()
+                    .all(|l| l.received_qty == 0 && l.damaged_qty == 0),
+                "seed {seed}: a refused receive writes no line columns"
+            );
+            assert_eq!(recv_cons_stock(&conn, "prod-po"), 10, "seed {seed}");
+            assert_eq!(recv_cons_stock(&conn, "prod-po-2"), 7, "seed {seed}");
+        }
+
+        let received_po = store(&conn)
+            .receive_purchase_order_with_lines(&po.order.id, &inputs)
+            .unwrap();
+        assert_eq!(received_po.order.status, "received", "seed {seed}");
+
+        let mut stock_delta = [0i64; 2];
+        for (line, &(want_received, want_damaged)) in received_po.lines.iter().zip(expected.iter())
+        {
+            assert_eq!(line.received_qty, want_received, "seed {seed}");
+            assert_eq!(line.damaged_qty, want_damaged, "seed {seed}");
+            assert_eq!(
+                line.received_qty + line.damaged_qty + line.short_qty(),
+                line.qty,
+                "seed {seed}: received + damaged + short must conserve ordered"
+            );
+            let idx = usize::from(line.sku != "SKU-001");
+            stock_delta[idx] += want_received;
+        }
+        assert_eq!(
+            recv_cons_stock(&conn, "prod-po"),
+            10 + stock_delta[0],
+            "seed {seed}: stock grows by exactly the good qty, damaged excluded"
+        );
+        assert_eq!(
+            recv_cons_stock(&conn, "prod-po-2"),
+            7 + stock_delta[1],
+            "seed {seed}"
+        );
+
+        // Terminal: neither verb receives it again, stock does not move.
+        for err in [
+            store(&conn)
+                .receive_purchase_order(&po.order.id)
+                .unwrap_err(),
+            store(&conn)
+                .receive_purchase_order_with_lines(&po.order.id, &inputs)
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, CoreError::Validation { field, .. } if field == "status"),
+                "seed {seed}: second receive must refuse on status, got {err:?}"
+            );
+        }
+        assert_eq!(recv_cons_stock(&conn, "prod-po"), 10 + stock_delta[0]);
+        assert_eq!(recv_cons_stock(&conn, "prod-po-2"), 7 + stock_delta[1]);
+    }
+}
+
+#[test]
+fn receive_with_lines_multi_line_over_receive_rolls_back_every_line() {
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    recv_cons_seed_second_stock(&conn);
+    let po = recv_cons_approved(
+        &conn,
+        "PO-CONS-ROLLBACK",
+        &[
+            CreatePoLineInput {
+                sku: "SKU-001".into(),
+                product_name: "Widget".into(),
+                qty: 5,
+                unit_cost_minor: 100,
+            },
+            CreatePoLineInput {
+                sku: "SKU-002".into(),
+                product_name: "Gadget".into(),
+                qty: 4,
+                unit_cost_minor: 100,
+            },
+        ],
+    );
+
+    // One lawful line and one over-received line in a single call: the
+    // lawful half must not stick, whichever order the lines are walked.
+    let err = store(&conn)
+        .receive_purchase_order_with_lines(
+            &po.order.id,
+            &[
+                ReceivePoLineInput {
+                    line_id: po.lines[0].id.clone(),
+                    received_qty: 5,
+                    damaged_qty: 0,
+                },
+                ReceivePoLineInput {
+                    line_id: po.lines[1].id.clone(),
+                    received_qty: 4,
+                    damaged_qty: 1, // 5 accounted > 4 ordered
+                },
+            ],
+        )
+        .unwrap_err();
+    assert!(matches!(err, CoreError::Validation { field, .. } if field == "qty"));
+
+    let after = store(&conn)
+        .get_purchase_order(&po.order.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.order.status, "approved");
+    assert!(after.order.received_date.is_none());
+    assert!(
+        after
+            .lines
+            .iter()
+            .all(|l| l.received_qty == 0 && l.damaged_qty == 0),
+        "no line column may survive a refused multi-line receive"
+    );
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 10);
+    assert_eq!(recv_cons_stock(&conn, "prod-po-2"), 7);
+
+    // And the order is still receivable for real afterwards.
+    let received = store(&conn)
+        .receive_purchase_order_with_lines(
+            &po.order.id,
+            &[
+                ReceivePoLineInput {
+                    line_id: po.lines[0].id.clone(),
+                    received_qty: 5,
+                    damaged_qty: 0,
+                },
+                ReceivePoLineInput {
+                    line_id: po.lines[1].id.clone(),
+                    received_qty: 3,
+                    damaged_qty: 1,
+                },
+            ],
+        )
+        .unwrap();
+    assert_eq!(received.order.status, "received");
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 15);
+    assert_eq!(recv_cons_stock(&conn, "prod-po-2"), 10);
+}
+
+#[test]
+fn receive_with_lines_duplicate_line_id_refused_wholly() {
+    let conn = fresh();
+    let (po_id, line_id) = seed_approved_po(&conn); // 5 ordered, 10 on hand
+
+    // Each entry alone is lawful; together they would account 6 of 5.
+    // Keeping only one (first or last) would silently misstate the
+    // receipt, so the duplicate itself is refused.
+    let err = store(&conn)
+        .receive_purchase_order_with_lines(
+            &po_id,
+            &[
+                ReceivePoLineInput {
+                    line_id: line_id.clone(),
+                    received_qty: 3,
+                    damaged_qty: 0,
+                },
+                ReceivePoLineInput {
+                    line_id: line_id.clone(),
+                    received_qty: 3,
+                    damaged_qty: 0,
+                },
+            ],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "line_id"),
+        "duplicate line id must refuse on line_id, got {err:?}"
+    );
+    let after = store(&conn).get_purchase_order(&po_id).unwrap().unwrap();
+    assert_eq!(after.order.status, "approved");
+    assert_eq!(after.lines[0].received_qty, 0);
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 10);
+}
+
+#[test]
+fn receive_with_lines_foreign_line_id_files_under_neither_order() {
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let line = |qty| CreatePoLineInput {
+        sku: "SKU-001".into(),
+        product_name: "Widget".into(),
+        qty,
+        unit_cost_minor: 100,
+    };
+    let po_a = recv_cons_approved(&conn, "PO-CONS-A", &[line(5)]);
+    let po_b = recv_cons_approved(&conn, "PO-CONS-B", &[line(6)]);
+
+    // B's line presented against A: refused, and neither order moves.
+    let err = store(&conn)
+        .receive_purchase_order_with_lines(
+            &po_a.order.id,
+            &[ReceivePoLineInput {
+                line_id: po_b.lines[0].id.clone(),
+                received_qty: 6,
+                damaged_qty: 0,
+            }],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "line_id"),
+        "foreign line id must refuse on line_id, got {err:?}"
+    );
+    for po in [&po_a, &po_b] {
+        let after = store(&conn)
+            .get_purchase_order(&po.order.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.order.status, "approved");
+        assert_eq!(after.lines[0].received_qty, 0);
+    }
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 10);
+
+    // Each order then receives against its own line, exactly once.
+    store(&conn).receive_purchase_order(&po_a.order.id).unwrap();
+    store(&conn).receive_purchase_order(&po_b.order.id).unwrap();
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 10 + 5 + 6);
+}
+
+#[test]
+fn receive_with_lines_cancelled_order_refused_stock_untouched() {
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let po = store(&conn)
+        .create_purchase_order(
+            "PO-CONS-CANCELLED",
+            "sup-po",
+            "",
+            "",
+            None,
+            &[CreatePoLineInput {
+                sku: "SKU-001".into(),
+                product_name: "Widget".into(),
+                qty: 5,
+                unit_cost_minor: 100,
+            }],
+        )
+        .unwrap();
+    store(&conn)
+        .update_po_status(&po.order.id, "cancelled")
+        .unwrap();
+
+    let err = store(&conn)
+        .receive_purchase_order_with_lines(
+            &po.order.id,
+            &[ReceivePoLineInput {
+                line_id: po.lines[0].id.clone(),
+                received_qty: 5,
+                damaged_qty: 0,
+            }],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "status"),
+        "cancelled order must refuse on status, got {err:?}"
+    );
+    let after = store(&conn)
+        .get_purchase_order(&po.order.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(after.order.status, "cancelled");
+    assert_eq!(after.lines[0].received_qty, 0);
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 10);
+}
+
+/// Creation validates a line SKU trimmed (`PO-FREE-TEXT-SKU-01`: refuse a
+/// SKU the catalog cannot resolve, so the order can never wedge at
+/// receiving). The stored SKU must therefore be the trimmed one that was
+/// validated: storing the caller's padding verbatim re-creates the wedge
+/// — receiving resolves the SKU exactly, finds nothing, and the whole
+/// order (stock and the payable that follows it) can never post.
+#[test]
+fn po_line_sku_is_stored_trimmed_so_receiving_can_resolve_it() {
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let po = recv_cons_approved(
+        &conn,
+        "PO-CONS-PADDED-SKU",
+        &[CreatePoLineInput {
+            sku: "  SKU-001  ".into(),
+            product_name: "Widget".into(),
+            qty: 5,
+            unit_cost_minor: 100,
+        }],
+    );
+    assert_eq!(po.lines[0].sku, "SKU-001");
+
+    let received = store(&conn).receive_purchase_order(&po.order.id).unwrap();
+    assert_eq!(received.order.status, "received");
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 15);
 }

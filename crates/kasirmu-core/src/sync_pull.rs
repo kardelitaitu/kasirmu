@@ -357,17 +357,28 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
     let mut seen_product_ids = std::collections::HashSet::new();
     let mut seen_barcodes = std::collections::HashSet::new();
     for p in &snapshot.products {
-        if p.id.as_deref().is_some_and(|id| id.trim().is_empty())
-            || p.sku.trim().is_empty()
-            || p.name.trim().is_empty()
-            || p.currency.trim().is_empty()
-        {
+        // Every identity on the row — primary (id/sku) and reference
+        // (category_id/store_id) — must be canonical: blank, padded, or
+        // control-bearing names no stored row. A padded SKU lands verbatim
+        // as a phantom product PO creation/receiving can never resolve; a
+        // padded store_id is neither NULL-global nor its store, invisible
+        // to every store reader; references otherwise fail FK-opaque or
+        // land verbatim where the per-connection pragma is off. Absent
+        // optionals are legitimate. Queue arms refuse the same shapes.
+        if p.name.trim().is_empty() || p.currency.trim().is_empty() {
             return Err(CoreError::Internal(format!(
-                "snapshot product has blank required field (id='{}', sku='{}', name='{}', currency='{}')",
-                p.id.as_deref().unwrap_or_default(),
-                p.sku,
-                p.name,
-                p.currency
+                "snapshot product has blank required field (sku='{}', name='{}', currency='{}')",
+                p.sku, p.name, p.currency
+            )));
+        }
+        if let Some((field, value)) = foundation::first_noncanonical_reference(&[
+            ("id", p.id.as_deref()),
+            ("sku", Some(&p.sku)),
+            ("category_id", p.category_id.as_deref()),
+            ("store_id", p.store_id.as_deref()),
+        ]) {
+            return Err(CoreError::Internal(format!(
+                "snapshot product has noncanonical {field} '{value}'"
             )));
         }
         if p.sku.chars().count() > 50 || p.name.chars().count() > 255 {
@@ -405,23 +416,42 @@ fn validate_snapshot(snapshot: &Snapshot) -> Result<(), CoreError> {
                 r.id
             )));
         }
-        if r.id.trim().is_empty() || r.name.trim().is_empty() {
+        if r.name.trim().is_empty() {
             return Err(CoreError::Internal(
-                "snapshot tax rate has blank id or name".to_owned(),
+                "snapshot tax rate has blank name".to_owned(),
             ));
+        }
+        // Id plus scope identities, canonical like the product row above:
+        // a noncanonical scope exact-match-misses the applicability probe,
+        // so the rate is silently SKIPPED and the global rate prices that
+        // scope. Absent scope stays the legitimate tenant-global row.
+        if let Some((field, value)) = foundation::first_noncanonical_reference(&[
+            ("id", Some(&r.id)),
+            ("legal_entity_id", r.legal_entity_id.as_deref()),
+            ("location_id", r.location_id.as_deref()),
+        ]) {
+            return Err(CoreError::Internal(format!(
+                "snapshot tax rate has noncanonical {field} '{value}'"
+            )));
         }
     }
     let mut seen_usernames = std::collections::HashSet::new();
     let mut seen_user_ids = std::collections::HashSet::new();
     for u in &snapshot.users {
-        if u.id.as_deref().is_some_and(|id| id.trim().is_empty())
-            || u.username.trim().is_empty()
-            || u.display_name.trim().is_empty()
-            || u.role_id.trim().is_empty()
-        {
+        if u.display_name.trim().is_empty() {
             return Err(CoreError::Internal(format!(
-                "snapshot user '{}' has blank id/username/display_name/role_id",
+                "snapshot user '{}' has blank display_name",
                 u.username
+            )));
+        }
+        // Id/username/role_id canonical, same ruling as the rows above.
+        if let Some((field, value)) = foundation::first_noncanonical_reference(&[
+            ("id", u.id.as_deref()),
+            ("username", Some(&u.username)),
+            ("role_id", Some(&u.role_id)),
+        ]) {
+            return Err(CoreError::Internal(format!(
+                "snapshot user has noncanonical {field} '{value}'"
             )));
         }
         if !seen_usernames.insert(u.username.as_str())

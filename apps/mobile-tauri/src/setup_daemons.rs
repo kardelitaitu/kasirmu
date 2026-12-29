@@ -9,7 +9,52 @@
 
 use crate::SYNC_WAKEUP_HOOK;
 use crate::state::AppState;
+use std::collections::HashMap;
+use std::time::Duration;
 use tauri::Manager;
+
+/// Whether a periodic daemon's first sweep runs at startup or only
+/// after its first full period. Trash purge and audit-chain
+/// verification sweep immediately (a tablet that was off past a
+/// deadline must not wait another hour); session cleanup, memo
+/// expiry and audit retention wait one period so boot is not
+/// competing with sweeps.
+#[derive(Clone, Copy)]
+pub(crate) enum FirstTick {
+    Immediate,
+    AfterPeriod,
+}
+
+/// Build a daemon's tick interval.
+///
+/// Missed ticks are SKIPPED, never burst: a tablet asleep or in
+/// Android doze stops polling for hours, and tokio's default
+/// `Burst` behaviour would then fire every missed tick
+/// back-to-back on wake — e.g. ~144 memo sweeps after 12 hours,
+/// each taking the single database lock and starving POS commands
+/// to redo work the first sweep already did. With `Skip`, exactly
+/// one sweep runs promptly on wake and the cadence resumes.
+pub(crate) async fn daemon_interval(period: Duration, first: FirstTick) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    if matches!(first, FirstTick::AfterPeriod) {
+        // Consume the immediate first tick; the caller's loop tick
+        // then lands one full period after startup.
+        interval.tick().await;
+    }
+    interval
+}
+
+/// Remove every expired session from the store, returning how many
+/// were pruned. Sessions with no expiry (`expires_at: None`, the
+/// documented dev-mode switch) are never pruned here.
+pub(crate) fn prune_expired_sessions(
+    store: &mut HashMap<String, kasirmu_core::session::SessionContext>,
+) -> usize {
+    let before = store.len();
+    store.retain(|_, ctx| !ctx.is_expired());
+    before - store.len()
+}
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
@@ -19,17 +64,15 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let session_store = app.state::<AppState>().session_store.clone();
         platform_startup::spawn_daemon("tablet session cleanup", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 let Ok(mut store) = session_store.write() else {
                     tracing::warn!("session store lock poisoned — skipping cleanup cycle");
                     continue;
                 };
-                let before = store.len();
-                store.retain(|_, ctx| !ctx.is_expired());
-                let pruned = before - store.len();
+                let pruned = prune_expired_sessions(&mut store);
                 if pruned > 0 {
                     tracing::info!("tablet session cleanup: pruned {pruned} expired session(s)");
                 }
@@ -48,8 +91,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let sweep_handle = app_handle.clone();
         platform_startup::spawn_daemon("tablet memo expiry sweep", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 let Some(state) = sweep_handle.try_state::<AppState>() else {
@@ -99,8 +142,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let sweep_handle = app_handle.clone();
         platform_startup::spawn_daemon("tablet audit retention sweep", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(900));
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(Duration::from_secs(900), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 let Some(state) = sweep_handle.try_state::<AppState>() else {
@@ -142,7 +185,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let sweep_handle = app_handle.clone();
         platform_startup::spawn_daemon("tablet trash purge sweep", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+            let mut interval =
+                daemon_interval(Duration::from_secs(3600), FirstTick::Immediate).await;
             // First tick fires immediately: startup sweep, then hourly.
             loop {
                 interval.tick().await;
@@ -177,7 +221,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let chain_handle = app_handle.clone();
         platform_startup::spawn_daemon("tablet audit chain verification", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+            let mut interval =
+                daemon_interval(Duration::from_secs(3600), FirstTick::Immediate).await;
             // First tick fires immediately: startup verification, then hourly.
             loop {
                 interval.tick().await;
@@ -234,3 +279,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "setup_daemons_tests.rs"]
+mod tests;

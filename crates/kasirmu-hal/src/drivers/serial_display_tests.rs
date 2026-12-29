@@ -36,6 +36,67 @@ fn discover_does_not_panic() {
 }
 
 #[test]
+fn new_stores_the_configured_port_and_baud() {
+    // The configured baud must reach the driver: a display configured
+    // at 19200 driven at the 9600 default shows garbage or nothing,
+    // and the registry once hardcoded exactly that. Pin the stored
+    // fields, not just the device info.
+    let d = SerialCustomerDisplay::new(
+        "COM9",
+        19200,
+        DeviceInfo::new("Test", "PoleDisplay", "COM9"),
+    );
+    assert_eq!(d.port_name, "COM9");
+    assert_eq!(d.baud_rate, 19200);
+    assert!(d.port.blocking_lock().is_none(), "new() opens nothing");
+}
+
+#[test]
+fn discovered_ports_map_to_lazy_displays_at_the_default_baud() {
+    // Discovery mapping, pinned without hardware: order preserved,
+    // model is the port description, serial is the port name (the
+    // two are easy to swap and the wizard would show the wrong
+    // identity), baud is the CD5220 default, and no port is opened.
+    let probed = Ok(vec![
+        crate::transport::serial::SerialPortInfo {
+            port_name: "/dev/ttyUSB0".into(),
+            description: "FTDI adapter".into(),
+            vid: Some(0x0403),
+            pid: Some(0x6001),
+        },
+        crate::transport::serial::SerialPortInfo {
+            port_name: "COM4".into(),
+            description: "CH340 adapter".into(),
+            vid: Some(0x1A86),
+            pid: Some(0x7523),
+        },
+    ]);
+    let displays = SerialCustomerDisplay::from_probe(probed);
+    assert_eq!(displays.len(), 2);
+    assert_eq!(displays[0].port_name, "/dev/ttyUSB0");
+    assert_eq!(displays[0].baud_rate, 9600);
+    assert_eq!(displays[0].device_info().vendor, "SerialDisplay");
+    assert_eq!(displays[0].device_info().model, "FTDI adapter");
+    assert_eq!(displays[0].device_info().serial, "/dev/ttyUSB0");
+    assert!(displays[0].port.blocking_lock().is_none());
+    assert_eq!(displays[1].port_name, "COM4");
+    assert_eq!(displays[1].device_info().model, "CH340 adapter");
+    assert_eq!(displays[1].device_info().serial, "COM4");
+}
+
+#[test]
+fn a_failed_discovery_probe_is_empty_not_a_panic() {
+    // Discovery runs in the setup wizard alongside every other
+    // driver: a failed enumeration means "no displays found", not a
+    // crash that takes the wizard down with it.
+    let displays = SerialCustomerDisplay::from_probe(Err(HalError::Io(std::io::Error::other(
+        "enumeration failed",
+    ))));
+    assert!(displays.is_empty());
+    assert!(SerialCustomerDisplay::from_probe(Ok(Vec::new())).is_empty());
+}
+
+#[test]
 fn device_info_roundtrip() {
     let info = DeviceInfo::new("Test", "PoleDisplay", "COM5");
     let d = SerialCustomerDisplay::new("COM5", 9600, info.clone());
@@ -392,6 +453,23 @@ fn write_line_replaces_control_characters_with_spaces() {
     assert!(
         !cmd[..cmd.len() - 1].contains(&b'\r'),
         "the only CR is the line terminator"
+    );
+}
+
+#[test]
+fn write_line_replaces_c1_control_characters_too() {
+    // U+0085 (NEL) and U+009B (CSI) are control characters outside
+    // ASCII: an ASCII-only check would send their UTF-8 bytes raw,
+    // and 0x9B is a command introducer to a display that decodes
+    // single-byte text. They take the same space replacement.
+    let cmd = write_line("A\u{85}B\u{9b}C");
+    assert_eq!(
+        &cmd[2..2 + DISPLAY_COLS],
+        format!("{:<20}", "A B C").as_bytes()
+    );
+    assert!(
+        !cmd[2..].contains(&0x9B),
+        "no CSI byte may survive into the text payload"
     );
 }
 

@@ -285,6 +285,30 @@ fn validate_identity_names_the_field_and_refuses_inexact_spellings() {
 }
 
 #[test]
+fn validate_optional_identity_exact_absent_is_legitimate_present_must_be_canonical() {
+    assert!(validate_optional_identity_exact("category_id", None).is_ok());
+    assert!(validate_optional_identity_exact("category_id", Some("cat-1")).is_ok());
+    for bad in ["", " cat-1 ", "cat\u{7}-1"] {
+        assert!(
+            validate_optional_identity_exact("category_id", Some(bad)).is_err(),
+            "{bad:?} must refuse"
+        );
+    }
+}
+
+#[test]
+fn first_noncanonical_reference_names_the_first_bad_present_value() {
+    assert_eq!(
+        first_noncanonical_reference(&[("category_id", None), ("store_id", Some("store-1"))]),
+        None
+    );
+    assert_eq!(
+        first_noncanonical_reference(&[("category_id", Some(" cat-1 ")), ("store_id", Some(""))]),
+        Some(("category_id", " cat-1 "))
+    );
+}
+
+#[test]
 fn validate_identity_exact_keeps_interior_whitespace_but_refuses_padding() {
     assert!(validate_identity_exact("device_id", "front register 1").is_ok());
     for bad in ["", "   ", " dev-1", "dev-1 ", "dev\u{1}1", "dev\t1"] {

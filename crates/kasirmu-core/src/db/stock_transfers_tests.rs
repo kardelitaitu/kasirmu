@@ -109,9 +109,9 @@ fn make_line(sku: &str, product_name: &str, qty: i64) -> StockTransferLine {
 ///
 /// Four sites in `stock_transfers.rs` mapped with `.map_err(|_|
 /// CoreError::NotFound { .. })`, folding a broken query into "no such transfer".
-/// This file already contained the correct shape FIVE times over (the
+/// This file already contained the correct shape many times over (the
 /// `QueryReturnedNoRows => NotFound, other => Db(other)` matches at
-/// `stock_transfers.rs:438,607,765,798` and the `Ok(None)` arm at `:150`), so the
+/// `stock_transfers.rs:361,440,491,586` and the `Ok(None)` arm at `:185`), so the
 /// four blind ones were a minority of one shape against a majority of the other —
 /// the same neighbour-divergence tell that located the `inventory_seam` defect.
 ///
@@ -1679,4 +1679,709 @@ fn transfer_write_and_read_failures_are_db() {
             .unwrap_err(),
         CoreError::Db(_)
     ));
+}
+
+// ── Agent #3: stock-transfer conservation invariant ─────────────────────
+//
+// A transfer must neither create nor destroy stock: at every lifecycle
+// stage, (source + destination + still-in-transit) equals the initial
+// total, the movement ledger sums to the negative of what is still in
+// transit, and every refusal leaves both locations, the lifecycle status,
+// and the ledger exactly as they were. Existing pins cover single
+// quantities on the legacy aggregate (both ends at the canonical default);
+// these cover two real locations over a quantity table, partial receives,
+// double-receive idempotency, and duplicate line entries in one receive
+// call — the shapes a quantity-dependent or delta-recrediting regression
+// would hide in.
+
+fn agent3_seed(conn: &Connection, sku: &str, source_qty: i64, dest_qty: i64) {
+    seed_user(conn, "user-1");
+    seed_product(conn, sku, "Widget");
+    for loc in ["loc-a", "loc-b"] {
+        conn.execute(
+            "INSERT INTO inventory_locations (id, name, type, description) \
+             VALUES (?1, ?1, 'store', '')",
+            params![loc],
+        )
+        .unwrap();
+    }
+    let pid: String = conn
+        .query_row(
+            "SELECT id FROM products WHERE sku = ?1",
+            params![sku],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for (loc, qty) in [("loc-a", source_qty), ("loc-b", dest_qty)] {
+        conn.execute(
+            "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, ?3)",
+            params![pid, loc, qty],
+        )
+        .unwrap();
+    }
+}
+
+fn agent3_loc_qty(conn: &Connection, sku: &str, loc: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(qty), 0) FROM stock_summary \
+         WHERE location_id = ?2 \
+           AND item_id = (SELECT id FROM products WHERE sku = ?1)",
+        params![sku, loc],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn agent3_ledger_sum(conn: &Connection, sku: &str) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(delta), 0) FROM stock_movements \
+         WHERE item_id = (SELECT id FROM products WHERE sku = ?1)",
+        params![sku],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn transfer_conserves_stock_across_locations_over_a_quantity_table() {
+    // (source, destination, transfer qty, first partial receive)
+    let cases: [(i64, i64, i64, i64); 6] = [
+        (10, 5, 10, 3),
+        (7, 7, 7, 7),
+        (100, 0, 1, 1),
+        (3, 9, 2, 1),
+        (50, 50, 50, 49),
+        (1, 100, 1, 0),
+    ];
+    for (source, dest, qty, partial) in cases {
+        let conn = fresh();
+        let s = store(&conn);
+        agent3_seed(&conn, "SKU-001", source, dest);
+        let initial = source + dest;
+        let ctx = format!("case source={source} dest={dest} qty={qty} partial={partial}");
+
+        let t = s
+            .create_transfer(
+                Some("loc-a"),
+                Some("loc-b"),
+                None,
+                None,
+                "",
+                "user-1",
+                &[make_line("SKU-001", "Widget", qty)],
+            )
+            .unwrap();
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-a"),
+            source,
+            "{ctx}: draft inert (source)"
+        );
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+            dest,
+            "{ctx}: draft inert (dest)"
+        );
+        assert_eq!(
+            agent3_ledger_sum(&conn, "SKU-001"),
+            0,
+            "{ctx}: draft writes no ledger"
+        );
+
+        s.send_transfer(&t.id).unwrap();
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-a"),
+            source - qty,
+            "{ctx}: send deducts source"
+        );
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+            dest,
+            "{ctx}: send leaves dest"
+        );
+        assert_eq!(
+            agent3_ledger_sum(&conn, "SKU-001"),
+            -qty,
+            "{ctx}: ledger holds the in-transit qty"
+        );
+
+        let line_id = s.get_transfer_lines(&t.id).unwrap()[0].id.clone();
+        let receive = |received_qty: i64| {
+            s.receive_transfer(
+                &t.id,
+                "user-1",
+                &[ReceivedLine {
+                    line_id: line_id.clone(),
+                    received_qty,
+                }],
+            )
+        };
+
+        if partial < qty {
+            let after_partial = receive(partial).unwrap();
+            assert_eq!(
+                after_partial.status,
+                if partial > 0 {
+                    "received_partial"
+                } else {
+                    "in_transit"
+                },
+                "{ctx}: partial status"
+            );
+            assert_eq!(
+                agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+                dest + partial,
+                "{ctx}: partial credits dest"
+            );
+            assert_eq!(
+                agent3_loc_qty(&conn, "SKU-001", "loc-a")
+                    + agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+                initial - (qty - partial),
+                "{ctx}: only the still-in-transit remainder is missing from the shelves"
+            );
+            assert_eq!(
+                agent3_ledger_sum(&conn, "SKU-001"),
+                -(qty - partial),
+                "{ctx}: ledger after partial"
+            );
+
+            // Double-receive of the same cumulative quantity is a no-op,
+            // never a second credit.
+            receive(partial).unwrap();
+            assert_eq!(
+                agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+                dest + partial,
+                "{ctx}: re-receive must not double-credit"
+            );
+            assert_eq!(
+                agent3_ledger_sum(&conn, "SKU-001"),
+                -(qty - partial),
+                "{ctx}: re-receive writes no ledger"
+            );
+        }
+
+        let done = receive(qty).unwrap();
+        assert_eq!(done.status, "received", "{ctx}: full receive completes");
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-a"),
+            source - qty,
+            "{ctx}: final source"
+        );
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+            dest + qty,
+            "{ctx}: final dest"
+        );
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-a") + agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+            initial,
+            "{ctx}: total stock conserved"
+        );
+        assert_eq!(
+            agent3_ledger_sum(&conn, "SKU-001"),
+            0,
+            "{ctx}: ledger nets to zero"
+        );
+
+        // A completed transfer cannot be received again.
+        assert!(
+            receive(qty).is_err(),
+            "{ctx}: receive after received refused"
+        );
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+            dest + qty,
+            "{ctx}: refused re-receive credits nothing"
+        );
+    }
+}
+
+#[test]
+fn duplicate_received_line_entries_cannot_double_credit() {
+    let conn = fresh();
+    let s = store(&conn);
+    agent3_seed(&conn, "SKU-001", 10, 0);
+    let t = s
+        .create_transfer(
+            Some("loc-a"),
+            Some("loc-b"),
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 10)],
+        )
+        .unwrap();
+    s.send_transfer(&t.id).unwrap();
+    let line_id = s.get_transfer_lines(&t.id).unwrap()[0].id.clone();
+    let entry = |received_qty: i64| ReceivedLine {
+        line_id: line_id.clone(),
+        received_qty,
+    };
+
+    // The same line twice in one call credits the cumulative quantity once.
+    s.receive_transfer(&t.id, "user-1", &[entry(6), entry(6)])
+        .unwrap();
+    assert_eq!(
+        agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+        6,
+        "duplicate entries credit once"
+    );
+    assert_eq!(agent3_ledger_sum(&conn, "SKU-001"), -4);
+
+    // A decreasing duplicate later in the call refuses the WHOLE call:
+    // the earlier entry's credit in the same call must roll back too.
+    assert!(
+        s.receive_transfer(&t.id, "user-1", &[entry(10), entry(4)])
+            .is_err(),
+        "decreasing duplicate must refuse"
+    );
+    assert_eq!(
+        agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+        6,
+        "refused call credits nothing"
+    );
+    assert_eq!(s.get_transfer_lines(&t.id).unwrap()[0].received_qty, 6);
+    assert_eq!(
+        s.get_transfer(&t.id).unwrap().unwrap().status,
+        "received_partial"
+    );
+
+    // Duplicated completion credits only the remaining delta.
+    s.receive_transfer(&t.id, "user-1", &[entry(10), entry(10)])
+        .unwrap();
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-a"), 0);
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-b"), 10);
+    assert_eq!(agent3_ledger_sum(&conn, "SKU-001"), 0);
+}
+
+#[test]
+fn transfer_send_refusals_leave_both_locations_and_ledger_untouched() {
+    // Each line set must refuse at send with no stock movement at all:
+    // a single over-quantity line, duplicate-SKU lines that only exceed
+    // stock in sum, and a valid line followed by an unknown product
+    // (the valid line's deduction must roll back with the refusal).
+    let line_sets: Vec<Vec<StockTransferLine>> = vec![
+        vec![make_line("SKU-001", "Widget", 6)],
+        vec![
+            make_line("SKU-001", "Widget", 4),
+            make_line("SKU-001", "Widget", 4),
+        ],
+        vec![
+            make_line("SKU-001", "Widget", 2),
+            make_line("SKU-GHOST", "Ghost", 1),
+        ],
+    ];
+    for lines in line_sets {
+        let conn = fresh();
+        let s = store(&conn);
+        agent3_seed(&conn, "SKU-001", 5, 3);
+        let t = s
+            .create_transfer(
+                Some("loc-a"),
+                Some("loc-b"),
+                None,
+                None,
+                "",
+                "user-1",
+                &lines,
+            )
+            .unwrap();
+        assert!(
+            s.send_transfer(&t.id).is_err(),
+            "lines {lines:?} must refuse at send"
+        );
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-a"),
+            5,
+            "source untouched on refusal"
+        );
+        assert_eq!(
+            agent3_loc_qty(&conn, "SKU-001", "loc-b"),
+            3,
+            "destination untouched on refusal"
+        );
+        assert_eq!(
+            agent3_ledger_sum(&conn, "SKU-001"),
+            0,
+            "no ledger rows on refusal"
+        );
+        assert_eq!(
+            s.get_transfer(&t.id).unwrap().unwrap().status,
+            "draft",
+            "refused send must not claim the lifecycle"
+        );
+    }
+
+    // An unknown destination location refuses creation and stores nothing.
+    let conn = fresh();
+    let s = store(&conn);
+    agent3_seed(&conn, "SKU-001", 5, 3);
+    assert!(
+        s.create_transfer(
+            Some("loc-a"),
+            Some("loc-ghost"),
+            None,
+            None,
+            "",
+            "user-1",
+            &[make_line("SKU-001", "Widget", 1)],
+        )
+        .is_err(),
+        "unknown destination location must refuse"
+    );
+    let stored: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_transfers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0, "refused creation stores no transfer");
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-a"), 5);
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-b"), 3);
+}
+
+#[test]
+fn a_transfer_resolving_to_the_same_location_is_refused() {
+    // STOCK-TRANSFER-SAME-LOCATION-01 refuses two explicitly equal ends.
+    // The same phantom is reachable by naming the canonical default
+    // location on ONE end and leaving the other end to default to it:
+    // send deducts and receive credits the same shelf while the ledger
+    // reports a movement that never happened. Only the legacy
+    // None/None pair may resolve to one location.
+    let conn = fresh();
+    let s = store(&conn);
+    agent3_seed(&conn, "SKU-001", 5, 3);
+    let canonical = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+    let lines = [make_line("SKU-001", "Widget", 1)];
+
+    for (source, destination) in [(None, Some(canonical)), (Some(canonical), None)] {
+        let err = s
+            .create_transfer(source, destination, None, None, "", "user-1", &lines)
+            .unwrap_err();
+        match err {
+            CoreError::Validation { field, .. } => assert_eq!(field, "destination_location"),
+            other => panic!("expected a named refusal, got {other:?}"),
+        }
+    }
+    let stored: i64 = conn
+        .query_row("SELECT COUNT(*) FROM stock_transfers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0, "refused same-location creation stores nothing");
+
+    // The legacy default pair still creates.
+    let ok = s
+        .create_transfer(None, None, None, None, "", "user-1", &lines)
+        .unwrap();
+    assert_eq!(ok.status, "draft");
+}
+
+// ── Agent #3: cancel-after-send conservation ───────────────────────────
+//
+// Cancelling must neither create nor destroy stock at either location:
+// a draft cancel moves nothing, an in-transit cancel restores the source
+// exactly once (duplicate-SKU lines included), a zero-quantity receive
+// still leaves the transfer cancellable for the full dispatched qty, and
+// a partially or fully received transfer refuses cancellation with both
+// shelves and the ledger untouched. Every replay after a terminal state
+// (double-cancel, send/receive after cancel, cancel after received) must
+// refuse by name and move nothing — a replay that credited again would
+// manufacture stock from a document that already settled.
+
+#[test]
+fn cancel_after_send_conserves_stock_across_locations_and_refuses_replays() {
+    fn assert_status_refusal(err: CoreError, ctx: &str) {
+        match err {
+            CoreError::Validation { field, .. } => {
+                assert_eq!(field, "status", "{ctx}: refusal must name the status");
+            }
+            other => panic!("{ctx}: expected Validation{{field: status}}, got {other:?}"),
+        }
+    }
+    fn state(conn: &Connection, sku: &str) -> (i64, i64, i64) {
+        (
+            agent3_loc_qty(conn, sku, "loc-a"),
+            agent3_loc_qty(conn, sku, "loc-b"),
+            agent3_ledger_sum(conn, sku),
+        )
+    }
+
+    // Draft cancel: nothing was dispatched, so nothing is restored, and
+    // the cancelled document cannot be sent, received, or re-cancelled.
+    {
+        let conn = fresh();
+        let s = store(&conn);
+        agent3_seed(&conn, "SKU-001", 5, 3);
+        let t = s
+            .create_transfer(
+                Some("loc-a"),
+                Some("loc-b"),
+                None,
+                None,
+                "",
+                "user-1",
+                &[make_line("SKU-001", "Widget", 5)],
+            )
+            .unwrap();
+        let line_id = s.get_transfer_lines(&t.id).unwrap()[0].id.clone();
+        assert_eq!(s.cancel_transfer(&t.id).unwrap().status, "cancelled");
+        assert_eq!(state(&conn, "SKU-001"), (5, 3, 0), "draft cancel is inert");
+        assert_status_refusal(s.cancel_transfer(&t.id).unwrap_err(), "double-cancel draft");
+        assert_status_refusal(s.send_transfer(&t.id).unwrap_err(), "send after cancel");
+        assert_status_refusal(
+            s.receive_transfer(
+                &t.id,
+                "user-1",
+                &[ReceivedLine {
+                    line_id,
+                    received_qty: 5,
+                }],
+            )
+            .unwrap_err(),
+            "receive after cancel",
+        );
+        assert_eq!(
+            state(&conn, "SKU-001"),
+            (5, 3, 0),
+            "refused replays move no stock"
+        );
+    }
+
+    // In-transit cancel with duplicate-SKU lines: the dispatched sum is
+    // restored to the source exactly once; the destination never sees it.
+    {
+        let conn = fresh();
+        let s = store(&conn);
+        agent3_seed(&conn, "SKU-001", 10, 3);
+        let t = s
+            .create_transfer(
+                Some("loc-a"),
+                Some("loc-b"),
+                None,
+                None,
+                "",
+                "user-1",
+                &[
+                    make_line("SKU-001", "Widget", 4),
+                    make_line("SKU-001", "Widget", 6),
+                ],
+            )
+            .unwrap();
+        s.send_transfer(&t.id).unwrap();
+        assert_eq!(
+            state(&conn, "SKU-001"),
+            (0, 3, -10),
+            "send deducts the duplicate-line sum from the source only"
+        );
+        let line_id = s.get_transfer_lines(&t.id).unwrap()[0].id.clone();
+        assert_eq!(s.cancel_transfer(&t.id).unwrap().status, "cancelled");
+        assert_eq!(
+            state(&conn, "SKU-001"),
+            (10, 3, 0),
+            "cancel restores the full dispatched sum to the source"
+        );
+        assert_status_refusal(
+            s.cancel_transfer(&t.id).unwrap_err(),
+            "double-cancel in-transit",
+        );
+        assert_status_refusal(s.send_transfer(&t.id).unwrap_err(), "send after cancel");
+        assert_status_refusal(
+            s.receive_transfer(
+                &t.id,
+                "user-1",
+                &[ReceivedLine {
+                    line_id,
+                    received_qty: 4,
+                }],
+            )
+            .unwrap_err(),
+            "receive after cancel",
+        );
+        assert_eq!(
+            state(&conn, "SKU-001"),
+            (10, 3, 0),
+            "a second cancel must not credit the source again"
+        );
+    }
+
+    // A zero-quantity receive credits nothing and leaves the transfer
+    // in transit, so cancellation still restores the full dispatched qty.
+    {
+        let conn = fresh();
+        let s = store(&conn);
+        agent3_seed(&conn, "SKU-001", 7, 7);
+        let t = s
+            .create_transfer(
+                Some("loc-a"),
+                Some("loc-b"),
+                None,
+                None,
+                "",
+                "user-1",
+                &[make_line("SKU-001", "Widget", 7)],
+            )
+            .unwrap();
+        s.send_transfer(&t.id).unwrap();
+        let line_id = s.get_transfer_lines(&t.id).unwrap()[0].id.clone();
+        let zero = s
+            .receive_transfer(
+                &t.id,
+                "user-1",
+                &[ReceivedLine {
+                    line_id,
+                    received_qty: 0,
+                }],
+            )
+            .unwrap();
+        assert_eq!(zero.status, "in_transit");
+        assert_eq!(state(&conn, "SKU-001"), (0, 7, -7), "zero receive is inert");
+        assert_eq!(s.cancel_transfer(&t.id).unwrap().status, "cancelled");
+        assert_eq!(
+            state(&conn, "SKU-001"),
+            (7, 7, 0),
+            "cancel after a zero receive restores everything dispatched"
+        );
+    }
+
+    // Partial receive: destination stock already exists, so cancellation
+    // refuses and both shelves keep exactly what send/receive left; the
+    // same holds once the transfer completes.
+    {
+        let conn = fresh();
+        let s = store(&conn);
+        agent3_seed(&conn, "SKU-001", 10, 0);
+        let t = s
+            .create_transfer(
+                Some("loc-a"),
+                Some("loc-b"),
+                None,
+                None,
+                "",
+                "user-1",
+                &[make_line("SKU-001", "Widget", 10)],
+            )
+            .unwrap();
+        s.send_transfer(&t.id).unwrap();
+        let line_id = s.get_transfer_lines(&t.id).unwrap()[0].id.clone();
+        let receive = |received_qty: i64| {
+            s.receive_transfer(
+                &t.id,
+                "user-1",
+                &[ReceivedLine {
+                    line_id: line_id.clone(),
+                    received_qty,
+                }],
+            )
+        };
+        assert_eq!(receive(4).unwrap().status, "received_partial");
+        assert_eq!(state(&conn, "SKU-001"), (0, 4, -6));
+        assert_status_refusal(
+            s.cancel_transfer(&t.id).unwrap_err(),
+            "cancel after partial receive",
+        );
+        assert_eq!(
+            state(&conn, "SKU-001"),
+            (0, 4, -6),
+            "refused partial cancel must not also restore the source"
+        );
+        assert_eq!(
+            s.get_transfer(&t.id).unwrap().unwrap().status,
+            "received_partial"
+        );
+        assert_eq!(receive(10).unwrap().status, "received");
+        assert_status_refusal(
+            s.cancel_transfer(&t.id).unwrap_err(),
+            "cancel after full receive",
+        );
+        assert_eq!(
+            state(&conn, "SKU-001"),
+            (0, 10, 0),
+            "refused cancel after receipt moves nothing"
+        );
+    }
+}
+
+#[test]
+fn cancel_multi_line_transfer_rolls_back_when_a_product_vanished() {
+    // Failure injection on the cancel path: if one line's product has
+    // vanished, the whole cancellation refuses — earlier lines must not
+    // keep a restoration the document never settled — and a later retry
+    // after the product returns restores each line exactly once.
+    let conn = fresh();
+    let s = store(&conn);
+    agent3_seed(&conn, "SKU-001", 10, 0);
+    seed_product(&conn, "SKU-002", "Gadget");
+    let pid2: String = conn
+        .query_row("SELECT id FROM products WHERE sku = 'SKU-002'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    for (loc, qty) in [("loc-a", 3), ("loc-b", 0)] {
+        conn.execute(
+            "INSERT INTO stock_summary (item_id, location_id, qty) VALUES (?1, ?2, ?3)",
+            params![pid2, loc, qty],
+        )
+        .unwrap();
+    }
+    let t = s
+        .create_transfer(
+            Some("loc-a"),
+            Some("loc-b"),
+            None,
+            None,
+            "",
+            "user-1",
+            &[
+                make_line("SKU-001", "Widget", 4),
+                make_line("SKU-002", "Gadget", 3),
+            ],
+        )
+        .unwrap();
+    s.send_transfer(&t.id).unwrap();
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-a"), 6);
+    assert_eq!(agent3_ledger_sum(&conn, "SKU-001"), -4);
+
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; \
+         DELETE FROM products WHERE sku = 'SKU-002'; \
+         PRAGMA foreign_keys = ON;",
+    )
+    .unwrap();
+    match s.cancel_transfer(&t.id).unwrap_err() {
+        CoreError::NotFound { entity, id } => {
+            assert_eq!(entity, "product");
+            assert_eq!(id, "SKU-002");
+        }
+        other => panic!("expected NotFound product SKU-002, got {other:?}"),
+    }
+    assert_eq!(
+        s.get_transfer(&t.id).unwrap().unwrap().status,
+        "in_transit",
+        "a refused cancel must not move the lifecycle"
+    );
+    assert_eq!(
+        agent3_loc_qty(&conn, "SKU-001", "loc-a"),
+        6,
+        "the surviving line keeps no partial restoration"
+    );
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-b"), 0);
+    assert_eq!(
+        agent3_ledger_sum(&conn, "SKU-001"),
+        -4,
+        "the refused cancel writes no ledger row"
+    );
+
+    // The product returns (same identity): the retry settles the cancel
+    // and restores both lines once — not twice for the line the failed
+    // attempt may have reached first.
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) \
+         VALUES (?1, 'SKU-002', 'Gadget', 1000, 'USD', \
+                 '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        params![pid2],
+    )
+    .unwrap();
+    assert_eq!(s.cancel_transfer(&t.id).unwrap().status, "cancelled");
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-a"), 10);
+    assert_eq!(agent3_loc_qty(&conn, "SKU-001", "loc-b"), 0);
+    assert_eq!(agent3_ledger_sum(&conn, "SKU-001"), 0);
+    assert_eq!(agent3_loc_qty(&conn, "SKU-002", "loc-a"), 3);
+    assert_eq!(agent3_loc_qty(&conn, "SKU-002", "loc-b"), 0);
+    assert_eq!(agent3_ledger_sum(&conn, "SKU-002"), 0);
 }

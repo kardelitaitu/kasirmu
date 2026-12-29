@@ -183,8 +183,15 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 
     let uplink_handler: crate::lan_server::UplinkHandler =
         std::sync::Arc::new(move |raw_msg: String| {
-            // Re-broadcast uplink event to all other connected peers
-            uplink_forwarder_handle.broadcast(raw_msg.clone());
+            // Re-broadcast uplink event to all other connected peers --
+            // except table-lease frames, which wait for the tracker
+            // verdict below: re-broadcasting first announced refused
+            // acquires and foreign releases to every peer, and a peer
+            // whose replica had not seen the holder then accepted the
+            // refused terminal as holder.
+            if !uplink_rebroadcast_deferred(&raw_msg) {
+                uplink_forwarder_handle.broadcast(raw_msg.clone());
+            }
 
             let trimmed = raw_msg.trim();
             if trimmed.starts_with(crate::lan_server::KDS_EVENT_TAG_PREFIX) {
@@ -287,6 +294,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             if let Some(TableLeaseAnnouncement::Acquired(lock)) =
                                 apply_uplink_table_lease(&uplink_table_leases, &event, now_ms)
                             {
+                                uplink_forwarder_handle.broadcast(raw_msg.clone());
                                 let _ = uplink_app_handle.emit("tables:lock-acquired", &lock);
                             }
                         }
@@ -294,6 +302,7 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                             if let Some(TableLeaseAnnouncement::Released(rel)) =
                                 apply_uplink_table_lease(&uplink_table_leases, &event, now_ms)
                             {
+                                uplink_forwarder_handle.broadcast(raw_msg.clone());
                                 let _ = uplink_app_handle.emit("tables:lock-released", &rel);
                             }
                         }
@@ -403,6 +412,21 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     }
 
     Ok(())
+}
+
+/// Whether an uplink frame's peer re-broadcast must wait for the
+/// lease-tracker verdict. Only a frame that parses as a table-lease
+/// transition is judged here; every other frame -- including a table
+/// frame this build cannot parse, which a newer peer may still
+/// understand -- keeps the immediate raw re-broadcast.
+fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
+    let trimmed = raw_msg.trim();
+    trimmed.starts_with(crate::lan_server::TABLE_EVENT_TAG_PREFIX)
+        && matches!(
+            serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed),
+            Ok(crate::lan_server::TableSyncEvent::LockAcquired(_)
+                | crate::lan_server::TableSyncEvent::LockReleased(_))
+        )
 }
 
 /// A table-lease transition the tracker accepted, to announce to the UI.

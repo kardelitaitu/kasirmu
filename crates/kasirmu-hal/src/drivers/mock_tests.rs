@@ -391,3 +391,67 @@ fn edc_mock_default_implements_edc_terminal_trait() {
     accept_terminal(&m);
     assert_eq!(m.device_info().model, "MockEDC");
 }
+
+// --- Mock poll timing: exact boundaries on a paused clock ------------
+// The empty-queue wait (min(timeout, 50 ms)) previously had no timing
+// assertion at all: a halved or doubled cap passed every test. These
+// walk the paused clock to 1 ms short of the boundary, prove the poll
+// is still pending, then cross it.
+
+#[tokio::test(start_paused = true)]
+async fn barcode_mock_empty_poll_waits_exactly_the_capped_timeout() {
+    let m = MockBarcodeScanner::new();
+    let mut scanner = m.connect().await.unwrap();
+    let handle = tokio::spawn(async move { scanner.poll(1_000).await });
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_millis(49)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !handle.is_finished(),
+        "1 ms short of the 50 ms cap the empty poll must still be waiting"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    assert!(
+        handle.await.unwrap().unwrap().is_none(),
+        "at exactly the 50 ms cap the empty poll must return None"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn barcode_mock_empty_poll_waits_exactly_a_sub_cap_timeout() {
+    let m = MockBarcodeScanner::new();
+    let mut scanner = m.connect().await.unwrap();
+    let handle = tokio::spawn(async move { scanner.poll(30).await });
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_millis(29)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !handle.is_finished(),
+        "1 ms short of a 30 ms timeout the empty poll must still be waiting"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+    assert!(handle.await.unwrap().unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn barcode_mock_poll_with_a_queued_code_does_not_wait() {
+    // A queued code (and a zero timeout on an empty queue) must return
+    // without consuming any of the wait: the sleep is only for an
+    // empty queue with time on the clock.
+    let m = MockBarcodeScanner::new();
+    m.push(Barcode::new("NOW"));
+    let mut scanner = m.connect().await.unwrap();
+    let handle = tokio::spawn(async move {
+        let first = scanner.poll(1_000).await;
+        let second = scanner.poll(0).await;
+        (first, second)
+    });
+    tokio::task::yield_now().await;
+    assert!(
+        handle.is_finished(),
+        "queued code and zero-timeout polls must not wait"
+    );
+    let (first, second) = handle.await.unwrap();
+    assert_eq!(first.unwrap().unwrap().code, "NOW");
+    assert!(second.unwrap().is_none());
+}

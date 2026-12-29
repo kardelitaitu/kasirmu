@@ -883,14 +883,23 @@ async fn slice22d_security_broken_global_table_and_inverted_range() {
         assert!(matches!(inverted, Err(BridgeError::PermissionDenied(_))));
     }
 
-    // Global audit_log gone: both security doors fault as Db errors in
-    // the paid profile, never as an empty trail.
+    // Global audit_log broken: both security doors fault as Db errors in
+    // the paid profile, never as an empty trail. The table is replaced by
+    // a created_at-only stub rather than dropped outright: the tier gate
+    // resolves entitlements against the ledger (MAX(created_at) over
+    // sales + audit_log), so a dropped table fails the licence read
+    // closed to Free and the doors deny at the tier gate before the
+    // broken read this case is about. The stub keeps the ledger readable
+    // (empty) while every audit column the doors select is gone.
     let bridge = app_for("user-owner", "role-owner", "premium");
     let ctx = bridge.ctx();
     {
         let db = ctx.lock_global().await;
-        db.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE audit_log;")
-            .unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF; DROP TABLE audit_log; \
+             CREATE TABLE audit_log (created_at TEXT);",
+        )
+        .unwrap();
     }
     let page = list_security_events_scoped(&ctx, "tok", args(50)).await;
     let exported = export_security_events_scoped(&ctx, "tok", export_args(None, None, None)).await;

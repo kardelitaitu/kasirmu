@@ -21,6 +21,31 @@ fn fast_config(threshold: u32, cooldown_ms: u64, timeout_ms: u64) -> ResilientEd
     }
 }
 
+/// Walk a `start_paused` clock across the cooldown boundary exactly:
+/// 1 ms short the breaker must still be `Open` and refuse admission,
+/// at the cooldown it must be `HalfOpen`. The real-time sleeps this
+/// replaced (80 ms for a 60 ms cooldown) could not see a halved
+/// cooldown or a `>`-for-`>=` boundary slip, and flaked whenever the
+/// scheduler stole the 20 ms margin.
+async fn elapse_cooldown(resilient: &ResilientEdcTerminal, cooldown: Duration) {
+    tokio::time::advance(cooldown - Duration::from_millis(1)).await;
+    assert_eq!(
+        resilient.state().await,
+        CircuitState::Open,
+        "1 ms before the cooldown elapses the breaker must still be Open"
+    );
+    assert!(
+        matches!(resilient.allow_request(), Err(HalError::Timeout(0))),
+        "1 ms before the cooldown elapses callers must still fail fast"
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(
+        resilient.state().await,
+        CircuitState::HalfOpen,
+        "at exactly the cooldown the breaker must be HalfOpen"
+    );
+}
+
 #[tokio::test]
 async fn normal_sale_approval_passes_through() {
     let sim = Arc::new(LoopbackEdcTerminal::new());
@@ -92,7 +117,7 @@ async fn consecutive_timeouts_trip_circuit_breaker_to_open_and_fail_fast() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cooldown_transitions_to_half_open_and_single_probe_recovers() {
     let sim = Arc::new(LoopbackEdcTerminal::with_script(
         vec![
@@ -108,9 +133,8 @@ async fn cooldown_transitions_to_half_open_and_single_probe_recovers() {
     let _ = resilient.sale(idr(10000), None).await;
     assert_eq!(resilient.state().await, CircuitState::Open);
 
-    // Wait for cooldown window
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(resilient.state().await, CircuitState::HalfOpen);
+    // The cooldown elapses on the paused clock, boundary included.
+    elapse_cooldown(&resilient, Duration::from_millis(60)).await;
 
     // Probe call succeeds -> closes breaker
     let res = resilient.sale(idr(10000), None).await;
@@ -118,7 +142,7 @@ async fn cooldown_transitions_to_half_open_and_single_probe_recovers() {
     assert_eq!(resilient.state().await, CircuitState::Closed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn failed_probe_immediately_reopens_breaker() {
     let sim = Arc::new(LoopbackEdcTerminal::with_script(
         vec![],
@@ -131,9 +155,7 @@ async fn failed_probe_immediately_reopens_breaker() {
     let _ = resilient.sale(idr(10000), None).await;
     assert_eq!(resilient.state().await, CircuitState::Open);
 
-    // Wait for cooldown
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(resilient.state().await, CircuitState::HalfOpen);
+    elapse_cooldown(&resilient, Duration::from_millis(60)).await;
 
     // Probe call fails -> immediately re-opens breaker
     let res = resilient.sale(idr(10000), None).await;
@@ -141,7 +163,7 @@ async fn failed_probe_immediately_reopens_breaker() {
     assert_eq!(resilient.state().await, CircuitState::Open);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_probe_answered_with_the_terminals_own_error_does_not_wedge_the_breaker_half_open() {
     // Script: two timeouts (trip the breaker), then the probe's answer -- a
     // truncated frame, i.e. the terminal replied with its OWN error -- then
@@ -163,7 +185,7 @@ async fn a_probe_answered_with_the_terminals_own_error_does_not_wedge_the_breake
 
     // Wait out the cooldown, then let the single HalfOpen probe reach the
     // device. The device answers it with a protocol error.
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    elapse_cooldown(&resilient, Duration::from_millis(60)).await;
     let probe = resilient.sale(idr(10000), None).await;
     assert!(
         matches!(probe, Err(HalError::Protocol(_))),
@@ -367,12 +389,18 @@ async fn run_op(resilient: &ResilientEdcTerminal, op: usize) -> Result<(), HalEr
     }
 }
 
+/// Wait until the spawned gated call has reached the terminal.
+/// Yields instead of sleep-polling: on a paused clock a 1 ms sleep
+/// poll auto-advances time on every iteration, quietly eating the
+/// cooldown margin the gated tests below pin exactly, while a yield
+/// hands the current-thread runtime to the spawned call without
+/// moving the clock at all.
 async fn wait_for_calls(fake: &FakeTerminal, expected: usize) {
     for _ in 0..1000 {
         if fake.calls() >= expected {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
     }
     panic!("fake terminal never reached {expected} calls");
 }
@@ -460,6 +488,45 @@ async fn resilient_error_classification_table_for_all_nine_ops() {
     }
 }
 
+/// The admission path itself, not just `state()`, must respect the
+/// boundary: `allow_request` carries its own elapsed check, so a
+/// `>`-for-`>=` slip there would refuse the probe at exactly the
+/// cooldown even while `state()` reported HalfOpen. Here the sale is
+/// the first observer after each advance -- no `state()` call in
+/// between to perform the transition on its behalf.
+#[tokio::test(start_paused = true)]
+async fn resilient_cooldown_boundary_admits_the_probe_at_exactly_the_cooldown() {
+    let fake = FakeTerminal::new(vec![
+        FakeOutcome::Err(HalError::Disconnected),
+        FakeOutcome::Err(HalError::Disconnected),
+    ]);
+    let resilient = ResilientEdcTerminal::with_config(fake.clone(), fast_config(2, 60, 5000));
+
+    let _ = resilient.sale(idr(1000), None).await;
+    let _ = resilient.sale(idr(1000), None).await;
+    assert_eq!(resilient.state().await, CircuitState::Open);
+
+    tokio::time::advance(Duration::from_millis(59)).await;
+    let fast = resilient
+        .sale(idr(1000), None)
+        .await
+        .expect_err("1 ms before the cooldown the sale must fail fast");
+    assert!(matches!(fast, HalError::Timeout(0)));
+    assert_eq!(
+        fake.calls(),
+        2,
+        "the refused sale must not reach the terminal"
+    );
+
+    tokio::time::advance(Duration::from_millis(1)).await;
+    resilient
+        .sale(idr(1000), None)
+        .await
+        .expect("at exactly the cooldown the probe must be admitted");
+    assert_eq!(fake.calls(), 3);
+    assert_eq!(resilient.state().await, CircuitState::Closed);
+}
+
 #[tokio::test]
 async fn resilient_zero_timeout_falls_back_to_the_default_instead_of_failing_every_op() {
     let fake = FakeTerminal::new(vec![FakeOutcome::SlowOk(Duration::from_millis(30))]);
@@ -478,7 +545,7 @@ async fn resilient_zero_timeout_falls_back_to_the_default_instead_of_failing_eve
     assert_eq!(resilient.state().await, CircuitState::Closed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resilient_zero_cooldown_falls_back_to_the_default_instead_of_probing_immediately() {
     let fake = FakeTerminal::new(vec![FakeOutcome::Err(HalError::Disconnected)]);
     let resilient = ResilientEdcTerminal::with_config(
@@ -501,6 +568,10 @@ async fn resilient_zero_cooldown_falls_back_to_the_default_instead_of_probing_im
         .expect_err("fail fast");
     assert!(matches!(fast, HalError::Timeout(0)));
     assert_eq!(fake.calls(), 1);
+
+    // The fallback is the documented 15 s default, boundary included:
+    // a shorter silent fallback would half-open inside this window.
+    elapse_cooldown(&resilient, Duration::from_secs(15)).await;
 }
 
 #[tokio::test]
@@ -530,7 +601,7 @@ async fn resilient_zero_threshold_falls_back_to_the_default_instead_of_tripping_
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resilient_a_stale_success_does_not_close_a_breaker_that_opened_after_it_started() {
     // Call A is admitted while Closed and hangs. Two later calls fail
     // and trip the breaker. When A finally succeeds it is evidence
@@ -572,10 +643,11 @@ async fn resilient_a_stale_success_does_not_close_a_breaker_that_opened_after_it
     assert!(matches!(fast, HalError::Timeout(0)));
     assert_eq!(fake.calls(), 3);
 
-    // Nor may it clear the trip instant: after the cooldown the
-    // breaker must still half-open and admit its probe.
-    tokio::time::sleep(Duration::from_millis(110)).await;
-    assert_eq!(resilient.state().await, CircuitState::HalfOpen);
+    // Nor may it clear or move the trip instant: the cooldown still
+    // ends exactly 80 ms after the trip, boundary included, and the
+    // breaker must then half-open and admit its probe. The 110 ms
+    // real-time sleep this replaced could not see a halved cooldown.
+    elapse_cooldown(&resilient, Duration::from_millis(80)).await;
     resilient
         .sale(idr(1000), None)
         .await
@@ -583,7 +655,7 @@ async fn resilient_a_stale_success_does_not_close_a_breaker_that_opened_after_it
     assert_eq!(resilient.state().await, CircuitState::Closed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resilient_a_stale_failure_does_not_reopen_or_unwedge_a_half_open_probe() {
     // Call A hangs from the Closed era. The breaker trips, cools down,
     // and admits exactly one probe. A then fails: that stale failure
@@ -610,7 +682,9 @@ async fn resilient_a_stale_failure_does_not_reopen_or_unwedge_a_half_open_probe(
     let _ = resilient.sale(idr(1000), None).await;
     assert_eq!(resilient.state().await, CircuitState::Open);
 
-    tokio::time::sleep(Duration::from_millis(90)).await;
+    // Exactly the 60 ms cooldown, boundary included: the 90 ms
+    // real-time sleep this replaced could not see a halved cooldown.
+    elapse_cooldown(&resilient, Duration::from_millis(60)).await;
     let probe = {
         let resilient = resilient.clone();
         tokio::spawn(async move { resilient.sale(idr(1000), None).await })
@@ -650,7 +724,7 @@ async fn resilient_a_stale_failure_does_not_reopen_or_unwedge_a_half_open_probe(
         .expect("recovered terminal serves again");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn resilient_a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
     // The single HalfOpen probe is admitted, reaches the terminal, and
     // then its caller goes away (task abort / outer timeout / UI cancel)
@@ -672,7 +746,9 @@ async fn resilient_a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
     let _ = resilient.sale(idr(1000), None).await;
     assert_eq!(resilient.state().await, CircuitState::Open);
 
-    tokio::time::sleep(Duration::from_millis(90)).await;
+    // Exactly the 60 ms cooldown, boundary included: the 90 ms
+    // real-time sleep this replaced could not see a halved cooldown.
+    elapse_cooldown(&resilient, Duration::from_millis(60)).await;
     let probe = {
         let resilient = resilient.clone();
         tokio::spawn(async move { resilient.sale(idr(1000), None).await })

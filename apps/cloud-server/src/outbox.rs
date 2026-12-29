@@ -299,18 +299,36 @@ async fn record_delivery_outcome_sqlite(
         } else {
             backoff_deadline(new_attempts as u64)
         };
-        db.execute(
-            "UPDATE outbox SET status = ?1, attempts = ?2, next_attempt_at = ?3, \
-             last_error = ?4 WHERE id = ?5",
-            params![
-                if dead { "dead_letter" } else { "pending" },
-                new_attempts,
-                next_at,
-                e,
-                entry.id
-            ],
-        )
-        .map_err(|e| format!("outbox update failed: {e}"))?;
+        // Guarded on the claim this outcome belongs to: `delivering` at
+        // the attempts count the claim read. If the lease expired
+        // mid-delivery (paused process, stepped clock, hung handler) a
+        // newer claim has already counted this attempt and recorded
+        // its own outcome; this stale outcome must not overwrite it --
+        // a stale failure resurrecting a delivered row re-sends the
+        // webhook/email, a stale success erases a dead-letter.
+        let recorded = db
+            .execute(
+                "UPDATE outbox SET status = ?1, attempts = ?2, next_attempt_at = ?3, \
+                 last_error = ?4 WHERE id = ?5 AND status = 'delivering' \
+                 AND attempts = ?6",
+                params![
+                    if dead { "dead_letter" } else { "pending" },
+                    new_attempts,
+                    next_at,
+                    e,
+                    entry.id,
+                    entry.attempts
+                ],
+            )
+            .map_err(|e| format!("outbox update failed: {e}"))?;
+        if recorded == 0 {
+            tracing::warn!(
+                entry_id = %entry.id,
+                topic = %entry.topic,
+                "stale outbox delivery outcome discarded; a newer claim owns the row"
+            );
+            return Ok(());
+        }
         if dead {
             // A dead letter will NEVER be delivered and no admin route lists
             // outbox rows: this line and the metrics are the only signal.
@@ -326,12 +344,21 @@ async fn record_delivery_outcome_sqlite(
             );
         }
     } else {
-        db.execute(
-            "UPDATE outbox SET status = 'delivered', attempts = ?1, last_error = NULL \
-             WHERE id = ?2",
-            params![entry.attempts + 1, entry.id],
-        )
-        .map_err(|e| format!("outbox deliver update failed: {e}"))?;
+        // Same claim guard as the failure arm above.
+        let recorded = db
+            .execute(
+                "UPDATE outbox SET status = 'delivered', attempts = ?1, last_error = NULL \
+                 WHERE id = ?2 AND status = 'delivering' AND attempts = ?3",
+                params![entry.attempts + 1, entry.id, entry.attempts],
+            )
+            .map_err(|e| format!("outbox deliver update failed: {e}"))?;
+        if recorded == 0 {
+            tracing::warn!(
+                entry_id = %entry.id,
+                topic = %entry.topic,
+                "stale outbox delivery outcome discarded; a newer claim owns the row"
+            );
+        }
     }
     Ok(())
 }
@@ -475,20 +502,33 @@ pub async fn drain_pg(
             } else {
                 backoff_deadline(new_attempts as u64)
             };
-            client
+            // Claim guard, as in the SQLite arm: a delivery that
+            // outlived its lease must not overwrite the outcome the
+            // newer claim recorded.
+            let recorded = client
                 .execute(
                     "UPDATE outbox SET status = $1, attempts = $2, next_attempt_at = $3, \
-                     last_error = $4 WHERE id = $5",
+                     last_error = $4 WHERE id = $5 AND status = 'delivering' \
+                     AND attempts = $6",
                     &[
                         &(if dead { "dead_letter" } else { "pending" }),
                         &new_attempts,
                         &next_at,
                         &e,
                         &entry.id,
+                        &entry.attempts,
                     ],
                 )
                 .await
                 .map_err(|e| format!("outbox update failed: {e}"))?;
+            if recorded == 0 {
+                tracing::warn!(
+                    entry_id = %entry.id,
+                    topic = %entry.topic,
+                    "stale outbox delivery outcome discarded; a newer claim owns the row"
+                );
+                continue;
+            }
             if dead {
                 crate::metrics::OUTBOX_DEAD_LETTERED_TOTAL
                     .with_label_values(&[&entry.topic])
@@ -502,14 +542,21 @@ pub async fn drain_pg(
                 );
             }
         } else {
-            client
+            let recorded = client
                 .execute(
                     "UPDATE outbox SET status = 'delivered', attempts = $1, last_error = NULL \
-                     WHERE id = $2",
-                    &[&(entry.attempts + 1), &entry.id],
+                     WHERE id = $2 AND status = 'delivering' AND attempts = $3",
+                    &[&(entry.attempts + 1), &entry.id, &entry.attempts],
                 )
                 .await
                 .map_err(|e| format!("outbox deliver update failed: {e}"))?;
+            if recorded == 0 {
+                tracing::warn!(
+                    entry_id = %entry.id,
+                    topic = %entry.topic,
+                    "stale outbox delivery outcome discarded; a newer claim owns the row"
+                );
+            }
         }
     }
     // Standing backlog, read after the commit of this cycle's outcomes.

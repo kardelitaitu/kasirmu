@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -66,6 +67,14 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid API key"})
 		}
 
+		// Serialize pauses per tenant: renew/resume/web-pause all hold
+		// this lock, and pauseSubscription saves the whole record, so
+		// fetching outside it let a concurrent renewal or web-pause
+		// land between fetch and save and be overwritten by the stale
+		// snapshot (renewed expiry rewound, pause window moved).
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
 		// Find the active subscription for this tenant
 		sub, err := app.FindFirstRecordByFilter("subscriptions",
 			"tenant_id = {:tenant_id} && status = 'active'",
@@ -106,13 +115,37 @@ func handlePause(app core.App) func(e *core.RequestEvent) error {
 // period is frozen, not consumed, and auto-resume caps credit at the
 // planned pause end.
 func pauseSubscription(app core.App, sub *core.Record, months int, now time.Time) (pausedUntil time.Time, err error) {
-	pausedUntil = now.AddDate(0, months, 0)
-	sub.Set("status", "paused")
-	sub.Set("paused_at", now)
-	sub.Set("paused_until", pausedUntil)
-	if err := app.Save(sub); err != nil {
+	// Stale-snapshot guard, mirroring resumeSubscription: callers
+	// hold the tenant lock, but writers outside it (admin revoke,
+	// payment webhooks) can still move the row after the caller's
+	// fetch. Re-read it and refuse unless it is still active, then
+	// pause the fresh row — saving the caller's snapshot would
+	// rewind a renewal that landed meanwhile, move an existing
+	// pause window, or resurrect a revoked subscription to paused.
+	fresh, err := app.FindRecordById("subscriptions", sub.Id)
+	if err != nil {
 		return time.Time{}, err
 	}
+	if fresh.GetString("status") != "active" {
+		return time.Time{}, fmt.Errorf(
+			"subscription %s is not active (status %q)", sub.Id, fresh.GetString("status"))
+	}
+	pausedUntil = now.AddDate(0, months, 0)
+	fresh.Set("status", "paused")
+	fresh.Set("paused_at", now)
+	fresh.Set("paused_until", pausedUntil)
+	if err := app.Save(fresh); err != nil {
+		return time.Time{}, err
+	}
+	// Keep the caller record in sync with the row actually saved:
+	// the API-key handler and webPauseState read status/tier/expiry
+	// and the pause window off the record they passed in.
+	sub.Set("status", fresh.GetString("status"))
+	sub.Set("tier_key", fresh.GetString("tier_key"))
+	sub.Set("expires_at", fresh.GetDateTime("expires_at").Time())
+	sub.Set("grace_until", fresh.GetDateTime("grace_until").Time())
+	sub.Set("paused_at", now)
+	sub.Set("paused_until", pausedUntil)
 	return pausedUntil, nil
 }
 

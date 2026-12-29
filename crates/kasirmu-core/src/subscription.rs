@@ -13,7 +13,7 @@ next: none | perf: N/A
 //! verifying its cryptographic signature, and enforcing tier limits
 //! when creating stores and workspace instances.
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
@@ -1081,6 +1081,19 @@ impl TenantSubscription {
     /// anything user-facing.
     pub fn lifecycle_state(&self) -> SubscriptionLifecycleState {
         self.lifecycle_state_at(chrono::Utc::now())
+    }
+
+    /// Lifecycle state at the effective licence time (see
+    /// `effective_now`): state and tier are one verdict, so pairing
+    /// `effective_tier_for_connection` with the wall-clock
+    /// [`Self::lifecycle_state`] let a rolled-back clock report
+    /// `Grace` (add-on grants flowing) past the ledger-proven grace
+    /// deadline. Unreadable ledger fails closed to `Expired`,
+    /// mirroring `pos_read_only_for_connection`.
+    pub fn lifecycle_state_for_connection(&self, conn: &Connection) -> SubscriptionLifecycleState {
+        Self::effective_now(conn).map_or(SubscriptionLifecycleState::Expired, |now| {
+            self.lifecycle_state_at(now)
+        })
     }
 
     /// Normalize the row into the shared lifecycle state contract evaluated against a specific RFC3339 timestamp.

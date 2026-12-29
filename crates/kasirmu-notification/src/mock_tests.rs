@@ -378,3 +378,27 @@ fn mock_debug_redacts_app_secret() {
     assert!(rendered.contains("<redacted>"), "{rendered}");
     assert!(rendered.contains("MockNotificationClient"), "{rendered}");
 }
+
+/// Mutation pin (2026-12-29 slice): the mock's message ids were
+/// only asserted `is_some()`, so an off-by-one in the recorded
+/// count survived. Ids are the 1-based send sequence, matching the
+/// recorded message they identify, for both send paths.
+#[tokio::test]
+async fn mock_message_ids_are_the_send_sequence() {
+    let client = MockNotificationClient::new();
+
+    let first = client
+        .send_template(
+            "+6281234567890",
+            "order_confirmed",
+            &[TemplateParameter::text("Coffee")],
+            Some("id"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.message_id.as_deref(), Some("mock-msg-1"));
+
+    let second = client.send_text("+6281234567890", "hello").await.unwrap();
+    assert_eq!(second.message_id.as_deref(), Some("mock-msg-2"));
+    assert_eq!(client.sent_count(), 2);
+}

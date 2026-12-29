@@ -1,0 +1,2 @@
+function apply_discount(_) return { percent = 100 / 10, label = "Bulk" } end
+-- probe 7 padding: seed length selects its boundary probe, do not trim xxxxxxxxxxxxxxxxxxx

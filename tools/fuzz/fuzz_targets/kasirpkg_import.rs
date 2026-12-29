@@ -41,7 +41,7 @@ use libfuzzer_sys::fuzz_target;
 #[cfg(feature = "kasirmu-core-fuzz")]
 use aead::{Aead, KeyInit, Payload};
 #[cfg(feature = "kasirmu-core-fuzz")]
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::Aes256Gcm;
 #[cfg(feature = "kasirmu-core-fuzz")]
 use kasirmu_core::kasirpkg::{FUZZ_KASIRPKG_KEY, fuzz_import_kasirpkg};
 
@@ -71,9 +71,10 @@ fn envelope(version: u32, compressed: &[u8]) -> Vec<u8> {
 
     let cipher = Aes256Gcm::new_from_slice(&FUZZ_KASIRPKG_KEY).expect("fixed key length");
     let aad: &[u8] = if version == 1 { &[] } else { &padded };
+    let nonce = aes_gcm::aead::array::Array::from([5u8; 12]);
     let ciphertext = cipher
         .encrypt(
-            Nonce::from_slice(&[5u8; 12]),
+            &nonce,
             Payload {
                 msg: compressed,
                 aad,

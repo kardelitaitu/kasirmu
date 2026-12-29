@@ -408,6 +408,17 @@ async fn resolve_terminal_credentials(
         .unwrap_or_else(|| terminal_id.clone());
     let device_secret = registration.device_secret?;
     let conn = db.lock().await;
+    // Registration took network time: an operator who configured sync
+    // (with its own terminal pairing) while it was in flight wins, so
+    // re-ask under the same lock the pairing persist takes — the
+    // caller's pre-pairing check cannot cover this await, and the
+    // final URL/key check comes too late for the pairing writes.
+    if !sync_still_unconfigured(&conn) {
+        tracing::debug!(
+            "sync was configured during terminal registration - leaving its pairing untouched"
+        );
+        return None;
+    }
     if let Err(e) = Settings::set_sync_terminal_id(&conn, &paired_id) {
         tracing::warn!(error = %e, "persisting terminal pairing id failed");
         return None;

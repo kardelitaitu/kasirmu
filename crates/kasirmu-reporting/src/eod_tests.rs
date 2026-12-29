@@ -649,3 +649,157 @@ fn eod_faults_and_fold_overflows_refuse() {
         "the refusal must be the fold overflow"
     );
 }
+
+/// Mutation pins (2026-12-29): the collection headline must be the
+/// currency carrying the day's collection money in TOTAL, folded per
+/// currency like the sales slices — not the largest single
+/// (method, currency) row. Split across two methods, IDR collections
+/// of 40 000 + 40 000 outweigh a single USD 60 000 row; picking the
+/// largest row headlined USD and filtered the larger IDR total off
+/// the receivable block entirely.
+#[test]
+fn eod_collection_headline_uses_per_currency_totals() {
+    let conn = temp_conn();
+    seed_collection(&conn, "idr-cash", "IDR", 40_000, "cash");
+    seed_collection(&conn, "idr-card", "IDR", 40_000, "card");
+    seed_collection(&conn, "usd-cash", "USD", 60_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(
+        report.currency, "IDR",
+        "80 000 IDR collected across methods carries the day, not the 60 000 USD row"
+    );
+    assert_eq!(report.receivable_collections_count, 2);
+    assert_eq!(report.receivable_collections_total, 80_000);
+    assert_eq!(report.receivable_breakdown.len(), 2);
+    assert!(
+        report
+            .receivable_breakdown
+            .iter()
+            .all(|r| r.count == 1 && r.total == 40_000),
+        "each IDR method row keeps its own count and total"
+    );
+    assert!(report.mixed_currency);
+
+    // The fold matches on the row's own currency: USD split across
+    // methods outweighs a single larger IDR row, and the IDR total
+    // must not absorb the USD rows.
+    let conn = temp_conn();
+    seed_collection(&conn, "idr-only", "IDR", 40_000, "cash");
+    seed_collection(&conn, "usd-cash2", "USD", 30_000, "cash");
+    seed_collection(&conn, "usd-card2", "USD", 30_000, "card");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!(report.receivable_collections_count, 2);
+    assert_eq!(report.receivable_collections_total, 60_000);
+
+    // Equal per-currency collection totals: the currency code breaks
+    // the tie, the same rule the sales slices use.
+    let conn = temp_conn();
+    seed_collection(&conn, "tie-idr", "IDR", 50_000, "cash");
+    seed_collection(&conn, "tie-usd", "USD", 50_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "IDR", "the code breaks the tie");
+    assert_eq!(report.receivable_collections_total, 50_000);
+    assert_eq!(report.receivable_collections_count, 1);
+
+    // A single large collection still headlines over a small one in
+    // another currency (the largest total, never the smallest).
+    let conn = temp_conn();
+    seed_collection(&conn, "big-idr", "IDR", 60_000, "cash");
+    seed_collection(&conn, "small-usd", "USD", 999, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(report.receivable_collections_total, 60_000);
+
+    // A currency's first (only) row counts in full: a single USD
+    // 60 000 collection headlines over a single IDR 50 000 one.
+    let conn = temp_conn();
+    seed_collection(&conn, "only-idr", "IDR", 50_000, "cash");
+    seed_collection(&conn, "only-usd", "USD", 60_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "USD");
+    assert_eq!(report.receivable_collections_total, 60_000);
+
+    // The per-currency fold is checked: two methods each just under
+    // i64::MAX refuse as the EOD overflow, not a wrapped headline.
+    let conn = temp_conn();
+    seed_collection(&conn, "big-cash", "IDR", i64::MAX - 10, "cash");
+    seed_collection(&conn, "big-card", "IDR", i64::MAX - 10, "card");
+    assert!(
+        matches!(build_eod_report(&conn), Err(EodError::TotalOverflow)),
+        "the refusal must be the fold overflow"
+    );
+}
+
+/// Mutation pins (2026-12-29): exact discount figures folded across
+/// payment methods, the receivable row count, the hourly body, and
+/// the single-currency mixed flag — each previously asserted only
+/// loosely enough that a swapped or dropped figure survived.
+#[test]
+fn eod_exact_discount_receivable_hourly_and_mixed_figures() {
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "disc-cash", "USD", 5_000, "completed", "cash", 10);
+    seed_eod_sale(&conn, "disc-card", "USD", 2_000, "completed", "card", 10);
+    seed_collection(&conn, "coll-1", "USD", 5_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+
+    assert_eq!((report.total_sales, report.total_revenue), (2, 7_000));
+    // Both methods discounted: the count folds counts (2), the total
+    // folds the discounted sales' totals (5 000 + 2 000) — neither
+    // figure may be read from the other.
+    assert_eq!(report.discount_count, 2);
+    assert_eq!(report.discount_total, 7_000);
+    let slice = &report.totals_by_currency[0];
+    assert_eq!(
+        (slice.discount_count, slice.discount_total_minor),
+        (2, 7_000)
+    );
+
+    // The receivable row carries its collection count, not its total.
+    assert_eq!(report.receivable_breakdown.len(), 1);
+    assert_eq!(report.receivable_breakdown[0].count, 1);
+    assert_eq!(report.receivable_breakdown[0].total, 5_000);
+
+    // The hourly body is on the sheet and reconciles with the header.
+    assert!(!report.hourly_breakdown.is_empty());
+    assert!(report.hourly_breakdown.iter().all(|h| h.currency == "USD"));
+    assert_eq!(
+        report
+            .hourly_breakdown
+            .iter()
+            .map(|h| h.total_minor)
+            .sum::<i64>(),
+        report.total_revenue
+    );
+    assert_eq!(
+        report
+            .hourly_breakdown
+            .iter()
+            .map(|h| h.sale_count)
+            .sum::<i64>(),
+        report.total_sales
+    );
+
+    // One currency across sales and collections is not mixed, however
+    // many rows repeat the code.
+    assert!(!report.mixed_currency);
+
+    // Void-only in two currencies, no collections: both slices have
+    // zero takings, so the code tie-break puts IDR first and it
+    // headlines; the USD void stays in its own slice.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "void-idr", "IDR", 100, "voided", "cash", 0);
+    seed_eod_sale(&conn, "void-usd", "USD", 9_000, "voided", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "IDR", "the code breaks the tie");
+    assert_eq!((report.void_count, report.void_total), (1, 100));
+    assert_eq!(
+        report
+            .totals_by_currency
+            .iter()
+            .map(|t| t.currency.as_str())
+            .collect::<Vec<_>>(),
+        vec!["IDR", "USD"]
+    );
+    assert!(report.mixed_currency);
+}

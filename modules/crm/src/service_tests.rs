@@ -42,3 +42,52 @@ fn create_customer_persists() {
     let loaded = CrmService::get_customer(&conn, "c-2").unwrap().unwrap();
     assert_eq!(loaded.name, "Bob");
 }
+
+// ── Mutation slice 2 (Coding Agent #3, 2026-12-29): survivors ────────────
+
+fn make_service_customer(id: &str) -> Customer {
+    Customer {
+        id: id.into(),
+        name: "Service".into(),
+        email: None,
+        phone: None,
+        loyalty_points: 0,
+        total_spent_minor: 0,
+        currency: "IDR".into(),
+        notes: String::new(),
+        created_at: String::new(),
+        updated_at: String::new(),
+    }
+}
+
+/// The service must propagate the repository's refusal of a negative
+/// balance, not report success while persisting nothing (or worse).
+#[test]
+fn create_customer_refuses_negative_balance_and_persists_nothing() {
+    let mut conn = fresh();
+    let mut c = make_service_customer("svc-neg");
+    c.loyalty_points = -5;
+    let err = CrmService::create_customer(&mut conn, &c).unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "loyalty_points"),
+        "expected Validation on loyalty_points, got {err:?}"
+    );
+    assert!(
+        CrmService::get_customer(&conn, "svc-neg")
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A database failure through the service surfaces as an error, never as
+/// "no such customer".
+#[test]
+fn get_customer_surfaces_database_error_not_none() {
+    let conn = fresh();
+    conn.execute("DROP TABLE customers", []).unwrap();
+    let result = CrmService::get_customer(&conn, "c-1");
+    assert!(
+        result.is_err(),
+        "expected Err on missing table, got {result:?}"
+    );
+}

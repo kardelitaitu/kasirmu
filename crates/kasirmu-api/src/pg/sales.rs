@@ -503,7 +503,7 @@ pub async fn materialize_refund_tx(
 }
 
 /// Build a [`SaleLine`] from a Postgres row.
-fn pg_row_to_sale_line(row: &tokio_postgres::Row) -> Result<SaleLine, PgError> {
+pub(super) fn pg_row_to_sale_line(row: &tokio_postgres::Row) -> Result<SaleLine, PgError> {
     let cur_str: String = row
         .try_get("currency")
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -712,36 +712,13 @@ pub async fn record_unguarded_sale(
     Ok(())
 }
 
-/// Get a single sale by id, including line items.
-pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<Sale>, PgError> {
-    let mut client = pool
-        .get()
-        .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-    let tx = client
-        .transaction()
-        .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-    // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
-    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
-        .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-    let sale_row = tx
-        .query_opt(
-            "SELECT id, total_minor, currency, line_count, status, payment_method, tendered_minor,
-                    discount_percent, discount_label, user_id, created_at, updated_at,
-                    subtotal_minor, tax_total_minor, customer_id, version,
-                    base_currency, base_total_minor, tender_rate_millionths,
-                    tip_minor, service_charge_minor
-             FROM sales WHERE id = $1 AND tenant_id = $2",
-            &[&id, &tenant_id],
-        )
-        .await
-        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-
-    let Some(sale_row) = sale_row else {
-        return Ok(None);
-    };
+/// Build a [`Sale`] header (no lines) plus its RAW stored status
+/// from a Postgres row. Shared by [`get_sale`] and the ADR-87 D1
+/// list/detail reads in `super::sales_list`, which serve the raw
+/// string at the API boundary instead of the enum's fallback.
+pub(super) fn sale_header_from_row(
+    sale_row: &tokio_postgres::Row,
+) -> Result<(Sale, String), PgError> {
     let cur_str: String = sale_row
         .try_get("currency")
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
@@ -752,7 +729,7 @@ pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<S
         .try_get("status")
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
 
-    let mut sale = Sale {
+    let sale = Sale {
         id: sale_row
             .try_get("id")
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
@@ -851,6 +828,40 @@ pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<S
             .try_get("service_charge_minor")
             .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?,
     };
+    Ok((sale, status_str))
+}
+
+/// Get a single sale by id, including line items.
+pub async fn get_sale(pool: &Pool, tenant_id: &str, id: &str) -> Result<Option<Sale>, PgError> {
+    let mut client = pool
+        .get()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    // RLS: scope to the tenant (LOCAL setting — auto-resets on commit).
+    tx.execute("SELECT set_config('oz.tenant_id', $1, true)", &[&tenant_id])
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+    let sale_row = tx
+        .query_opt(
+            "SELECT id, total_minor, currency, line_count, status, payment_method, tendered_minor,
+                    discount_percent, discount_label, user_id, created_at, updated_at,
+                    subtotal_minor, tax_total_minor, customer_id, version,
+                    base_currency, base_total_minor, tender_rate_millionths,
+                    tip_minor, service_charge_minor
+             FROM sales WHERE id = $1 AND tenant_id = $2",
+            &[&id, &tenant_id],
+        )
+        .await
+        .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
+
+    let Some(sale_row) = sale_row else {
+        return Ok(None);
+    };
+    let (mut sale, _raw_status) = sale_header_from_row(&sale_row)?;
 
     let line_rows = tx
         .query(

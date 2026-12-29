@@ -8,62 +8,15 @@
 
 use crate::LAN_CLIENT_HANDLE;
 use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
+use crate::lan_crdt::{CrdtDeltaOutcome, run_crdt_delta};
 use crate::lan_identity::load_or_create_noise_static;
+use crate::lan_raw_event::{RawLanEvent, classify_raw_lan_event};
+use crate::lan_table_lease::{
+    TableLeaseAnnouncement, apply_table_lease_event, reconcile_discovered_leases,
+};
 use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
 use tauri::{Emitter, Manager};
-
-/// What a raw (untagged) LAN line asks the tablet UI to do.
-///
-/// The desktop forwarder serialises CourseFired / SaleCompleted
-/// verbatim, and neither payload carries its event name, so the old
-/// substring dispatch on the event-name string never
-/// fired for a genuine event -- and fired spuriously for any payload
-/// merely mentioning the string (a product name, a note). Classify by
-/// an explicit tag when a producer sends one, otherwise by the
-/// payload shape each producer actually emits; anything else,
-/// including malformed JSON, is Other and emits nothing.
-enum RawLanEvent {
-    CourseFired(serde_json::Value),
-    SaleCompleted,
-    Other,
-}
-
-fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return RawLanEvent::Other;
-    };
-    let Some(obj) = value.as_object() else {
-        return RawLanEvent::Other;
-    };
-    match obj
-        .get("type")
-        .or_else(|| obj.get("event"))
-        .and_then(|v| v.as_str())
-    {
-        Some("order.course_fired") => return RawLanEvent::CourseFired(value),
-        Some("sale.completed") => return RawLanEvent::SaleCompleted,
-        _ => {}
-    }
-    let non_blank = |key: &str| {
-        obj.get(key)
-            .and_then(|v| v.as_str())
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    if !non_blank("sale_id") {
-        return RawLanEvent::Other;
-    }
-    if non_blank("course_id") && obj.get("items").is_some_and(|v| v.is_array()) {
-        return RawLanEvent::CourseFired(value);
-    }
-    if obj.get("line_items").is_some_and(|v| v.is_array())
-        && obj.get("total_minor").is_some_and(|v| v.is_number())
-        && non_blank("currency")
-    {
-        return RawLanEvent::SaleCompleted;
-    }
-    RawLanEvent::Other
-}
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
@@ -122,6 +75,19 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         // base cadence while the key stays unreadable, and a 2-second error line
         // for the life of the process is how a real alert gets muted.
         let mut unreadable_psk_logged = false;
+        // Replica of the store's table-lease tracker, carried across
+        // reconnects and reconciled from each discovery snapshot. The
+        // desktop server re-broadcasts raw uplink frames to peers before
+        // judging them, so refused acquires and foreign releases arrive
+        // here too; only transitions this replica accepts are announced
+        // to the UI (see `lan_table_lease`).
+        let mut table_leases = kasirmu_lan::TableLeaseTracker::new();
+        let now_epoch_ms = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64
+        };
         loop {
             let config_opt = if let Some(state) = lan_app_handle.try_state::<AppState>() {
                 let db = state.db.lock().await;
@@ -223,19 +189,32 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         // variants in 9d46d3912 while this match kept only
                         // StatusChanged, so the arm set was non-exhaustive and
                         // the Android build died at E0004 (the whole crate is
-                        // one match arm short of compiling). Each is forwarded
-                        // whole rather than filtered: the UI is what decides
-                        // whether a lock belongs to this terminal, and it needs
-                        // the acquiring terminal id to tell.
+                        // one match arm short of compiling). Acquire/release
+                        // frames are judged by the tracker replica first and
+                        // announced only when accepted: the desktop server
+                        // re-broadcasts raw uplink frames before its own
+                        // tracker verdict, so forwarding whole announced
+                        // refused acquires as held and foreign releases as
+                        // released. The accepted payload still carries the
+                        // acquiring terminal id the UI needs to tell whether
+                        // a lock belongs to this terminal.
                         kasirmu_lan::LanEvent::Table(
-                            kasirmu_lan::TableSyncEvent::LockAcquired(lock),
+                            event @ kasirmu_lan::TableSyncEvent::LockAcquired(_),
                         ) => {
-                            let _ = lan_app_handle.emit("tables:lock-acquired", &lock);
+                            if let Some(TableLeaseAnnouncement::Acquired(lock)) =
+                                apply_table_lease_event(&mut table_leases, &event, now_epoch_ms())
+                            {
+                                let _ = lan_app_handle.emit("tables:lock-acquired", &lock);
+                            }
                         }
                         kasirmu_lan::LanEvent::Table(
-                            kasirmu_lan::TableSyncEvent::LockReleased(lock),
+                            event @ kasirmu_lan::TableSyncEvent::LockReleased(_),
                         ) => {
-                            let _ = lan_app_handle.emit("tables:lock-released", &lock);
+                            if let Some(TableLeaseAnnouncement::Released(rel)) =
+                                apply_table_lease_event(&mut table_leases, &event, now_epoch_ms())
+                            {
+                                let _ = lan_app_handle.emit("tables:lock-released", &rel);
+                            }
                         }
                         kasirmu_lan::LanEvent::Table(
                             kasirmu_lan::TableSyncEvent::ClaimRequested(claim),
@@ -278,6 +257,14 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                         kasirmu_lan::LanEvent::Crdt(
                             kasirmu_lan::CrdtSyncEvent::DeltaBroadcast(delta),
                         ) => {
+                            // Announce only a batch this store accepted, like the
+                            // table-lease arm above: the emit used to run
+                            // unconditionally, so a foreign tenant's skipped
+                            // batch and a batch whose apply failed were both
+                            // announced as `sync:crdt-delta-received` even
+                            // though nothing landed in this store (and with no
+                            // AppState at all, nothing could have).
+                            let mut announce = false;
                             if let Some(state) = lan_app_handle.try_state::<AppState>() {
                                 let db = state.db.lock().await;
                                 // LAN-DELTA-APPLIED-TO-EVERY-STORE-01: one batch belongs
@@ -306,29 +293,40 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                         .ok()
                                         .flatten(),
                                 );
-                                if !crdt_batch_belongs_to_store(
+                                let belongs = crdt_batch_belongs_to_store(
                                     store_tenant.as_deref(),
                                     delta.batch.iter().map(|item| item.tenant_id.as_str()),
-                                ) {
-                                    tracing::debug!(
-                                        "skipping a replicated CRDT delta for another tenant"
-                                    );
-                                } else {
-                                    // One transaction for the batch, integer priority tier,
-                                    // and a failed write is reported rather than dropped.
-                                    let store = kasirmu_core::db::Store::new(&db);
-                                    if let Err(e) = store.apply_crdt_delta_batch(&delta.batch) {
+                                );
+                                // One transaction for the batch, integer priority tier,
+                                // and a failed write is reported rather than dropped.
+                                // `run_crdt_delta` never applies a foreign batch and
+                                // its outcome decides the announcement.
+                                let store = kasirmu_core::db::Store::new(&db);
+                                let outcome = run_crdt_delta(belongs, || {
+                                    store.apply_crdt_delta_batch(&delta.batch).map(|_| ())
+                                });
+                                match &outcome {
+                                    CrdtDeltaOutcome::Applied => {}
+                                    CrdtDeltaOutcome::SkippedForeignTenant => {
+                                        tracing::debug!(
+                                            "skipping a replicated CRDT delta for another tenant"
+                                        );
+                                    }
+                                    CrdtDeltaOutcome::ApplyFailed(e) => {
                                         tracing::warn!(
                                             error = %e,
                                             "failed to apply a replicated CRDT delta batch"
                                         );
                                     }
                                 }
+                                announce = outcome.should_announce();
                             }
-                            let _ = lan_app_handle.emit(
-                                "sync:crdt-delta-received",
-                                serde_json::to_value(&delta).unwrap_or_default(),
-                            );
+                            if announce {
+                                let _ = lan_app_handle.emit(
+                                    "sync:crdt-delta-received",
+                                    serde_json::to_value(&delta).unwrap_or_default(),
+                                );
+                            }
                         }
                         kasirmu_lan::LanEvent::RawJson(raw) => match classify_raw_lan_event(&raw) {
                             RawLanEvent::CourseFired(val) => {
@@ -373,8 +371,17 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                     .emit("tables:status-changed", serde_json::Value::Null);
                             }
                             if let Some(leases) = discovery.active_leases {
-                                for lease in &leases {
-                                    let _ = lan_app_handle.emit("tables:lock-acquired", lease);
+                                // The snapshot is the desktop tracker's
+                                // accepted set: reconcile the replica to it
+                                // (dropping pre-drop leases, keeping each
+                                // lease's remaining ttl) and announce only
+                                // what the replica accepted.
+                                for lease in reconcile_discovered_leases(
+                                    &mut table_leases,
+                                    &leases,
+                                    now_epoch_ms(),
+                                ) {
+                                    let _ = lan_app_handle.emit("tables:lock-acquired", &lease);
                                 }
                             }
                         }

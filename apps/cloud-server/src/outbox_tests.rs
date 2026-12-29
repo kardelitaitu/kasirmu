@@ -668,6 +668,73 @@ async fn terminal_rows_are_never_redelivered() {
     assert_eq!(get_entry(&db, &dead).status, "dead_letter");
 }
 
+/// Failure injection: a delivery outlives its lease (process paused,
+/// clock stepped, handler hung past the lease), so a second drainer
+/// reclaims the row, counts the interrupted attempt, redelivers, and
+/// records ITS outcome. When the first delivery finally returns, its
+/// outcome is stale: a stale failure must not resurrect a row the newer
+/// claim already delivered (that re-sends the webhook/email a third
+/// time), and a stale success must not overwrite the newer claim's
+/// dead-letter (that erases the only record the delivery died).
+#[tokio::test]
+async fn a_stale_delivery_outcome_must_not_clobber_the_newer_claim() {
+    let conn = shared_conn();
+    let (delivered_id, dead_id) = {
+        let db = conn.lock().await;
+        let delivered_id = enqueue_sqlite(&db, "webhook", "stale-failure", 5, 0).unwrap();
+        let dead_id = enqueue_sqlite(&db, "webhook", "stale-success", 5, 0).unwrap();
+        (delivered_id, dead_id)
+    };
+    let ids = std::sync::Arc::new((delivered_id.clone(), dead_id.clone()));
+    let deliver = {
+        let ids = ids.clone();
+        move |c: SharedSqliteConn, _t: &str, payload: &str| {
+            let ids = ids.clone();
+            let payload = payload.to_string();
+            Box::pin(async move {
+                // Simulate the lease expiring mid-delivery: the reclaim
+                // counts this attempt, the newer claim redelivers and
+                // records its own terminal outcome, all before this
+                // (stale) delivery returns.
+                let db = c.lock().await;
+                if payload == "stale-failure" {
+                    db.execute(
+                        "UPDATE outbox SET status = 'delivered', attempts = 2, \
+                         last_error = NULL WHERE id = ?1",
+                        params![ids.0],
+                    )
+                    .unwrap();
+                    Err("stale delivery failed".into())
+                } else {
+                    db.execute(
+                        "UPDATE outbox SET status = 'dead_letter', attempts = 5, \
+                         last_error = 'newer claim exhausted' WHERE id = ?1",
+                        params![ids.1],
+                    )
+                    .unwrap();
+                    Ok(())
+                }
+            }) as DeliverFuture
+        }
+    };
+    assert_eq!(drain_sqlite(&conn, &deliver).await.unwrap(), 2);
+    let db = conn.lock().await;
+    let delivered = get_entry(&db, &delivered_id);
+    assert_eq!(
+        delivered.status, "delivered",
+        "a stale failure must not resurrect a delivered row for a third send"
+    );
+    assert_eq!(delivered.attempts, 2, "the newer claim's count stands");
+    assert!(delivered.last_error.is_none());
+    let dead = get_entry(&db, &dead_id);
+    assert_eq!(
+        dead.status, "dead_letter",
+        "a stale success must not erase the newer claim's dead-letter"
+    );
+    assert_eq!(dead.attempts, 5);
+    assert_eq!(dead.last_error.as_deref(), Some("newer claim exhausted"));
+}
+
 /// A success after earlier failures clears last_error and counts the
 /// successful attempt; a stale error on a delivered row would read
 /// as a live problem to anyone inspecting the table.
@@ -1172,6 +1239,50 @@ async fn pg_drain_reclaims_expired_leases_only() {
     let entry = pg_get_entry(&pool, &live).await;
     assert_eq!(entry.status, "delivering", "a live lease is in flight");
     assert_eq!(entry.attempts, 0);
+
+    pg_drop_throwaway(pool, &db_name, admin_pool).await;
+}
+
+/// PG twin of the stale-outcome guard: a delivery that outlived its
+/// lease returns after a newer claim already delivered the row; its
+/// stale failure must not resurrect the row for another send.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_a_stale_delivery_outcome_must_not_clobber_the_newer_claim() {
+    let Some((pool, db_name, admin_pool)) = pg_throwaway_pool("oz_outbox_stale").await else {
+        return;
+    };
+    let id = pg_enqueue(&pool, "webhook", "stale-failure", 5, 0).await;
+    let target = std::sync::Arc::new(id.clone());
+    let deliver = {
+        let target = target.clone();
+        move |pool: deadpool_postgres::Pool, _t: &str, _p: &str| {
+            let target = target.clone();
+            Box::pin(async move {
+                // Lease expired mid-delivery: reclaim counted this
+                // attempt, the newer claim redelivered and recorded
+                // success before this stale delivery returns.
+                let client = pool.get().await.unwrap();
+                client
+                    .execute(
+                        "UPDATE outbox SET status = 'delivered', attempts = 2, \
+                         last_error = NULL WHERE id = $1",
+                        &[&*target],
+                    )
+                    .await
+                    .unwrap();
+                Err("stale delivery failed".into())
+            }) as DeliverFuture
+        }
+    };
+    assert_eq!(drain_pg(&pool, &deliver).await.unwrap(), 1);
+    let entry = pg_get_entry(&pool, &id).await;
+    assert_eq!(
+        entry.status, "delivered",
+        "a stale failure must not resurrect a delivered row for a third send"
+    );
+    assert_eq!(entry.attempts, 2, "the newer claim's count stands");
+    assert!(entry.last_error.is_none());
 
     pg_drop_throwaway(pool, &db_name, admin_pool).await;
 }

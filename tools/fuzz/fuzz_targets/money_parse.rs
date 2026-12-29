@@ -1,46 +1,247 @@
 //! Fuzz target for money parsing and arithmetic — feeds arbitrary byte
-//! sequences to `Currency::from_str()` and `Money` operations, verifying
-//! no panics, no overflows, no invalid states.
+//! sequences to `Currency::from_str()` and `Money` operations.
+//!
+//! Oracle (strengthened 2026-12-29): the previous target discarded every
+//! arithmetic result (`let _ =`), so a checked op returning a wrong value,
+//! a wrong `None`, or silently combining currencies would have passed as
+//! long as it did not panic. Every operation below is now checked against
+//! an exact `i128` reference: `Some` iff the true result fits `i64`, with
+//! the exact value and currency preserved. Currency parsing is checked
+//! both ways (accepted iff exactly three ASCII letters, normalised to
+//! uppercase, Display/serde round-trip, exponent table), cross-currency
+//! combination must refuse, and `format_minor` output must parse back to
+//! the exact minor units for exponents 0, 2, and 3.
 
 #![no_main]
 
+use foundation::money::{Currency, MAX_MINOR_UNITS, Money, format_minor, minor_within_ceiling};
 use libfuzzer_sys::fuzz_target;
-use foundation::money::{Currency, Money};
+
+/// The exact `i64` value of an `i128` reference result, or `None` when it
+/// does not fit — the contract every `checked_*` Money op must meet.
+fn exact(reference: i128) -> Option<i64> {
+    i64::try_from(reference).ok()
+}
+
+/// Assert a checked op met the exact-reference contract, currency included.
+fn assert_exact(got: Option<Money>, reference: i128, currency: Currency, op: &str) {
+    assert_eq!(
+        got.map(|m| m.minor_units),
+        exact(reference),
+        "{op}: Some iff the exact result fits i64, with that exact value"
+    );
+    if let Some(m) = got {
+        assert_eq!(m.currency, currency, "{op}: currency must be preserved");
+    }
+}
+
+/// Parse `format_minor` output back to minor units, independently of the
+/// production formatter: optional `-`, integer part, and (for exponent > 0)
+/// a `.` plus exactly `exp` fraction digits.
+fn parse_formatted(s: &str, exp: u32) -> i128 {
+    let (sign, body) = match s.strip_prefix('-') {
+        Some(rest) => (-1i128, rest),
+        None => (1i128, s),
+    };
+    let (major, frac) = match body.split_once('.') {
+        Some((major, frac)) => (major, frac),
+        None => (body, ""),
+    };
+    assert!(
+        !major.is_empty() && major.bytes().all(|b| b.is_ascii_digit()),
+        "format_minor integer part must be digits: {s:?}"
+    );
+    if exp == 0 {
+        assert!(
+            !body.contains('.'),
+            "exponent-0 format has no fraction: {s:?}"
+        );
+    } else {
+        assert_eq!(
+            frac.len(),
+            exp as usize,
+            "fraction must have exactly {exp} digits: {s:?}"
+        );
+        assert!(
+            frac.bytes().all(|b| b.is_ascii_digit()),
+            "format_minor fraction must be digits: {s:?}"
+        );
+    }
+    let scale = 10i128.pow(exp);
+    let major: i128 = major.parse().expect("digit string parses");
+    let frac: i128 = if frac.is_empty() {
+        0
+    } else {
+        frac.parse().expect("digit string parses")
+    };
+    sign * (major * scale + frac)
+}
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(s) = std::str::from_utf8(data) {
-        // ── Currency parsing ──────────────────────────────────
-        if let Ok(currency) = s.parse::<Currency>() {
-            let m = Money {
-                minor_units: 0,
-                currency,
-            };
-            // Zero-value arithmetic must always succeed.
-            assert!(m.checked_add(m).is_some(), "zero+zero overflowed");
-            assert!(m.checked_sub(m).is_some(), "zero-zero overflowed");
-            assert!(m.checked_mul(1).is_some(), "zero*1 overflowed");
-            assert!(m.checked_div(1).is_some(), "zero/1 overflowed");
+        // ── Currency parsing: accepted iff 3 ASCII letters ────
+        let well_formed = s.len() == 3 && s.bytes().all(|b| b.is_ascii_alphabetic());
+        match s.parse::<Currency>() {
+            Ok(currency) => {
+                assert!(well_formed, "accepted a malformed currency code: {s:?}");
+                // Normalised to uppercase, byte for byte.
+                let upper: Vec<u8> = s.bytes().map(|b| b.to_ascii_uppercase()).collect();
+                assert_eq!(
+                    currency.0.as_slice(),
+                    upper.as_slice(),
+                    "currency must normalise to uppercase"
+                );
+                // Case-insensitive: lower/mixed case is the same currency.
+                assert_eq!(
+                    s.to_ascii_lowercase().parse::<Currency>(),
+                    Ok(currency),
+                    "currency parse must be case-insensitive"
+                );
+                // Display and serde round-trip to the same value.
+                assert_eq!(
+                    currency.to_string().parse::<Currency>(),
+                    Ok(currency),
+                    "Display must round-trip through FromStr"
+                );
+                let json = serde_json::to_string(&currency).expect("currency serialises");
+                assert_eq!(
+                    serde_json::from_str::<Currency>(&json).ok(),
+                    Some(currency),
+                    "serde must round-trip"
+                );
+                // Exponent table: 0 / 3 classes named, everything else 2.
+                let expected_exp = match &currency.0 {
+                    b"IDR" | b"JPY" | b"KRW" | b"VND" | b"CLP" | b"ISK" | b"HUF" => 0,
+                    b"KWD" | b"OMR" | b"BHD" | b"JOD" | b"TND" => 3,
+                    _ => 2,
+                };
+                assert_eq!(
+                    currency.minor_unit_exponent(),
+                    expected_exp,
+                    "minor-unit exponent table drifted for {currency}"
+                );
+                // Zero-value arithmetic must always succeed exactly.
+                let zero = Money::zero(currency);
+                assert!(zero.is_zero());
+                assert_eq!(zero.checked_add(zero), Some(zero));
+                assert_eq!(zero.checked_sub(zero), Some(zero));
+                assert_eq!(zero.checked_mul(1), Some(zero));
+                assert_eq!(zero.checked_div(1), Some(zero));
+            }
+            Err(_) => {
+                assert!(!well_formed, "rejected a well-formed currency code: {s:?}");
+            }
         }
     }
 
-    // ── Raw i64 arithmetic ──────────────────────────────────
+    // ── Raw i64 arithmetic against an exact i128 reference ────
     if data.len() >= 16 {
-        let a = i64::from_le_bytes([data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7]]);
-        let b = i64::from_le_bytes([data[8], data[9], data[10], data[11], data[12], data[13], data[14], data[15]]);
+        let a = i64::from_le_bytes(data[0..8].try_into().expect("8 bytes"));
+        let b = i64::from_le_bytes(data[8..16].try_into().expect("8 bytes"));
+        let (a128, b128) = (i128::from(a), i128::from(b));
 
-        let currency: Currency = "USD".parse().unwrap();
-        let ma = Money { minor_units: a, currency };
-        let mb = Money { minor_units: b, currency };
+        let usd: Currency = "USD".parse().expect("USD is valid");
+        let eur: Currency = "EUR".parse().expect("EUR is valid");
+        let ma = Money {
+            minor_units: a,
+            currency: usd,
+        };
+        let mb = Money {
+            minor_units: b,
+            currency: usd,
+        };
 
-        // checked_add — must never panic.
-        let _ = ma.checked_add(mb);
+        assert_exact(ma.checked_add(mb), a128 + b128, usd, "checked_add");
+        assert_eq!(
+            ma.checked_add(mb),
+            mb.checked_add(ma),
+            "checked_add must commute, including refusal"
+        );
+        assert_exact(ma.checked_sub(mb), a128 - b128, usd, "checked_sub");
+        // checked_sub undoes checked_add whenever the sum exists.
+        if let Some(sum) = ma.checked_add(mb) {
+            assert_eq!(sum.checked_sub(mb), Some(ma), "sub must undo add");
+        }
 
-        // checked_sub — must never panic.
-        let _ = ma.checked_sub(mb);
+        // Cross-currency combination refuses — never silent minor-unit math.
+        let foreign = Money {
+            minor_units: b,
+            currency: eur,
+        };
+        assert_eq!(ma.checked_add(foreign), None, "cross-currency add");
+        assert_eq!(ma.checked_sub(foreign), None, "cross-currency sub");
+        assert_eq!(ma.min(foreign), None, "cross-currency min");
+        assert_eq!(ma.partial_cmp(&foreign), None, "cross-currency cmp");
 
-        // checked_mul with small multipliers — must never panic.
-        for &m in &[0i64, 1, 2, 10, 100, -1, -10] {
-            let _ = ma.checked_mul(m);
+        // Same-currency ordering/min agree with the raw values.
+        assert_eq!(ma.partial_cmp(&mb), Some(a.cmp(&b)), "partial_cmp");
+        assert_eq!(
+            ma.min(mb).map(|m| m.minor_units),
+            Some(a.min(b)),
+            "min must pick the smaller amount"
+        );
+
+        // Multiply/divide: fixed scalars plus the full-range second word.
+        for scalar in [0i64, 1, 2, 10, 100, -1, -10, b] {
+            assert_exact(
+                ma.checked_mul(scalar),
+                a128 * i128::from(scalar),
+                usd,
+                "checked_mul",
+            );
+        }
+        for divisor in [0i64, 1, -1, 2, -3, 100, b] {
+            // None iff divisor is 0 or the MIN / -1 overflow; otherwise
+            // exact truncation toward zero (i128 division truncates too).
+            let reference = if divisor == 0 {
+                None
+            } else {
+                exact(a128 / i128::from(divisor))
+            };
+            assert_eq!(
+                ma.checked_div(divisor).map(|m| m.minor_units),
+                reference,
+                "checked_div by {divisor}"
+            );
+        }
+
+        assert_exact(ma.checked_negate(), -a128, usd, "checked_negate");
+        assert_exact(ma.checked_abs(), a128.abs(), usd, "checked_abs");
+        assert_eq!(ma.is_zero(), a == 0, "is_zero");
+
+        // Ingest ceiling: accepted iff |a| <= MAX_MINOR_UNITS, MIN included.
+        let within = a128.abs() <= i128::from(MAX_MINOR_UNITS);
+        assert_eq!(minor_within_ceiling(a), within, "minor_within_ceiling");
+        assert_eq!(ma.within_ceiling(), within, "within_ceiling");
+        assert_eq!(
+            Money::try_from_minor(a, usd),
+            within.then_some(ma),
+            "try_from_minor must refuse exactly above the ceiling"
+        );
+
+        // from_major scales by the exponent exactly, or refuses overflow;
+        // format_minor parses back to the exact minor units. Exponents
+        // 0 (IDR), 2 (USD), and 3 (KWD) all exercised every iteration.
+        for code in ["IDR", "USD", "KWD"] {
+            let currency: Currency = code.parse().expect("known code");
+            let exp = currency.minor_unit_exponent();
+            assert_exact(
+                Money::from_major(a, currency),
+                a128 * 10i128.pow(exp),
+                currency,
+                "from_major",
+            );
+            let rendered = format_minor(a, currency);
+            assert_eq!(
+                parse_formatted(&rendered, exp),
+                a128,
+                "format_minor({a}, {code}) = {rendered:?} must round-trip"
+            );
+            assert_eq!(
+                rendered.starts_with('-'),
+                a < 0,
+                "format_minor sign for {a} {code}: {rendered:?}"
+            );
         }
     }
 });

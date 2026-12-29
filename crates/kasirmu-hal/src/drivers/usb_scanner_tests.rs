@@ -545,9 +545,21 @@ fn poll_loop_slices_reads_and_stops_at_the_deadline_with_nothing() {
     });
     assert!(outcome.expect("poll ok").is_none(), "nothing scanned");
     assert!(!drop_handle);
+    // Exact slices, not just an upper bound: len>=2 with all<=50ms let
+    // a halved 25ms slice pass, and nothing bounded a doubled deadline.
     assert!(
-        timeouts.len() >= 2,
-        "120ms must be sliced, not one long read: {timeouts:?}"
+        (2..=3).contains(&timeouts.len()),
+        "120ms at 50ms slices is 3 reads (2 only if scheduling ate the tail): {timeouts:?}"
+    );
+    assert_eq!(
+        timeouts[0],
+        Duration::from_millis(50),
+        "first read must offer the full 50ms slice: {timeouts:?}"
+    );
+    assert_eq!(
+        timeouts[1],
+        Duration::from_millis(50),
+        "second read must offer the full 50ms slice: {timeouts:?}"
     );
     assert!(
         timeouts.iter().all(|t| *t <= Duration::from_millis(50)),

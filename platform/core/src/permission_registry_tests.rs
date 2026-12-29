@@ -674,7 +674,8 @@ fn registry_error_is_send_and_sync() {
 /// is a full-access role regardless of which individual keys it also lists. The
 /// Owner preset is exactly that -- `permissions: &["*"]` at rbac_presets.rs:75,
 /// with no other key -- and `validate_grant("*", allow_global)` exists to make
-/// the OTHER direction refusable (rbac.rs:682 returns GlobalWildcardDenied).
+/// the OTHER direction refusable (permission_registry.rs:711 returns
+/// GlobalWildcardDenied).
 ///
 /// Nothing checked the direction that matters at seed time. `seed_default_roles`
 /// (crates/kasirmu-core/src/db/staff.rs:72-95) writes every preset's permission
@@ -853,6 +854,12 @@ fn every_enforced_key_is_granted_by_at_least_one_preset() {
         permissions::PAYABLES_CREATE,
         permissions::PAYABLES_SETTLE,
         permissions::PAYABLES_WRITEOFF,
+        // ADR-87 D7 write scopes: integration-credential keys, granted to
+        // no staff preset by design; the Local API WRITE_KEY_MAP gate is
+        // their enforcement consumer, not a role.
+        permissions::REFERENCE_WRITE,
+        permissions::SALES_STATUS_UPDATE,
+        permissions::PRODUCTS_UPLOAD_IMAGES,
     ];
 
     // Collect all permissions granted by any preset.
@@ -975,6 +982,32 @@ fn pc4_validate_grant_does_not_trim_or_case_fold() {
                 validate_grant(grant, allow_global),
                 Err(RegistryError::UnknownKey(grant.to_owned())),
                 "{grant:?} (allow_global={allow_global}) must be UnknownKey"
+            );
+        }
+    }
+}
+
+/// ADR-87 D7: the three Phase-2 write-scope keys are registered in their
+/// key-domain families, non-sensitive (products:create / inventory:adjust
+/// precedent), listed in ALL_ENFORCED, and granted to no staff preset —
+/// the WRITE_KEY_MAP gate in kasirmu-api is their enforcement consumer.
+#[test]
+fn adr87_write_scope_keys_are_registered_unpreseted() {
+    for (key, family) in [
+        (permissions::REFERENCE_WRITE, "reference"),
+        (permissions::SALES_STATUS_UPDATE, "sales"),
+        (permissions::PRODUCTS_UPLOAD_IMAGES, "products"),
+    ] {
+        let entry = lookup(key).unwrap_or_else(|| panic!("{key} must be registered"));
+        assert_eq!(entry.family, family, "{key} family must equal key domain");
+        assert!(!entry.sensitive, "{key} must be non-sensitive");
+        assert!(!entry.description.is_empty(), "{key} needs a description");
+        assert!(ALL_ENFORCED.contains(&key), "{key} must be in ALL_ENFORCED");
+        for preset in crate::rbac::ROLE_PRESETS {
+            assert!(
+                !preset.permissions.contains(&key),
+                "preset {} must not grant {key}",
+                preset.id
             );
         }
     }

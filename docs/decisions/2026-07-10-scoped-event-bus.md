@@ -78,6 +78,8 @@ Since each POS terminal is device-bound to exactly one store (ADR #4), the `LanE
 
 - **No changes needed to the forwarder itself** — the `store_id` is already in the serialized JSON payload.
 - **KDS tablets filter by store**: when a KDS tablet receives a broadcast, it compares the event's `store_id` against its own device-bound store. Non-matching events are silently dropped.
+
+> **Current-state correction (2026-12-29).** The tablet raw-LAN arm does not compare `store_id`: `classify_raw_lan_event` classifies by tag/shape and the `RawJson` arm in `apps/mobile-tauri/src/setup_lan.rs` emits the KDS refresh without a store check, so the "KDS tablets filter by store" bullet above is not implemented for `CourseFired` / `SaleCompleted` frames. The shop PSK boundary (ADR-85) is the isolation that exists today; implementing the store filter is a code decision for the LAN lane, not a docs claim.
 - If two POS terminals (different stores) share the same LAN, each runs its own forwarder on port 9180. The KDS tablet connects to the forwarder with the strongest signal (or a configured address) and receives only that forwarder's events — which are already scoped to that forwarder's store.
 
 This design keeps the forwarder stateless and avoids adding store negotiation to the TCP handshake.

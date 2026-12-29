@@ -1,0 +1,485 @@
+//! Property/invariant tests for tax allocation (Coding Agent #3, method 2).
+//!
+//! `modules-tax` owns the tax vertical contract; the arithmetic itself
+//! runs in `kasirmu_core::Store::compute_sale_tax` / `compute_cart_tax`
+//! over `foundation::tax::RoundingMode::divide`. These tests drive those
+//! public doors from the module boundary (the same stance as
+//! `boundary_contract.rs`) and assert conservation invariants over wide
+//! seeded input ranges, with an independent `i128` oracle for the exact
+//! per-line amount:
+//!
+//! 1. **Conservation** — sum of line `tax_amount` == sale `tax_total`;
+//!    sum of per-rate breakdown `tax_minor` == the line tax; subtotal ==
+//!    sum of line totals. No minor unit is created or destroyed between
+//!    the breakdown, the lines, and the header.
+//! 2. **Collectible identity** — `total == discounted_total +
+//!    exclusive_tax + tip + service`; inclusive tax is extracted for
+//!    reporting and never added on top, exclusive tax always is.
+//! 3. **Exact oracle** — every line/rate contribution equals
+//!    `round(base * bps / 10_000)` (exclusive) or
+//!    `round(base * bps / (10_000 + bps))` (inclusive) under the mode.
+//! 4. **Per-line vs per-invoice bound** — rounding is per line (the
+//!    breakdown must sum to the header), so the total may differ from
+//!    invoice-level rounding, but only within the rounding-error bound.
+//! 5. **Inclusive extraction** — `net + tax == gross` exactly, tax never
+//!    exceeds the gross, and re-taxing the net exclusively reproduces
+//!    the extracted tax within rounding error.
+//! 6. **Preview parity** — `compute_cart_tax` (live preview) agrees with
+//!    `compute_sale_tax` (receipt) on the same lines, so the customer is
+//!    never quoted one tax and charged another.
+//!
+//! Deterministic seeded loops instead of proptest: `modules-tax` has no
+//! proptest dev-dependency, and a fixed seed keeps failures reproducible
+//! without adding a dependency for one test file.
+
+use foundation::{Currency, Money, Sale, SaleLine, SaleStatus};
+use kasirmu_core::db::{CartLineTaxInput, Store};
+use kasirmu_core::migrations::fresh_db;
+use modules_tax::RoundingMode;
+use std::str::FromStr;
+
+// ── Seeded RNG (xorshift64*) ─────────────────────────────────────────
+
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Uniform in `0..bound` (bound > 0); modulo bias is irrelevant here.
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next_u64() % bound
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len() as u64) as usize]
+    }
+}
+
+// ── Independent oracle ───────────────────────────────────────────────
+
+/// Exact per-line/rate tax in `i128`, sharing no arithmetic with the
+/// implementation: exclusive `base*bps/10_000`, inclusive
+/// `base*bps/(10_000+bps)`, reduced per `mode` (HalfUp = nearest, ties
+/// toward +inf; Truncate = toward zero). Inputs are the non-negative
+/// domain sale tax produces.
+fn oracle_tax(base: i64, bps: i64, inclusive: bool, mode: RoundingMode) -> i128 {
+    let numerator = i128::from(base) * i128::from(bps);
+    let divisor = 10_000i128 + if inclusive { i128::from(bps) } else { 0 };
+    match mode {
+        RoundingMode::Truncate => numerator / divisor,
+        RoundingMode::HalfUp => (2 * numerator + divisor).div_euclid(2 * divisor),
+    }
+}
+
+fn idr() -> Currency {
+    Currency::from_str("IDR").unwrap()
+}
+
+fn money(minor: i64) -> Money {
+    Money {
+        minor_units: minor,
+        currency: idr(),
+    }
+}
+
+/// A sale whose lines carry `bases` (gross line totals, the documented
+/// tax basis) and whose `total` starts at `initial_total` (the
+/// post-discount, pre-tax collectible amount `Sale::from_cart` leaves).
+fn make_sale(skus_and_bases: &[(&str, i64)], initial_total: i64, tip: i64, service: i64) -> Sale {
+    let lines = skus_and_bases
+        .iter()
+        .enumerate()
+        .map(|(i, (sku, base))| SaleLine {
+            id: format!("line-{i}"),
+            sale_id: "sale-1".into(),
+            sku: (*sku).into(),
+            qty: 1,
+            unit_price: money(*base),
+            line_total: money(*base),
+            line_position: i64::try_from(i).unwrap() + 1,
+            tax_amount: money(0),
+            tax_rate_id: None,
+            tax_breakdown_json: None,
+            serial_number: None,
+            course: None,
+            modifiers_json: None,
+        })
+        .collect::<Vec<_>>();
+    Sale {
+        id: "sale-1".into(),
+        status: SaleStatus::Pending,
+        total: money(initial_total),
+        line_count: i64::try_from(lines.len()).unwrap(),
+        currency: idr(),
+        payment_method: None,
+        tendered_minor: None,
+        user_id: None,
+        created_at: String::new(),
+        updated_at: String::new(),
+        lines,
+        discount_percent: 0,
+        discount_label: None,
+        subtotal: money(0),
+        tax_total: money(0),
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: tip,
+        service_charge_minor: service,
+        version: 1,
+    }
+}
+
+/// `(exclusive_tax, inclusive_tax)` summed from the persisted breakdown
+/// JSON — the audit trail must itself conserve, not just the header.
+fn breakdown_sums(sale: &Sale) -> (i128, i128) {
+    let (mut exclusive, mut inclusive) = (0i128, 0i128);
+    for line in &sale.lines {
+        let mut line_sum = 0i128;
+        if let Some(json) = &line.tax_breakdown_json {
+            let rows: Vec<serde_json::Value> = serde_json::from_str(json).unwrap();
+            for row in &rows {
+                let tax = i128::from(row["tax_minor"].as_i64().unwrap());
+                assert!(tax >= 0, "breakdown tax must never be negative: {row}");
+                line_sum += tax;
+                if row["is_inclusive"].as_bool().unwrap() {
+                    inclusive += tax;
+                } else {
+                    exclusive += tax;
+                }
+            }
+        }
+        assert_eq!(
+            line_sum,
+            i128::from(line.tax_amount.minor_units),
+            "breakdown rows must sum to the line tax"
+        );
+    }
+    (exclusive, inclusive)
+}
+
+/// The conservation + collectible identities every taxed sale must hold,
+/// whatever rates produced it.
+fn assert_conservation(sale: &Sale, initial_total: i64, tip: i64, service: i64) {
+    let line_tax_sum: i128 = sale
+        .lines
+        .iter()
+        .map(|l| i128::from(l.tax_amount.minor_units))
+        .sum();
+    assert_eq!(
+        line_tax_sum,
+        i128::from(sale.tax_total.minor_units),
+        "sum of line tax must equal the header tax_total"
+    );
+    let base_sum: i128 = sale
+        .lines
+        .iter()
+        .map(|l| i128::from(l.line_total.minor_units))
+        .sum();
+    assert_eq!(
+        base_sum,
+        i128::from(sale.subtotal.minor_units),
+        "subtotal must equal the sum of line totals"
+    );
+    let (exclusive, inclusive) = breakdown_sums(sale);
+    assert_eq!(
+        exclusive + inclusive,
+        i128::from(sale.tax_total.minor_units),
+        "breakdown exclusive + inclusive must equal tax_total"
+    );
+    assert_eq!(
+        i128::from(sale.total.minor_units),
+        i128::from(initial_total) + exclusive + i128::from(tip) + i128::from(service),
+        "collectible total = discounted total + exclusive tax + tip + service \
+         (inclusive tax is embedded, never added)"
+    );
+    for line in &sale.lines {
+        assert!(
+            line.tax_amount.minor_units >= 0,
+            "line tax must never be negative"
+        );
+    }
+}
+
+// ── 1. Single default rate, wide seeded sweep ────────────────────────
+
+#[test]
+fn single_rate_allocation_conserves_over_seeded_sweep() {
+    // Realistic rates plus the extremes the authoring door allows
+    // (0 and the 1_000_000 bps ceiling are exercised separately below
+    // with single lines, where the totals stay in i64 range).
+    let bps_choices = [0i64, 1, 11, 100, 550, 1000, 1100, 2100, 2500, 10_000];
+    let mut rng = Rng(0x5EED_2026_1229_0001);
+
+    for case in 0..300u32 {
+        let bps = *rng.pick(&bps_choices);
+        let inclusive = rng.below(2) == 0;
+        let mode = if rng.below(2) == 0 {
+            RoundingMode::HalfUp
+        } else {
+            RoundingMode::Truncate
+        };
+        let n = 1 + rng.below(40) as usize;
+        let bases: Vec<i64> = (0..n)
+            .map(|_| match rng.below(6) {
+                0 => 0,
+                1 => 1,
+                2 => rng.below(10) as i64,
+                3 => rng.below(1_000) as i64,
+                4 => rng.below(1_000_000) as i64,
+                // Huge base only where bps keeps the product/totals sane.
+                _ if bps <= 2500 => rng.below(10_000_000_000) as i64,
+                _ => rng.below(1_000_000) as i64,
+            })
+            .collect();
+        let subtotal: i64 = bases.iter().sum();
+        // Cart discount moves the collectible total, never the tax basis.
+        let discount = if subtotal > 0 {
+            rng.below((subtotal / 2 + 1) as u64) as i64
+        } else {
+            0
+        };
+        let initial_total = subtotal - discount;
+        let tip = rng.below(500) as i64;
+        let service = rng.below(500) as i64;
+
+        let conn = fresh_db();
+        let store = Store::new(&conn);
+        store
+            .create_tax_rate("Sweep VAT", bps, true, inclusive)
+            .unwrap();
+
+        let lines: Vec<(&str, i64)> = bases.iter().map(|b| ("SKU-1", *b)).collect();
+        let mut sale = make_sale(&lines, initial_total, tip, service);
+        store.compute_sale_tax(&mut sale, &[], mode).unwrap();
+
+        // Exact oracle per line.
+        for (line, base) in sale.lines.iter().zip(&bases) {
+            assert_eq!(
+                i128::from(line.tax_amount.minor_units),
+                oracle_tax(*base, bps, inclusive, mode),
+                "case {case}: line tax oracle mismatch base={base} bps={bps} \
+                 inclusive={inclusive} mode={mode:?}"
+            );
+            if inclusive {
+                // Extraction: net + tax == gross, tax never exceeds gross,
+                // and re-taxing the net reproduces the extracted tax
+                // within rounding error (bps <= 10_000 in this sweep).
+                let tax = line.tax_amount.minor_units;
+                assert!(tax <= *base, "case {case}: inclusive tax exceeds gross");
+                let net = base - tax;
+                assert_eq!(net + tax, *base);
+                let retaxed = oracle_tax(net, bps, false, mode);
+                assert!(
+                    (retaxed - i128::from(tax)).abs() <= 2,
+                    "case {case}: inclusive round-trip drift base={base} bps={bps} \
+                     tax={tax} retaxed={retaxed}"
+                );
+            }
+        }
+
+        assert_conservation(&sale, initial_total, tip, service);
+
+        // Per-line vs per-invoice rounding bound.
+        let invoice_tax = oracle_tax(subtotal, bps, inclusive, mode);
+        let diff = i128::from(sale.tax_total.minor_units) - invoice_tax;
+        let n128 = i128::try_from(n).unwrap();
+        match mode {
+            RoundingMode::HalfUp => assert!(
+                2 * diff.abs() <= n128 + 1,
+                "case {case}: per-line/per-invoice diff {diff} exceeds bound for {n} lines"
+            ),
+            RoundingMode::Truncate => assert!(
+                diff <= 0 && diff >= -(n128 - 1),
+                "case {case}: truncate per-line diff {diff} outside [-(n-1), 0] for {n} lines"
+            ),
+        }
+
+        // Preview parity: the cart quote must equal the receipt tax.
+        let cart_lines: Vec<CartLineTaxInput> = bases
+            .iter()
+            .map(|b| CartLineTaxInput {
+                sku: "SKU-1".into(),
+                qty: 1,
+                unit_price_minor: *b,
+            })
+            .collect();
+        let preview = store.compute_cart_tax(&cart_lines, idr(), mode).unwrap();
+        assert_eq!(
+            preview.tax_minor, sale.tax_total.minor_units,
+            "case {case}: cart preview tax must equal sale tax"
+        );
+        assert_eq!(
+            preview.has_exclusive, !inclusive,
+            "case {case}: has_exclusive must mirror the applied rate"
+        );
+    }
+}
+
+// ── 2. Mixed rates on one line + default rate on another ─────────────
+
+#[test]
+fn mixed_rates_conserve_and_match_oracle_over_seeded_sweep() {
+    // (bps, inclusive) stacked on SKU-MIX; SKU-PLAIN falls to the default.
+    let mixed: [(i64, bool); 3] = [(1000, false), (500, true), (25, false)];
+    let default_rate: (i64, bool) = (1100, false);
+    let mut rng = Rng(0x5EED_2026_1229_0002);
+
+    for case in 0..120u32 {
+        let mode = if rng.below(2) == 0 {
+            RoundingMode::HalfUp
+        } else {
+            RoundingMode::Truncate
+        };
+        let n = 1 + rng.below(24) as usize;
+        let spec: Vec<(&str, i64)> = (0..n)
+            .map(|i| {
+                let sku = if i % 2 == 0 { "SKU-MIX" } else { "SKU-PLAIN" };
+                let base = match rng.below(4) {
+                    0 => 0,
+                    1 => 1,
+                    2 => rng.below(10_000) as i64,
+                    _ => rng.below(5_000_000) as i64,
+                };
+                (sku, base)
+            })
+            .collect();
+        let subtotal: i64 = spec.iter().map(|(_, b)| b).sum();
+        let tip = rng.below(200) as i64;
+        let service = rng.below(200) as i64;
+
+        let conn = fresh_db();
+        let store = Store::new(&conn);
+        store
+            .create_tax_rate("Default VAT", default_rate.0, true, default_rate.1)
+            .unwrap();
+        let mut mixed_ids = Vec::new();
+        for (i, (bps, inclusive)) in mixed.iter().enumerate() {
+            let rate = store
+                .create_tax_rate(&format!("Mixed {i}"), *bps, false, *inclusive)
+                .unwrap();
+            mixed_ids.push(rate.id);
+        }
+        // product_taxes FKs to products: the mixed SKU must exist.
+        store
+            .create_product("SKU-MIX", "Mixed Item", money(1000), None, None, 0, None)
+            .unwrap();
+        store.set_product_tax_rates("SKU-MIX", &mixed_ids).unwrap();
+
+        let mut sale = make_sale(&spec, subtotal, tip, service);
+        store.compute_sale_tax(&mut sale, &[], mode).unwrap();
+
+        for (line, (sku, base)) in sale.lines.iter().zip(&spec) {
+            let expected: i128 = if *sku == "SKU-MIX" {
+                mixed
+                    .iter()
+                    .map(|(bps, incl)| oracle_tax(*base, *bps, *incl, mode))
+                    .sum()
+            } else {
+                oracle_tax(*base, default_rate.0, default_rate.1, mode)
+            };
+            assert_eq!(
+                i128::from(line.tax_amount.minor_units),
+                expected,
+                "case {case}: mixed-rate line tax oracle mismatch sku={sku} base={base}"
+            );
+        }
+        assert_conservation(&sale, subtotal, tip, service);
+
+        // Preview parity under mixed rates too.
+        let cart_lines: Vec<CartLineTaxInput> = spec
+            .iter()
+            .map(|(sku, base)| CartLineTaxInput {
+                sku: (*sku).into(),
+                qty: 1,
+                unit_price_minor: *base,
+            })
+            .collect();
+        let preview = store.compute_cart_tax(&cart_lines, idr(), mode).unwrap();
+        assert_eq!(preview.tax_minor, sale.tax_total.minor_units, "case {case}");
+        assert!(
+            preview.has_exclusive,
+            "case {case}: exclusive rates applied"
+        );
+    }
+}
+
+// ── 3. Edge extremes: 0 / 1 minor unit, rate ceiling, huge base ──────
+
+#[test]
+fn edge_extremes_match_oracle_and_conserve() {
+    for bps in [0i64, 1, 1100, 10_000, 1_000_000] {
+        for inclusive in [false, true] {
+            for mode in [RoundingMode::HalfUp, RoundingMode::Truncate] {
+                for base in [0i64, 1, 2, 9_000_000_000_000] {
+                    // 9e12 * 1e6 bps = 9e18 < i64::MAX, so even the
+                    // ceiling rate on the huge base must compute, not
+                    // refuse or wrap.
+                    let conn = fresh_db();
+                    let store = Store::new(&conn);
+                    store
+                        .create_tax_rate("Edge VAT", bps, true, inclusive)
+                        .unwrap();
+                    let mut sale = make_sale(&[("SKU-1", base)], base, 0, 0);
+                    store.compute_sale_tax(&mut sale, &[], mode).unwrap();
+                    assert_eq!(
+                        i128::from(sale.tax_total.minor_units),
+                        oracle_tax(base, bps, inclusive, mode),
+                        "base={base} bps={bps} inclusive={inclusive} mode={mode:?}"
+                    );
+                    assert_conservation(&sale, base, 0, 0);
+                    if inclusive {
+                        assert!(
+                            sale.tax_total.minor_units <= base,
+                            "inclusive tax must not exceed gross base={base} bps={bps}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── 4. Remainder distribution across many tiny lines ─────────────────
+
+#[test]
+fn many_tiny_lines_round_per_line_within_invoice_bound() {
+    // 500 lines of 1 minor at 11% HalfUp: each line rounds 0.11 -> 0, so
+    // the header tax is 0 even though invoice-level tax on 500 would be
+    // 55. Per-line is the contract (breakdown sums to header); the gap
+    // must stay inside the n/2 rounding bound, and conservation exact.
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.create_tax_rate("VAT 11%", 1100, true, false).unwrap();
+    let lines: Vec<(&str, i64)> = (0..500).map(|_| ("SKU-1", 1)).collect();
+    let mut sale = make_sale(&lines, 500, 0, 0);
+    store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.tax_total.minor_units, 0);
+    assert_eq!(sale.total.minor_units, 500);
+    assert_conservation(&sale, 500, 0, 0);
+
+    // The other boundary: 500 lines of 5 minor at 10% HalfUp, each
+    // 0.5 -> 1 (tie toward +inf), header 500 vs invoice-level 250 —
+    // exactly the n/2 maximum divergence, never beyond it.
+    let conn = fresh_db();
+    let store = Store::new(&conn);
+    store.create_tax_rate("VAT 10%", 1000, true, false).unwrap();
+    let lines: Vec<(&str, i64)> = (0..500).map(|_| ("SKU-1", 5)).collect();
+    let mut sale = make_sale(&lines, 2500, 0, 0);
+    store
+        .compute_sale_tax(&mut sale, &[], RoundingMode::HalfUp)
+        .unwrap();
+    assert_eq!(sale.tax_total.minor_units, 500);
+    assert_eq!(sale.total.minor_units, 3000);
+    assert_conservation(&sale, 2500, 0, 0);
+}

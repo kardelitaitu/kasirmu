@@ -131,6 +131,10 @@ fn get_refuses_deny_listed_credential_key_even_if_row_exists() {
         !format!("{err}").contains("sk_live_seeded_elsewhere"),
         "refusal must never echo the value"
     );
+    assert!(
+        format!("{err}").contains(key),
+        "refusal must name the key it refused (validate_key's contract)"
+    );
 }
 
 // ── AGENTS.md section 3: the write sits inside a transaction ────────────
@@ -168,8 +172,8 @@ fn set_writes_inside_a_transaction() {
         .find("INSERT INTO settings")
         .expect("set must still issue its UPSERT");
     let commit = body
-        .find("tx.commit()")
-        .expect("set must commit the transaction it opened");
+        .find("tx.commit()?")
+        .expect("set must commit and propagate a commit failure, never swallow it");
     assert!(
         open < write,
         "the transaction must open before the write it wraps"
@@ -331,4 +335,73 @@ fn set_inside_caller_transaction_refuses_without_breaking_it() {
     );
     repo.set("store.name", "Toko").unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
+
+/// `set_updates_timestamp` above never reads the column its name claims:
+/// mutation (2026-12-29) showed keeping the old `updated_at` on overwrite,
+/// or writing an empty one, both survived the whole suite. The stamp is
+/// the only freshness signal a reader of this table has, so pin the column
+/// itself: a parseable, current RFC 3339 stamp on insert, restamped on
+/// overwrite.
+#[test]
+fn set_stamps_a_current_updated_at_on_insert_and_overwrite() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let stamp = |conn: &Connection| -> String {
+        conn.query_row(
+            "SELECT updated_at FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let earliest = chrono::Utc::now().timestamp() - 60;
+
+    repo.set("store.name", "Toko").unwrap();
+    let inserted = stamp(&conn);
+    let parsed = chrono::DateTime::parse_from_rfc3339(&inserted)
+        .unwrap_or_else(|e| panic!("updated_at must be RFC 3339, got {inserted:?}: {e}"));
+    assert!(
+        parsed.timestamp() >= earliest,
+        "insert must stamp the current time, got {inserted}"
+    );
+
+    conn.execute(
+        "UPDATE settings SET updated_at = '2000-01-01T00:00:00.000Z' WHERE key = 'store.name'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    let restamped = stamp(&conn);
+    assert_ne!(
+        restamped, "2000-01-01T00:00:00.000Z",
+        "overwrite must restamp updated_at, not keep the old stamp"
+    );
+    let parsed = chrono::DateTime::parse_from_rfc3339(&restamped)
+        .unwrap_or_else(|e| panic!("updated_at must be RFC 3339, got {restamped:?}: {e}"));
+    assert!(
+        parsed.timestamp() >= earliest,
+        "overwrite must stamp the current time, got {restamped}"
+    );
+}
+
+/// Validation is decided before the table is touched (`validate_key`'s own
+/// contract), so a refused key answers Validation even when storage is
+/// broken — never a Db error that sends an operator hunting storage for
+/// what is really a refused credential or malformed key. Mutation
+/// (2026-12-29): validating after the query survived every other test.
+#[test]
+fn get_refusal_precedes_storage_failure() {
+    let conn = fresh();
+    conn.execute_batch("DROP TABLE settings").unwrap();
+    let repo = SettingsRepository::new(&conn);
+    for key in [authoritative_deny_list()[0], "", " store.name"] {
+        let err = repo
+            .get(key)
+            .expect_err("refused key must refuse even with broken storage");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected validation refusal for {key:?}, got {err:?}"
+        );
+    }
 }

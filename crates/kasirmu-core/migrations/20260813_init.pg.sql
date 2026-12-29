@@ -4991,6 +4991,9 @@ CREATE INDEX IF NOT EXISTS idx_refunds_processed_by_created_at
 
 CREATE INDEX IF NOT EXISTS idx_refunds_sale_id ON refunds(sale_id);
 
+CREATE INDEX IF NOT EXISTS idx_refunds_tenant_created_id
+    ON refunds(tenant_id, created_at, id);
+
 CREATE INDEX IF NOT EXISTS idx_roles_name ON roles(name);
 
 CREATE INDEX IF NOT EXISTS idx_sale_idempotency_sale
@@ -5007,6 +5010,9 @@ CREATE INDEX IF NOT EXISTS idx_sales_created_at ON sales(created_at);
 CREATE INDEX IF NOT EXISTS idx_sales_pending_expires ON sales(pending_expires_at) WHERE status = 'pending';
 
 CREATE INDEX IF NOT EXISTS idx_sales_store_status ON sales(store_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_sales_tenant_updated_id
+    ON sales(tenant_id, updated_at, id);
 
 CREATE INDEX IF NOT EXISTS idx_setting_updated_key_version
     ON setting_updated(key, version DESC);

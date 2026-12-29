@@ -1,18 +1,116 @@
 //! Fuzz target for `Percentage` construction, arithmetic, and serde —
 //! feeds arbitrary bytes to `Percentage::new`, `apply_to` /
 //! `complement_apply_to` over arbitrary `Money` values, and the JSON
-//! deserializer, verifying no panics and the `0..=100` invariant.
+//! deserializer.
 //!
-//! Percentages sit in the discount/tax path, so the checked-mul/div overflow
-//! boundaries here are payment-adjacent — the same class of bug the
-//! `money_parse` target hunts. Mirrors the honggfuzz target at
-//! tools/fuzz/hfuzz/fuzz_targets/percentage_parse.rs.
+//! Oracle (strengthened 2026-12-29): the previous target discarded every
+//! `apply_to` / `complement_apply_to` result (`let _ =`) outside the
+//! 0%/100% corners, so a wrong truncating division, a swapped complement,
+//! a spurious `None` at the overflow boundary, or a lost currency would
+//! have passed as long as nothing panicked. Every result below is now
+//! checked against an exact `i128` reference: both operations are total
+//! (always `Some`, for every `i64` amount and every percentage), equal
+//! to `(x * p) / 100` truncated toward zero, currency preserved, and
+//! `apply + complement` loses at most the single truncation unit.
+//! Serde is checked both ways: accepted iff the input is a canonical
+//! JSON integer in `0..=100` (JSON whitespace padding allowed), with
+//! serialize/reparse round-trip.
+//!
+//! Percentages sit in the discount/tax path, so the checked-mul/div
+//! overflow boundaries here are payment-adjacent — the same class of
+//! bug the `money_parse` target hunts.
 
 #![no_main]
 
-use libfuzzer_sys::fuzz_target;
 use foundation::money::{Currency, Money};
 use foundation::percentage::Percentage;
+use libfuzzer_sys::fuzz_target;
+
+/// Exact truncating `(x * p) / 100` in `i128`; always fits `i64`
+/// because `p <= 100`, so `|result| <= |x|`.
+fn exact_apply(x: i64, p: u8) -> i64 {
+    let reference = i128::from(x) * i128::from(p) / 100;
+    i64::try_from(reference).expect("percentage of an i64 fits i64")
+}
+
+/// Assert `apply_to` and `complement_apply_to` both meet the exact
+/// contract for one amount/percentage pair.
+fn assert_exact_pair(pct: Percentage, money: Money) {
+    let x = money.minor_units;
+    let p = pct.get();
+
+    // Totality + exact value + currency, both directions.
+    let applied = pct.apply_to(money).expect("apply_to is total: never None");
+    assert_eq!(
+        applied.minor_units,
+        exact_apply(x, p),
+        "apply_to({p}% of {x}) must equal trunc(x*p/100)"
+    );
+    assert_eq!(applied.currency, money.currency, "apply_to currency");
+
+    let complemented = pct
+        .complement_apply_to(money)
+        .expect("complement_apply_to is total: never None");
+    assert_eq!(
+        complemented.minor_units,
+        exact_apply(x, 100 - p),
+        "complement_apply_to({p}% of {x}) must equal trunc(x*(100-p)/100)"
+    );
+    assert_eq!(
+        complemented.currency, money.currency,
+        "complement_apply_to currency"
+    );
+
+    // The complement is exactly applying the complementary percentage.
+    let complement_pct = Percentage::new(100 - p).expect("100-p is in range");
+    assert_eq!(
+        complemented,
+        complement_pct.apply_to(money).expect("total"),
+        "complement must equal applying (100-p)%"
+    );
+
+    // Conservation up to truncation: apply + complement == x, or one
+    // unit short in the direction of x's sign (each truncating
+    // division discards a same-sign fraction below one unit, so the
+    // integer deficit is 0 or sign(x), never more).
+    let deficit =
+        i128::from(x) - i128::from(applied.minor_units) - i128::from(complemented.minor_units);
+    assert!(
+        deficit == 0 || deficit == i128::from(x.signum()),
+        "apply+complement deficit {deficit} for {p}% of {x}"
+    );
+
+    // Sign and magnitude: a percentage never flips sign or grows.
+    for out in [applied.minor_units, complemented.minor_units] {
+        assert!(
+            out == 0 || out.signum() == x.signum(),
+            "percentage of {x} flipped sign: {out}"
+        );
+        assert!(
+            i128::from(out).abs() <= i128::from(x).abs(),
+            "percentage of {x} grew in magnitude: {out}"
+        );
+    }
+
+    // Negation symmetry (truncation toward zero is odd): applying to
+    // -x negates the result, whenever -x is representable.
+    if let Some(neg_x) = x.checked_neg() {
+        let neg_money = Money {
+            minor_units: neg_x,
+            currency: money.currency,
+        };
+        assert_eq!(
+            pct.apply_to(neg_money).map(|m| m.minor_units),
+            applied.minor_units.checked_neg(),
+            "apply_to must be odd in the amount ({p}% of {x})"
+        );
+        assert_eq!(
+            pct.complement_apply_to(neg_money).map(|m| m.minor_units),
+            complemented.minor_units.checked_neg(),
+            "complement_apply_to must be odd in the amount ({p}% of {x})"
+        );
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
     // ── Construction: every possible first byte is a u8 ─────────────
@@ -32,6 +130,19 @@ fuzz_target!(|data: &[u8]| {
                 if v == 100 {
                     assert_eq!(p, Percentage::hundred(), "hundred() must equal new(100)");
                 }
+                assert_eq!(Percentage::zero().get(), 0, "zero() value");
+                assert_eq!(Percentage::hundred().get(), 100, "hundred() value");
+                // Default is the zero percentage.
+                assert_eq!(Percentage::default(), Percentage::zero(), "Default");
+                // Serde round-trip: serialises as the bare number and
+                // reparses to the same value.
+                let json = serde_json::to_string(&p).expect("percentage serialises");
+                assert_eq!(json, v.to_string(), "serialised form must be the number");
+                assert_eq!(
+                    serde_json::from_str::<Percentage>(&json).ok(),
+                    Some(p),
+                    "serde must round-trip"
+                );
             }
             None => {
                 assert!(v > 100, "rejected percentage must be > 100");
@@ -43,40 +154,85 @@ fuzz_target!(|data: &[u8]| {
     if data.len() >= 8 {
         let minor = i64::from_le_bytes(data[0..8].try_into().expect("8 bytes"));
         let currency: Currency = "USD".parse().expect("USD is valid");
-        let money = Money { minor_units: minor, currency };
+        let money = Money {
+            minor_units: minor,
+            currency,
+        };
 
-        // Every legal percentage over extreme minor-unit values:
-        // checked ops must never panic (Ok or None only).
+        // Fixed percentages spanning the range, each checked exactly;
+        // results must also be monotone in the percentage (rising for
+        // a positive amount, falling for a negative one).
+        let mut previous: Option<i64> = None;
         for &pct_val in &[0u8, 1, 10, 33, 50, 99, 100] {
-            if let Some(pct) = Percentage::new(pct_val) {
-                let _ = pct.apply_to(money);
-                let _ = pct.complement_apply_to(money);
+            let pct = Percentage::new(pct_val).expect("fixed pct in range");
+            assert_exact_pair(pct, money);
+            let out = pct.apply_to(money).expect("total").minor_units;
+            if let Some(prev) = previous {
+                if minor >= 0 {
+                    assert!(out >= prev, "apply_to monotone rising for {minor}");
+                } else {
+                    assert!(out <= prev, "apply_to monotone falling for {minor}");
+                }
             }
+            previous = Some(out);
         }
 
-        // Bounds sanity (exact when no overflow occurs):
-        // 0% → zero, 100% → identity, and vice-versa for the
-        // complement operation.
-        if let (Some(zero), Some(hundred)) = (Percentage::new(0), Percentage::new(100)) {
-            if let Some(out) = zero.apply_to(money) {
-                assert_eq!(out.minor_units, 0, "0% of anything must be zero");
-            }
-            if let Some(out) = hundred.apply_to(money) {
-                assert_eq!(out, money, "100% must be the identity");
-            }
-            if let Some(out) = zero.complement_apply_to(money) {
-                assert_eq!(out, money, "complement of 0% must be the identity (100%)");
-            }
-            if let Some(out) = hundred.complement_apply_to(money) {
-                assert_eq!(out.minor_units, 0, "complement of 100% must be zero");
+        // A data-derived percentage (any byte folded into range) over
+        // the same amount, plus a second amount/currency when the
+        // input carries one — currency must ride through untouched.
+        if let Some(&byte) = data.get(8) {
+            let pct = Percentage::new(byte % 101).expect("folded pct in range");
+            assert_exact_pair(pct, money);
+            if data.len() >= 17 {
+                let minor2 = i64::from_le_bytes(data[9..17].try_into().expect("8 bytes"));
+                let eur: Currency = "EUR".parse().expect("EUR is valid");
+                assert_exact_pair(
+                    pct,
+                    Money {
+                        minor_units: minor2,
+                        currency: eur,
+                    },
+                );
             }
         }
     }
 
     // ── Serde: arbitrary text as a JSON number ─────────────────────
     if let Ok(s) = std::str::from_utf8(data) {
-        // Must deserialize into a 0..=100 Percentage or fail with
-        // an error — never panic.
-        let _: Result<Percentage, _> = serde_json::from_str(s);
+        // Accepted iff, after JSON whitespace (space/tab/CR/LF) is
+        // trimmed, the text is a canonical JSON integer — digits, no
+        // leading zero unless the value is exactly "0", no sign, no
+        // fraction/exponent — whose value is in 0..=100. Floats such
+        // as "10.0"/"1e2", "-0", and integers above the u8 range all
+        // refuse at the u8 deserializer before the range check.
+        let trimmed = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
+        let canonical_value: Option<u8> = if !trimmed.is_empty()
+            && trimmed.len() <= 3
+            && trimmed.bytes().all(|b| b.is_ascii_digit())
+            && (trimmed.len() == 1 || !trimmed.starts_with('0'))
+        {
+            trimmed.parse::<u16>().ok().and_then(
+                |n| {
+                    if n <= 100 { u8::try_from(n).ok() } else { None }
+                },
+            )
+        } else {
+            None
+        };
+        match serde_json::from_str::<Percentage>(s) {
+            Ok(p) => {
+                assert_eq!(
+                    Some(p.get()),
+                    canonical_value,
+                    "accepted non-canonical percentage JSON: {s:?}"
+                );
+            }
+            Err(_) => {
+                assert_eq!(
+                    canonical_value, None,
+                    "rejected canonical percentage JSON: {s:?}"
+                );
+            }
+        }
     }
 });

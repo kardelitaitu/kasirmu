@@ -24,17 +24,21 @@ use rusqlite::OptionalExtension as _;
 /// empties), impossible quantities, a line naming another ticket
 /// (ingest upserts lines by id and rewrites `kds_order_id` from the
 /// payload, so a foreign line would be moved off its real ticket
-/// here), or two lines sharing one id (the upsert would collapse
+/// here), two lines sharing one id (the upsert would collapse
 /// them to a single stored row while the count and summary derived
 /// here still counted both, and a bump naming that id would be
-/// ambiguous).
+/// ambiguous), or a line not in `pending` (the producer publishes
+/// at creation from rows it just minted; a line claiming a later or
+/// unknown status under this pending header would be stored
+/// verbatim and the forward-only bump machine could never progress
+/// it, so the dish would never be cooked).
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
-    if placed
-        .items
-        .iter()
-        .any(|i| i.kds_order_id != placed.kds_order_id || !line_ids.insert(i.id.as_str()))
-    {
+    if placed.items.iter().any(|i| {
+        i.kds_order_id != placed.kds_order_id
+            || i.item_status != "pending"
+            || !line_ids.insert(i.id.as_str())
+    }) {
         return None;
     }
     let item_count = line_item_count(&placed.items)?;
@@ -299,17 +303,33 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// sharing one id (ingest upserts by id, so a repeat would collapse
 /// to one stored row under a header counting both), and, for
 /// structured lines, each quantity at least 1 with a sum that fits
-/// `i64`. Header-only legacy tickets (no lines) keep their positive
+/// `i64`, and header/line statuses in the kitchen vocabulary (an
+/// unknown status would be stored verbatim and never surface on
+/// the queue, which only shows pending/preparing/ready, while its
+/// lines stay resident). Header-only legacy tickets (no lines) keep
+/// their positive
 /// header count. The header count is not required to equal the line
 /// sum: a summary-only item update can legitimately set it
 /// independently of the stored lines.
 pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
     let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
     order.item_count >= 1
-        && lines
-            .iter()
-            .all(|l| l.kds_order_id == order.id && line_ids.insert(l.id.as_str()))
+        && kds_status_known(&order.status)
+        && lines.iter().all(|l| {
+            l.kds_order_id == order.id
+                && kds_status_known(&l.item_status)
+                && line_ids.insert(l.id.as_str())
+        })
         && line_item_count(lines).is_some()
+}
+
+/// Whether a wire status is in the kitchen vocabulary a producer
+/// can store (`KdsStatus::as_str` values).
+fn kds_status_known(status: &str) -> bool {
+    matches!(
+        status,
+        "pending" | "preparing" | "ready" | "served" | "cancelled"
+    )
 }
 
 /// Sum of line quantities, or `None` when any quantity is below 1 or the

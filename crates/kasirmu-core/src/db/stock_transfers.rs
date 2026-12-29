@@ -60,12 +60,17 @@ impl Store<'_> {
         // the same shelf — yet it still produces a numbered document and two
         // ledger rows, so the stock ledger reports a movement that never
         // happened. The form lets both pickers resolve to one location, and the
-        // receive path then reconciles a phantom. Refused only when BOTH ends
-        // were named explicitly: the `None`/`None` pair is the legacy default
-        // (canonical location on both sides) that older callers rely on, and
-        // refusing that would be a behaviour change dressed as a guard.
-        if let (Some(source), Some(destination)) = (source_location, destination_location)
-            && source == destination
+        // receive path then reconciles a phantom. The comparison is on the
+        // RESOLVED ends, so naming the canonical default location on one end
+        // while the other end defaults to it is refused too; only the legacy
+        // `None`/`None` pair (canonical location on both sides) that older
+        // callers rely on may resolve to one location, and refusing that would
+        // be a behaviour change dressed as a guard.
+        let canonical_default_loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
+        let resolves_to_same_location = source_location.unwrap_or(canonical_default_loc)
+            == destination_location.unwrap_or(canonical_default_loc);
+        if resolves_to_same_location
+            && !(source_location.is_none() && destination_location.is_none())
         {
             return Err(CoreError::Validation {
                 field: "destination_location",
@@ -86,7 +91,6 @@ impl Store<'_> {
             }
         }
 
-        let canonical_default_loc = crate::inventory::CANONICAL_DEFAULT_LOCATION_UUID;
         let source_loc = source_location.unwrap_or(canonical_default_loc);
         let destination_loc = destination_location.unwrap_or(canonical_default_loc);
 

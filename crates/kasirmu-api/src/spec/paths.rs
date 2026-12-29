@@ -119,7 +119,7 @@ pub(super) fn build_base_paths() -> Value {
             "get": {
                 "tags": ["Products"],
                 "summary": "List products (keyset-paged)",
-                "description": "Returns ONE PAGE of the tenant's products, ordered by `(name, sku)`, including category name and stock quantity, wrapped in a `ListProductsResponse` envelope (`products` + `missing_hashes` + `has_more` + `next_after`). Requires JWT auth. Keyset paging, not OFFSET: pass the previous response's `next_after` as `after` and stop when `has_more` is `false`. `limit` defaults to 100 and is clamped to 200, so the response is always bounded; `has_more` states whether the catalogue continues, so a bounded reply is never mistaken for a complete one. The local (SQLite) API answers the whole catalogue in one page with `has_more: false`.",
+                "description": "Returns ONE PAGE of the tenant's products, ordered by `(name, sku)`, including category name and stock quantity, wrapped in a `ListProductsResponse` envelope (`products` + `missing_hashes` + `has_more` + `next_after`). Requires JWT auth. Keyset paging, not OFFSET: pass the previous response's `next_after` as `after` and stop when `has_more` is `false`. `limit` defaults to 100 and is clamped to 500, so the response is always bounded; `has_more` states whether the catalogue continues, so a bounded reply is never mistaken for a complete one. The local (SQLite) API answers the whole catalogue in one page with `has_more: false`.",
                 "operationId": "listProducts",
                 "security": [{ "bearerAuth": [] }],
                 "parameters": [
@@ -505,6 +505,26 @@ pub(super) fn build_base_paths() -> Value {
 
         // ── Sales ───────────────────────────────────────────────────
         "/api/v1/sales": {
+            "get": {
+                "tags": ["Sales"],
+                "summary": "List sales (keyset-paged)",
+                "description": "Returns ONE PAGE of the tenant's sales with lines, ordered by `(updated_at, id)` ascending, in a `ListSalesResponse` envelope (`sales` + `has_more` + `next_after`). Requires the `sales:view` read-tier permission (PII-flagged). `since`/`until` are RFC3339 bounds on `updated_at` as `[since, until)`; `status` is a comma-separated list of RAW stored status values to match (including `refunded` and any value this build does not model — status is served verbatim, never remapped). `limit` defaults to 100 and is clamped to 1..=500. Keyset paging, not OFFSET: pass the previous response's opaque `next_after` as `after` and stop when `has_more` is `false`; never parse or construct a cursor. At-least-once contract: `updated_at` is app-maintained and some writers do not bump it, so restart each poll slightly before your watermark and upsert by `id`. Malformed `since`/`until`/`status`/`limit`/`after` values answer 400.",
+                "operationId": "listSales",
+                "security": [{ "bearerAuth": [] }],
+                "parameters": [
+                    { "name": "since", "in": "query", "required": false, "schema": { "type": "string", "format": "date-time" }, "description": "Inclusive RFC3339 lower bound on updated_at" },
+                    { "name": "until", "in": "query", "required": false, "schema": { "type": "string", "format": "date-time" }, "description": "Exclusive RFC3339 upper bound on updated_at" },
+                    { "name": "status", "in": "query", "required": false, "schema": { "type": "string" }, "description": "Comma-separated raw stored status values to match, e.g. completed,refunded" },
+                    { "$ref": "#/components/parameters/PaginationLimit" },
+                    { "$ref": "#/components/parameters/PaginationCursor" }
+                ],
+                "responses": {
+                    "200": { "description": "Sale page envelope (sales may be empty; has_more and next_after are always present)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ListSalesResponse" } } } },
+                    "400": { "description": "Malformed since/until/status/limit/after", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Token lacks the `sales:view` read-tier permission (PII-flagged route)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } }
+                }
+            },
             "post": {
                 "tags": ["Sales"],
                 "summary": "Create a new sale",
@@ -527,11 +547,32 @@ pub(super) fn build_base_paths() -> Value {
                 }
             }
         },
+        "/api/v1/refunds": {
+            "get": {
+                "tags": ["Sales"],
+                "summary": "List refunds (keyset-paged)",
+                "description": "Returns ONE PAGE of the tenant's refunds with lines, ordered by `(created_at, id)` ascending, in a `ListRefundsResponse` envelope (`refunds` + `has_more` + `next_after`). Requires the `sales:view` read-tier permission (PII-flagged: reason/note are cashier free text). Refunds do not bump the sale's `updated_at`, so this list is the only feed that sees them. Refunds have no status and no `updated_at` — they are append-only, so `created_at` is the ordering and cursor key, and a `status` parameter is refused with 400 rather than silently ignored. `since`/`until` are RFC3339 bounds on `created_at` as `[since, until)`; `limit` defaults to 100 and is clamped to 1..=500. Keyset paging, not OFFSET: pass the previous response's opaque `next_after` as `after` and stop when `has_more` is `false`; never parse or construct a cursor. At-least-once contract: overlap your watermark on each poll and upsert by `id`. Malformed `since`/`until`/`limit`/`after` values answer 400.",
+                "operationId": "listRefunds",
+                "security": [{ "bearerAuth": [] }],
+                "parameters": [
+                    { "name": "since", "in": "query", "required": false, "schema": { "type": "string", "format": "date-time" }, "description": "Inclusive RFC3339 lower bound on created_at" },
+                    { "name": "until", "in": "query", "required": false, "schema": { "type": "string", "format": "date-time" }, "description": "Exclusive RFC3339 upper bound on created_at" },
+                    { "$ref": "#/components/parameters/PaginationLimit" },
+                    { "$ref": "#/components/parameters/PaginationCursor" }
+                ],
+                "responses": {
+                    "200": { "description": "Refund page envelope (refunds may be empty; has_more and next_after are always present)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ListRefundsResponse" } } } },
+                    "400": { "description": "Malformed since/until/limit/after, or a status parameter (refunds have no status)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Token lacks the `sales:view` read-tier permission (PII-flagged route)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } }
+                }
+            }
+        },
         "/api/v1/sales/{id}": {
             "get": {
                 "tags": ["Sales"],
                 "summary": "Get sale by ID",
-                "description": "Returns full sale detail including line items and computed totals. Returns JSON null when the sale ID is not found (status 200).",
+                "description": "Returns full sale detail including line items and computed totals. Status is the raw stored string, verbatim. Returns JSON null when the sale ID is not found (status 200).",
                 "operationId": "getSale",
                 "security": [{ "bearerAuth": [] }],
                 "parameters": [

@@ -73,8 +73,10 @@ author; tablets render).
 
 - Directory: `$APPCACHE/images/` (per-profile app cache — OS-managed
   location, safe to wipe; cloud twin: `$OZ_IMAGE_DIR`).
-- **File name = `{hash16}.webp`** (first 16 hex chars = first 64 bits of the
-  sha-256 of the transcoded bytes; final-review fix — 32-bit hash8 has a
+- **File name = `{hash16}.webp`** (first 16 lowercase hex chars = first 64 bits of the
+  sha-256 of the transcoded bytes — the grammar is exact: a non-canonical hash
+  (uppercase, wrong length, separator/traversal-shaped) is refused with a
+  validation error before any path is built from it, never joined; final-review fix — 32-bit hash8 has a
   birthday-bound collision at ~65k images and the cloud store is shared
   across tenants, so two products could silently resolve to the wrong
   image; 64 bits puts a 300k-image store at ~1e-9 collision probability).

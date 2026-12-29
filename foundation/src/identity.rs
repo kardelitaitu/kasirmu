@@ -186,6 +186,36 @@ pub fn validate_identity_exact(field: &'static str, value: &str) -> Result<(), V
     Ok(())
 }
 
+/// [`validate_identity_exact`] for an optional reference identity: absent
+/// (`None`) names nothing and is legitimate — an uncategorised product, a
+/// global-catalog row, an unscoped tax rate — while a present value must
+/// be canonical, because a blank/padded/control-bearing reference names
+/// no stored row yet lands (or is silently skipped) as if it did.
+pub fn validate_optional_identity_exact(
+    field: &'static str,
+    value: Option<&str>,
+) -> Result<(), ValidationError> {
+    match value {
+        None => Ok(()),
+        Some(value) => validate_identity_exact(field, value),
+    }
+}
+
+/// The first present-but-noncanonical reference identity in `fields`, as
+/// `(field, value)` — the batch form of
+/// [`validate_optional_identity_exact`] for validators that refuse a whole
+/// payload on any bad reference (snapshot import) and need the offender
+/// named in their own error type.
+pub fn first_noncanonical_reference<'a>(
+    fields: &[(&'static str, Option<&'a str>)],
+) -> Option<(&'static str, &'a str)> {
+    fields.iter().find_map(|(field, value)| {
+        value
+            .filter(|v| validate_identity_exact(field, v).is_err())
+            .map(|v| (*field, v))
+    })
+}
+
 /// Classify an identity embedded verbatim in a composite key — a
 /// branch segment of a settings key, a request id suffixing a
 /// ledger prefix — where whitespace is part of the spelling the key

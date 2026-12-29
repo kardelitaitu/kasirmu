@@ -1,0 +1,156 @@
+//! Tests for raw LAN event classification (`lan_raw_event.rs`).
+//!
+//! The decision these pin is dispatch by explicit tag or payload shape,
+//! never by substring: a payload that merely mentions an event name (a
+//! product name, a note) must emit nothing, while a genuine untagged
+//! CourseFired / SaleCompleted payload must still reach the tablet UI.
+
+use super::*;
+
+fn assert_course_fired(raw: &str) -> serde_json::Value {
+    match classify_raw_lan_event(raw) {
+        RawLanEvent::CourseFired(value) => value,
+        RawLanEvent::SaleCompleted => panic!("expected CourseFired, got SaleCompleted: {raw}"),
+        RawLanEvent::Other => panic!("expected CourseFired, got Other: {raw}"),
+    }
+}
+
+fn assert_sale_completed(raw: &str) {
+    match classify_raw_lan_event(raw) {
+        RawLanEvent::SaleCompleted => {}
+        RawLanEvent::CourseFired(_) => panic!("expected SaleCompleted, got CourseFired: {raw}"),
+        RawLanEvent::Other => panic!("expected SaleCompleted, got Other: {raw}"),
+    }
+}
+
+fn assert_other(raw: &str) {
+    match classify_raw_lan_event(raw) {
+        RawLanEvent::Other => {}
+        RawLanEvent::CourseFired(_) => panic!("expected Other, got CourseFired: {raw}"),
+        RawLanEvent::SaleCompleted => panic!("expected Other, got SaleCompleted: {raw}"),
+    }
+}
+
+/// An explicit `type` tag classifies on its own, and the CourseFired
+/// payload is carried through verbatim for the KDS emit.
+#[test]
+fn explicit_type_tag_course_fired_carries_payload() {
+    let value = assert_course_fired(r#"{"type":"order.course_fired","sale_id":"s-1"}"#);
+    assert_eq!(value["sale_id"], "s-1");
+    assert_eq!(value["type"], "order.course_fired");
+}
+
+/// An explicit `type` tag classifies a sale completion even without the
+/// shape fields the untagged path requires.
+#[test]
+fn explicit_type_tag_sale_completed() {
+    assert_sale_completed(r#"{"type":"sale.completed"}"#);
+}
+
+/// The `event` key is the fallback tag when `type` is absent.
+#[test]
+fn explicit_event_tag_classifies_both_kinds() {
+    assert_course_fired(r#"{"event":"order.course_fired"}"#);
+    assert_sale_completed(r#"{"event":"sale.completed"}"#);
+}
+
+/// The genuine untagged CourseFired shape: non-blank sale and course ids
+/// plus an items array. The payload is carried through for the KDS emit.
+#[test]
+fn course_shape_without_tag_is_course_fired() {
+    let value = assert_course_fired(
+        r#"{"sale_id":"s-1","course_id":"c-1","items":[{"name":"Soup","qty":1}]}"#,
+    );
+    assert_eq!(value["course_id"], "c-1");
+    assert_eq!(value["items"][0]["name"], "Soup");
+}
+
+/// The genuine untagged SaleCompleted shape: non-blank sale id, a
+/// line_items array, a numeric total and a non-blank currency.
+#[test]
+fn sale_shape_without_tag_is_sale_completed() {
+    assert_sale_completed(
+        r#"{"sale_id":"s-1","line_items":[{"name":"Soup"}],"total_minor":15000,"currency":"IDR"}"#,
+    );
+}
+
+/// An unrecognised tag does not block shape classification: the tag match
+/// falls through and the payload shape still decides.
+#[test]
+fn unknown_tag_falls_through_to_shape() {
+    assert_sale_completed(
+        r#"{"type":"something.else","sale_id":"s-1","line_items":[],"total_minor":0,"currency":"IDR"}"#,
+    );
+}
+
+/// The spurious-fire regression: a payload that merely mentions the event
+/// names in a note or product name — even alongside a sale id — is Other.
+/// The old substring dispatch fired the KDS refresh for exactly this.
+#[test]
+fn mention_only_payload_is_other() {
+    assert_other(r#"{"note":"order.course_fired"}"#);
+    assert_other(r#"{"sale_id":"s-1","note":"sale.completed, thanks!"}"#);
+    assert_other(
+        r#"{"sale_id":"s-1","items":[{"name":"order.course_fired special"}],"line_items":[{"name":"sale.completed"}]}"#,
+    );
+}
+
+/// Malformed JSON emits nothing rather than guessing.
+#[test]
+fn malformed_json_is_other() {
+    assert_other("");
+    assert_other("not json");
+    assert_other(r#"{"type":"order.course_fired""#);
+    assert_other(r#"{"sale_id":"s-1",}"#);
+}
+
+/// Valid JSON that is not an object has no tag and no shape.
+#[test]
+fn non_object_json_is_other() {
+    assert_other(r#"["order.course_fired"]"#);
+    assert_other(r#""sale.completed""#);
+    assert_other("42");
+    assert_other("true");
+    assert_other("null");
+}
+
+/// Shape classification needs a non-blank sale id: absent, blank,
+/// whitespace-only and non-string ids are all Other, however complete
+/// the rest of the shape is.
+#[test]
+fn shape_without_non_blank_sale_id_is_other() {
+    assert_other(r#"{"course_id":"c-1","items":[]}"#);
+    assert_other(r#"{"sale_id":"","course_id":"c-1","items":[]}"#);
+    assert_other(r#"{"sale_id":"   ","line_items":[],"total_minor":1,"currency":"IDR"}"#);
+    assert_other(r#"{"sale_id":7,"course_id":"c-1","items":[]}"#);
+}
+
+/// A course shape missing either half — non-blank course id or items
+/// array — is Other, not a partial fire.
+#[test]
+fn incomplete_course_shape_is_other() {
+    assert_other(r#"{"sale_id":"s-1","items":[]}"#);
+    assert_other(r#"{"sale_id":"s-1","course_id":"  ","items":[]}"#);
+    assert_other(r#"{"sale_id":"s-1","course_id":"c-1"}"#);
+    assert_other(r#"{"sale_id":"s-1","course_id":"c-1","items":{"name":"Soup"}}"#);
+}
+
+/// A sale shape missing any of line_items array, numeric total or
+/// non-blank currency is Other.
+#[test]
+fn incomplete_sale_shape_is_other() {
+    assert_other(r#"{"sale_id":"s-1","total_minor":1,"currency":"IDR"}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":{},"total_minor":1,"currency":"IDR"}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":[],"currency":"IDR"}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":"1","currency":"IDR"}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1}"#);
+    assert_other(r#"{"sale_id":"s-1","line_items":[],"total_minor":1,"currency":" "}"#);
+}
+
+/// An object with neither tag nor shape is Other.
+#[test]
+fn unrelated_object_is_other() {
+    assert_other("{}");
+    assert_other(r#"{"sale_id":"s-1","status":"open"}"#);
+    assert_other(r#"{"type":"table.updated","sale_id":"s-1"}"#);
+}

@@ -35,3 +35,20 @@ fn crm_error_from_rusqlite() {
     let err = CrmError::from(rusqlite_err);
     assert!(matches!(err, CrmError::Db(_)));
 }
+
+/// The Db and Namespace variants keep their distinguishing display
+/// prefixes so logs can tell a storage failure from a governance refusal.
+#[test]
+fn crm_error_db_and_namespace_display_prefixes() {
+    let db = CrmError::from(rusqlite::Error::QueryReturnedNoRows);
+    assert!(
+        format!("{db}").starts_with("database error: "),
+        "unexpected Db display: {db}"
+    );
+    let ns = CrmError::from(NamespaceError::Db("boom".into()));
+    let rendered = format!("{ns}");
+    assert!(
+        rendered.starts_with("namespace error: ") && rendered.contains("boom"),
+        "unexpected Namespace display: {rendered}"
+    );
+}

@@ -244,7 +244,7 @@ async fn resilient_processor_does_not_retry_terminal_error() {
     assert_eq!(flaky.calls(), 1); // no retries for terminal errors
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn circuit_breaker_trips_and_fails_fast() {
     let flaky = Arc::new(FlakyMockProcessor::new(100, PaymentError::Timeout(1000)));
 
@@ -292,9 +292,8 @@ async fn circuit_breaker_trips_and_fails_fast() {
     assert!(matches!(res, Err(PaymentError::Network(_))));
     assert_eq!(flaky.calls(), calls_before_open);
 
-    // Wait for cooldown
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    assert_eq!(resilient.breaker().state().await, CircuitState::HalfOpen);
+    // The cooldown elapses on the paused clock, boundary included.
+    elapse_cooldown(resilient.breaker(), Duration::from_millis(50)).await;
 }
 
 /// Admit one call and settle it as a failure: the shortest honest way
@@ -316,6 +315,31 @@ async fn settle_success(breaker: &CircuitBreaker) {
         .await
         .expect("the call being settled must first be admitted");
     breaker.record_success(admission).await;
+}
+
+/// Walk a `start_paused` clock across the cooldown boundary exactly:
+/// 1 ms short the breaker must still be `Open` and fail fast, at the
+/// cooldown it must be `HalfOpen`. The real-time sleeps this replaced
+/// (30 ms for a 20 ms cooldown) could not see a halved cooldown or a
+/// `>`-for-`>=` boundary slip, and flaked whenever the scheduler
+/// stole the 10 ms margin.
+async fn elapse_cooldown(breaker: &CircuitBreaker, cooldown: Duration) {
+    tokio::time::advance(cooldown - Duration::from_millis(1)).await;
+    assert_eq!(
+        breaker.state().await,
+        CircuitState::Open,
+        "1 ms before the cooldown elapses the breaker must still be Open"
+    );
+    assert!(
+        breaker.allow_request().await.is_err(),
+        "1 ms before the cooldown elapses callers must still fail fast"
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(
+        breaker.state().await,
+        CircuitState::HalfOpen,
+        "at exactly the cooldown the breaker must be HalfOpen"
+    );
 }
 
 // ── §5: half-open must admit exactly ONE probe ────────────────────────
@@ -343,7 +367,7 @@ async fn settle_success(breaker: &CircuitBreaker) {
 /// RULE lives in the breaker: routing this through a decorator would also need a
 /// gate to hold the probe open, and a test that fails for a helper's reason is
 /// not a test of the rule.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn half_open_admits_exactly_one_probe() {
     let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
 
@@ -356,8 +380,7 @@ async fn half_open_admits_exactly_one_probe() {
     );
 
     // Cooldown elapses -> HalfOpen.
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    elapse_cooldown(&breaker, Duration::from_millis(20)).await;
 
     // The first caller takes the probe and HOLDS its admission: dropping
     // it would release the slot for a replacement probe.
@@ -392,14 +415,13 @@ async fn half_open_admits_exactly_one_probe() {
 ///
 /// The assertion walks two cooldowns, because "it recovers on the next cycle"
 /// is exactly the difference between a wedged breaker and a slow one.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
     let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
 
     // Trip it, then let the cooldown elapse so the breaker is HalfOpen.
     settle_failure(&breaker, true).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    elapse_cooldown(&breaker, Duration::from_millis(20)).await;
 
     // The probe is admitted and then comes back as a card decline.
     let probe = breaker
@@ -421,7 +443,6 @@ async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
 
     // And it keeps working: a second decline settles a second probe.
     breaker.record_failure(second_probe, false).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
     let _third_probe = breaker
         .allow_request()
         .await
@@ -437,7 +458,7 @@ async fn a_non_transient_probe_outcome_does_not_wedge_the_breaker() {
 /// Before the fix the second `authorize` never reached the driver at all — it
 /// failed fast with "circuit breaker is half-open with a probe in flight", so
 /// the gateway was unusable until the process restarted.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_declined_trial_payment_does_not_stop_the_next_sale() {
     let breaker = Arc::new(CircuitBreaker::new(1, Duration::from_millis(20)));
     let inner = Arc::new(FlakyMockProcessor::new(
@@ -456,8 +477,7 @@ async fn a_declined_trial_payment_does_not_stop_the_next_sale() {
 
     // The gateway blips: one transient failure at threshold 1 opens the breaker.
     settle_failure(&breaker, true).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    elapse_cooldown(&breaker, Duration::from_millis(20)).await;
 
     // The trial payment is a decline. It must reach the driver exactly once,
     // and the decline must surface unchanged rather than as a breaker error.
@@ -536,7 +556,7 @@ impl PaymentProcessor for HangingProbeProcessor {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
     let breaker = Arc::new(CircuitBreaker::new(1, Duration::from_millis(20)));
     let inner = Arc::new(HangingProbeProcessor {
@@ -558,8 +578,7 @@ async fn a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
 
     // Trip the breaker, let the cooldown elapse: HalfOpen, probe unclaimed.
     settle_failure(&breaker, true).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    elapse_cooldown(&breaker, Duration::from_millis(20)).await;
 
     // The probe is admitted and hangs inside the gateway call.
     let probe_processor = Arc::clone(&processor);
@@ -601,12 +620,11 @@ async fn a_cancelled_probe_does_not_wedge_the_breaker_half_open() {
 /// the settled admission's own drop racing the replacement's claim.
 /// Without either, that late drop would clear `probe_in_flight` under
 /// the live replacement and admit a second concurrent probe.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_settled_probe_does_not_release_the_replacement_probe() {
     let breaker = CircuitBreaker::new(1, Duration::from_millis(20));
     settle_failure(&breaker, true).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    elapse_cooldown(&breaker, Duration::from_millis(20)).await;
 
     // First probe settles as a decline, releasing the slot for a replacement.
     let first = breaker
@@ -640,12 +658,12 @@ async fn a_settled_probe_does_not_release_the_replacement_probe() {
 /// (traffic keeps failing fast), and after either the next cooldown admits a fresh
 /// probe. Without this, a fix could satisfy "one probe" by never letting traffic
 /// through again — which is an outage that reports itself as protection.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn probe_success_closes_and_probe_failure_reopens() {
     // Success path.
     let success = CircuitBreaker::new(1, Duration::from_millis(20));
     settle_failure(&success, true).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    elapse_cooldown(&success, Duration::from_millis(20)).await;
     let probe = success
         .allow_request()
         .await
@@ -661,7 +679,7 @@ async fn probe_success_closes_and_probe_failure_reopens() {
     // immediately hand out another probe.
     let failed = CircuitBreaker::new(1, Duration::from_millis(20));
     settle_failure(&failed, true).await;
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    elapse_cooldown(&failed, Duration::from_millis(20)).await;
     let probe = failed.allow_request().await.expect("the probe is admitted");
     failed.record_failure(probe, true).await;
     assert_eq!(failed.state().await, CircuitState::Open);
@@ -789,7 +807,7 @@ async fn a_stale_transient_failure_does_not_reopen_the_breaker_under_a_live_prob
     assert_eq!(breaker.state().await, CircuitState::Closed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stale_success_does_not_close_an_open_breaker_early() {
     // The breaker must stay Open until its cooldown elapses, no matter
     // what a call admitted before the outage reports — and the stale
@@ -816,8 +834,7 @@ async fn a_stale_success_does_not_close_an_open_breaker_early() {
     );
 
     // The cooldown still elapses on schedule and admits the probe.
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(breaker.state().await, CircuitState::HalfOpen);
+    elapse_cooldown(&breaker, Duration::from_millis(50)).await;
     let _probe = breaker
         .allow_request()
         .await

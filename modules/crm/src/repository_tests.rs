@@ -263,3 +263,76 @@ fn create_customer_refuses_negative_total_spent() {
     drop(tx);
     assert!(repo.get_customer("cust-neg-spent").unwrap().is_none());
 }
+
+// ── Mutation slice 2 (Coding Agent #3, 2026-12-29): survivors ────────────
+
+/// Absent contact details stay absent: create must never fabricate an
+/// email or phone the customer did not provide.
+#[test]
+fn absent_contact_stays_absent_after_create() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-nocontact", "NoContact"))
+        .unwrap();
+    tx.commit().unwrap();
+
+    let loaded = repo.get_customer("cust-nocontact").unwrap().unwrap();
+    assert!(
+        loaded.email.is_none(),
+        "email must stay absent, got {:?}",
+        loaded.email
+    );
+    assert!(
+        loaded.phone.is_none(),
+        "phone must stay absent, got {:?}",
+        loaded.phone
+    );
+}
+
+/// Each timestamp is stamped independently: a supplied created_at survives
+/// an empty updated_at (and vice versa) instead of being overwritten by the
+/// insert-time stamp.
+#[test]
+fn create_stamps_only_the_empty_timestamp() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+
+    let mut created_only = make_customer("cust-created-only", "CreatedOnly");
+    created_only.created_at = "2024-03-04T05:06:07.000Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &created_only).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-created-only").unwrap().unwrap();
+    assert_eq!(loaded.created_at, "2024-03-04T05:06:07.000Z");
+    assert!(
+        !loaded.updated_at.is_empty(),
+        "empty updated_at must be stamped"
+    );
+
+    let mut updated_only = make_customer("cust-updated-only", "UpdatedOnly");
+    updated_only.updated_at = "2024-09-10T11:12:13.000Z".into();
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &updated_only).unwrap();
+    tx.commit().unwrap();
+    let loaded = repo.get_customer("cust-updated-only").unwrap().unwrap();
+    assert_eq!(loaded.updated_at, "2024-09-10T11:12:13.000Z");
+    assert!(
+        !loaded.created_at.is_empty(),
+        "empty created_at must be stamped"
+    );
+}
+
+/// A database failure on lookup surfaces as an error, never as "no such
+/// customer" — the two must not be conflated.
+#[test]
+fn get_customer_surfaces_database_error_not_none() {
+    let conn = fresh();
+    conn.execute("DROP TABLE customers", []).unwrap();
+    let repo = CrmRepository::new(&conn);
+    let result = repo.get_customer("cust-1");
+    assert!(
+        result.is_err(),
+        "expected Err on missing table, got {result:?}"
+    );
+}

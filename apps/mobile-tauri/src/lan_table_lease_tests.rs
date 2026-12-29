@@ -1,0 +1,203 @@
+//! Tests for table-lease announcement decisions (`lan_table_lease.rs`).
+//!
+//! The decision these pin: the tablet announces only lease transitions its
+//! tracker replica accepts. The desktop server re-broadcasts raw uplink
+//! frames to peers before judging them, so refused acquires and foreign
+//! releases DO arrive here and must not reach the UI as holder changes.
+
+use super::*;
+use kasirmu_lan::TableClaimRequested;
+
+const NOW_MS: u64 = 1_800_000_000_000;
+
+fn lock_event(terminal_id: &str) -> TableSyncEvent {
+    TableSyncEvent::LockAcquired(TableLockAcquired {
+        table_id: "table-lease-1".to_string(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: None,
+        held_cart_id: Some("cart-1".to_string()),
+        lease_ttl_ms: 300_000,
+        acquired_at: "2026-12-29T07:00:00Z".to_string(),
+    })
+}
+
+fn release_event(table_id: &str, terminal_id: &str) -> TableSyncEvent {
+    TableSyncEvent::LockReleased(TableLockReleased {
+        table_id: table_id.to_string(),
+        terminal_id: terminal_id.to_string(),
+        released_at: "2026-12-29T07:01:00Z".to_string(),
+    })
+}
+
+fn discovered_lease(terminal_id: &str, expires_at_epoch_ms: u64) -> TableLease {
+    TableLease {
+        table_id: "table-lease-1".to_string(),
+        terminal_id: terminal_id.to_string(),
+        terminal_label: None,
+        held_cart_id: Some("cart-1".to_string()),
+        lease_ttl_ms: 300_000,
+        acquired_at: "2026-12-29T07:00:00Z".to_string(),
+        expires_at_epoch_ms,
+    }
+}
+
+#[test]
+fn conflicting_table_lock_is_not_announced_as_acquired() {
+    // A refused acquire must not be announced: the floor plan would show
+    // the refused terminal as holder while the desktop tracker (and the
+    // discovery payload) still name the first terminal. The holder's own
+    // renewal is still announced.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 1_000),
+        None,
+        "a refused acquire must not be announced to the UI"
+    );
+    let leases = tracker.active_leases(NOW_MS + 1_000);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].terminal_id, "terminal-a");
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS + 2_000),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}
+
+#[test]
+fn non_owner_table_release_is_not_announced_as_released() {
+    // A foreign or stale release must not clear the holder's conflict
+    // warning on screen while the lease stays live in the tracker. The
+    // holder's own release is announced and clears the lease, after which
+    // another terminal may acquire.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("table-lease-1", "terminal-b"),
+            NOW_MS + 1_000,
+        ),
+        None,
+        "a refused release must not be announced to the UI"
+    );
+    assert_eq!(
+        tracker.active_leases(NOW_MS + 1_000).len(),
+        1,
+        "the holder's lease survives a foreign release"
+    );
+    assert!(matches!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("table-lease-1", "terminal-a"),
+            NOW_MS + 2_000,
+        ),
+        Some(TableLeaseAnnouncement::Released(_))
+    ));
+    assert!(tracker.active_leases(NOW_MS + 2_000).is_empty());
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 3_000),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}
+
+#[test]
+fn release_keyed_by_held_cart_clears_the_tracked_lease() {
+    // The tablet release door carries only the cart/tab id, while a claim
+    // is keyed by the table id and names the cart in `held_cart_id`. A
+    // holder release in that shape must still clear the replica (and be
+    // announced with its original payload, which is what the UI keys on);
+    // a foreign release in the same shape must not.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    assert_eq!(
+        apply_table_lease_event(
+            &mut tracker,
+            &release_event("cart-1", "terminal-b"),
+            NOW_MS + 1_000,
+        ),
+        None,
+        "a foreign cart-keyed release must not be announced"
+    );
+    assert_eq!(tracker.active_leases(NOW_MS + 1_000).len(), 1);
+    match apply_table_lease_event(
+        &mut tracker,
+        &release_event("cart-1", "terminal-a"),
+        NOW_MS + 2_000,
+    ) {
+        Some(TableLeaseAnnouncement::Released(rel)) => {
+            assert_eq!(rel.table_id, "cart-1");
+            assert_eq!(rel.terminal_id, "terminal-a");
+        }
+        other => panic!("expected the holder release to be announced, got {other:?}"),
+    }
+    assert!(tracker.active_leases(NOW_MS + 2_000).is_empty());
+}
+
+#[test]
+fn discovery_snapshot_replaces_stale_replica_and_seeds_refusals() {
+    // On reconnect the snapshot is authoritative: a lease this tablet
+    // tracked before the drop but the desktop no longer holds must not
+    // refuse the snapshot holder, the snapshot holder must then refuse a
+    // rival, and the snapshot lease keeps its remaining ttl rather than
+    // gaining a fresh one.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-stale"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let snapshot = vec![discovered_lease("terminal-a", NOW_MS + 60_000)];
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS + 1_000);
+    assert_eq!(announced.len(), 1);
+    assert_eq!(announced[0].terminal_id, "terminal-a");
+    assert_eq!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 2_000),
+        None,
+        "the snapshot holder refuses a rival acquire"
+    );
+    // Remaining ttl: the lease dies at its snapshot expiry, not 300s after
+    // the reconnect, so a rival may acquire once it lapses.
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-b"), NOW_MS + 60_001),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+}
+
+#[test]
+fn expired_or_conflicting_snapshot_entries_are_not_announced() {
+    // An already-expired snapshot lease announces nothing and seeds no
+    // refusal; a conflicting duplicate inside one snapshot loses to the
+    // first entry, exactly as live frames do.
+    let mut tracker = TableLeaseTracker::new();
+    let snapshot = vec![
+        discovered_lease("terminal-a", NOW_MS - 1),
+        discovered_lease("terminal-b", NOW_MS + 60_000),
+        discovered_lease("terminal-c", NOW_MS + 60_000),
+    ];
+    let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS);
+    assert_eq!(announced.len(), 1);
+    assert_eq!(announced[0].terminal_id, "terminal-b");
+    let leases = tracker.active_leases(NOW_MS);
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].terminal_id, "terminal-b");
+}
+
+#[test]
+fn non_lease_events_announce_nothing() {
+    let mut tracker = TableLeaseTracker::new();
+    let claim = TableSyncEvent::ClaimRequested(TableClaimRequested {
+        table_id: "table-lease-1".to_string(),
+        requester_terminal_id: "terminal-b".to_string(),
+        requested_at: "2026-12-29T07:02:00Z".to_string(),
+    });
+    assert_eq!(apply_table_lease_event(&mut tracker, &claim, NOW_MS), None);
+    assert!(tracker.active_leases(NOW_MS).is_empty());
+}

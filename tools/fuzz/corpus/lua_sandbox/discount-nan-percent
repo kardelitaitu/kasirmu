@@ -1,0 +1,2 @@
+function apply_discount(_) return { percent = 0 / 0 } end
+-- probe 15 padding: seed length selects its boundary probe, do not trim xxxxxxxxxxxxxxxxxx

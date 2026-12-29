@@ -1272,6 +1272,27 @@ pub(crate) fn resolve_app_data_dir<E: std::fmt::Display>(
     }
 }
 
+/// Decide which log directory the shell may use. A relative,
+/// empty or "." resolution is refused: the rolling file log and
+/// the crash-telemetry append would write under the launch CWD,
+/// and the diagnostics export would read whatever log-shaped
+/// files sit there into the support bundle. Callers degrade to
+/// stdout/stderr-only logging on `Err`, exactly as they already
+/// did for a failed resolution. Split from the `AppHandle`
+/// lookup so the refusal paths are testable without mocking
+/// Tauri; mirrors `resolve_app_data_dir`.
+pub(crate) fn resolve_log_dir<E: std::fmt::Display>(
+    resolved: Result<PathBuf, E>,
+) -> Result<PathBuf, String> {
+    match resolved {
+        Ok(dir) if dir.is_absolute() => Ok(dir),
+        Ok(dir) => Err(format!(
+            "app log dir {dir:?} is not absolute; refusing to use a directory relative to the launch CWD"
+        )),
+        Err(e) => Err(format!("resolving app log dir: {e}")),
+    }
+}
+
 /// Decide which plugins directory may load executable plugin code.
 /// `Err` means no plugins are loaded and none are watched; the
 /// caller turns it into a degraded manager so the refusal cannot

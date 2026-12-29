@@ -102,9 +102,9 @@ fn rls_cutover_prose_counts_match_its_own_arrays() {
 ///
 /// WHY IT MATTERS ON THE MONEY PATH. The cloud server mounts the full
 /// `kasirmu_api` router (`main.rs:1103` `build_router_with_plan_cache`;
-/// `crates/kasirmu-api/src/lib.rs:473` mounts `POST /api/v1/sales`). On the PG
-/// branch its handler claims idempotency FIRST (`routes/sales.rs:364`
-/// `claim_sale_idempotency` → `pg/sales.rs:607`
+/// `crates/kasirmu-api/src/lib.rs:475` mounts `POST /api/v1/sales`). On the PG
+/// branch its handler claims idempotency FIRST (`routes/sales.rs:385`
+/// `claim_sale_idempotency` → `pg/sales.rs:613`
 /// `INSERT INTO sale_idempotency ...`), so an idempotent PG sale write needs a
 /// GRANT the cutover never issues: after the documented cutover, a retried
 /// `POST /api/v1/sales` with an idempotency key fails with `permission denied

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -98,6 +99,31 @@ func handleResume(app core.App) func(e *core.RequestEvent) error {
 // passed with no resume call). extension is the paused duration actually
 // credited to expires_at, returned for the callers' audit/response.
 func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadStr, signature string, newExpiresAt time.Time, extension time.Duration, err error) {
+	// Stale-snapshot guard: the auto-resume scanner queries paused
+	// subscriptions before taking the per-tenant lock, so the record
+	// handed in may predate a manual resume + renewal + re-pause that
+	// landed while the scanner waited for the lock. Re-read the row
+	// (callers hold the tenant lock, so this read is authoritative)
+	// and refuse unless it is still paused in the SAME pause window
+	// the caller saw. Trusting the snapshot would cancel the new
+	// pause and rewind expires_at over a paid renewal. Manual/web
+	// callers fetch inside the lock, so their snapshot always matches.
+	fresh, err := app.FindRecordById("subscriptions", sub.Id)
+	if err != nil {
+		return "", "", time.Time{}, 0, err
+	}
+	if fresh.GetString("status") != "paused" {
+		return "", "", time.Time{}, 0, fmt.Errorf(
+			"subscription %s is not paused (status %q)", sub.Id, fresh.GetString("status"))
+	}
+	if !pauseWindowClose(sub.GetDateTime("paused_at").Time(), fresh.GetDateTime("paused_at").Time()) ||
+		!pauseWindowClose(sub.GetDateTime("paused_until").Time(), fresh.GetDateTime("paused_until").Time()) {
+		return "", "", time.Time{}, 0, fmt.Errorf(
+			"subscription %s pause window changed since snapshot; refusing stale resume", sub.Id)
+	}
+	callerSub := sub
+	sub = fresh
+
 	pausedAt := sub.GetDateTime("paused_at").Time()
 	pausedUntil := sub.GetDateTime("paused_until").Time()
 	oldExpiresAt := sub.GetDateTime("expires_at").Time()
@@ -156,9 +182,36 @@ func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadS
 		return "", "", time.Time{}, 0, err
 	}
 
+	// Keep the caller record in sync with the row actually saved:
+	// webResumeState and the API-key handler read status/expiry off
+	// the record they passed in.
+	callerSub.Set("status", sub.GetString("status"))
+	callerSub.Set("paused_at", nil)
+	callerSub.Set("paused_until", nil)
+	callerSub.Set("expires_at", resumed.ExpiresAt)
+	callerSub.Set("grace_until", resumed.GraceUntil)
+	callerSub.Set("signed_payload", payloadStr)
+	callerSub.Set("signature", signature)
+
 	log.Printf("resume: subscription %s resumed — expires_at extended by %s to %s",
 		sub.Id, extension.Round(time.Minute), newExpiresAt.Format(time.RFC3339))
 	return payloadStr, signature, newExpiresAt, extension, nil
+}
+
+// pauseWindowClose reports whether two pause timestamps name the same
+// pause window. The 2s tolerance absorbs storage-precision truncation
+// (PocketBase datetimes are millisecond-grade); a genuine re-pause
+// moves paused_at by at least the previous pause length, because the
+// scanner only snapshots windows whose paused_until already passed.
+func pauseWindowClose(a, b time.Time) bool {
+	if a.IsZero() || b.IsZero() {
+		return a.IsZero() && b.IsZero()
+	}
+	d := a.Sub(b)
+	if d < 0 {
+		d = -d
+	}
+	return d <= 2*time.Second
 }
 
 // ── Auto-resume scanner (LSE-15) ─────────────────────────────────────

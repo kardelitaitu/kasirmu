@@ -103,3 +103,10 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+/// Default construction yields the same module identity as `new()`.
+#[test]
+fn crm_module_default_has_crm_id() {
+    let module: CrmModule = Default::default();
+    assert_eq!(module.id(), "crm");
+}

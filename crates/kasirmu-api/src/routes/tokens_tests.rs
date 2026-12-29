@@ -363,6 +363,111 @@ async fn admin_mint_with_unknown_permission_returns_422() {
     assert_eq!(json["error"], "unknown_permission");
 }
 
+/// ADR-87 D8 at the mint door: an explicit list naming a registered
+/// but never-grantable key, a wildcard, or an operator key is refused
+/// 422 and names the rejected key; no token is minted. Before the
+/// allowlist all three minted.
+#[tokio::test]
+async fn admin_mint_rejects_non_allowlisted_permissions_422() {
+    for key in ["sales:void", "reference:*", "settings:edit"] {
+        let mut body = request_body();
+        body.read_permissions = Some(vec![key.into()]);
+        let response = create_token_handler(
+            State(state_with_admin_key(None)),
+            HeaderMap::new(),
+            None,
+            Json(body),
+        )
+        .await
+        .into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{key} must not mint"
+        );
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["error"], "unknown_permission", "{key}");
+        assert_eq!(
+            json["rejected"],
+            serde_json::json!([key]),
+            "the refusal names the rejected key"
+        );
+        assert!(json.get("token").is_none(), "no token may be minted");
+    }
+}
+
+/// The grantable side of the allowlist mints through the same field:
+/// the three ADR-87 D7 write keys, the order-push pair, the read-class
+/// topology key, and the pending-read three, carried verbatim.
+#[tokio::test]
+async fn admin_mint_accepts_allowlisted_write_and_pending_read_keys() {
+    let keys = [
+        "reference:write",
+        "sales:status_update",
+        "products:upload_images",
+        "sales:process",
+        "sales:override_price",
+        "topology:read",
+        "reports:view",
+        "analytics:view",
+        "audit:view",
+    ];
+    let mut body = request_body();
+    body.read_permissions = Some(keys.iter().map(|k| k.to_string()).collect());
+    let response = create_token_handler(
+        State(state_with_admin_key(None)),
+        HeaderMap::new(),
+        None,
+        Json(body),
+    )
+    .await
+    .into_response();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    let claims = crate::auth::validate_token(json["token"]["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        claims.permissions.expect("explicit list must be carried"),
+        keys.iter().map(|k| k.to_string()).collect::<Vec<_>>()
+    );
+}
+
+/// Preset minting is unchanged by the allowlist: each named preset
+/// still mints and carries exactly its server-side key list.
+#[tokio::test]
+async fn admin_mint_each_preset_carries_its_key_list() {
+    for (name, preset) in [
+        ("terminal", crate::read_tiers::TERMINAL_PRESET),
+        ("dashboard", crate::read_tiers::DASHBOARD_PRESET),
+        ("audit", crate::read_tiers::AUDIT_PRESET),
+    ] {
+        let mut body = request_body();
+        body.read_preset = Some(name.into());
+        let response = create_token_handler(
+            State(state_with_admin_key(None)),
+            HeaderMap::new(),
+            None,
+            Json(body),
+        )
+        .await
+        .into_response();
+        assert_eq!(response.status(), StatusCode::OK, "preset {name}");
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let claims = crate::auth::validate_token(json["token"]["token"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            claims.permissions.expect("preset must be carried"),
+            preset.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
+            "preset {name}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn terminal_mint_binds_terminal_preset() {
     let state = state_with_admin_key(Some("sekret"));

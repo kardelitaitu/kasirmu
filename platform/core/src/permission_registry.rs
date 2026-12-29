@@ -6,6 +6,7 @@ last audited 31-08-26 by RSA-Agent (user-role campaign, FINAL verification pass)
 crate: platform-core | status: SAFE | lint: CLEAN
 findings: exemplary — 84-key registry with family/sensitivity classification per ADR #35 D2/D3 (15 sensitive keys); validate_grant fail-closed (unregistered key, sensitive-under-family-wildcard, global * reserved for the Owner seed); REV 2026-09-22 (DSH staff-trash): the G-3 wording in this stamp and in the staff:delete description above is RETIRED, not merely closed — staff:delete now has three enforcement consumers (delete_staff_scoped, restore_staff_scoped, list_staff_trash_scoped in kasirmu-bridge, registered in both Tauri shells and reached from the staff screen's Trash tab), so the description served to the role editor no longer tells an author that the key guards nothing. The rest of the 31-08-26 reading is kept as written; the Section-D verification held — hand-edited DB rows carrying a family wildcard for a sensitive key still deny at the registry-aware gate (db/staff.rs:122-125), so the creation-time-only sensitivity invariant has an enforcement-side backstop
 next: none — campaign closed for this file | perf: linear registry scan — fine at 84 entries
+REV 2026-12-29 (ADR-87 D7): the 84-key / 15-sensitive counts above are the 31-08-26 reading; re-measured this date the registry holds 101 keys (17 sensitive) after adding the three non-sensitive, unpreseted integration write scopes reference:write, sales:status_update, products:upload_images — ALL_ENFORCED in rbac_presets.rs matches at 101, pinned by registry_and_enforced_counts_match_exactly
 */
 //!
 //! Growing the system means adding keys here — never editing roles. Sensitive
@@ -76,6 +77,12 @@ pub const REGISTRY: &[PermissionEntry] = &[
         description: "Override the unit price of a line in an active cart.",
     },
     PermissionEntry {
+        key: "sales:status_update",
+        family: "sales",
+        sensitive: false,
+        description: "Update the status of an existing sale (ADR-87 D7 integration write scope; in no staff preset).",
+    },
+    PermissionEntry {
         key: "sales:void",
         family: "sales",
         sensitive: true,
@@ -135,6 +142,12 @@ pub const REGISTRY: &[PermissionEntry] = &[
         family: "products",
         sensitive: false,
         description: "Set or override a product's cost (HPP). Granted to manager/admin presets only — cost is local-only (ADR #36 D7).",
+    },
+    PermissionEntry {
+        key: "products:upload_images",
+        family: "products",
+        sensitive: false,
+        description: "Upload product images (ADR-87 D7 integration write scope; in no staff preset).",
     },
     // ── inventory ────────────────────────────────────────────────
     PermissionEntry {
@@ -566,6 +579,12 @@ pub const REGISTRY: &[PermissionEntry] = &[
         family: "reference",
         sensitive: false,
         description: "Read global reference data (tax rates, exchange rates, categories).",
+    },
+    PermissionEntry {
+        key: "reference:write",
+        family: "reference",
+        sensitive: false,
+        description: "Write global reference data (tax rates, exchange rates) (ADR-87 D7 integration write scope; in no staff preset).",
     },
     // ── plan ─────────────────────────────────────────────────────
     PermissionEntry {

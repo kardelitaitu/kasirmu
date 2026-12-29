@@ -494,3 +494,29 @@ fn transform_max_side_binds_the_height_side_too() {
         }
     }
 }
+
+#[test]
+fn transform_thumbnails_come_from_the_cropped_frame() {
+    // Mutation survivor: thumbnailing the ORIGINAL frame instead of
+    // the cropped one passed — the TrimBorders fixtures are solid
+    // (crop is a no-op) and the target-mode fixtures pin no preset
+    // dims. Crop runs before thumbnail (module contract), so a
+    // square centre-crop of the 400x300 source thumbnails to a
+    // square 128x128, not the source-ratio 128x96.
+    let pipeline = MediaPipeline::new(LocalStorage::new("/fixtures/media"));
+    let variants = pipeline
+        .transform(
+            "photo.png",
+            &source_image(),
+            CropMode::CenterCrop,
+            Some(ImageDimensions::new(1, 1)),
+            ImageFormat::Jpeg,
+            Quality::Medium,
+            &[ThumbnailPreset::Small],
+        )
+        .unwrap();
+    assert_eq!(variants.len(), 2);
+    assert_eq!(variants[0].dimensions, ImageDimensions::new(300, 300));
+    assert_eq!(variants[1].key, "photo.png_small");
+    assert_eq!(variants[1].dimensions, ImageDimensions::new(128, 128));
+}

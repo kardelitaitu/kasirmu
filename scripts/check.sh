@@ -1481,11 +1481,11 @@ step "comment script names" "node scripts/checks/check-comment-script-names.mjs"
 # rusqlite Transaction derefs to Connection and a &Connection param can therefore be a
 # caller transaction in disguise), door. Reads HEAD, not the working tree, because a lane
 # mid-edit through crates/kasirmu-core/src/db would read as a door that does not exist.
-# The 114 open doors are baselined in scripts/db/write-transactions-baseline.json and a door
+# The 113 open doors are baselined in scripts/db/write-transactions-baseline.json and a door
 # outside the baseline, or a stale baseline entry, exits 1. Cost is one git batch read, no
 # toolchain, no lint.
 #
-# 100 of those doors are single-statement (atomic in autocommit anyway) and 14 are
+# 99 of those doors are single-statement (atomic in autocommit anyway) and 14 are
 # multi-write, which is where the atomicity question actually lives. This comment used to
 # say "the 4 multi doors are caller-held by design" -- measured 2026-12-14, the census
 # reports 14 multi doors and `--callers` finds 10 call sites of a multi-write fn with no

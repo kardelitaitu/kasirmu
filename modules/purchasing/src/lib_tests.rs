@@ -109,3 +109,42 @@ fn validation_error_carries_field_and_message() {
     assert!(err.to_string().contains("supplier_id"));
     assert!(err.to_string().contains("must not be empty"));
 }
+
+/// The manifest is the boot-time capability source for this module, so its
+/// permission/capability surface is pinned exactly: widening it (for
+/// example adding `write:inventory`, which the boot capability test does
+/// not check because it only follows `read:` grants to dependencies) must
+/// fail here rather than silently grant the stub a foreign write namespace
+/// before any purchasing logic exists to justify it.
+#[test]
+fn manifest_permissions_and_capabilities_are_exactly_the_declared_surface() {
+    let manifest = include_str!("../manifest.json");
+    let parsed: serde_json::Value =
+        serde_json::from_str(manifest).expect("manifest.json must be valid JSON");
+
+    let strings = |key: &str| -> Vec<&str> {
+        parsed[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key} must be an array"))
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .unwrap_or_else(|| panic!("{key} entries must be strings"))
+            })
+            .collect()
+    };
+
+    assert_eq!(
+        strings("permissions"),
+        [
+            "purchasing:view",
+            "purchasing:order",
+            "purchasing:receive",
+            "purchasing:manage",
+        ]
+    );
+    assert_eq!(
+        strings("capabilities"),
+        ["read:inventory", "read:purchasing", "write:purchasing"]
+    );
+}

@@ -66,7 +66,8 @@ async fn counts_state() -> (tauri::App<tauri::test::MockRuntime>, tempfile::Temp
         kasirmu_core::migrations::seed_provisioned_baseline(&db);
         db.execute(
             "INSERT OR IGNORE INTO products (id, sku, name, price_minor, currency)
-             VALUES ('p-counts', ?1, 'Counted Widget', 1000, 'IDR')",
+             VALUES ('p-counts', ?1, 'Counted Widget', 1000, 'IDR'),
+                    ('p-counts-2', 'COUNT-SHIM-2', 'Exact Widget', 1000, 'IDR')",
             [SHIM_SKU],
         )
         .unwrap();
@@ -316,9 +317,21 @@ async fn completing_a_count_freezes_it_and_returns_the_adjustments() {
         )
         .await,
     );
+    // The exact line counts a DIFFERENT sku: two counted lines for one sku
+    // are refused at completion (each states the product total).
     let exact = counts_ok(
         "add exact line",
-        add_count_line_scoped(token.clone(), line_args(&count.id, 2), state.clone()).await,
+        add_count_line_scoped(
+            token.clone(),
+            AddCountLineArgs {
+                count_id: count.id.clone(),
+                sku: "COUNT-SHIM-2".into(),
+                product_name: "Exact Widget".into(),
+                expected_qty: 2,
+            },
+            state.clone(),
+        )
+        .await,
     );
     counts_ok(
         "count exact line",

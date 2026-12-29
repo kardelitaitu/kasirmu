@@ -211,3 +211,23 @@ fn png_and_webp_preserve_alpha_exactly() {
         );
     }
 }
+
+#[test]
+fn jpeg_encode_drops_alpha_without_premultiplying_colour() {
+    // Mutation survivor: handing the RGBA frame to the JPEG encoder
+    // instead of converting to RGB first. JPEG has no alpha, so a
+    // fully transparent red frame must encode as red (alpha dropped),
+    // never premultiplied toward black.
+    let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        64,
+        64,
+        image::Rgba([255, 0, 0, 0]),
+    ));
+    let out = compress_img(&img, ImageFormat::Jpeg, Quality::High).unwrap();
+    let decoded = image::load_from_memory(&out).unwrap().to_rgb8();
+    let centre = decoded.get_pixel(32, 32).0;
+    assert!(
+        centre[0] > 200 && centre[1] < 55 && centre[2] < 55,
+        "transparent red must stay red in JPEG, got {centre:?}"
+    );
+}
