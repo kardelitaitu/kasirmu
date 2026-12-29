@@ -437,7 +437,8 @@ In the Midtrans dashboard (**Settings → Configuration → Webhook Notification
 2. Enable the **Payment** notification type (`payment.status`/transaction notifications). Midtrans subscription (`subscription.status`) notifications are acknowledged but provisioning is keyed on settled transaction charges — see `midtrans_webhook.go`.
 3. **Signature verification:** every notification carries `signature_key`; the server recomputes `SHA512(order_id + status_code + gross_amount + serverkey)` with the `MIDTRANS_SERVER_KEY` secret and compares constant-time. Nothing else is trusted — an unsigned or mismatched request answers **401** and provisions nothing.
 4. **Idempotency:** Midtrans retries non-2xx responses; the server dedups by `transaction_id` (in-memory) and upserts on `midtrans_sub_id` / `midtrans_order_id`, so replays are no-ops.
-5. **Sandbox vs production:** the sandbox dashboard sends test notifications signed with the sandbox key — point the sandbox webhook at the same URL and the server answers 401 unless `MIDTRANS_SERVER_KEY` is the matching sandbox key. Test end-to-end in sandbox first (§11.7), then flip `MIDTRANS_SERVER_KEY`/`MIDTRANS_SNAP_URL` to production values.
+6. **Checkout intents are canonicalized on read** (tier/bundle/status case and padding, `monthly`/`yearly` period vocabulary, `49000.00`-style amount formatting), so a hand-written `midtrans_checkout_intents` rescue row for a genuinely paid no-intent order compares like with like. An intent naming an unknown tier/period or a zero/non-integer amount is refused (500, provisions nothing) even when the notification echoes it faithfully.
+7. **Sandbox vs production:** the sandbox dashboard sends test notifications signed with the sandbox key — point the sandbox webhook at the same URL and the server answers 401 unless `MIDTRANS_SERVER_KEY` is the matching sandbox key. Test end-to-end in sandbox first (§11.7), then flip `MIDTRANS_SERVER_KEY`/`MIDTRANS_SNAP_URL` to production values.
 
 ---
 
@@ -911,6 +912,7 @@ curl -X POST https://license.kasir.mu/api/v1/midtrans/snap \
 |---|---|
 | No/malformed `Authorization` | `401 {"error":"missing or invalid session token"}`
 | Expired/unknown session | `401 {"error":"invalid or expired session"}`
+| Suspended/revoked tenant (session issued while active) | `401 {"error":"invalid or expired session"}` — status rechecked at checkout; no checkout intent recorded, no Snap call |
 | Tier/period not in the map | `400 {"error":"tier "pro" (weekly, bundle=) is not mapped in MIDTRANS_PRICE_TIERS"}`
 | Disallowed `Origin` header (browser only) | `403 {"error":"origin not allowed"}`
 | Midtrans unreachable / wrong server key | `502 {"error":"checkout provider error"}` + server log `midtrans snap: token creation failed`

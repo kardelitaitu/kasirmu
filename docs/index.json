@@ -2698,7 +2698,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 600,
+   "lines": 616,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2727,7 +2727,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amount amplop any app audit auth both cannot carries cashier categories command contract crates dashboard default delivery desktop dev envelope events every exchange full http images install internal inventory json kasirmu kategori list live memos never openapi opname payment pembayaran penjualan plan pos post products produk push rates reference refund register retur returns revision router row sales scope scripts secret served settings signed sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 valid without",
+   "keywords": "against amount amplop any app audit auth both cannot carries cashier crates created default delivery desktop dev dispute envelope events every exchange full http inventory json kasirmu list live memos money never openapi opname partial payment pembayaran penjualan plan pos post products produk push rates reference refund register retur returns revision router row sales scope scripts secret served settings settlement signed sinkronisasi square src state status stok store sync table tauri tenant toko topology v1 v7 valid without",
    "audited": "2026-12-09"
   },
   {
@@ -3442,7 +3442,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 956,
+   "lines": 957,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",

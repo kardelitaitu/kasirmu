@@ -98,10 +98,12 @@ a `CloudServerConfig`.
   (`src/webhooks/refund_gate.rs`). Formal dispute evidence is terminal
   the same way, reusing those markers: a Stripe
   `charge.dispute.created`/`updated`/`closed` in a formal-dispute
-  status (`needs_response`, `under_review`, appeal variants, `lost`),
+  status (`needs_response`, `under_review`, `appeal_needs_response`,
+  `appeal_under_review`, `lost`),
   `charge.dispute.funds_withdrawn`, a `charge.captured` carrying
   `disputed: true`, or a Square `dispute.created`/
-  `dispute.state.updated` in `EVIDENCE_REQUIRED`/`PROCESSING`/`LOST`/
+  `dispute.state.updated`/`dispute.state.changed` in
+  `EVIDENCE_REQUIRED`/`PROCESSING`/`LOST`/
   `ACCEPTED` (payment in `object.dispute.disputed_payment.payment_id`)
   blocks a delayed gross paid/completed delivery from finalizing.
   Inquiry states (`warning_*`, `INQUIRY_*`) and won/prevented disputes
