@@ -1078,8 +1078,13 @@ only** (`trial_fraud_hashes`: HMAC-SHA-256 of the email, each claimed device
 fingerprint, and each pair, keyed by a per-install salt; no readable PII),
 so erasure cannot reset the one-trial-per-device lock — a re-claim with the
 same email or device is refused (device spellings are canonicalized
-before hashing, bare 64-hex and `hw_`-prefixed alike; hashes retained
-by earlier erasures under the bare spelling alone do not match). A tenant who never claimed a trial retains
+before hashing, bare 64-hex and `hw_`-prefixed alike, and only
+recognized device shapes are retained; the email is canonicalized for
+hashing — `+tag` stripped, Gmail dots folded — with legacy spellings
+dual-checked; hashes retained by earlier erasures under the bare
+spelling alone do not match). Retained rows expire two years after
+retention: purged in bounded batches at boot and on the retention
+path, expired rows never block, and the salt never expires. A tenant who never claimed a trial retains
 no hashes. Operator signals: `WARNING trial fraud: …` log lines name the degraded shapes — absent collection/salt at claim or erasure time (claim allowed / retention skipped, lock dropped for that erasure), duplicate salts removed at boot, and a re-minted salt orphaning retained hashes. A database error in the retained-hash check instead answers the claim/activation with a generic 500 and mints nothing; retry after the database recovers. Two further classes are **retained but anonymized** under the
 retention policy (`docs/security/data-residency-and-retention.md` §4; website
 privacy policy §7): license keys (financial audit trail — `activated_by`

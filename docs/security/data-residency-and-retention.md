@@ -121,6 +121,7 @@ leave via metrics has to look at the sync server, not at the absence of a route 
 | `audit_log` rows within the window | **infinite**, immutable by trigger | the sweep only deletes PAST the window; see the trigger exception in §2 |
 | Sales, catalog, inventory, users, memos (cloud) | **no expiry** — kept while the tenant exists | no purge path in `crates/kasirmu-api` (verified: no per-tenant `DELETE`) |
 | Local device DB | kept until operator action (backup/restore) | — |
+| `trial_fraud_hashes` (license server) | **2 years** from `retained_at`, enforced | bounded-batch purge (500) on boot ensure and on the erasure-retention path (`purgeExpiredTrialFraudHashes`, `trial_fraud.go`); expired rows never block; the salt row never expires |
 
 **Correction (2026-09-09, section J audit-baseline scoping).** This row and the
 paragraph below previously stated that no audit purge exists and that tier-based
@@ -184,7 +185,21 @@ Implemented today:
     form) on both the retention and claim-check sides, so the same device
     retained under one spelling is refused under the other; hashes
     retained by earlier erasures under the bare spelling alone cannot be
-    re-keyed and do not match the canonical lookup. A tenant who never
+    re-keyed and do not match the canonical lookup. Only recognized
+    device shapes (15-hex machine_id, `hw_<64 hex>`, bare 64-hex) are
+    retained; a garbage device string retains no device/pair row, though
+    the email row is still retained. The email is canonicalized for
+    hashing only (never account identity): trim/lowercase, `+tag`
+    stripped on every domain, Gmail/googlemail dots folded to
+    `gmail.com`, one trailing domain dot stripped; dots on other
+    domains are kept and no IDN/punycode or unicode normalization is
+    applied. Checks dual-check the canonical and legacy spellings, so
+    rows retained before canonicalization still block their own
+    spelling; a different spelling of that mailbox cannot match the
+    legacy row. Retained rows expire **two years** after `retained_at`
+    (the security-audit period): purged in bounded batches on boot
+    ensure and on the retention path, an expired match never blocks,
+    and the salt never expires. A tenant who never
     claimed a trial retains no hashes. The salt is a singleton (partial
     unique index; boot dedupes legacy duplicates to the earliest). Two
     failure shapes qualify the lock: a database error during the claim
