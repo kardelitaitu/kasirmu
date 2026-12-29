@@ -49,7 +49,7 @@ pub async fn list_bundles_scoped(
 ) -> Result<Vec<BundleWithItems>, BridgeError> {
     let (session, _conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.
-    ctx.require_session_permission(&session, permissions::PRODUCTS_READ)
+    ctx.require_permission_live(&session, permissions::PRODUCTS_READ)
         .await?;
     let db = _conn
         .lock()
@@ -66,7 +66,7 @@ pub async fn get_bundle_scoped(
 ) -> Result<Option<BundleWithItems>, BridgeError> {
     let (session, _conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.
-    ctx.require_session_permission(&session, permissions::PRODUCTS_READ)
+    ctx.require_permission_live(&session, permissions::PRODUCTS_READ)
         .await?;
     let db = _conn
         .lock()
@@ -83,7 +83,7 @@ pub async fn update_bundle_scoped(
 ) -> Result<BundleWithItems, BridgeError> {
     let (session, _conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.
-    ctx.require_session_permission(&session, permissions::PRODUCTS_UPDATE)
+    ctx.require_permission_live(&session, permissions::PRODUCTS_UPDATE)
         .await?;
     let db = _conn
         .lock()
@@ -104,7 +104,7 @@ pub async fn delete_bundle_scoped(
 ) -> Result<(), BridgeError> {
     let (session, _conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.
-    ctx.require_session_permission(&session, permissions::PRODUCTS_DELETE)
+    ctx.require_permission_live(&session, permissions::PRODUCTS_DELETE)
         .await?;
     let db = _conn
         .lock()
@@ -122,7 +122,7 @@ pub async fn lookup_bundle_by_sku_scoped(
 ) -> Result<Option<BundleWithItems>, BridgeError> {
     let (session, _conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.
-    ctx.require_session_permission(&session, permissions::PRODUCTS_READ)
+    ctx.require_permission_live(&session, permissions::PRODUCTS_READ)
         .await?;
     let db = _conn
         .lock()
@@ -186,7 +186,7 @@ pub async fn create_bundle_scoped(
 ) -> Result<BundleWithItems, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
     // F-017: enforce per-domain permission on this scoped command.
-    ctx.require_session_permission(&session, permissions::PRODUCTS_CREATE)
+    ctx.require_permission_live(&session, permissions::PRODUCTS_CREATE)
         .await?;
     let db = conn
         .lock()
