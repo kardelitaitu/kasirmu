@@ -469,6 +469,19 @@ func handleAdminRevokeDevice(app core.App) func(e *core.RequestEvent) error {
 		if deviceID == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "device id is required"})
 		}
+		// Serialize load-check-save on the per-tenant lock, mirroring
+		// the tenant's own handleWebRevokeDevice: unlocked, this
+		// handler raced that path (both observe "not revoked", the
+		// second save overwrites the first revoked_at, breaking the
+		// idempotent one-timestamp answer) and grant-subscription's
+		// clearTenantDeviceRevocations, which clears revoked_at under
+		// this lock — a stale snapshot saved after the clear
+		// re-revoked a device the grant had just released. The
+		// machine row is loaded under the lock, so the ownership and
+		// already-revoked checks below read the fresh row; the 404
+		// still covers both "missing" and "belongs to someone else".
+		unlock := tenantLocks.lock(tenantID)
+		defer unlock()
 		machine, err := app.FindRecordById("tenant_machines", deviceID)
 		if err != nil || machine.GetString("tenant_id") != tenantID {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "device not found"})
