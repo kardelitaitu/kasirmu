@@ -60,10 +60,19 @@ fn check_line(line: &str) {
     }
 
     // ScopeProbe via its public entry: only kds.-prefixed lines have
-    // a scope opinion; everything else is None (fail open).
+    // a scope opinion; everything else is None (fail open). The
+    // prefix check is on the TRIMMED line, mirroring LanEvent::parse:
+    // a whitespace-padded KDS line is received as a typed event, so
+    // it must keep its station scope instead of failing open.
     let scope = event_station_scope(line);
-    if !line.starts_with("{\"type\":\"kds.") {
+    if !line.trim().starts_with("{\"type\":\"kds.") {
         assert!(scope.is_none(), "non-kds line must have no station scope");
+    }
+    if matches!(&event, LanEvent::Kds(_)) {
+        assert!(
+            scope.is_some(),
+            "typed KDS event must carry a station scope opinion"
+        );
     }
 
     // Delivery composition: no subscription, an Expo subscription
