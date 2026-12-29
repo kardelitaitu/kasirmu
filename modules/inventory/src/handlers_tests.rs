@@ -2120,3 +2120,84 @@ fn handler_replay_with_reordered_or_resplit_lines_deducts_once() {
     assert_eq!(inventory_qty(&db, "p1"), 7);
     assert_eq!(inventory_qty(&db, "p2"), 9);
 }
+
+/// Boundary conservation for the simple arm, split/merge invariant:
+/// a sale whose lines sum to EXACTLY the on-hand quantity settles at
+/// zero on both surfaces, however the total is split across lines —
+/// the last unit on the shelf is sellable, not a shortage. The BOM
+/// arm's exact-zero boundary is pinned above; the simple arm's was
+/// reached only incidentally, mid-sequence, by the generated-sequence
+/// test (which seeds no `stock_summary` rows, so the summary landing
+/// on exactly zero was asserted nowhere for this arm). One unit past
+/// zero must still refuse and move nothing.
+#[test]
+fn handler_simple_sale_split_to_exactly_on_hand_settles_at_zero() {
+    // (on-hand, line splits that each sum to exactly on-hand)
+    let cases: &[(i64, &[&[i64]])] = &[
+        (1, &[&[1]]),
+        (7, &[&[7], &[3, 4], &[1, 1, 5]]),
+        (10, &[&[10], &[4, 6], &[1, 2, 3, 4], &[9, 1]]),
+    ];
+    for (case_no, (initial, splits)) in cases.iter().enumerate() {
+        for (split_no, split) in splits.iter().enumerate() {
+            assert_eq!(
+                split.iter().sum::<i64>(),
+                *initial,
+                "fixture split {split:?} must sum to on-hand {initial}"
+            );
+            let db = fresh_db();
+            {
+                let conn = db.lock().unwrap();
+                conn.execute_batch(&format!(
+                    "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+                     VALUES ('p1', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+                     INSERT INTO inventory (product_id, qty, updated_at)
+                     VALUES ('p1', {initial}, '2025-01-01T00:00:00.000Z');
+                     INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+                     VALUES ('p1', '01926b3a-0000-7000-8000-000000000001', {initial}, '2025-01-01T00:00:00.000Z');"
+                ))
+                .unwrap();
+            }
+            let handler = InventoryStockHandler::new(db.clone());
+            let mut event = sale_event("COFFEE", *initial);
+            event.sale_id = format!("sale-exact-zero-{case_no}-{split_no}");
+            event.line_items = split
+                .iter()
+                .map(|qty| kasirmu_core::events::SaleCompletedLine {
+                    sku: "COFFEE".into(),
+                    qty: *qty,
+                    unit_price_minor: 350,
+                    tax_minor: 0,
+                    tax_rate_id: None,
+                })
+                .collect();
+            handler.handle(&event).unwrap_or_else(|e| {
+                panic!("on-hand {initial} split {split:?} must settle at zero, refused: {e:#}")
+            });
+            assert_eq!(
+                inventory_qty(&db, "p1"),
+                0,
+                "on-hand {initial} split {split:?}: inventory must land on exactly zero"
+            );
+            assert_eq!(
+                stock_summary_qty(&db, "p1"),
+                0,
+                "on-hand {initial} split {split:?}: summary must land on exactly zero"
+            );
+
+            // One unit past zero is a genuine shortage: refuse, and
+            // neither surface moves (no negative stock, ever).
+            let mut past_zero = sale_event("COFFEE", 1);
+            past_zero.sale_id = format!("sale-past-zero-{case_no}-{split_no}");
+            let err = handler
+                .handle(&past_zero)
+                .expect_err("selling past zero must refuse");
+            assert!(
+                format!("{err:#}").contains("insufficient stock for SKU COFFEE"),
+                "past-zero sale must refuse as insufficient stock, got: {err:#}"
+            );
+            assert_eq!(inventory_qty(&db, "p1"), 0);
+            assert_eq!(stock_summary_qty(&db, "p1"), 0);
+        }
+    }
+}
