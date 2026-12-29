@@ -212,11 +212,17 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 > `transaction_status` is not part of the Midtrans signature (which covers
 > `order_id`, `status_code`, `gross_amount`, and the server key), so the
 > cloud handler never trusts it alone: settlement requires the signed
-> `status_code` to be `200`, and a `refund`/`void` status on any other signed
+> `status_code` to be `200`, and a `refund`/`partial_refund`/`void` status on any other signed
 > code (e.g. a replayed pending `201` or expire `203` notification with the
 > status flipped) is answered `200 ignored` (`money_back_not_signed`)
 > without touching the ledger, so it cannot mint a terminal money-back
-> record that would block the genuine settlement. A flipped copy of the
+> record that would block the genuine settlement. A recorded
+> `partial_refund` is terminal like `refund`/`void`: a delayed settlement
+> after it answers `already_processed` and never enqueues `finalize_sale`
+> at the full gross (the refund amount is not read — any partial refund
+> blocks full finalization, with no net-amount path), and a
+> `partial_refund` after settlement neither re-finalizes nor rewrites the
+> settled row. A flipped copy of the
 > settlement notification itself carries identical signed fields and remains
 > a fail-closed, operator-reconcilable residual.
 >
