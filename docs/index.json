@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1041,
+ "count": 1042,
  "docs": [
   {
    "path": "docs/README.md",
@@ -2632,10 +2632,26 @@
    "keywords": "body cannot client development domain door downgrade endpoint every headers host hsts http local loopback means migration never operator origin plain platform postgres posture public record require security server settings sinkronisasi src sync"
   },
   {
+   "path": "docs/decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md",
+   "class": "claims",
+   "title": "ADR-87: The local API becomes a scoped integration surface",
+   "lines": 230,
+   "headings": [
+    "ADR-87: The local API becomes a scoped integration surface",
+    "1. Context",
+    "2. Decision — Phase 1: read integration and named API keys",
+    "3. Decision — Phase 2: write scopes",
+    "4. Alternatives rejected",
+    "5. Consequences",
+    "6. Slice sequence"
+   ],
+   "keywords": "admin both cloud crates credential daily existing grantable image images install inventory kasirmu list mint never opname permissions post preset push refund refunds retur route routes sales scope sinkronisasi src stock stok store sync tenant terminal tokens toko v1"
+  },
+  {
    "path": "docs/decisions/README.md",
    "class": "claims",
    "title": "Architectural Decision Records",
-   "lines": 275,
+   "lines": 276,
    "headings": [
     "Architectural Decision Records",
     "Numbered ADRs",
@@ -6523,7 +6539,7 @@
    "path": "docs/records/README.md",
    "class": "generated",
    "title": "Engineering Records",
-   "lines": 871,
+   "lines": 872,
    "headings": [
     "Engineering Records",
     "Architectural Decision Records (docs/decisions/)",
