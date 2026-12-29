@@ -103,6 +103,23 @@ async fn throwaway_pg_db(
     Some((db_url, db_name, admin_pool))
 }
 
+/// One seeded stock-alert row: `(id, threshold, product, qty, status,
+/// triggered_at, ack_at, ack_by, resolved_at)`. Named because the
+/// nine-field tuple trips `clippy::type_complexity` under `-D warnings`,
+/// and the name keeps the three optional acknowledgement/resolution
+/// fields distinct at the seed table below.
+type StockAlertSeed<'a> = (
+    &'a str,
+    String,
+    &'a str,
+    i64,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 /// Integration test against a live Postgres instance — seeds a product,
 /// a completed sale with lines, stock, and the settings the loop reads,
 /// then exercises the whole analytics bundle + settings helpers on the
@@ -416,19 +433,7 @@ async fn pg_integration_email_loop_reads_postgres() {
             .await
             .unwrap();
         }
-        // (id, threshold, product, qty, status, triggered_at, ack_at, ack_by, resolved_at)
-        type AlertRow<'a> = (
-            &'a str,
-            String,
-            &'a str,
-            i64,
-            &'a str,
-            &'a str,
-            Option<&'a str>,
-            Option<&'a str>,
-            Option<&'a str>,
-        );
-        let alerts: [AlertRow<'_>; 4] = [
+        let alerts: [StockAlertSeed<'_>; 4] = [
             (
                 &alert_ack_id,
                 format!("{ns}-threshold"),
@@ -2328,7 +2333,7 @@ async fn pg_popularity_standings_and_forecast_keep_renamed_sku_history() {
         .unwrap();
     }
     tx.commit().await.unwrap();
-    drop(client);
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     // Cached smoothing means for the trend blend (scoped settings row).
     set_setting_scoped_pg(
@@ -2486,7 +2491,7 @@ async fn pg_popularity_standings_and_forecast_keep_renamed_sku_history() {
         "error names the defect: {err}"
     );
 
-    drop(pool);
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.unwrap();
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))

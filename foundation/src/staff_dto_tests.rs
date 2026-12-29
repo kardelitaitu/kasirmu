@@ -181,9 +181,9 @@ fn assignment_args_empty_object_is_a_deny_not_an_implicit_all() {
     let args: AssignmentArgs = serde_json::from_str("{}").unwrap();
     assert_eq!(args.scope_mode, "");
     assert!(!args.branches_all);
-    assert!(args.branch_ids.is_empty());
+    assert_eq!(args.branch_ids, [] as [std::string::String; 0]);
     assert!(!args.workspaces_all);
-    assert!(args.workspace_keys.is_empty());
+    assert_eq!(args.workspace_keys, [] as [std::string::String; 0]);
     // Missing scope_type is the documented org-wide default.
     assert_eq!(args.scope_type, None);
     assert_eq!(args.scope_id, None);
@@ -211,14 +211,14 @@ fn create_role_args_default_to_no_description_and_no_grants() {
     let args: CreateRoleArgs = serde_json::from_str(r#"{"name":"cashier"}"#).unwrap();
     assert_eq!(args.description, "");
     // An omitted grant set must never widen into a default grant.
-    assert!(args.permissions.is_empty());
+    assert_eq!(args.permissions, [] as [std::string::String; 0]);
 }
 
 #[test]
 fn update_role_args_omitted_grants_mean_empty_replacement_set() {
     let args: UpdateRoleArgs = serde_json::from_str(r#"{"id":"r1","name":"cashier"}"#).unwrap();
     assert_eq!(args.description, "");
-    assert!(args.permissions.is_empty());
+    assert_eq!(args.permissions, [] as [std::string::String; 0]);
 }
 
 #[test]

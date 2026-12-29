@@ -33,6 +33,7 @@ reasoning is in `docs/decisions/2026-09-28-adr61-architecture-boundary-rule-tier
 | `dto`, `contact`, `customer`, `inventory`, `loyalty`, `sales`, `tax`, `terminal` | DTOs and value types for those domains. |
 | `barcode`, `validation`, `constants`, `events` | Parsing, range checks, shared constants, event payloads. |
 | `identity` | Identity normalisation/classification seam (`trimmed_identity`, strict-control variant, `classify_identity`) and the CRDT tenant gate. |
+| `updater` | Android update manifest/DTO shapes and the pure `decide_update` decision (URL trust injected by the shell). |
 | `ledger_stamp` | Ledger-stamp parsing and candidate choice for the licence anti-rollback floor (`parse_ledger_stamp`, `choose_ledger_max`). |
 
 Production tests live in sibling `*_tests.rs` files (`money.rs` → `money_tests.rs`),

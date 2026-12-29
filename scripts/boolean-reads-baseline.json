@@ -333,12 +333,6 @@
       "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
     },
     {
-      "path": "modules/terminal/src/repository.rs",
-      "kind": "neq0",
-      "detail": "is_active",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
       "path": "modules/topology/src/revisions.rs",
       "kind": "neq0",
       "detail": "neq0",

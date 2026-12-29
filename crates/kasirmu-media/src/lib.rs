@@ -19,28 +19,28 @@ next: none — storage persistence still planned | perf: decode-once pipeline; N
 //!
 //! The transform functions are **implemented**: thumbnail generation
 //! ([`thumbnail`], aspect-ratio preserving with preset sizes), image compression
-//! ([`compress`], JPEG quality / WebP pass-through / PNG) and auto-crop
-//! ([`crop`], border trim / centre-crop / smart bias).
+//! ([`compress`], JPEG quality / WebP pass-through / PNG), auto-crop
+//! ([`crop`], border trim / centre-crop / smart bias), and the product-image
+//! WebP ingest pipeline ([`webp`]: magic-byte sniffing, 512 px resize,
+//! adaptive-quality lossy encoding, 16-hex content hash).
 //!
 //! Storage backends and DB metadata persistence are **PLANNED** stubs
 //! ([`storage`], [`MediaPipeline::process`]): image storage (local filesystem,
 //! object storage, DB metadata) and pipeline persistence (store + record
 //! `media_assets` rows) return `NotImplemented`.
 //!
-//! # Wiring status: implemented, and reached by nothing
+//! # Wiring status: wired through the bridge image doors
 //!
-//! **No crate in the workspace depends on this one.** Measured 2026-09-30
-//! (C29 / decision D13): outside its own directory the only references to
-//! `kasirmu-media` are its declaration in the root `Cargo.toml`, its `deny.toml`
-//! licence entry, and its row in `ARCHITECTURE.md` — zero `*.rs` call sites.
-//!
-//! It is **kept** under D13's rule — *redundant-and-inert is deleted;
-//! unwired-but-implemented is kept and labelled honestly*. It falls on the KEEP
-//! side because its transforms are implemented and audited, it is the only image
-//! pipeline in the tree, and product photos are a real product need whether or
-//! not a plan currently schedules the storage half: deleting it would discard
-//! capability rather than resolve a contradiction. This note is the "labelled
-//! honestly" half of that ruling, not an oversight.
+//! This crate sat implemented-but-unwired under decision D13 (measured
+//! 2026-09-30, C29: zero `*.rs` call sites) until 2026-12-27, when the
+//! bridge size ceiling (policy E) forced the honest extraction of the
+//! pure WebP ingest pipeline out of `kasirmu_bridge::products_images`
+//! into [`webp`]. `kasirmu-bridge` now depends on this crate and its
+//! product-image and avatar doors run that pipeline; the bridge keeps
+//! the session gates, the bounded source read, the atomic
+//! content-addressed write, and the DB assignment. The thumbnail /
+//! compress / crop transforms and the storage half remain unwired and
+//! labelled as such above.
 
 pub mod compress;
 pub mod crop;
@@ -48,6 +48,7 @@ pub mod metrics;
 pub mod pipeline;
 pub mod storage;
 pub mod thumbnail;
+pub mod webp;
 
 pub use metrics::{MEDIA_METRICS, MediaMetrics, MediaMetricsSnapshot};
 pub use pipeline::{MediaLimits, MediaPipeline, MediaVariant};

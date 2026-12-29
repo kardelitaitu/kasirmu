@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn new_cash_payout_has_generated_id() {
     let p = CashPayout::new("shift-1", 5000, "bank drop");
-    assert!(!p.id.is_empty());
+    assert_ne!(p.id, "");
     assert_eq!(p.shift_id, "shift-1");
     assert_eq!(p.amount_minor, 5000);
     assert_eq!(p.reason, "bank drop");

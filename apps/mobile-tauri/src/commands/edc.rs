@@ -180,4 +180,4 @@ pub async fn delete_edc_terminal_scoped(
 
 #[cfg(test)]
 #[path = "edc_shim_tests.rs"]
-mod tests;
+mod shim_tests;

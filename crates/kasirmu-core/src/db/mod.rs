@@ -434,7 +434,7 @@ impl Store<'_> {
             })?;
             if !errors.is_empty() {
                 return Err(CoreError::Internal(format!(
-                    "backup snapshot for '{dest_str}' failed integrity_check: {}",
+                    "failed to verify the backup snapshot for '{dest_str}': integrity_check: {}",
                     errors.join("; ")
                 )));
             }

@@ -272,7 +272,10 @@ fn load_active_market_profile_no_legal_entity_country_code() {
     let profile = load_active_market_profile(&conn, "loc-bare").unwrap();
     assert_eq!(profile.country_code, "");
     assert_eq!(profile.tax_regime, "NONE");
-    assert!(profile.enabled_payment_rails.is_empty());
+    assert_eq!(
+        profile.enabled_payment_rails,
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

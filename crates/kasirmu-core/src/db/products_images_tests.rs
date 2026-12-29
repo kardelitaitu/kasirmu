@@ -185,7 +185,7 @@ fn clear_image_no_alternatives_clears_mirror() {
     store.clear_product_image(&pid, 1).unwrap();
 
     assert_eq!(image_hash(&conn, &pid), None);
-    assert!(image_rows(&conn, &pid).is_empty());
+    assert_eq!(image_rows(&conn, &pid), []);
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn clear_image_idempotent_when_absent() {
 
     // Clearing a non-existent alternative is a no-op success
     store.clear_product_image(&pid, 4).unwrap();
-    assert!(image_rows(&conn, &pid).is_empty());
+    assert_eq!(image_rows(&conn, &pid), []);
 }
 
 #[test]
@@ -309,7 +309,7 @@ fn list_product_images_returns_slots_in_order() {
     let pid = seed_product(&conn, "A", "retail");
 
     // Empty list for a product with no images.
-    assert!(store.list_product_images(&pid).unwrap().is_empty());
+    assert_eq!(store.list_product_images(&pid).unwrap(), []);
 
     store
         .set_product_image(&pid, 1, "1111111111111111")
@@ -348,7 +348,7 @@ fn list_product_images_returns_slots_in_order() {
 fn list_product_images_missing_product_returns_empty() {
     let conn = fresh_db();
     let store = Store::new(&conn);
-    assert!(store.list_product_images("missing").unwrap().is_empty());
+    assert_eq!(store.list_product_images("missing").unwrap(), []);
 }
 
 #[test]
