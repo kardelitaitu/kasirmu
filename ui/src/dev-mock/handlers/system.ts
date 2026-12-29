@@ -631,6 +631,97 @@ function mockWebhookSecret(): string {
   return `whsec_${mockWebhookSeq.toString(16).padStart(64, '0')}`;
 }
 
+
+// ── LAN mode (ADR-88) mock ───────────────────────────────────────────────
+// Mirrors lan_doors DTO + door refusals: free cannot enable, bind
+// must be a private literal, identity minted on enable/export only
+// (status never generates), rotate changes the fingerprint.
+interface MockLanState {
+  enabled: boolean;
+  running: boolean;
+  bind: string | null;
+  port: number;
+  fingerprint: string | null;
+  fingerprintSha256: string | null;
+  certExpiresAt: string | null;
+  lastError: string | null;
+}
+
+const localApiLanState: MockLanState = {
+  enabled: false,
+  running: false,
+  bind: null,
+  port: 3100,
+  fingerprint: null,
+  fingerprintSha256: null,
+  certExpiresAt: null,
+  lastError: null,
+};
+let mockLanCertSeq = 0;
+
+function mockLanTierAccess(): 'none' | 'read' | 'read_write' {
+  const tier = getMockTier();
+  if (tier === 'plus') return 'read';
+  if (tier === 'pro' || tier === 'premium' || tier === 'enterprise') return 'read_write';
+  return 'none';
+}
+
+function snapshotLocalApiLan() {
+  const access = mockLanTierAccess();
+  return {
+    enabled: localApiLanState.enabled,
+    running: localApiLanState.running,
+    bind: localApiLanState.bind,
+    port: localApiLanState.port,
+    suggestedBind: '192.168.1.50',
+    baseUrl: localApiLanState.running
+      ? `https://${localApiLanState.bind}:${localApiLanState.port}/api/v1`
+      : null,
+    storeId: localApiState.storeId,
+    fingerprint: localApiLanState.fingerprint,
+    fingerprintSha256: localApiLanState.fingerprintSha256,
+    certExpiresAt: localApiLanState.certExpiresAt,
+    certExpiryState: localApiLanState.fingerprint ? 'ok' : 'none',
+    identityError: null,
+    lastError: localApiLanState.lastError,
+    tier: getMockTier(),
+    tierAccess: access,
+    tierRefusal:
+      access === 'none'
+        ? 'LAN mode requires a paid plan; the current plan does not include LAN access — upgrade the plan to enable LAN mode'
+        : access === 'read'
+          ? 'LAN reads are included in the current plan; LAN writes require the Pro plan or above'
+          : null,
+  };
+}
+
+function mockLanMintIdentity(): void {
+  mockLanCertSeq += 1;
+  const hex = mockLanCertSeq.toString(16).padStart(64, '0');
+  localApiLanState.fingerprintSha256 = hex;
+  localApiLanState.fingerprint = (hex.match(/.{2}/g) ?? []).join(':').toUpperCase();
+  localApiLanState.certExpiresAt = new Date(
+    Date.now() + 5 * 365 * 24 * 3600 * 1000,
+  ).toISOString();
+}
+
+function validateMockLanBind(bind: unknown): string {
+  const value = typeof bind === 'string' ? bind.trim() : '';
+  const parts = value.split('.').map(Number);
+  const privateIp =
+    parts.length === 4 &&
+    parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255) &&
+    (parts[0] === 10 ||
+      (parts[0] === 172 && (parts[1] ?? -1) >= 16 && (parts[1] ?? -1) <= 31) ||
+      (parts[0] === 192 && parts[1] === 168));
+  if (!privateIp) {
+    throw new Error(
+      `LAN bind address ${value || '(empty)'} is not a private IP literal; enter the private IP address of the shop-LAN interface`,
+    );
+  }
+  return value;
+}
+
 const localApiHandlers: Record<string, MockHandler> = {
   'local_api_status_scoped': () => snapshotLocalApi(),
   'local_api_set_enabled_scoped': (payload) => {
@@ -830,6 +921,60 @@ const localApiHandlers: Record<string, MockHandler> = {
     if (!webhook.active) throw new Error('webhook endpoint is disabled; enable it before pinging');
     validateMockWebhookInput(webhook);
     return { endpointId: webhook.id, validated: true, delivered: false, reason: 'delivery_engine_not_yet' };
+  },
+  'local_api_lan_status_scoped': () => snapshotLocalApiLan(),
+  'local_api_lan_update_config_scoped': (payload) => {
+    const raw = (payload ?? {}) as {
+      enabled?: unknown; bind?: unknown; port?: unknown;
+      args?: { enabled?: unknown; bind?: unknown; port?: unknown };
+    };
+    const input = raw.args ?? raw;
+    const enabled = Boolean(input.enabled);
+    const port = Number(input.port ?? 3100);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 3099) {
+      throw new Error(`LAN port ${port} is not usable; choose a port between 1024 and 65535 other than the loopback port`);
+    }
+    const bind = input.bind == null || input.bind === '' ? null : validateMockLanBind(input.bind);
+    if (enabled) {
+      if (!bind) throw new Error('LAN mode needs a bind address; enter the private IP address of the shop-LAN interface');
+      if (mockLanTierAccess() === 'none') {
+        throw new Error(
+          'LAN mode requires a paid plan; the current plan does not include LAN access — upgrade the plan to enable LAN mode',
+        );
+      }
+      if (!localApiLanState.fingerprint) mockLanMintIdentity();
+      localApiLanState.enabled = true;
+      localApiLanState.running = true;
+      localApiLanState.lastError = null;
+    } else {
+      localApiLanState.enabled = false;
+      localApiLanState.running = false;
+      localApiLanState.lastError = null;
+    }
+    localApiLanState.bind = bind;
+    localApiLanState.port = port;
+    return snapshotLocalApiLan();
+  },
+  'local_api_lan_rotate_identity_scoped': () => {
+    if (!localApiLanState.bind) {
+      throw new Error('no LAN bind address is stored; enter and save the bind address before rotating the certificate');
+    }
+    mockLanMintIdentity();
+    return snapshotLocalApiLan();
+  },
+  'local_api_lan_export_cert_scoped': () => {
+    if (!localApiLanState.fingerprint) {
+      if (!localApiLanState.bind) {
+        throw new Error('no LAN certificate exists yet and no bind address is stored; enter and save the bind address first');
+      }
+      mockLanMintIdentity();
+    }
+    return {
+      certPem: '-----BEGIN CERTIFICATE-----\nMOCKLAN\n-----END CERTIFICATE-----\n',
+      fingerprint: localApiLanState.fingerprint,
+      fingerprintSha256: localApiLanState.fingerprintSha256,
+      certExpiresAt: localApiLanState.certExpiresAt,
+    };
   },
   'local_api_mint_token_scoped': (payload) => {
     const raw = (payload ?? {}) as {

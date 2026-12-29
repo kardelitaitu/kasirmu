@@ -43,6 +43,10 @@ import {
   rotateLocalApiWebhookSecretScoped,
   deleteLocalApiWebhookScoped,
   pingLocalApiWebhookScoped,
+  getLocalApiLanStatusScoped,
+  updateLocalApiLanConfigScoped,
+  rotateLocalApiLanIdentityScoped,
+  exportLocalApiLanCertScoped,
   type LocalApiStatusDto,
   type LocalApiTokenDto,
 } from '@/api/localApi';
@@ -354,6 +358,69 @@ describe('localApi.ts IPC contract', () => {
     expect(mockInvoke).toHaveBeenCalledWith('local_api_ping_webhook_scoped', {
       sessionToken: 'tok_api',
       endpointId: 'wh-1',
+    });
+  });
+
+  it('LAN wrappers → local_api_lan_*_scoped with exact shapes (ADR-88)', async () => {
+    const lanStatus = {
+      enabled: true,
+      running: true,
+      bind: '192.168.1.50',
+      port: 3100,
+      suggestedBind: '192.168.1.50',
+      baseUrl: 'https://192.168.1.50:3100/api/v1',
+      storeId: 'store-1',
+      fingerprint: 'AA:BB',
+      fingerprintSha256: 'aabb',
+      certExpiresAt: '2031-01-01T00:00:00Z',
+      certExpiryState: 'ok',
+      identityError: null,
+      lastError: null,
+      tier: 'pro',
+      tierAccess: 'read_write',
+      tierRefusal: null,
+    };
+    mockInvoke.mockResolvedValue(lanStatus);
+    await expect(getLocalApiLanStatusScoped('tok_api')).resolves.toEqual(lanStatus);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_lan_status_scoped', {
+      sessionToken: 'tok_api',
+    });
+
+    await updateLocalApiLanConfigScoped('tok_api', {
+      enabled: true,
+      bind: '192.168.1.50',
+      port: 3100,
+    });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_lan_update_config_scoped', {
+      sessionToken: 'tok_api',
+      enabled: true,
+      bind: '192.168.1.50',
+      port: 3100,
+    });
+
+    await updateLocalApiLanConfigScoped('tok_api', { enabled: false, port: 3100 });
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_lan_update_config_scoped', {
+      sessionToken: 'tok_api',
+      enabled: false,
+      bind: null,
+      port: 3100,
+    });
+
+    await rotateLocalApiLanIdentityScoped('tok_api');
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_lan_rotate_identity_scoped', {
+      sessionToken: 'tok_api',
+    });
+
+    const cert = {
+      certPem: '-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----\n',
+      fingerprint: 'AA:BB',
+      fingerprintSha256: 'aabb',
+      certExpiresAt: '2031-01-01T00:00:00Z',
+    };
+    mockInvoke.mockResolvedValue(cert);
+    await expect(exportLocalApiLanCertScoped('tok_api')).resolves.toEqual(cert);
+    expect(mockInvoke).toHaveBeenCalledWith('local_api_lan_export_cert_scoped', {
+      sessionToken: 'tok_api',
     });
   });
 

@@ -15,6 +15,8 @@ import type {
   CreatedWebhookDto_Serialize,
   WebhookEndpointDto_Serialize,
   WebhookPingDto as GeneratedWebhookPingDto,
+  LanStatusDto_Serialize,
+  LanCertDto as GeneratedLanCertDto,
 } from './generated/desktop';
 
 /** Status of the embedded local API server (generated, camelCase wire). */
@@ -216,3 +218,44 @@ export const pingLocalApiWebhookScoped = (
   sessionToken: string,
   endpointId: string,
 ): Promise<WebhookPingDto> => commands.localApiPingWebhookScoped(sessionToken, endpointId);
+
+/** LAN mode status (ADR-88): intent, running, bind/port, suggested
+ * bind (never auto-adopted), fingerprint + cert expiry (null/'none'
+ * before an identity exists), last error, tier state/refusal. */
+export type LocalApiLanStatusDto = LanStatusDto_Serialize;
+
+/** Exported LAN certificate PEM + fingerprint pair (public material). */
+export type LocalApiLanCertDto = GeneratedLanCertDto;
+
+/** Report LAN mode status; a read never generates an identity. */
+export const getLocalApiLanStatusScoped = (
+  sessionToken: string,
+): Promise<LocalApiLanStatusDto> => commands.localApiLanStatusScoped(sessionToken);
+
+/**
+ * Save LAN config: validated (bind-test when enabling) and
+ * tier-gated at enable before anything persists; starts/stops/
+ * restarts the LAN listener only, rolling back on restart failure.
+ */
+export const updateLocalApiLanConfigScoped = (
+  sessionToken: string,
+  input: { enabled: boolean; bind?: string | null; port: number },
+): Promise<LocalApiLanStatusDto> =>
+  commands.localApiLanUpdateConfigScoped(
+    sessionToken,
+    input.enabled,
+    input.bind ?? null,
+    input.port,
+  );
+
+/** Rotate the LAN TLS identity; restarts LAN if running (rollback
+ * to the previous certificate/listener on failure). */
+export const rotateLocalApiLanIdentityScoped = (
+  sessionToken: string,
+): Promise<LocalApiLanStatusDto> => commands.localApiLanRotateIdentityScoped(sessionToken);
+
+/** Export the LAN certificate PEM + fingerprint for pairing.
+ * Generates the identity only when a valid bind is stored. */
+export const exportLocalApiLanCertScoped = (
+  sessionToken: string,
+): Promise<LocalApiLanCertDto> => commands.localApiLanExportCertScoped(sessionToken);

@@ -1910,6 +1910,31 @@ export const commands = {
 	 */
 	localApiRevokeAllKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("local_api_revoke_all_keys_scoped", { sessionToken, storeId }, options),
 	/**
+	 *  LAN status: persisted intent, running state, bind/port,
+	 *  suggested bind (never auto-adopted), fingerprint + cert expiry
+	 *  (null/`none` before an identity exists — a status read never
+	 *  generates one), last start error, and tier state/refusal.
+	 */
+	localApiLanStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_status_scoped", { sessionToken }, options),
+	/**
+	 *  Save LAN config `{enabled, bind, port}`: validated (bind-test
+	 *  when enabling) and tier-gated at enable before anything
+	 *  persists; starts/stops/restarts LAN only, rolling back on
+	 *  restart failure. Disabling emits `lan_disabled`.
+	 */
+	localApiLanUpdateConfigScoped: (sessionToken: string, enabled: boolean, bind: string | null, port: number, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_update_config_scoped", { sessionToken, enabled, bind, port }, options),
+	/**
+	 *  Rotate the LAN TLS identity; restarts LAN if running with
+	 *  rollback to the previous certificate/listener on failure.
+	 *  Emits `cert_rotated`; returns the new status/fingerprint.
+	 */
+	localApiLanRotateIdentityScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_rotate_identity_scoped", { sessionToken }, options),
+	/**
+	 *  Export the LAN certificate PEM + fingerprint for pairing.
+	 *  Generates the identity only when a valid bind is stored.
+	 */
+	localApiLanExportCertScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LanCertDto>("local_api_lan_export_cert_scoped", { sessionToken }, options),
+	/**
 	 *  Register a webhook endpoint bound to one store (ADR-89 D9).
 	 *  Active on creation, under the tier cap (Pro 5 / Premium+
 	 *  20 active per store; below Pro refuses). The signing secret
@@ -7815,10 +7840,159 @@ export type KeyRotationStatus_Serialize = {
 	age_days: number | null,
 };
 
+/**
+ *  Exported certificate material (public): PEM plus the
+ *  fingerprint pair, so the panel can offer copy/download and
+ *  visual comparison from one payload.
+ */
+export type LanCertDto = {
+	/**  Certificate PEM (`curl --cacert` material; no key). */
+	certPem: string,
+	/**  Grouped SHA-256 fingerprint. */
+	fingerprint: string,
+	/**  Fingerprint as lowercase hex. */
+	fingerprintSha256: string,
+	/**  Certificate expiry (RFC 3339). */
+	certExpiresAt: string,
+};
+
 /**  Arguments for approve/reject: the pending device key. */
 export type LanPeerKeyArgs = {
 	/**  Device static public key, hex. */
 	key: string,
+};
+
+/**
+ *  LAN status on the IPC wire (camelCase). Never carries the TLS
+ *  private key or the per-install secret; the certificate PEM is
+ *  the separate export door's payload, not status ballast.
+ */
+export type LanStatusDto = LanStatusDto_Serialize | LanStatusDto_Deserialize;
+
+/**
+ *  LAN status on the IPC wire (camelCase). Never carries the TLS
+ *  private key or the per-install secret; the certificate PEM is
+ *  the separate export door's payload, not status ballast.
+ */
+export type LanStatusDto_Deserialize = {
+	/**  Persisted intent (`local_api.lan_enabled`). */
+	enabled: boolean,
+	/**  Whether the LAN listener is currently bound. */
+	running: boolean,
+	/**
+	 *  Entered bind literal, when one is stored (never the
+	 *  suggestion silently adopted — D2).
+	 */
+	bind?: string | null,
+	/**  Configured LAN port. */
+	port: number,
+	/**
+	 *  Default-route address offered as a prefill, or `None`.
+	 *  A suggestion only: not persisted, not bound, until the
+	 *  operator confirms it into `bind`.
+	 */
+	suggestedBind?: string | null,
+	/**  Base URL while running, e.g. `https://192.168.1.50:3100/api/v1`. */
+	baseUrl?: string | null,
+	/**
+	 *  Store the LAN listener serves (the running handle's, else
+	 *  the persisted selection the next start will serve).
+	 */
+	storeId: string,
+	/**
+	 *  Grouped SHA-256 fingerprint for visual comparison, or
+	 *  `None` when no identity exists yet. A status read never
+	 *  generates an identity.
+	 */
+	fingerprint?: string | null,
+	/**  Fingerprint as lowercase hex, for pinning clients. */
+	fingerprintSha256?: string | null,
+	/**  Certificate expiry (RFC 3339), when an identity exists. */
+	certExpiresAt?: string | null,
+	/**  `none` / `ok` / `warning90` / `warning30` / `expired` (D3). */
+	certExpiryState: string,
+	/**
+	 *  Why the stored identity could not be read, when it exists
+	 *  but is corrupt (rotation is the remedy).
+	 */
+	identityError?: string | null,
+	/**
+	 *  Last start failure this process saw, when LAN is enabled
+	 *  but not running because a start refused.
+	 */
+	lastError?: string | null,
+	/**  Effective tier key (`free` / `plus` / `pro` / …). */
+	tier: string,
+	/**  `none` / `read` / `read_write` (D10). */
+	tierAccess: string,
+	/**
+	 *  Why the tier refuses what it refuses, naming the remedy;
+	 *  `None` on Pro+ where nothing is tier-refused.
+	 */
+	tierRefusal?: string | null,
+};
+
+/**
+ *  LAN status on the IPC wire (camelCase). Never carries the TLS
+ *  private key or the per-install secret; the certificate PEM is
+ *  the separate export door's payload, not status ballast.
+ */
+export type LanStatusDto_Serialize = {
+	/**  Persisted intent (`local_api.lan_enabled`). */
+	enabled: boolean,
+	/**  Whether the LAN listener is currently bound. */
+	running: boolean,
+	/**
+	 *  Entered bind literal, when one is stored (never the
+	 *  suggestion silently adopted — D2).
+	 */
+	bind: string | null,
+	/**  Configured LAN port. */
+	port: number,
+	/**
+	 *  Default-route address offered as a prefill, or `None`.
+	 *  A suggestion only: not persisted, not bound, until the
+	 *  operator confirms it into `bind`.
+	 */
+	suggestedBind: string | null,
+	/**  Base URL while running, e.g. `https://192.168.1.50:3100/api/v1`. */
+	baseUrl: string | null,
+	/**
+	 *  Store the LAN listener serves (the running handle's, else
+	 *  the persisted selection the next start will serve).
+	 */
+	storeId: string,
+	/**
+	 *  Grouped SHA-256 fingerprint for visual comparison, or
+	 *  `None` when no identity exists yet. A status read never
+	 *  generates an identity.
+	 */
+	fingerprint: string | null,
+	/**  Fingerprint as lowercase hex, for pinning clients. */
+	fingerprintSha256: string | null,
+	/**  Certificate expiry (RFC 3339), when an identity exists. */
+	certExpiresAt: string | null,
+	/**  `none` / `ok` / `warning90` / `warning30` / `expired` (D3). */
+	certExpiryState: string,
+	/**
+	 *  Why the stored identity could not be read, when it exists
+	 *  but is corrupt (rotation is the remedy).
+	 */
+	identityError: string | null,
+	/**
+	 *  Last start failure this process saw, when LAN is enabled
+	 *  but not running because a start refused.
+	 */
+	lastError: string | null,
+	/**  Effective tier key (`free` / `plus` / `pro` / …). */
+	tier: string,
+	/**  `none` / `read` / `read_write` (D10). */
+	tierAccess: string,
+	/**
+	 *  Why the tier refuses what it refuses, naming the remedy;
+	 *  `None` on Pro+ where nothing is tier-refused.
+	 */
+	tierRefusal: string | null,
 };
 
 /**  JSON representation of a Legal Entity returned to the front-end. */
