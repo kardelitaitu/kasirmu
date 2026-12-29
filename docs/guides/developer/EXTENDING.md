@@ -15,7 +15,7 @@ status of each (what is live today vs. wired-but-not-started).
 | You want to… | Surface | Status |
 |---|---|---|
 | Change discounts / tax / order validation **inside** the register flow | Lua plugin (`crates/kasirmu-lua` + `crates/kasirmu-plugin`) | Stable — see [plugin-guide.md](./plugin-guide.md) |
-| Read/write products, stock, sales, rates from an **external process** (KDS, scanner, dashboard, sync job) | REST API (`crates/kasirmu-api`) | Live on **cloud-server**; on the **desktop app** it runs loopback-only behind Settings → Local API (off by default, §2.1); tablet: not started |
+| Read/write products, stock, sales, rates from an **external process** (KDS, scanner, dashboard, sync job) | REST API (`crates/kasirmu-api`) | Live on **cloud-server**; on the **desktop app** it runs loopback behind Settings → Local API (off by default, §2.1), with an optional keys-only TLS listener for the shop LAN (§7.8); tablet: not started |
 | Batch maintenance against the local SQLite DB (migrations, backup, import/export, CRUD) | `kasir` CLI (`crates/kasirmu-cli`) | Internal-only for beta (ADR-79 G7.4) — see [kasirmu-cli README](../../../crates/kasirmu-cli/README.md) |
 | Drive custom hardware (printer, scanner, drawer, display) | Rust HAL traits (`crates/kasirmu-hal`) | Stable — plugin-guide §HAL |
 | Call the app's internals (Tauri IPC commands — the current surface is **516 distinct commands: 508 registered in the desktop shell, 428 in the tablet**, re-measured 2026-12-30 (was 509/501/428 on 2026-12-29)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=508 tablet=428 distinct=516`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-30 from the checker's own first line: 508 + 428 − 516) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
@@ -25,14 +25,14 @@ status of each (what is live today vs. wired-but-not-started).
 - **Format:** JSON over HTTP. OpenAPI 3.1 document served live (§2.3).
 - **Base path:** `/api/v1/` — breaking changes ship under a new prefix; the
   old version stays ≥ 6 months (policy stated in the OpenAPI `info.description`).
-- **Auth:** JWT bearer (`Authorization: Bearer <token>`), HS256 (§4). On the desktop local mount only, a named API key (`Authorization: Bearer kasir_…`, ADR-87 D4) is also accepted, branched before JWT validation: permissions always `Some(list)` (never legacy full access, never a terminal identity), bound to one store and refused `invalid_token` on any other served store; revoked keys answer `token_revoked`, expired `token_expired`, unknown/malformed/wrong-store `invalid_token` (no store oracle). There is no HTTP mint door: keys are created, listed, and revoked only from the desktop app (Settings → Local API keys panel, backed by IPC doors gated `settings:edit` for create/revoke and `settings:read` for list, store-scoped and audited; the plaintext is shown once). Rotating the install secret revokes every live key; keys never travel in backups/restores (copies are stripped), and key-authenticated writes audit the `key_id`. Cloud/standalone mounts refuse `kasir_…` bearers `invalid_token`.
+- **Auth:** JWT bearer (`Authorization: Bearer <token>`), HS256 (§4). On the desktop local mounts only (loopback, and the LAN listener of §7.8 where it is the **only** accepted credential), a named API key (`Authorization: Bearer kasir_…`, ADR-87 D4) is also accepted, branched before JWT validation: permissions always `Some(list)` (never legacy full access, never a terminal identity), bound to one store and refused `invalid_token` on any other served store; revoked keys answer `token_revoked`, expired `token_expired`, unknown/malformed/wrong-store `invalid_token` (no store oracle). There is no HTTP mint door: keys are created, listed, and revoked only from the desktop app (Settings → Local API keys panel, backed by IPC doors gated `settings:edit` for create/revoke and `settings:read` for list, store-scoped and audited; the plaintext is shown once). Rotating the install secret revokes every live key; keys never travel in backups/restores (copies are stripped), and key-authenticated writes audit the `key_id`. Cloud/standalone mounts refuse `kasir_…` bearers `invalid_token`.
 
 ### 2.1 Where it runs today
 
 | Host | What it serves | Evidence |
 |---|---|---|
 | **Cloud server** (`kasirmu-cloud`, the unified deployment) | The full surface: `kasirmu-api` router + sync + webhooks + docs + metrics | `apps/cloud-server/src/main.rs` `build_router()` merges `kasirmu_api::router(...)` with `sync_router`, `webhooks_router`, `docs_router` |
-| **Desktop app** (`kasirmu-app`) | The `kasirmu-api` router **only**, bound to `127.0.0.1` (default port 3099), **off by default** — enable in Settings → Local API. Tokens are minted in that panel; the server signs with a per-install secret generated on first enable | `crates/kasirmu-local-api/src/lib.rs` — the server lives in its own crate so a headless binary can start it without the Tauri shell (it embeds `kasirmu_api::router()`; it never calls `serve()`, which binds 0.0.0.0). `apps/desktop-tauri/src/local_api.rs` is now a 10-line re-export shim (`pub use kasirmu_local_api::*;`) |
+| **Desktop app** (`kasirmu-app`) | The `kasirmu-api` router **only**, on up to two listeners, both **off by default** — enable in Settings → Local API: loopback bound to `127.0.0.1` (default port 3099), and the optional LAN listener (§7.8, ADR-88) bound to one entered private IP literal over TLS (default port 3100, keys-only). Tokens and named keys are minted in that panel; the server signs with a per-install secret generated on first enable | `crates/kasirmu-local-api/src/lib.rs` (loopback) and `crates/kasirmu-local-api/src/lan.rs` (LAN) — the servers live in their own crate so a headless binary can start them without the Tauri shell (they embed `kasirmu_api::router()`; neither calls `serve()`, which binds 0.0.0.0). `apps/desktop-tauri/src/local_api.rs` is now a 10-line re-export shim (`pub use kasirmu_local_api::*;`) |
 | **Tablet app** | Nothing yet — no `local_api` module | grep `local_api` → no module outside `apps/desktop-tauri`; the only tablet hits are the `local_api.*` settings-key names in its settings tests (`apps/mobile-tauri/src/commands/settings_tests.rs:606`) |
 
 Production cloud origin: **`https://license.kasir.mu`** — the canonical name of the
@@ -49,7 +49,7 @@ panel shows the base URL (`http://127.0.0.1:3099/api/v1` by default) and
 mints scoped tokens (dashboard preset by default, §4.1C) and named API keys for your scripts. Differences from the cloud
 deployment, by design:
 
-- **loopback-only** bind — nothing on your LAN can reach it;
+- the loopback listener binds `127.0.0.1` only — nothing on your LAN can reach **it**; LAN reachability is the separate, default-off, keys-only TLS listener of §7.8, never a widened loopback bind;
 - it serves **one store's database at a time** — by default the
   **primary store**, the same `store-{id}.sqlite` file the register
   reads (resolved via `locations.is_primary` in the **global** DB — `primary_store_id()`
@@ -70,11 +70,14 @@ deployment, by design:
   and for **legacy** (unscoped) master-data writes — a scoped token or
   named API key needs no admin key on grantable writes (§5.2). It lives
   in the settings table and is deliberately not shown in the UI;
-- **LAN exposure is not available on the local API yet, and local
-  outbound webhooks are contract-first.** Both are ADR-87 Phase 3
-  (ADR-88/89): the LAN groundwork has landed (TLS identity, keys-only
-  listener, rate limiting, audit) but no app path starts that listener
-  yet, so there is no documented LAN bind to build against. For
+- **LAN exposure is available as its own listener** (ADR-88,
+  §7.8): default-off, TLS-only, bound to one entered private IP
+  literal (default port 3100), named `kasir_…` keys only, with
+  fingerprint/PEM pairing, per-peer rate limiting, and the D10 tier
+  gate. It auto-starts on boot when left enabled, independently of
+  the loopback server. mDNS discovery is not implemented yet, so
+  clients build against the entered IP address. **Local outbound
+  webhooks are contract-first** (ADR-89): for
   webhooks, the registry, transactional capture, and delivery engine
   have landed and §7.7 documents the receiver contract, but the
   desktop daemon spawn and Settings UI wiring land next — until then
@@ -119,7 +122,7 @@ operation carries `x-oz-scope`:
 - `"cloud"` — cloud-server-only;
 - `"local"` — desktop local API only (never served by the cloud; the route answers 404 there).
 
-Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). A third, LAN document (`lan_spec`, ADR-88 D5) is served key-gated by the LAN listener when it is started, but no app path starts that listener yet, so it is not yet a documented bind: it subtracts every operation a named key cannot reach, stamps `x-admin-key`/`x-legacy-full-access` false throughout, advertises `apiKeyAuth` only, and classes grantable writes `grantable-write` and the key-gated spec itself `key-gated-spec`. **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
+Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). A third, LAN document (`lan_spec`, ADR-88 D5) is served key-gated by the LAN listener when LAN mode is enabled (§7.8): it subtracts every operation a named key cannot reach, stamps `x-admin-key`/`x-legacy-full-access` false throughout, advertises `apiKeyAuth` only, and classes grantable writes `grantable-write` and the key-gated spec itself `key-gated-spec`. **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
 
 Scripts can therefore discover from the running server which surface
 they are talking to. Drift-guard tests in `openapi_tests.rs` (spec 0047)
@@ -1091,6 +1094,281 @@ running both cloud (§7.4) and local endpoints for one store gets
 each event twice under different type names and ids — run one
 surface per receiver, or dedupe on entity id across both.
 
+### 7.8 LAN access (desktop surface, ADR-88)
+
+LAN mode is a **second listener beside loopback**, for an
+integration host that is not the register — an accounting sync on
+the back-office PC, a stock feed from a warehouse machine. It is
+**off by default**, speaks **TLS only** (there is no plain-HTTP LAN
+mode and no redirect listener), binds **exactly one entered private
+IP literal** on its own port (default **3100**; loopback keeps
+`127.0.0.1:3099`), and accepts **named `kasir_…` API keys only**.
+Either listener can run without the other, and LAN mode auto-starts
+on boot when it was left enabled, independently of the loopback
+server. Do not forward the LAN port from the internet: this surface
+is designed for the shop network, and port-forwarding exposes it
+against that intent. Keep customer Wi-Fi on a separate segment
+where you can — anyone on the shop network can reach the TLS door,
+so keys must stay secret even though they are scoped and revocable.
+
+**Enable it (operator, once).**
+
+1. In Settings → System → **Local API**, create a named API key with
+   the least-privilege preset the integration needs (§7.6). The
+   plaintext is shown once; store it in the integration host's
+   secret manager. The key is bound to the served store.
+2. In the **LAN access** panel in the same section, tick **Enable
+   LAN access**, enter the register's private IP address on the shop
+   network (RFC 1918 IPv4, or an IPv6 unique-local address), and
+   confirm the port (default 3100). The panel may *suggest* the
+   default-route address, but the suggestion is **never auto-adopted**
+   — nothing is bound or saved until the operator confirms or
+   replaces it, because the default-route interface is not
+   necessarily the shop-LAN interface. Save.
+3. Validation is fail-closed at save and again at start: a public,
+   loopback, unspecified (`0.0.0.0` / `::`), multicast, link-local,
+   CGNAT or hostname bind is refused with the reason named; the port
+   must be `1024..=65535` and collide with neither the loopback port
+   nor the terminal channel's 9180; and the bind address must
+   currently belong to a local interface. If DHCP later moves the
+   register, LAN mode fails closed and Settings shows the error — it
+   never falls back to another interface, a wider bind, or plain
+   HTTP. Give the register a DHCP reservation so the address (and
+   the certificate below) stays put.
+4. Allow the app through the OS firewall if prompted (see
+   "If clients cannot connect" below), then export the certificate
+   PEM from the panel and pair the client (next paragraph) before
+   the first request.
+
+**Pairing: verify the self-signed certificate, never skip
+verification.** On first enable the app generates a self-signed
+certificate (five-year validity; subject alternative names are
+exactly the bind IP and `kasirmu.local` — no store or terminal
+identity). The panel shows its SHA-256 fingerprint grouped for
+visual comparison and offers the certificate PEM to copy or
+download. Transfer the PEM to the integration host and check it
+against the fingerprint shown in Settings **before** trusting it:
+
+```bash
+openssl x509 -in kasirmu-lan.pem -noout -fingerprint -sha256
+# compare character-for-character with the fingerprint in Settings;
+# on any mismatch, stop — you do not have this register's certificate
+```
+
+Then verify every request against that PEM (`curl --cacert`, an
+`ssl` context with `cafile=`, Node's `ca:` option — recipes below).
+Never use `curl -k`, `verify=False`, or `rejectUnauthorized: false`:
+with verification off, anyone on the segment can impersonate the
+register and collect keys and sales data, which is plain HTTP with
+extra steps. There is no accept-invalid-certificates switch to turn
+on instead; the verifying path is the only path. Expiry warnings
+appear in Settings at 90 and 30 days, and an expired certificate
+refuses to start LAN mode rather than training integrators to click
+past it.
+
+**Keys only — what is refused, and how.** Scope decides what a key
+may do exactly as on loopback (§5, §7.6); there is no LAN-specific
+scope vocabulary, and no `X-Admin-Key` is needed or accepted as a
+factor. The refusals an integrator will actually meet:
+
+| Request | Answer |
+|---|---|
+| Named `kasir_…` key, in scope, in tier | served (same routes/shapes as loopback, daily summary included) |
+| Any JWT — legacy full-access, scoped, or terminal token | `401 invalid_token`, refused before JWT validation; a token minted for loopback or cloud gains nothing here |
+| No credential, unknown/malformed key, or a key bound to another store | `401 invalid_token` (no store oracle) |
+| Revoked / expired key | `401 token_revoked` / `401 token_expired` |
+| Key lacking a required scope key | `403 insufficient_scope`, naming the missing keys in `required` — fix the preset, do not retry |
+| Below the D10 tier (below) | `403 lan_tier_required`, naming the remedy |
+| Admin/mint/health paths (`POST /api/v1/tokens`, terminal register, settings, `GET /api/v1/health`) | `404` — those routes are not registered on this mount at all, so no configuration slip can expose them |
+| `Host` other than the bind IP or `kasirmu.local` | `400 invalid_host`, before routing |
+| Over the per-peer rate limit | `429 rate_limited` with `Retry-After` (below) |
+
+The OpenAPI document for exactly this surface is key-gated here
+(unlike loopback): `GET https://<bind>:3100/api/openapi.json` with
+the key and `--cacert`. Liveness is an authenticated read (any
+in-scope list endpoint); there is deliberately no public health
+route for an unauthenticated probe to learn from.
+
+**Tier (ADR-88 D10 — a vetoable commercial default; pricing pages
+are not yet updated, so do not quote this as a pricing promise).**
+The free plan cannot enable LAN mode, and every LAN request refuses
+`403 lan_tier_required` if entitlement lapses to free or becomes
+unreadable. A paid plan below Pro (Plus) gets **LAN reads**;
+grantable writes refuse `403 lan_tier_required` while reads
+continue. Pro and above get reads and writes, still bounded by each
+key's scope — tier never widens a key. Enforcement is per request,
+so a downgrade takes effect without a restart.
+
+**Rate limits and `429` handling.** Two per-peer-IP token buckets,
+keyed on the socket peer only — `X-Forwarded-For` / `X-Real-IP` are
+ignored, so do not put a proxy in front of this listener (every
+client behind it would share one bucket and one audit peer). The
+pre-auth bucket allows a burst of 60 and refills at 300/minute; the
+auth-failure bucket allows 20 failures per 5 minutes, so a revoked
+key fails visibly instead of hammering. Shed requests answer
+`429 {"error":"rate_limited", …}` with a `Retry-After` in seconds.
+A `429` here means the request was shed **before** authentication
+and the handler, so it was not applied and retrying after the
+interval is safe; honour `Retry-After`, cap your wait, add jitter,
+and bound the attempts (the Python/Node recipes do this). A `403`
+or `401` is never a retry signal — fix the key, preset, or plan.
+Write-audit rows carry the key id, peer IP, and surface, and LAN
+security events (enable/disable, start failure, certificate
+rotation, auth-failure bursts in aggregated form) are audited, so
+"which key, from where" is answerable after the fact.
+
+**Host header and `kasirmu.local`.** Clients must send `Host`
+naming the bind IP literal or `kasirmu.local` (port optional,
+trailing dot accepted) — which is exactly what HTTP libraries send
+automatically when the URL uses one of those names, so do not
+override `Host`, and do not front the listener with a reverse proxy
+under some other name: it will answer `400 invalid_host`. The bind
+IP is the primary address: it is in the certificate, and it needs
+no name resolution. `kasirmu.local` is also in the certificate, but
+nothing in the app resolves or advertises that name for you —
+**mDNS discovery is not implemented yet** (ADR-88 Slice 7 is
+optional and has not landed), so `kasirmu.local` only works if the
+client's own mDNS stack or hosts file resolves it to the register.
+Build against the IP; treat the name as a convenience where your
+network already provides it.
+
+**Rotation, store switch, and what breaks.** Rotating the
+**certificate** in Settings (behind a confirm that says every LAN
+client must pair again) presents a new fingerprint and PEM: update
+every client, or it stops connecting — that breakage is the point.
+Changing the bind address to one the certificate does not name
+likewise refuses to start until you rotate. Rotating the **install
+secret** is different: it revokes every named API key (mint fresh
+ones) and restarts a running LAN listener onto the new secret, but
+the certificate and fingerprint are unchanged, so paired clients
+keep verifying. Switching the served store also restarts the LAN
+listener onto the new store; keys bound to the old store then
+refuse `invalid_token`, as they should. A restored backup presents
+a new certificate identity and no live keys — re-pair and re-mint,
+exactly as for a new register.
+
+**If clients cannot connect.** First check Settings: LAN access
+shows whether the listener is running and the last error (a DHCP
+move is the usual cause — update the LAN address and save; if the
+address changed, expect to rotate the certificate and re-pair).
+Then the OS firewall on the register machine:
+
+- **Windows:** allow this app on **private** networks when the
+  firewall prompt appears (not public networks).
+- **macOS:** allow Local Network access for this app in system
+  settings, and allow incoming connections if the firewall asks.
+- **Linux:** no prompt is expected; open the LAN port to the shop
+  subnet only, for example with ufw (adjust the subnet and port):
+  `sudo ufw allow from 192.168.1.0/24 to any port 3100 proto tcp`.
+
+A TLS verification error is not a firewall problem and is never
+fixed by disabling verification: re-export the PEM and compare its
+fingerprint with Settings (above).
+
+**Recipes.** Each assumes `KASIR_KEY` holds a named key (an
+`accounting` preset key for this read), `kasirmu-lan.pem` is the
+exported, fingerprint-checked certificate, and the base is the
+entered bind address — replace `192.168.1.50` with yours. The §7.6
+recipes carry over unchanged apart from the base URL and the TLS
+verification material; writes additionally need the Pro tier above.
+
+```bash
+KASIR_LAN_BASE="${KASIR_LAN_BASE:-https://192.168.1.50:3100/api/v1}"
+KASIR_LAN_PEM="${KASIR_LAN_PEM:-kasirmu-lan.pem}"
+# --cacert pins verification to the paired certificate; never add -k.
+# -D - shows response headers: on 429, wait the Retry-After seconds
+# and re-run (the request was shed before the handler, so re-running
+# is safe). 401/403 bodies name the fix; do not retry those.
+curl -sS -D - --cacert "$KASIR_LAN_PEM" \
+  "$KASIR_LAN_BASE/sales?since=2026-12-29T00:00:00Z&limit=500" \
+  -H "Authorization: Bearer $KASIR_KEY"
+```
+
+```python
+import json, os, random, ssl, sys, time, urllib.error, urllib.request
+
+BASE = os.environ.get("KASIR_LAN_BASE", "https://192.168.1.50:3100/api/v1")
+KEY = os.environ["KASIR_KEY"]  # named kasir_… key, shown once in Settings
+PEM = os.environ.get("KASIR_LAN_PEM", "kasirmu-lan.pem")
+
+# Verify against the paired certificate only. check_hostname stays
+# on, so the bind IP (or kasirmu.local) must match the certificate
+# SANs. Never verify=False / CERT_NONE.
+CTX = ssl.create_default_context(cafile=PEM)
+
+def get(path):
+    req = urllib.request.Request(
+        f"{BASE}{path}", headers={"Authorization": f"Bearer {KEY}"})
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, context=CTX) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            body = json.load(e)
+            if e.code == 429 and attempt < 3:
+                wait = min(int(e.headers.get("Retry-After", "5")), 60)
+                time.sleep(wait + random.uniform(0, 1))  # jitter, then retry
+                continue
+            if e.code == 403 and body.get("error") == "lan_tier_required":
+                sys.exit(f"tier refusal: {body.get('message')}")
+            if e.code == 403 and body.get("error") == "insufficient_scope":
+                sys.exit(f"key lacks scope, missing: {body.get('required')}")
+            raise
+
+page = get("/sales?since=2026-12-29T00:00:00Z&limit=500")
+print(len(page["sales"]), "sales; has_more:", page["has_more"])
+```
+
+```js
+// Save as .mjs (or use a module project). No dependencies.
+import { readFileSync } from "node:fs";
+import { request } from "node:https";
+
+const BASE = process.env.KASIR_LAN_BASE ?? "https://192.168.1.50:3100/api/v1";
+const KEY = process.env.KASIR_KEY; // named kasir_… key, shown once
+const PEM = process.env.KASIR_LAN_PEM ?? "kasirmu-lan.pem";
+// ca pins verification to the paired certificate; rejectUnauthorized
+// stays true. Never set it to false.
+const CA = readFileSync(PEM);
+
+function getOnce(path) {
+  const url = new URL(BASE + path);
+  return new Promise((resolve, reject) => {
+    const req = request(url, {
+      ca: CA,
+      rejectUnauthorized: true,
+      headers: { Authorization: `Bearer ${KEY}` },
+    }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => resolve({
+        status: res.statusCode,
+        retryAfter: Number(res.headers["retry-after"] ?? 5),
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+      }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+for (let attempt = 0; ; attempt++) {
+  const { status, retryAfter, body } = await getOnce(
+    "/sales?since=2026-12-29T00:00:00Z&limit=500");
+  if (status === 200) {
+    console.log(body.sales.length, "sales; has_more:", body.has_more);
+    break;
+  }
+  if (status === 429 && attempt < 3) {
+    const wait = Math.min(retryAfter, 60) + Math.random(); // jitter
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    continue;
+  }
+  // 401/403 are fix-the-key/preset/plan signals, never retry signals.
+  throw new Error(`${status} ${body.error}: ${body.message ?? ""}`);
+}
+```
+
 ## 8. Lua plugins (in-process scripting)
 
 For rules that must run **inside** the sale flow (discounts, per-line tax,
@@ -1122,9 +1400,10 @@ Documented so scripts don't build on sand:
    UI's connection path and never touches the global identity DB);
    `POST /api/v1/users` is therefore not the register's account store
    (see §2.2). API writes are audited into the served store's
-   `audit_log`. Loopback-only today: LAN exposure is the separate keys-only TLS
-   listener of ADR-88 (not the `lan_server` PSK channel), not yet a
-   documented bind (§2.1).
+   `audit_log`. Loopback is the default bind; LAN exposure is the
+   separate keys-only TLS listener of ADR-88 (not the `lan_server`
+   PSK channel), documented in §7.8 — but with no mDNS discovery
+   yet, so clients need the entered IP address.
 2. **Reserved tags without paths** — Orders/Reports/Customers/
    Notifications/Analytics appear in the spec's tag list but declare no
    operations.
@@ -1133,13 +1412,18 @@ Documented so scripts don't build on sand:
    the push commits (a crash in that window loses the fan-out, not the
    data); no per-endpoint delivery history UI yet (outbox rows are the
    record).
-4. **LAN mode is not available yet, and local webhooks are not
-   delivering yet** (ADR-88/89: listener/rate-limit/tier, registry,
+4. **LAN discovery is not available yet, and local webhooks are
+   not delivering yet** (ADR-88/89, LAN part updated 2026-12-30).
+   LAN mode itself is live and documented in §7.8 — listener, TLS
+   identity, rate limiting, tier gate, desktop lifecycle and
+   Settings panel have landed — but the optional mDNS advertiser
+   (ADR-88 Slice 7) has not, so there is no discovery to build
+   against; use the entered IP address. For webhooks, the registry,
    capture, and delivery engine landed; desktop daemon spawn and
    Settings UI wiring land next, and the IPC ping door still answers
-   `delivery_engine_not_yet`) — loopback polling (§7.6) is the live
-   local integration shape today; §7.7 is the receiver contract to
-   build against, but do not build against a LAN bind.
+   `delivery_engine_not_yet` — §7.7 is the receiver contract to
+   build against, and polling (§7.6) remains the live local
+   integration shape for event-like needs.
 5. **utoipa migration** (generating the spec from handler code) is recorded
    in spec 0047 as the eventual permanent fix; deliberately not done yet.
 
