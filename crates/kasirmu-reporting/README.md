@@ -47,8 +47,8 @@ both consumed by both shells: `get_menu_engineering_scoped` at
 `kasirmu_reporting::menu_engineering::MenuEngineeringResult`, and `get_sale_line_margins_scoped`
 at `apps/desktop-tauri/src/commands/reports.rs:85` returns
 `kasirmu_reporting::margin::SaleLineMargin`. Both are registered in the desktop handler list
-(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/app_builder.rs:362` and
-`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/app_builder.rs:363`), and mirrored in the
+(`get_menu_engineering_scoped` at `apps/desktop-tauri/src/app_builder.rs:372` and
+`get_sale_line_margins_scoped` at `apps/desktop-tauri/src/app_builder.rs:373`), and mirrored in the
 tablet shell (`get_menu_engineering_scoped` at `apps/mobile-tauri/src/app_builder.rs:296` and
 `get_sale_line_margins_scoped` at `apps/mobile-tauri/src/app_builder.rs:297`).
 
