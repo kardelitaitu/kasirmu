@@ -954,6 +954,51 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun unicodeWhitespaceDoesNotHideRejectPhrases() {
+        // Bank notifications carry NBSP and friends as word
+        // separators (the amount guards and the bus normalize
+        // already treat them so), but the keyword scan matched
+        // reject phrases with ASCII spaces only: a negated or
+        // outgoing text joining its reject phrase with NBSP, an
+        // em space, or a zero-width space still contained the
+        // payment keywords ("qris", "diterima", "berhasil") and
+        // read as money arriving, auto-confirming a pending sale
+        // against money that never arrived or already left.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 tidak\u00A0diterima",
+            "Pembayaran QRIS Rp 50.000 tidak\u200Bditerima",
+            "QRIS Rp 50.000 belum\u2003masuk",
+            "Anda\u00A0membayar Rp 50.000. Transaksi berhasil.",
+            "Transfer Rp 50.000 ke\u00A0BUDI berhasil",
+            "Pembayaran QRIS Rp 50.000 ke\u2003TOKO MAJU berhasil"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "com.bca",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // The same normalization recognises an incoming phrase
+        // joined by NBSP, and a settled text using "tidak" for
+        // something else still parses.
+        val settled = QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "Transfer\u00A0masuk Rp 50.000 dari BUDI SANTOSO",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+        assertNotNull(QrisNotificationParser.parse(
+            packageName = "com.bca",
+            title = null,
+            content = "QRIS masuk Rp 50.000 diterima, tidak ada biaya admin",
+            postTime = 1726400000000L
+        ))
+    }
+
+    @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(
             packageName = "com.whatsapp",

@@ -291,7 +291,20 @@ object QrisNotificationParser {
         content: String,
         postTime: Long = System.currentTimeMillis()
     ): ParsedQrisPayment? {
-        val lowerContent = content.lowercase()
+        // Keyword phrases are spelled with ASCII spaces, but bank
+        // notifications join words with NBSP and friends (and
+        // zero-width format characters hide inside words): scan a
+        // copy with every Unicode-whitespace/format run collapsed
+        // to one space, or "tidak\u00A0diterima" evades the reject
+        // list while still containing "diterima". Amount and
+        // sender extraction keep the original text -- their
+        // guards already treat those characters as separators,
+        // and rawText identity must stay byte-faithful. Collapsing
+        // newlines can only widen a refusal (the outgoing clause
+        // window), never create a payment the phrases do not say.
+        val lowerContent = content
+            .replace(Regex("[\\s\\p{Z}\u00AD\u200B-\u200D\u2060\uFEFF]+"), " ")
+            .lowercase()
 
         // Exact match on the package as Android reports it: lowercasing
         // first would admit case-variant spoofs (`COM.BCA` is not
