@@ -16987,3 +16987,28 @@ apps/desktop-tauri/src/commands/health.rs 0/90 (0.0%) -> 52/90 (57.8%), 9/9 gree
 A tablet suite is not a portable unit: filter its tests by which helpers they reference before copying, or the port spends its budget deleting device-specific fixtures. And check the command signature for a concrete AppHandle BEFORE planning AppHandle-taking doors - the mock runtime cannot reach them, so the only honest move is to record the boundary.
 
 Commit: test(coverage): port the portable health doors and probe the host reads.
+## Round 309 - the seven fiscal doors, driven through their gates
+
+Goal round 46. fiscal.rs was 0/92. The tablet suite is NOT a door suite at all: its five cases exercise a LOCAL run_upsert copy against a raw connection (a leftover from before the bodies moved to kasirmu_bridge::fiscal), so porting it would have covered none of the seven commands. It was used only for the store-level truth it pins (upsert never touches the counter; a reconfiguration must not gap the series; an unknown reset_period is a typed refusal) and the doors were driven fresh.
+
+### What landed
+
+Four cases over the flow_state fixture (store db opened through StoreDatabaseManager, provisioned baseline rebuilt, owner and a sales:view-only lite role seeded):
+
+1. upsert -> get -> list -> list_for_entity all report one and the same series, and an unconfigured kind reads None. Proves the four reads resolve the SAME store the write resolved.
+2. reconfiguration keeps the live counter (41 after a raw UPDATE) while prefix/padding/reset move; an unknown reset_period is refused with the message naming reset_period; negative padding is a typed core error.
+3. list_fiscal_schemes is sorted by (legal entity, scheme code) and an unknown token is InvalidSession.
+4. gates: the lite role (sales:view only) is PermissionDenied on all five settings-gated doors AND on issue_tax_invoice (sales:process), while get_sale_statutory_number answers None for sales:view.
+
+### Traps
+
+- The global db roles table is (id, name, description, permissions) — there is NO code column and the JSON column is named permissions, not permissions_json. A store-db shaped INSERT fails with "table roles has no column named code".
+- A template pass dropped the escaped quotes in the permissions JSON again (the round-38 lesson recurring): the file must carry '["sales:view"]' with the backslashes literally present.
+- issue_tax_invoice needs sales:process, not sales:view — the first version of the gate test expected a typed core error and got PermissionDenied. Only get_sale_statutory_number is reachable for a sales:view role.
+- Heterogeneous Ok types cannot share one [result, ...] array for matches!; assert each door separately.
+
+### Measured
+
+apps/desktop-tauri/src/commands/fiscal.rs 0/92 (0.0%) -> 85/92 (92.4%), 4/4 green. The seven dark lines are the per-door decorator/signature lines 27, 53, 74, 90, 114, 129, 145. Report /Volumes/External/kasirmu-tmp/fiscal46.json.
+
+Commit: test(coverage): drive the seven fiscal doors through their gates.

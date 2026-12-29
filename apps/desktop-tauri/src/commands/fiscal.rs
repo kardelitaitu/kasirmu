@@ -154,3 +154,7 @@ pub async fn get_sale_statutory_number_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "fiscal_tests.rs"]
+mod tests;
