@@ -6,9 +6,155 @@
 //! surfaces off by default, enabled via Settings → Local API, with
 //! independent toggles; boot failure on either is logged and
 //! surfaced in Settings, never blocking startup.
+//!
+//! Also spawns the ADR-89 outbound-webhook delivery daemon
+//! unconditionally: endpoints are independent of the local-API
+//! toggles (a merchant can push webhooks with both listeners
+//! off), the first tick drains immediately on boot, and the
+//! cheap registry check makes the idle tick one indexed query.
 
+use std::path::Path;
+use std::sync::Arc;
+
+use crate::local_api::webhook_doors;
+use crate::local_api::webhooks::delivery::{DeliveryError, DrainReport};
+use crate::local_api::webhooks::sender::{ReqwestSender, Sender, SystemResolver};
 use crate::state::AppState;
 use tauri::Manager;
+
+/// Webhook delivery poll cadence (ADR-89 D7). Capture has no
+/// notify seam into this shell, so delivery latency after a sale
+/// is bounded by this interval; missed ticks skip, never burst.
+pub(crate) const WEBHOOK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// One webhook daemon tick, drivable without Tauri. Opens a
+/// dedicated global connection (never the shell's `state.db`
+/// lock, which must not be held across a network send), cheap-
+/// skips when no endpoints are registered anywhere, else opens
+/// every registered store DB — an unopenable store logs and
+/// skips, the others still drain — and drains with the
+/// configured loopback+LAN own-ports (plus any running-handle
+/// ports the caller supplies) and the licence pause verdict.
+/// `None` is the cheap skip.
+pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
+    global_db_path: &Path,
+    db_manager: &platform_core::StoreDatabaseManager,
+    sender: Arc<S>,
+    extra_own_ports: Vec<u16>,
+) -> Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, String> {
+    let global = crate::local_api::open_global_connection(global_db_path)?;
+    if !webhook_doors::webhook_registry_has_endpoints(&global).map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let store_ids = webhook_doors::registered_store_ids(&global).map_err(|e| e.to_string())?;
+    let mut own_ports = vec![
+        crate::local_api::resolve_port(&global).unwrap_or(crate::local_api::DEFAULT_PORT),
+        crate::local_api::lan::read_lan_settings(&global)
+            .map(|s| s.port)
+            .unwrap_or(crate::local_api::DEFAULT_LAN_PORT),
+    ];
+    for port in extra_own_ports {
+        if !own_ports.contains(&port) {
+            own_ports.push(port);
+        }
+    }
+    let ent_state = {
+        let store = kasirmu_core::db::Store::new(&global);
+        kasirmu_core::entitlements::build_entitlements(
+            &store,
+            kasirmu_core::availability::UsageCounts::default(),
+            true,
+        )
+        .state
+    };
+    let cfg = webhook_doors::drain_config(own_ports, &ent_state);
+    let mut stores = Vec::new();
+    for store_id in &store_ids {
+        match crate::local_api::open_store_connection(db_manager, store_id) {
+            Ok((conn, _path)) => stores.push((store_id.clone(), conn)),
+            Err(e) => {
+                tracing::warn!(error = %e, store_id, "webhook daemon: store db unavailable; skipping store");
+            }
+        }
+    }
+    webhook_doors::drain_webhook_tick_on_thread(global, stores, sender, cfg, chrono::Utc::now())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Spawn the webhook delivery daemon: immediate first drain on
+/// boot (a reopened till delivers its backlog promptly, D7),
+/// then every [`WEBHOOK_POLL_INTERVAL`] with missed ticks
+/// skipped. Detached like every shell daemon — there is no
+/// clean-shutdown hook to join it on; a send interrupted by
+/// process exit is reclaimed by its lease on next boot.
+fn spawn_webhook_daemon(app: &tauri::App) {
+    let state = app.state::<AppState>();
+    let db_path = state.db_path.clone();
+    let db_manager = state.db_manager.clone();
+    let app_handle = app.handle().clone();
+    platform_startup::spawn_daemon("webhook delivery", async move {
+        let sender = Arc::new(ReqwestSender::new(SystemResolver));
+        let mut interval = crate::setup_daemons::daemon_interval(
+            WEBHOOK_POLL_INTERVAL,
+            crate::setup_daemons::FirstTick::Immediate,
+        )
+        .await;
+        loop {
+            interval.tick().await;
+            // Running-handle ports join the configured own-ports
+            // refusal set (port 0 / restart race divergence).
+            let mut extra_ports = Vec::new();
+            {
+                let state = app_handle.state::<AppState>();
+                if let Some(handle) = state.local_api.lock().await.as_ref() {
+                    extra_ports.push(handle.port);
+                }
+                if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
+                    extra_ports.push(handle.port);
+                }
+            }
+            match webhook_daemon_tick(&db_path, &db_manager, Arc::clone(&sender), extra_ports).await
+            {
+                Ok(None) => {}
+                Ok(Some(reports)) => {
+                    for (store_id, report) in reports {
+                        match report {
+                            Ok(report)
+                                if report.materialised > 0
+                                    || report.claimed > 0
+                                    || report.dead_lettered > 0
+                                    || report.cancelled > 0 =>
+                            {
+                                tracing::info!(
+                                    store_id,
+                                    materialised = report.materialised,
+                                    claimed = report.claimed,
+                                    delivered = report.delivered,
+                                    failed = report.failed,
+                                    dead_lettered = report.dead_lettered,
+                                    cancelled = report.cancelled,
+                                    "webhook delivery tick"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    store_id,
+                                    "webhook delivery tick failed for store; others continue"
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "webhook delivery tick failed; retrying next poll");
+                }
+            }
+        }
+    });
+}
 
 /// Decide which image directory the local API server may serve and
 /// write. A relative, empty or "." app cache resolution is refused:
@@ -31,6 +177,10 @@ pub(crate) fn resolve_local_api_image_dir<E: std::fmt::Display>(
 }
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // ── Outbound webhook delivery daemon (ADR-89 D7) ──
+    // Unconditional: independent of both listener toggles.
+    spawn_webhook_daemon(app);
+
     // ── Local REST API servers (loopback + LAN, default off) ──
     // Auto-start each surface when the merchant enabled it in
     // Settings (`local_api.enabled` / `local_api.lan_enabled`).
