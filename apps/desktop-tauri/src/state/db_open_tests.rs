@@ -75,8 +75,6 @@ fn a_path_that_is_a_directory_fails_after_the_whole_retry_budget() {
 
 #[test]
 fn a_blocked_wal_sidecar_is_reported_as_not_writable_by_this_process() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = scratch("unwritable");
     let path = dir.join("store.db");
     // Create a WAL database first, so the journal-mode transition is skipped on
