@@ -71,10 +71,11 @@ deployment, by design:
   named API key needs no admin key on grantable writes (§5.2). It lives
   in the settings table and is deliberately not shown in the UI;
 - **LAN exposure and outbound webhooks are not available on the local
-  API.** Both are ADR-87 Phase 3, queued after the scoped surface and
-  not yet built: today the bind is loopback-only and nothing pushes
-  events to your scripts (poll instead, §7.6.1). Webhooks exist only
-  on the cloud surface (§7.4);
+  API.** Both are ADR-87 Phase 3 (ADR-88/89): internal groundwork has
+  landed (TLS identity, webhook registry/destination validation), but
+  there is no documented LAN bind to build against and nothing pushes
+  events to your scripts today (poll instead, §7.6.1). Webhooks you can
+  register against exist only on the cloud surface (§7.4);
 - no `/api/sync/*` and no Swagger/Scalar UI pages — those
   are cloud-server extras. `GET /api/openapi.json` **is** served: the
   machine-readable contract for exactly this surface, operations
@@ -113,7 +114,7 @@ operation carries `x-oz-scope`:
 - `"cloud"` — cloud-server-only;
 - `"local"` — desktop local API only (never served by the cloud; the route answers 404 there).
 
-Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
+Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). A third, LAN document (`lan_spec`, ADR-88 D5) is generated but not yet served: it subtracts every operation a named key cannot reach, stamps `x-admin-key`/`x-legacy-full-access` false throughout, advertises `apiKeyAuth` only, and classes grantable writes `grantable-write` and the key-gated spec itself `key-gated-spec`. **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
 
 Scripts can therefore discover from the running server which surface
 they are talking to. Drift-guard tests in `openapi_tests.rs` (spec 0047)
@@ -928,8 +929,9 @@ Documented so scripts don't build on sand:
    UI's connection path and never touches the global identity DB);
    `POST /api/v1/users` is therefore not the register's account store
    (see §2.2). API writes are audited into the served store's
-   `audit_log`. Loopback-only: LAN exposure would need the
-   `lan_server` PSK pattern first (§2.1).
+   `audit_log`. Loopback-only today: LAN exposure is the separate keys-only TLS
+   listener of ADR-88 (not the `lan_server` PSK channel), not yet a
+   documented bind (§2.1).
 2. **Reserved tags without paths** — Orders/Reports/Customers/
    Notifications/Analytics appear in the spec's tag list but declare no
    operations.
@@ -938,9 +940,10 @@ Documented so scripts don't build on sand:
    the push commits (a crash in that window loses the fan-out, not the
    data); no per-endpoint delivery history UI yet (outbox rows are the
    record).
-4. **LAN mode and local webhooks do not exist yet** (ADR-87 Phase 3,
-   queued) — loopback polling (§7.6) is the local integration shape
-   today; do not build against a LAN bind or a local event push.
+4. **LAN mode and local webhooks are not available yet** (ADR-88/89
+   groundwork landed; no documented LAN bind, no local delivery) —
+   loopback polling (§7.6) is the local integration shape today; do not
+   build against a LAN bind or a local event push.
 5. **utoipa migration** (generating the spec from handler code) is recorded
    in spec 0047 as the eventual permanent fix; deliberately not done yet.
 
