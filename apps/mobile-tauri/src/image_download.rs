@@ -722,6 +722,7 @@ impl ImageDownloadManager {
                                 }
                             },
                             Err(e) => {
+                                let _ = tokio::fs::remove_file(&tmp).await;
                                 tracing::warn!(hash, error = %e, "image download: write failed");
                             }
                         }
@@ -756,8 +757,25 @@ impl ImageDownloadManager {
         let mut files: Vec<(u128, String, u64)> = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
+            // A crash between the temp write and the rename leaves
+            // `.{hash}.dl-tmp` behind, and nothing else ever retired
+            // it: the scans skip non-`.webp` names and the LRU never
+            // counts it, so each abandoned hash leaked up to 48 KiB
+            // outside the cache budget. Seeding runs before this
+            // process's first download, so no live writer owns these;
+            // retire exactly this module's temp grammar, nothing else.
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.strip_prefix('.'))
+                .and_then(|name| name.strip_suffix(".dl-tmp"))
+                .is_some_and(is_valid_hash16)
+            {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
             // Only content-addressed cache files enter the LRU: a
-            // stray file (temp download, foreign name) must not be
+            // stray file under a foreign name must not be
             // tracked — or later evicted — as if it were an image.
             if path.extension().and_then(|e| e.to_str()) != Some("webp") {
                 continue;

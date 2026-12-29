@@ -170,6 +170,48 @@ fn seed_lru_ranks_a_file_by_its_real_mtime_and_keeps_it() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// A crash between the temp write and the rename (or a failed temp
+/// write) leaves `.{hash}.dl-tmp` behind. Nothing ever retired it: the
+/// seed scan skips non-`.webp` names, the present scan skips it too,
+/// and the LRU never counts it, so each abandoned hash leaked up to
+/// 48 KiB outside the cache budget for the life of the install.
+/// Seeding runs before the first download of the process, so no live
+/// writer owns these files; retire exactly the module's own temp
+/// grammar and nothing else.
+#[test]
+fn seed_lru_retires_crash_leftover_download_temps_and_nothing_else() {
+    let tmp = crate::state::test_scratch_root().join(format!("oz-imgtmp-{}", uuid::Uuid::new_v4()));
+    let img_dir = tmp.join("images");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&img_dir).unwrap();
+
+    let leftover = img_dir.join(".aaaaaaaaaaaaaaaa.dl-tmp");
+    let uppercase = img_dir.join(".BBBBBBBBBBBBBBBB.dl-tmp");
+    let foreign_tmp = img_dir.join(".not-a-hash.dl-tmp");
+    let notes = img_dir.join("notes.txt");
+    let cached = img_dir.join("bbbbbbbbbbbbbbbb.webp");
+    for path in [&leftover, &uppercase, &foreign_tmp, &notes, &cached] {
+        std::fs::write(path, vec![0u8; 16]).unwrap();
+    }
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(1000);
+    mgr.seed_lru(&tmp);
+
+    assert!(
+        !leftover.exists(),
+        "a crash-leftover download temp must be retired at seed time"
+    );
+    assert!(
+        uppercase.exists() && foreign_tmp.exists() && notes.exists(),
+        "only the module's own lowercase hash16 temp grammar may be deleted"
+    );
+    assert!(cached.exists(), "a cached image must survive seeding");
+    assert_eq!(mgr.lru.len(), 1, "only the cached image enters the LRU");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 // ── Missing-set / run_cycle ──────────────────────────────────────────
 
 /// Insert a minimal product row so `set_product_image` finds it.
