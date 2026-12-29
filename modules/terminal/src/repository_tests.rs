@@ -47,8 +47,8 @@ fn get_terminal_inactive() {
 fn get_terminal_with_optional_fields() {
     let conn = fresh();
     conn.execute(
-        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, metadata)
-         VALUES ('t-2', 'POS-2', 'dev-2', 's3cret', 1, '{\"version\":2}')",
+        "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active, last_seen_at, metadata, created_at, updated_at)
+         VALUES ('t-2', 'POS-2', 'dev-2', 's3cret', 1, '2026-01-02T03:04:05Z', '{\"version\":2}', '2025-06-07T08:09:10Z', '2026-03-04T05:06:07Z')",
         [],
     )
     .unwrap();
@@ -57,6 +57,12 @@ fn get_terminal_with_optional_fields() {
     let t = repo.get_terminal("t-2").unwrap().unwrap();
     assert_eq!(t.terminal_secret.as_deref(), Some("s3cret"));
     assert_eq!(t.metadata.as_deref(), Some("{\"version\":2}"));
+    // Each timestamp column projects to its own field: a swapped
+    // projection would present created_at as the heartbeat time a
+    // staleness check reads, or vice versa.
+    assert_eq!(t.last_seen_at.as_deref(), Some("2026-01-02T03:04:05Z"));
+    assert_eq!(t.created_at, "2025-06-07T08:09:10Z");
+    assert_eq!(t.updated_at, "2026-03-04T05:06:07Z");
 }
 
 // ── P3.2/P3.5: the repository is namespace-checked ──────────────────────
