@@ -578,8 +578,21 @@ pub(crate) fn update_on(
 /// was passed. Store-scoped, NotFound shape for another store's
 /// endpoint. Parked deliveries resume on re-enable inside their
 /// age window; events captured while parked are not backfilled
-/// (ADR-89 D4) — that is the daemon's fan-out watermark, not this
-/// row's concern.
+/// (ADR-89 D4). That exclusion is recorded here, in the same
+/// transaction as the flag flip: disabling opens a
+/// `webhook_disabled_intervals` row and re-enabling closes it, so
+/// fan-out can classify events by `occurred_at` whenever it next
+/// runs — disable, capture and re-enable inside one poll window
+/// backfill nothing, and an event captured while active but not
+/// yet fanned out is not lost. Every disable passes through this
+/// seam (operator door and `410` auto-disable alike); licence
+/// pause never calls it and records no interval (D9). Repeating
+/// the current state records nothing new. An endpoint disabled
+/// before the interval ledger existed has no open row: its last
+/// lifecycle edit (`updated_at`, stamped at the disable unless
+/// edited while parked) is the best available interval start, so
+/// the first post-upgrade transition backfills the row from there
+/// rather than leaving the window unrecorded.
 pub(crate) fn set_active_on(
     conn: &Connection,
     store_id: &str,
@@ -596,6 +609,7 @@ pub(crate) fn set_active_on(
             None => None,
         }
     };
+    let before = get_on(conn, store_id, id)?.ok_or(WebhookError::NotFound)?;
     let tx = conn.unchecked_transaction()?;
     let changed = tx.execute(
         "UPDATE webhook_endpoints_local \
@@ -603,11 +617,94 @@ pub(crate) fn set_active_on(
          WHERE id = ?4 AND store_id = ?5",
         rusqlite::params![i64::from(active), reason, fmt_ts(now), id, store_id,],
     )?;
-    tx.commit()?;
     if changed == 0 {
         return Err(WebhookError::NotFound);
     }
+    if active && !before.active {
+        let closed = tx.execute(
+            "UPDATE webhook_disabled_intervals SET disabled_until = ?1 \
+             WHERE endpoint_id = ?2 AND store_id = ?3 \
+               AND disabled_until IS NULL",
+            rusqlite::params![fmt_ts(now), id, store_id],
+        )?;
+        if closed == 0 && before.updated_at < fmt_ts(now) {
+            // Disabled before the ledger existed: record the
+            // window from the last lifecycle edit.
+            tx.execute(
+                "INSERT INTO webhook_disabled_intervals \
+                 (id, endpoint_id, store_id, disabled_from, disabled_until) \
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    uuid::Uuid::new_v4().to_string(),
+                    id,
+                    store_id,
+                    before.updated_at,
+                    fmt_ts(now),
+                ],
+            )?;
+        }
+    } else if !active {
+        let open: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM webhook_disabled_intervals \
+             WHERE endpoint_id = ?1 AND store_id = ?2 \
+               AND disabled_until IS NULL",
+            rusqlite::params![id, store_id],
+            |row| row.get(0),
+        )?;
+        if open == 0 {
+            // A fresh disable starts now; an already-parked
+            // endpoint with no open row was disabled before the
+            // ledger existed, so its window starts at the last
+            // lifecycle edit (clamped against clock skew).
+            let from = if before.active {
+                fmt_ts(now)
+            } else {
+                before.updated_at.min(fmt_ts(now))
+            };
+            tx.execute(
+                "INSERT INTO webhook_disabled_intervals \
+                 (id, endpoint_id, store_id, disabled_from, disabled_until) \
+                 VALUES (?1, ?2, ?3, ?4, NULL)",
+                rusqlite::params![uuid::Uuid::new_v4().to_string(), id, store_id, from],
+            )?;
+        }
+    }
+    tx.commit()?;
     get_on(conn, store_id, id)?.ok_or(WebhookError::NotFound)
+}
+
+/// One recorded disabled window for an endpoint: events with
+/// `occurred_at` in `[from, until)` are excluded from fan-out
+/// (ADR-89 D4); `until` is `None` while still disabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DisabledInterval {
+    /// The endpoint the window belongs to.
+    pub endpoint_id: String,
+    /// When the endpoint was disabled (schema timestamp format).
+    pub from: String,
+    /// When it was re-enabled, or `None` while still disabled.
+    pub until: Option<String>,
+}
+
+/// Every disabled interval recorded for endpoints bound to
+/// `store_id`, oldest first — the fan-out exclusion input.
+pub(crate) fn disabled_intervals_on(
+    conn: &Connection,
+    store_id: &str,
+) -> Result<Vec<DisabledInterval>, WebhookError> {
+    let mut stmt = conn.prepare(
+        "SELECT endpoint_id, disabled_from, disabled_until \
+         FROM webhook_disabled_intervals WHERE store_id = ?1 \
+         ORDER BY disabled_from ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([store_id], |row| {
+        Ok(DisabledInterval {
+            endpoint_id: row.get(0)?,
+            from: row.get(1)?,
+            until: row.get(2)?,
+        })
+    })?;
+    rows.collect::<Result<_, _>>().map_err(WebhookError::from)
 }
 
 /// Rotate the signing secret: a fresh `whsec_...` shown once,
@@ -649,6 +746,14 @@ pub(crate) fn rotate_on(
 /// store-DB side of ADR-89 D4 and lands with the delivery slice.
 pub(crate) fn delete_on(conn: &Connection, store_id: &str, id: &str) -> Result<bool, WebhookError> {
     let tx = conn.unchecked_transaction()?;
+    // The interval ledger has no foreign key (the credential wipe
+    // must never be refused by it), so the delete door removes an
+    // endpoint's windows itself, in the same transaction.
+    tx.execute(
+        "DELETE FROM webhook_disabled_intervals \
+         WHERE endpoint_id = ?1 AND store_id = ?2",
+        rusqlite::params![id, store_id],
+    )?;
     let changed = tx.execute(
         "DELETE FROM webhook_endpoints_local WHERE id = ?1 AND store_id = ?2",
         rusqlite::params![id, store_id],

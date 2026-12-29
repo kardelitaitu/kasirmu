@@ -728,10 +728,12 @@ pub fn drain_config(own_ports: Vec<u16>, state: &SubscriptionLifecycleState) -> 
 /// Whether the registry holds any endpoint at all — the daemon's
 /// cheap check. Deliberately not "any ACTIVE endpoint": a store
 /// whose endpoints are all disabled still needs fan-out to
-/// materialise `cancelled` rows for events captured while
-/// disabled, or re-enabling would backfill them (D4). With no
-/// endpoints anywhere there is nothing to materialise, claim, or
-/// sweep, and the tick skips opening any store DB.
+/// materialise `cancelled` rows for events captured inside a
+/// disabled interval and `pending` rows for pre-disable events
+/// not yet fanned out, or re-enabling would backfill the former
+/// and lose the latter (D4). With no endpoints anywhere there is
+/// nothing to materialise, claim, or sweep, and the tick skips
+/// opening any store DB.
 pub fn webhook_registry_has_endpoints(global: &Connection) -> Result<bool, WebhookDoorError> {
     global
         .query_row(

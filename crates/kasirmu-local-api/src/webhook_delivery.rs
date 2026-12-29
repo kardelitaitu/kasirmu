@@ -9,11 +9,13 @@
 //!    Idempotent on the `(endpoint_id, event_id)` unique index; an
 //!    endpoint's watermark is its creation time, so materialisation
 //!    never backfills history (reconciliation is the cursor feed,
-//!    D6). Events fanned out while an endpoint is disabled are
-//!    materialised `cancelled` — that row is what makes
-//!    "not backfilled on re-enable" structural rather than a
-//!    watermark table — while deliveries materialised while active
-//!    park as `pending` and resume inside their age window (D4).
+//!    D6). Events captured inside a recorded disabled interval
+//!    (`webhook_disabled_intervals`, written by the registry seam
+//!    every disable passes through) are materialised `cancelled`
+//!    whenever fan-out next runs — disable, capture and re-enable
+//!    inside one poll window backfill nothing — while events
+//!    captured while active, fanned out or not, park as `pending`
+//!    and resume inside their age window (D4).
 //! 2. **Reclaim + age**: stale `delivering` leases return to
 //!    `pending` (the attempt was counted at claim, so a
 //!    killed-mid-send redelivers with the same event id), rows past
@@ -206,6 +208,18 @@ fn fan_out(
     if endpoints.is_empty() {
         return Ok((0, 0));
     }
+    // Disabled windows per endpoint (D4): classification is by
+    // the event's occurred_at, so the tick that first sees an
+    // event need not be the tick that was current when it was
+    // captured.
+    let mut intervals: std::collections::HashMap<String, Vec<(String, Option<String>)>> =
+        std::collections::HashMap::new();
+    for interval in webhooks::disabled_intervals_on(global, store_id)? {
+        intervals
+            .entry(interval.endpoint_id)
+            .or_default()
+            .push((interval.from, interval.until));
+    }
     // The store file is per-store by construction, so its events
     // are this store's events. Capture stamps them with the sale
     // row's store_id or, sale rows carrying none, the store
@@ -246,10 +260,27 @@ fn fan_out(
             if !targeted && !endpoint.event_types.contains(&event.event_type) {
                 continue;
             }
-            let status = if endpoint.active {
-                "pending"
-            } else {
+            let windows = intervals.get(&endpoint.id);
+            let in_disabled_window = windows.is_some_and(|windows| {
+                windows.iter().any(|(from, until)| {
+                    event.occurred_at >= *from
+                        && until
+                            .as_ref()
+                            .is_none_or(|until| event.occurred_at < *until)
+                })
+            });
+            // Parked, not cancelled: captured while active and
+            // the endpoint has since disabled (an open window
+            // exists, and this event predates it or it would be
+            // in the window). A disabled endpoint with no open
+            // window was parked before the ledger existed; its
+            // unrecorded window keeps the old fail-closed shape.
+            let has_open_window =
+                windows.is_some_and(|windows| windows.iter().any(|(_, until)| until.is_none()));
+            let status = if in_disabled_window || (!endpoint.active && !has_open_window) {
                 "cancelled"
+            } else {
+                "pending"
             };
             let inserted = store.execute(
                 "INSERT INTO webhook_deliveries \
@@ -268,7 +299,7 @@ fn fan_out(
             )?;
             if inserted > 0 {
                 materialised += 1;
-                if !endpoint.active {
+                if status == "cancelled" {
                     cancelled += 1;
                 }
             }

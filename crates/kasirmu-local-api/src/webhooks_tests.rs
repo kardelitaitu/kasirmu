@@ -297,3 +297,55 @@ fn wrapper_store_mirrors_the_on_functions() {
     assert!(store.delete("store-1", &created.endpoint.id).unwrap());
     assert!(store.list("store-1").unwrap().is_empty());
 }
+
+#[test]
+fn set_active_records_disabled_intervals() {
+    // ADR-89 D4 residual 1: the registry seam records each
+    // disabled window so fan-out can exclude by occurred_at.
+    let conn = conn();
+    let created = create_on(&conn, req(), now()).unwrap();
+    let id = &created.endpoint.id;
+    let at = |s: i64| now() + chrono::Duration::seconds(s);
+    let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    assert!(disabled_intervals_on(&conn, "store-1").unwrap().is_empty());
+    set_active_on(&conn, "store-1", id, false, Some("off"), at(10)).unwrap();
+    // Repeating the disable records no second window.
+    set_active_on(&conn, "store-1", id, false, Some("still off"), at(20)).unwrap();
+    let windows = disabled_intervals_on(&conn, "store-1").unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].from, fmt(at(10)));
+    assert_eq!(windows[0].until, None);
+    set_active_on(&conn, "store-1", id, true, None, at(30)).unwrap();
+    // Repeating the enable closes nothing twice.
+    set_active_on(&conn, "store-1", id, true, None, at(40)).unwrap();
+    let windows = disabled_intervals_on(&conn, "store-1").unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].until.as_deref(), Some(fmt(at(30)).as_str()));
+    // Store-scoped: another store sees no windows.
+    assert!(disabled_intervals_on(&conn, "store-2").unwrap().is_empty());
+    // Delete removes the endpoint's windows with it.
+    assert!(delete_on(&conn, "store-1", id).unwrap());
+    assert!(disabled_intervals_on(&conn, "store-1").unwrap().is_empty());
+}
+
+#[test]
+fn legacy_disabled_endpoint_backfills_interval_on_transition() {
+    // Disabled before the interval ledger existed (flag flipped
+    // directly, updated_at stamped at the disable): the first
+    // re-enable records the window from that stamp.
+    let conn = conn();
+    let created = create_on(&conn, req(), now()).unwrap();
+    let id = &created.endpoint.id;
+    let at = |s: i64| now() + chrono::Duration::seconds(s);
+    let fmt = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    conn.execute(
+        "UPDATE webhook_endpoints_local SET active = 0, updated_at = ?1 WHERE id = ?2",
+        rusqlite::params![fmt(at(10)), id],
+    )
+    .unwrap();
+    set_active_on(&conn, "store-1", id, true, None, at(30)).unwrap();
+    let windows = disabled_intervals_on(&conn, "store-1").unwrap();
+    assert_eq!(windows.len(), 1);
+    assert_eq!(windows[0].from, fmt(at(10)));
+    assert_eq!(windows[0].until.as_deref(), Some(fmt(at(30)).as_str()));
+}

@@ -489,3 +489,229 @@ async fn drain_stores_skips_poisoned_store() {
     assert!(results[0].1.is_err());
     assert_eq!(results[1].1.as_ref().unwrap().delivered, 1);
 }
+
+#[tokio::test]
+async fn default_stamped_event_carries_bound_store_on_every_attempt() {
+    // ADR-89 residual (2): capture stamps "default" when neither
+    // the sale row nor the primary location names the global
+    // store. Fan-out already accepts that stamp for the drained
+    // store; each attempt must carry the endpoint's bound store
+    // so the receiver can distinguish stores, body untouched.
+    let f = fixture();
+    let body = serde_json::json!({
+        "id": "evt_1", "type": "sale.completed", "occurred_at": ts(now()),
+        "store_id": "default", "entity_id": "s1", "data": {"id": "s1"}
+    })
+    .to_string();
+    f.store
+        .execute(
+            "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+             VALUES ('evt_1', 'sale.completed', 's1', NULL, 'default', ?1, ?2)",
+            rusqlite::params![ts(now()), body],
+        )
+        .unwrap();
+    let sender = Arc::new(RecordingSender::with(vec![SendOutcome::HttpFailure {
+        status: 500,
+        retry_after: None,
+    }]));
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), now())
+        .await
+        .unwrap();
+    assert_eq!(report.failed, 1);
+    let later = now() + chrono::Duration::seconds(70);
+    let report = drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), later)
+        .await
+        .unwrap();
+    assert_eq!(report.delivered, 1);
+    let sent = sender.sent();
+    assert_eq!(sent.len(), 2);
+    for request in &sent {
+        assert_eq!(request.store_id, "store-1");
+        assert_eq!(request.body, body.as_bytes());
+    }
+    assert_eq!(sent[0].delivery_id, sent[1].delivery_id);
+    assert_eq!(sent[0].event_id, sent[1].event_id);
+}
+
+// ── ADR-89 residual (1): disable-window backfill ──────────────────
+
+fn status_of(store: &Connection, event_id: &str) -> Option<String> {
+    store
+        .query_row(
+            "SELECT status FROM webhook_deliveries WHERE event_id = ?1",
+            [event_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .unwrap()
+}
+
+async fn drain_repeatedly(
+    f: &Fixture,
+    sender: &Arc<RecordingSender>,
+    at: DateTime<Utc>,
+    ticks: usize,
+) {
+    for _ in 0..ticks {
+        drain_store(&f.global, &f.store, "store-1", sender, &cfg(), at)
+            .await
+            .unwrap();
+    }
+}
+
+fn sent_ids(sender: &RecordingSender) -> Vec<String> {
+    sender.sent().iter().map(|r| r.event_id.clone()).collect()
+}
+
+#[tokio::test]
+async fn disable_capture_reenable_before_tick_never_backfills() {
+    // ADR-89 D4: events captured while disabled are not backfilled
+    // on re-enable, even when disable, capture and re-enable all
+    // land inside one 15 s poll window with no drain tick between.
+    // A delivery parked before the disable and an event captured
+    // while active but not yet fanned out must both survive it.
+    let f = fixture();
+    let t0 = now();
+    let sender = Arc::new(RecordingSender::default());
+    insert_event(&f.store, "evt_parked", "sale.completed", "s1", t0);
+    let mut paused = cfg();
+    paused.paused = true;
+    drain_store(&f.global, &f.store, "store-1", &sender, &paused, t0)
+        .await
+        .unwrap();
+    assert_eq!(
+        status_of(&f.store, "evt_parked").as_deref(),
+        Some("pending")
+    );
+    // Captured while active, never fanned out before the disable.
+    insert_event(
+        &f.store,
+        "evt_pre",
+        "sale.completed",
+        "s2",
+        t0 + chrono::Duration::seconds(10),
+    );
+    set_active_on(
+        &f.global,
+        "store-1",
+        &f.endpoint_id,
+        false,
+        Some("off"),
+        t0 + chrono::Duration::seconds(20),
+    )
+    .unwrap();
+    insert_event(
+        &f.store,
+        "evt_during",
+        "sale.completed",
+        "s3",
+        t0 + chrono::Duration::seconds(30),
+    );
+    set_active_on(
+        &f.global,
+        "store-1",
+        &f.endpoint_id,
+        true,
+        None,
+        t0 + chrono::Duration::seconds(40),
+    )
+    .unwrap();
+    insert_event(
+        &f.store,
+        "evt_after",
+        "sale.completed",
+        "s4",
+        t0 + chrono::Duration::seconds(50),
+    );
+    // First tick only now: serial per endpoint, so drain repeatedly.
+    drain_repeatedly(&f, &sender, t0 + chrono::Duration::seconds(60), 6).await;
+    assert_eq!(sent_ids(&sender), ["evt_parked", "evt_pre", "evt_after"]);
+    assert_eq!(
+        status_of(&f.store, "evt_during").as_deref(),
+        Some("cancelled")
+    );
+}
+
+#[tokio::test]
+async fn two_disable_cycles_before_tick_each_exclude_their_window() {
+    let f = fixture();
+    let t0 = now();
+    let sender = Arc::new(RecordingSender::default());
+    let at = |s: i64| t0 + chrono::Duration::seconds(s);
+    set_active_on(&f.global, "store-1", &f.endpoint_id, false, None, at(10)).unwrap();
+    insert_event(&f.store, "evt_a", "sale.completed", "s1", at(20));
+    set_active_on(&f.global, "store-1", &f.endpoint_id, true, None, at(30)).unwrap();
+    insert_event(&f.store, "evt_b", "sale.completed", "s2", at(40));
+    set_active_on(&f.global, "store-1", &f.endpoint_id, false, None, at(50)).unwrap();
+    insert_event(&f.store, "evt_c", "sale.completed", "s3", at(60));
+    set_active_on(&f.global, "store-1", &f.endpoint_id, true, None, at(70)).unwrap();
+    insert_event(&f.store, "evt_d", "sale.completed", "s4", at(80));
+    drain_repeatedly(&f, &sender, at(90), 6).await;
+    assert_eq!(sent_ids(&sender), ["evt_b", "evt_d"]);
+    assert_eq!(status_of(&f.store, "evt_a").as_deref(), Some("cancelled"));
+    assert_eq!(status_of(&f.store, "evt_c").as_deref(), Some("cancelled"));
+}
+
+#[tokio::test]
+async fn gone_410_disable_window_never_backfills() {
+    // The 410 auto-disable is a disable (D7): its window excludes
+    // exactly like an operator disable.
+    let f = fixture();
+    let t0 = now();
+    let at = |s: i64| t0 + chrono::Duration::seconds(s);
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", t0);
+    let sender = Arc::new(RecordingSender::with(vec![SendOutcome::HttpFailure {
+        status: 410,
+        retry_after: None,
+    }]));
+    drain_store(&f.global, &f.store, "store-1", &sender, &cfg(), at(10))
+        .await
+        .unwrap();
+    // Captured while active (concurrent with the 410 send, so not
+    // yet fanned out when the endpoint disabled at at(10)).
+    insert_event(&f.store, "evt_pre", "sale.completed", "s2", at(5));
+    insert_event(&f.store, "evt_during", "sale.completed", "s3", at(20));
+    set_active_on(&f.global, "store-1", &f.endpoint_id, true, None, at(30)).unwrap();
+    insert_event(&f.store, "evt_after", "sale.completed", "s4", at(40));
+    drain_repeatedly(&f, &sender, at(50), 6).await;
+    assert_eq!(sent_ids(&sender), ["evt_1", "evt_pre", "evt_after"]);
+    assert_eq!(
+        status_of(&f.store, "evt_during").as_deref(),
+        Some("cancelled")
+    );
+}
+
+#[tokio::test]
+async fn licence_pause_is_not_a_disable_window() {
+    // D9 pause materialises and parks; events captured during the
+    // pause deliver on resume inside their age window.
+    let f = fixture();
+    let t0 = now();
+    let sender = Arc::new(RecordingSender::default());
+    let mut paused = cfg();
+    paused.paused = true;
+    insert_event(&f.store, "evt_1", "sale.completed", "s1", t0);
+    drain_store(&f.global, &f.store, "store-1", &sender, &paused, t0)
+        .await
+        .unwrap();
+    insert_event(
+        &f.store,
+        "evt_2",
+        "sale.completed",
+        "s2",
+        t0 + chrono::Duration::seconds(10),
+    );
+    drain_store(
+        &f.global,
+        &f.store,
+        "store-1",
+        &sender,
+        &paused,
+        t0 + chrono::Duration::seconds(20),
+    )
+    .await
+    .unwrap();
+    assert!(sender.sent().is_empty());
+    drain_repeatedly(&f, &sender, t0 + chrono::Duration::seconds(30), 4).await;
+    assert_eq!(sent_ids(&sender), ["evt_1", "evt_2"]);
+}
