@@ -202,18 +202,6 @@
       "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
     },
     {
-      "path": "apps/cloud-server/src/sync_store/materialize.rs",
-      "kind": "neq0",
-      "detail": "bool_or_int",
-      "reason": "sync ingest: BoolOrInt accepts any nonzero as true; must refuse 2/-1 by name (Boolean B slice 3)"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/pg.rs",
-      "kind": "neq0",
-      "detail": "pg_bool",
-      "reason": "PG boolean helper projects != 0; make exact (refuse outside 0/1 naming the column)"
-    },
-    {
       "path": "apps/cloud-server/src/sync_store/sqlite.rs",
       "kind": "bool-get",
       "detail": "is_active",
@@ -244,12 +232,6 @@
       "detail": "0",
       "count": 2,
       "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-api/src/pg/helpers.rs",
-      "kind": "neq0",
-      "detail": "pg_bool",
-      "reason": "PG boolean helper projects != 0; make exact (refuse outside 0/1 naming the column)"
     },
     {
       "path": "crates/kasirmu-api/src/routes/topology.rs",

@@ -833,6 +833,29 @@ fn location_payload_accepts_location_id_alias_and_int_primary() {
 }
 
 #[test]
+fn location_payload_refuses_non_boolean_int_primary_by_name() {
+    // Boolean B sync-ingest door: a peer sending is_primary 2/-1 must
+    // be refused by name, never coerced to true.
+    for bad in [2, -1] {
+        let payload = json!({
+            "id": "branch-1",
+            "name": "Branch",
+            "is_primary": bad,
+            "updated_at": "2026-01-02T00:00:00Z"
+        })
+        .to_string();
+        let err = parse_location_item("location.updated", &payload)
+            .expect("location action")
+            .expect_err("non-boolean is_primary must refuse");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("is_primary") && msg.contains("0 or 1"),
+            "refusal must name is_primary and the exact domain, got: {msg}"
+        );
+    }
+}
+
+#[test]
 fn location_payload_refuses_missing_or_blank_required_fields() {
     for (payload, why) in [
         (

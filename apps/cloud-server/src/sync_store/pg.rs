@@ -18,7 +18,8 @@
 //!   returned-id multiset consumed in input order.
 //! - Row-decode failures are fail-loud (SYNC-10): [`pg_pull_items`] bumps
 //!   `SYNC_PULL_ROW_DECODE_FAILURES_TOTAL` and the caller answers 500.
-//! - `BIGINT`-as-boolean columns go through [`pg_bool`] (0 → false, else true).
+//! - `BIGINT`-as-boolean columns go through [`pg_bool`] (exact 0/1;
+//!   anything else refuses by column name).
 
 use deadpool_postgres::Pool;
 use kasirmu_core::offline::{OfflineQueueItem, OfflineQueueStatus, SyncPriority};
@@ -407,10 +408,17 @@ fn pg_row_to_item(row: &tokio_postgres::Row) -> Result<OfflineQueueItem, String>
     })
 }
 
-/// Read a `BIGINT` boolean-ish column as `bool` (0 → false, else true).
+/// Read a `BIGINT` boolean column as `bool`, exact only: a stored
+/// value outside {0, 1} is corrupt/legacy material (no schema CHECK
+/// yet -- Boolean B migration slice), so refuse it by column name
+/// instead of projecting 2 / -1 as true into the sync snapshot.
 fn pg_bool(row: &tokio_postgres::Row, column: &str) -> Result<bool, String> {
     let v: i64 = row.try_get(column).map_err(|e| e.to_string())?;
-    Ok(v != 0)
+    match v {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(format!("column {column}: expected boolean 0 or 1, got {v}")),
+    }
 }
 
 pub(super) async fn pg_snapshot_products(

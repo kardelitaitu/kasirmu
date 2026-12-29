@@ -75,12 +75,22 @@ pub(super) fn pg_placeholders(start: usize, len: usize) -> String {
         .join(", ")
 }
 
-/// Read a `BIGINT` boolean-ish column as `bool` (0 → false, else true).
+/// Read a `BIGINT` boolean column as `bool`, exact only: a stored
+/// value outside {0, 1} is corrupt/legacy material (no schema CHECK
+/// yet -- Boolean B migration slice), so refuse it by column name
+/// instead of projecting 2 / -1 as true while `= 1` gates read the
+/// same row as inactive.
 pub(super) fn pg_bool(row: &tokio_postgres::Row, column: &str) -> Result<bool, PgError> {
     let v: i64 = row
         .try_get(column)
         .map_err(|e| PgError::Db(crate::pg::error::db_detail(&e)))?;
-    Ok(v != 0)
+    match v {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(PgError::Db(format!(
+            "column {column}: expected boolean 0 or 1, got {v}"
+        ))),
+    }
 }
 
 /// Check whether a Postgres error is a unique-constraint violation.
