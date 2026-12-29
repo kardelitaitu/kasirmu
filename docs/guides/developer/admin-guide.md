@@ -67,6 +67,8 @@ Navigate to **Admin → Workspaces** to manage workspace types:
 3. At end of day: **Close Shift** → review sales summary → confirm
 4. Cash payouts (e.g., for supplies): **Cash Payout** in shift screen
 
+On the POS screen, closing a shift is refused while the cart still has lines or a customer tab is outstanding. The check runs when **Close Shift** is clicked and again when the close is confirmed, so a cart line scanned in, or a tab that becomes outstanding, while the counted-cash dialog is open still blocks the close: the dialog stays open with the cart or open-tab message, and nothing is closed until the cart or tab is cleared and the close is confirmed again. This is a POS-screen guard; the `close_shift_scoped` command itself takes no cart or tab state.
+
 While a shift is opening, repeated Enter presses do not submit another open request.
 
 ## Reporting

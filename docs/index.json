@@ -2764,7 +2764,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 131,
+   "lines": 133,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2779,7 +2779,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "api auditor auth automatically cadangan cash cashier check core day dmg end error feature features inventory karyawan latency open opname owner pengguna pin pos preset product produk report sales server settings sinkronisasi src staff stock stok store tenant toko tsx types v0 v1 wizard",
+   "keywords": "again auditor auth automatically cadangan cart cash cashier check close core day dmg end error feature features inventory karyawan latency nothing open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
    "audited": "2026-10-19"
   },
   {
