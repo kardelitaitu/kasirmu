@@ -4177,7 +4177,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account active android apps asia automatically btn build button cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account active android apk apps asia btn builds cart cli code confirm crates desktop destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
    "audited": "2026-12-08"
   },
   {
@@ -19318,7 +19318,7 @@
    "path": "docs/records/releases/checklist.md",
    "class": "records",
    "title": "Release Checklist — kasir.mu",
-   "lines": 199,
+   "lines": 203,
    "headings": [
     "Release Checklist — kasir.mu",
     "Pre-Release",

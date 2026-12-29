@@ -1,7 +1,7 @@
 name: kasir.mu Dev Builds (Unsigned, Manual)
 
 # Internal unsigned kasir.mu DESKTOP APP test builds ONLY -- never a
-# release. This builds apps/desktop-tauri (the kasir.mu app), NOT the
+# versioned or pilot release. This builds apps/desktop-tauri (the kasir.mu app), NOT the
 # kasir CLI (cli-package-dev.yml is only the structural template). The
 # Android tablet app debug APK is the android-package-dev job below;
 # signed Android releases stay in android.yml.
@@ -18,7 +18,8 @@ name: kasir.mu Dev Builds (Unsigned, Manual)
 # release-build, unsigned: createUpdaterArtifacts is forced off (the
 # committed tauri.conf.json enables it, and the bundler hard-fails without
 # the updater signing key), no signing secret is referenced, no updater
-# manifest is produced, and nothing is published. Artifacts are
+# manifest is produced, and nothing is published to a versioned release.
+# Artifacts are
 # `internal-kasirmu-desktop-dev-*` workflow artifacts (14-day retention)
 # and, when every platform leg succeeds, the rolling `dev-builds`
 # prerelease (see publish job; ADR-79 amendment 2026-12-29).
@@ -27,7 +28,8 @@ name: kasir.mu Dev Builds (Unsigned, Manual)
 # app is ad-hoc signed (Gatekeeper blocks a quarantined download;
 # right-click-open is the workaround), Linux AppImage/deb are fully usable.
 # The ADR-79 G7.2 signed path remains release.yml; attaching these unsigned
-# installers to a public release would contradict it. Linux stays
+# installers to a versioned or pilot release would contradict it; the
+# labelled dev-builds prerelease below is the sole exception. Linux stays
 # developer/operator only, with no pilot or merchant-support promise.
 on:
   workflow_dispatch:
