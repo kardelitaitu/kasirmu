@@ -59,6 +59,8 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Pairing replies are shape-checked on both shells**: a pairing poll status other than exactly `pending`/`claimed` (unknown, padded, or case-variant) is refused without echoing it instead of stranding the wizard, a `claimed` reply missing its tenant/terminal credential is refused on desktop as it already was on tablet, and on tablet a malformed pairing-start session (code, poll token, expiry, or QR URL) is refused before rendering.
 - **Desktop KDS cache heals implausible tickets**: an implausible cached ticket for an unchanged order is re-read live on queue-cache refresh instead of refusing every later refresh and keeping the poisoned snapshot; a genuinely implausible live read still refuses whole.
 - **Menu engineering unit margin is deterministic**: when a product's cost changed between sales at one price, the reported unit cost/margin now come from the highest-revenue price/cost point instead of an arbitrary sale line.
+- **Plugin archive open refuses non-regular paths**: opening a `.kasirpkg` at a FIFO, device, or directory path refuses immediately instead of hanging waiting for a writer.
+- **CLI package export refuses non-regular output**: `kasir export --output` pointing at an existing FIFO/named pipe, device, or directory (or a symlink to one) now refuses immediately by name instead of hanging forever waiting for a FIFO reader; the import side's matching regular-file refusal is now pinned by FIFO tests too.
 - **Exchange-rate dates canonicalize**: a non-padded `effective_date` (`2026-8-1`) is stored zero-padded (`2026-08-01`) and collides with its padded twin as a duplicate instead of evading the uniqueness rule.
 
 ---
