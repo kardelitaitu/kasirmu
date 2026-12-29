@@ -933,7 +933,7 @@
    "path": "docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md",
    "class": "claims",
    "title": "ADR #21: Sync Conflict Resolution Strategy",
-   "lines": 767,
+   "lines": 769,
    "headings": [
     "ADR #21: Sync Conflict Resolution Strategy",
     "Context",

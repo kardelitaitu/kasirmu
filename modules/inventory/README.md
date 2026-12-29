@@ -31,7 +31,7 @@ The Inventory module owns the entire product and stock management vertical. It h
 - **API** — TypeScript API client (`ui/src/api/products.ts`)
 - **Locale** — Fluent translation strings (`shared-ui/locales/products.ftl`, `shared-ui/locales/inventory.ftl`)
 
-In the current phase the runtime product/stock path still runs through the files above (notably `crates/kasirmu-core/src/db/products.rs`). The crate now also carries a parity-tested mirror — `repository.rs` (`InventoryRepository`), `service.rs` (`InventoryService`), and `handlers.rs` (a `SaleCompleted` stock-decrement handler) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). The handler's contract, pinned by its tests even though it is not wired in: a blank, whitespace-padded, or control-bearing `sale_id` is refused outright, and a redelivered `SaleCompleted` deducts once — the first delivery receipts `inventory-handler:sale:<sale_id>:deduct` in `sync_applied_items` inside the deduction transaction, so a replay is a no-op, a refused sale leaves no receipt and can settle on retry, and the namespace never suppresses the sync applier's own `sale:<id>:deduct` arm. A subsequent phase will move the implementation fully into `modules/inventory/`.
+In the current phase the runtime product/stock path still runs through the files above (notably `crates/kasirmu-core/src/db/products.rs`). The crate now also carries a parity-tested mirror — `repository.rs` (`InventoryRepository`), `service.rs` (`InventoryService`), and `handlers.rs` (a `SaleCompleted` stock-decrement handler) — pinned by `tests/boundary_contract.rs`, but these are **not yet wired into the runtime** (the lifecycle hooks below are stubs). The handler's contract, pinned by its tests even though it is not wired in: a blank, whitespace-padded, or control-bearing `sale_id` is refused outright, and a redelivered `SaleCompleted` deducts once — the first delivery receipts `inventory-handler:sale:<sale_id>:deduct` in `sync_applied_items` inside the deduction transaction, so a replay is a no-op, a refused sale leaves no receipt and can settle on retry, and the namespace never suppresses the sync applier's own `sale:<id>:deduct` arm. The canonical-location `stock_summary` update is part of that contract, not best-effort: if the bound canonical row cannot absorb the deduction without going negative (and the location has not opted into `allow_negative_stock`), the summary refusal refuses the whole deduction — inventory, summary, and replay receipt roll back together, and the same `sale_id` can settle once stock is transferred to the canonical location. A subsequent phase will move the implementation fully into `modules/inventory/`.
 
 ## Lifecycle
 
@@ -78,8 +78,8 @@ Nothing on this page had drifted. Re-derived:
   `modules/inventory/tests/boundary_contract.rs` — one of only three module crates that carry
   that contract file.
 - The handler is real and still not wired into the runtime: `impl EventHandler<SaleCompleted>`
-  for `InventoryStockHandler` at `modules/inventory/src/handlers.rs:343` is dead/test-only —
-  constructed nowhere in production (its own comment says so); only the boundary tests build it.
+  for `InventoryStockHandler` at `modules/inventory/src/handlers.rs:348` is dead/test-only —
+  constructed nowhere in production (its own comment says so); only `handlers_tests.rs` builds it.
 - `modules/inventory/manifest.json` still declares `dependencies: []` and the three
   permissions the table lists, and the lifecycle log strings still match the page's quotes.
 
