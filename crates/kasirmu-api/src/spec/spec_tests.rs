@@ -101,11 +101,12 @@ fn local_spec_injects_loopback_server_and_title() {
     let spec = local_spec(3099);
     assert_eq!(spec["info"]["title"], "kasir.mu Local Terminal API");
     assert_eq!(spec["servers"][0]["url"], "http://127.0.0.1:3099");
-    // Same shared path set as the base document.
+    // The shared path set plus the local-only operations
+    // (ADR-87 D3): exactly one more path than the base document.
     let base = base_spec();
     assert_eq!(
         spec["paths"].as_object().unwrap().len(),
-        base["paths"].as_object().unwrap().len()
+        base["paths"].as_object().unwrap().len() + 1
     );
 }
 
@@ -416,5 +417,139 @@ fn stock_snapshot_schemas_match_the_dtos() {
         spec["paths"]["/api/v1/inventory/stock"]["get"]["x-oz-scope"],
         json!("both"),
         "stock snapshot is a both-scope operation (ADR-87 D2)"
+    );
+}
+
+/// Declared property names of a component schema in `spec`, sorted.
+fn schema_field_names_in(spec: &Value, schema: &str) -> Vec<String> {
+    let mut names: Vec<String> = spec["components"]["schemas"][schema]["properties"]
+        .as_object()
+        .unwrap_or_else(|| panic!("schema {schema} has no properties"))
+        .keys()
+        .cloned()
+        .collect();
+    names.sort();
+    names
+}
+
+/// ADR-87 D3 / SCOPE_LOCAL: the daily summary is documented ONLY in
+/// the local document, tagged `x-oz-scope: "local"`; the base
+/// (cloud-merged) document must not contain the path or its schemas
+/// — a local-only operation leaking into the cloud spec would tell
+/// integrators a route exists where it answers 404.
+#[test]
+fn daily_summary_is_local_scope_only() {
+    let base = base_spec();
+    assert!(
+        base["paths"].get("/api/v1/reports/daily").is_none(),
+        "base/cloud spec must not document the local-only daily summary"
+    );
+    for schema in [
+        "DailySummaryResponse",
+        "DailyRevenueRow",
+        "PaymentMethodRow",
+    ] {
+        assert!(
+            base["components"]["schemas"].get(schema).is_none(),
+            "base/cloud spec must not carry local-only schema {schema}"
+        );
+    }
+    // No base operation may carry the local scope.
+    for (path, item) in base["paths"].as_object().unwrap() {
+        for (verb, op) in item.as_object().unwrap() {
+            if is_operation_key(verb) {
+                assert_ne!(
+                    op["x-oz-scope"],
+                    json!("local"),
+                    "{verb} {path} is local-scoped in the base document"
+                );
+            }
+        }
+    }
+
+    let local = local_spec(3099);
+    let op = &local["paths"]["/api/v1/reports/daily"]["get"];
+    assert_eq!(op["operationId"], json!("getDailySummary"));
+    assert_eq!(
+        op["x-oz-scope"],
+        json!("local"),
+        "daily summary must carry x-oz-scope=local in the local document"
+    );
+    // Every local-document operation is both- or local-scoped, and
+    // the local-scoped set is exactly the daily summary.
+    let mut local_ops: Vec<String> = Vec::new();
+    for (path, item) in local["paths"].as_object().unwrap() {
+        for (verb, operation) in item.as_object().unwrap() {
+            if !is_operation_key(verb) {
+                continue;
+            }
+            let scope = operation["x-oz-scope"].as_str().unwrap_or_default();
+            assert!(
+                scope == "both" || scope == "local",
+                "{verb} {path} has scope {scope:?} in the local document"
+            );
+            if scope == "local" {
+                local_ops.push(format!("{} {path}", verb.to_uppercase()));
+            }
+        }
+    }
+    assert_eq!(local_ops, ["GET /api/v1/reports/daily"]);
+    // The census constant names the same set, so the cloud drift
+    // tests and this document cannot disagree about what is local.
+    assert_eq!(LOCAL_ONLY_OPERATIONS, &[("GET", "/api/v1/reports/daily")]);
+    assert_eq!(SCOPE_LOCAL, "local");
+
+    // Every $ref in the local document resolves inside it.
+    let mut refs = Vec::new();
+    collect_refs(&local["paths"], &mut refs);
+    collect_refs(&local["components"]["schemas"], &mut refs);
+    for pointer in &refs {
+        assert!(
+            ref_resolves(&local, pointer),
+            "dangling $ref {pointer} in the local document"
+        );
+    }
+}
+
+/// ADR-87 D3: the local-only schemas declare exactly the fields the
+/// response DTOs serialize.
+#[test]
+fn daily_summary_schemas_match_the_dtos() {
+    let local = local_spec(3099);
+    let body = crate::routes::reports::DailySummaryResponse {
+        from: "2026-07-10".into(),
+        to: "2026-07-12".into(),
+        utc_offset: "+07:00".into(),
+        days: Vec::new(),
+        payment_methods: Vec::new(),
+    };
+    assert_eq!(
+        schema_field_names_in(&local, "DailySummaryResponse"),
+        field_names(&body)
+    );
+    let day = kasirmu_core::db::reports::DailyRevenueRow {
+        date: "2026-07-10".into(),
+        total_minor: 150000,
+        currency: "IDR".into(),
+        sale_count: 2,
+        cogs_minor: 0,
+        gross_profit_minor: 150000,
+        gross_margin_percent: 100.0,
+        refund_minor: 0,
+        net_revenue_minor: 150000,
+    };
+    assert_eq!(
+        schema_field_names_in(&local, "DailyRevenueRow"),
+        field_names(&day)
+    );
+    let method = kasirmu_core::db::reports::PaymentMethodRow {
+        currency: "IDR".into(),
+        payment_method: "cash".into(),
+        total_minor: 110000,
+        sale_count: 2,
+    };
+    assert_eq!(
+        schema_field_names_in(&local, "PaymentMethodRow"),
+        field_names(&method)
     );
 }

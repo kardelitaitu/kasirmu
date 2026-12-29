@@ -774,3 +774,35 @@ pub(super) fn build_base_paths() -> Value {
         },
     })
 }
+
+// ── Local paths (the `x-oz-scope: "local"` surface, ADR-87 D3) ──
+
+/// Path items served ONLY by the desktop local API. Merged into
+/// [`super::local_spec`] and nowhere else: the base document (and
+/// therefore the cloud server's merged document) must not contain
+/// them, matching the router, which registers these routes only on
+/// the single-tenant mount. `super::LOCAL_ONLY_OPERATIONS` is the
+/// census list of exactly this set.
+pub(super) fn build_local_paths() -> Value {
+    json!({
+        "/api/v1/reports/daily": {
+            "get": {
+                "tags": ["Reports"],
+                "summary": "Daily summary (local API only)",
+                "description": "Local-only (`x-oz-scope: \"local\"`): served by the desktop app's loopback local API, absent from the cloud server (404 there). Returns store-local daily revenue plus the whole-range payment-method breakdown in a `DailySummaryResponse` envelope. Requires the `reports:view` read-tier permission (non-PII aggregates; the `dashboard` and `audit` presets carry it). `from` and `to` are both required store-local calendar dates (YYYY-MM-DD), inclusive, spanning at most 366 days; missing, malformed, non-calendar, inverted, or over-cap ranges answer 400. Days bucket by the primary location's fixed UTC offset, reported as `utc_offset` (`±HH:MM`, the offset actually applied). `days` carries activity days only — one row per (day, currency) with completed sales and/or refunds, date ascending; a refund-only day appears with zero sales and negative `net_revenue_minor` (refunds attribute to the refund's own day), and a day with neither has no row. `payment_methods` decomposes split-tender sales per rail from their payment legs, so the rows sum to completed revenue and `split` appears only for a marker sale whose legs are missing.",
+                "operationId": "getDailySummary",
+                "security": [{ "bearerAuth": [] }],
+                "parameters": [
+                    { "name": "from", "in": "query", "required": true, "schema": { "type": "string", "format": "date" }, "description": "Inclusive store-local start date, YYYY-MM-DD" },
+                    { "name": "to", "in": "query", "required": true, "schema": { "type": "string", "format": "date" }, "description": "Inclusive store-local end date, YYYY-MM-DD; the range may span at most 366 days inclusive" }
+                ],
+                "responses": {
+                    "200": { "description": "Daily summary envelope (days and payment_methods may be empty; from, to and utc_offset are always present)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DailySummaryResponse" } } } },
+                    "400": { "description": "Missing, empty, malformed or non-calendar from/to, an inverted range, or a range over the 366-day inclusive cap", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "401": { "description": "Missing or invalid JWT", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } } },
+                    "403": { "description": "Token lacks the `reports:view` read-tier permission", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" }, "example": { "error": "insufficient_scope" } } } }
+                }
+            }
+        }
+    })
+}

@@ -35,8 +35,9 @@
 //! themselves live on the GLOBAL DB (device-level). CORS is
 //! fail-closed (empty allowlist): local scripts are curl/Python/Node,
 //! not browser pages. `GET /api/openapi.json` serves
-//! `kasirmu_api::spec::local_spec()` — the shared contract with every
-//! operation tagged `x-oz-scope: "both"`.
+//! `kasirmu_api::spec::local_spec()` — the shared contract
+//! (`x-oz-scope: "both"`) plus the local-only operations
+//! (`x-oz-scope: "local"`, ADR-87 D3).
 
 #![deny(unsafe_code)]
 
@@ -683,8 +684,9 @@ pub async fn start_with_audit(
     // exist before the image routes can write to it.
     std::fs::create_dir_all(&api_state.image_dir)
         .map_err(|e| format!("creating image dir {}: {e}", api_state.image_dir.display()))?;
-    // The shared OpenAPI document (every operation `x-oz-scope: "both"`)
-    // served locally — scripts can discover the contract from the
+    // The OpenAPI document (shared `x-oz-scope: "both"` operations
+    // plus local-only `"local"` ones, ADR-87 D3) served locally —
+    // scripts can discover the contract from the
     // running server instead of the repo docs. Built once with the
     // actual bound port and registered INSIDE router()'s layer scope
     // (review MED-4: routes appended to the returned Router escape the

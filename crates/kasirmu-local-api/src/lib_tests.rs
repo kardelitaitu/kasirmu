@@ -262,13 +262,20 @@ async fn server_serves_health_protected_routes_and_stops() {
         spec["paths"]["/api/docs"].is_null(),
         "docs UI leaked into local spec"
     );
+    // ADR-87 D3: the local document carries the shared surface
+    // ("both") plus local-only operations ("local") — never cloud.
+    assert_eq!(
+        spec["paths"]["/api/v1/reports/daily"]["get"]["x-oz-scope"].as_str(),
+        Some("local"),
+        "daily summary must be documented local-scoped"
+    );
     for (path, item) in spec["paths"].as_object().unwrap() {
         for (verb, op) in item.as_object().unwrap() {
             if matches!(verb.as_str(), "get" | "post" | "put" | "patch" | "delete") {
-                assert_eq!(
-                    op["x-oz-scope"].as_str(),
-                    Some("both"),
-                    "{verb} {path} in the local spec must be scope both"
+                let scope = op["x-oz-scope"].as_str();
+                assert!(
+                    matches!(scope, Some("both") | Some("local")),
+                    "{verb} {path} in the local spec must be scope both or local, got {scope:?}"
                 );
             }
         }

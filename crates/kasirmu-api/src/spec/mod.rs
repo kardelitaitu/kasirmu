@@ -7,8 +7,12 @@
 //! base document). Every operation carries `x-oz-scope`:
 //!
 //! - `"both"` — served by the cloud server AND the desktop local API
-//!   (everything in this module);
-//! - `"cloud"` — cloud-only (added by the cloud server's builder).
+//!   (the base document);
+//! - `"cloud"` — cloud-only (added by the cloud server's builder);
+//! - `"local"` — desktop-local-API-only (ADR-87 D3): merged into
+//!   [`local_spec`] only, absent from the base document, matching
+//!   the router, which registers these routes only on the
+//!   single-tenant mount.
 //!
 //! The document is generated programmatically (no utoipa dependency —
 //! spec 0047 records the migration as deliberately deferred). Drift is
@@ -20,13 +24,25 @@ use serde_json::{Value, json};
 
 mod paths;
 mod schemas;
-use paths::build_base_paths;
-use schemas::{build_base_parameters, build_base_schemas};
+use paths::{build_base_paths, build_local_paths};
+use schemas::{build_base_parameters, build_base_schemas, build_local_schemas};
 
 /// Scope value: operation served by cloud server and desktop local API.
 pub const SCOPE_BOTH: &str = "both";
 /// Scope value: cloud-server-only operation (sync, webhooks, docs UI).
 pub const SCOPE_CLOUD: &str = "cloud";
+/// Scope value: desktop-local-API-only operation (ADR-87 D3).
+pub const SCOPE_LOCAL: &str = "local";
+
+/// Every local-only operation as `(method, path)` — the census list
+/// the drift tests grade in both directions: each entry must be
+/// documented in [`local_spec`] with `x-oz-scope: "local"`, absent
+/// from the base/cloud document, and registered in the router
+/// source (where the cloud drift test subtracts exactly this set
+/// before demanding router↔cloud-spec equality). Adding a
+/// local-only route without an entry here — or an entry without
+/// the route — fails those tests.
+pub const LOCAL_ONLY_OPERATIONS: &[(&str, &str)] = &[("GET", "/api/v1/reports/daily")];
 
 /// The OpenAPI 3.1 document for the shared (`x-oz-scope: "both"`)
 /// surface: exactly what `router()` serves, plus the self-documenting
@@ -37,7 +53,7 @@ pub fn base_spec() -> Value {
         "info": {
             "title": "kasir.mu API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "REST API for the kasir.mu point-of-sale system.\n\n## Authentication\nMost endpoints require a JWT bearer token from `POST /api/v1/tokens`. Pass it as `Authorization: Bearer <token>`.\n\n## Endpoint scope\nEvery operation carries `x-oz-scope`: `both` means the endpoint is served by the cloud server AND the desktop app's loopback local API (Settings → Local API); `cloud` means cloud-server-only (sync, webhooks, docs UI). This document describes the `both` surface; the cloud server serves the merged superset at its own `/api/openapi.json`.\n\n## Versioning\nThe API is versioned by URL path prefix (`/api/v1/`). Breaking changes will ship under a new version prefix (`/api/v2/`) — the old version remains available for at least 6 months after the new one lands.\n\n## Pagination\nThe keyset-paged list endpoints (products, sales, refunds, inventory stock) accept `?limit` (default 100, clamped to 1..=500) and `?after`, the `next_after` a previous response returned (an opaque cursor for sales/refunds, the plain last sku for products and the stock snapshot), and answer an envelope carrying the page plus `has_more` and `next_after`. There is no offset paging on these endpoints; other list endpoints return flat arrays as their operation descriptions state.\n\n## Errors\nError responses are a flat object: `{ \"error\": \"<message or stable code>\" }`. Scope refusals use the stable value `insufficient_scope` (with a `required` array naming the missing keys); other messages are human-readable and not a stable contract — branch on the HTTP status, not the message string.\n\n## Changelog\n- **Read tiers (0.0.34, spec 0047):** terminal client-credential tokens now bind the `terminal` preset — reads are gated by `permissions` claim keys (403 `insufficient_scope` when missing). Legacy tokens without the claim keep full read. The `OZ_TERMINAL_READ_TIER=full` escape hatch restores legacy terminal reads and is **deprecated** (removal after one release cycle).",
+            "description": "REST API for the kasir.mu point-of-sale system.\n\n## Authentication\nMost endpoints require a JWT bearer token from `POST /api/v1/tokens`. Pass it as `Authorization: Bearer <token>`.\n\n## Endpoint scope\nEvery operation carries `x-oz-scope`: `both` means the endpoint is served by the cloud server AND the desktop app's loopback local API (Settings → Local API); `cloud` means cloud-server-only (sync, webhooks, docs UI); `local` means desktop-local-API-only and never appears in this document. This document describes the `both` surface; the cloud server serves the merged superset at its own `/api/openapi.json`.\n\n## Versioning\nThe API is versioned by URL path prefix (`/api/v1/`). Breaking changes will ship under a new version prefix (`/api/v2/`) — the old version remains available for at least 6 months after the new one lands.\n\n## Pagination\nThe keyset-paged list endpoints (products, sales, refunds, inventory stock) accept `?limit` (default 100, clamped to 1..=500) and `?after`, the `next_after` a previous response returned (an opaque cursor for sales/refunds, the plain last sku for products and the stock snapshot), and answer an envelope carrying the page plus `has_more` and `next_after`. There is no offset paging on these endpoints; other list endpoints return flat arrays as their operation descriptions state.\n\n## Errors\nError responses are a flat object: `{ \"error\": \"<message or stable code>\" }`. Scope refusals use the stable value `insufficient_scope` (with a `required` array naming the missing keys); other messages are human-readable and not a stable contract — branch on the HTTP status, not the message string.\n\n## Changelog\n- **Read tiers (0.0.34, spec 0047):** terminal client-credential tokens now bind the `terminal` preset — reads are gated by `permissions` claim keys (403 `insufficient_scope` when missing). Legacy tokens without the claim keep full read. The `OZ_TERMINAL_READ_TIER=full` escape hatch restores legacy terminal reads and is **deprecated** (removal after one release cycle).",
             "contact": { "name": "kasir.mu" }
         },
         "externalDocs": {
@@ -84,16 +100,37 @@ pub fn base_spec() -> Value {
     spec
 }
 
-/// The document the desktop local API serves: [`base_spec`] with
-/// loopback server info and local-facing wording injected.
+/// The document the desktop local API serves: [`base_spec`] plus
+/// the local-only (`x-oz-scope: "local"`, ADR-87 D3) paths and
+/// schemas, with loopback server info and local-facing wording
+/// injected. The base document — and therefore the cloud server's
+/// merged document — never contains the local-only operations,
+/// matching the router's single-tenant-only registration.
 pub fn local_spec(port: u16) -> Value {
     let mut spec = base_spec();
+    let mut local_paths = build_local_paths();
+    annotate_scope(&mut local_paths, SCOPE_LOCAL);
+    if let (Some(paths), Some(local)) = (spec["paths"].as_object_mut(), local_paths.as_object()) {
+        for (path, item) in local {
+            paths.insert(path.clone(), item.clone());
+        }
+    }
+    if let (Some(schemas), Some(local)) = (
+        spec["components"]["schemas"].as_object_mut(),
+        build_local_schemas().as_object(),
+    ) {
+        for (name, schema) in local {
+            schemas.insert(name.clone(), schema.clone());
+        }
+    }
     spec["info"]["title"] = json!("kasir.mu Local Terminal API");
     spec["info"]["description"] = json!(
         "REST API served by the kasir.mu desktop app on this machine only \
          (127.0.0.1). Enable it in Settings → Local API. Tokens are minted \
-         in that panel; every operation here is `x-oz-scope: \"both\"` — \
-         cloud-only endpoints (sync, webhooks, docs UI) are absent. This \
+         in that panel; operations here are `x-oz-scope: \"both\"` (also \
+         served by the cloud server) or `\"local\"` (this surface only, \
+         e.g. the daily summary) — cloud-only endpoints (sync, webhooks, \
+         docs UI) are absent. This \
          server reads and writes the PRIMARY STORE's database — the same \
          data the register UI shows; note `POST /api/v1/users` therefore \
          does not create register login accounts (identity lives outside \

@@ -624,12 +624,42 @@ fn contains_verb_call(expr: &str, verb: &str) -> bool {
 /// class. Set equality (not just containment) also self-verifies the
 /// source parser: a path the scan silently misses breaks the equality
 /// from the spec side, so a broken parser cannot pass vacuously.
+///
+/// Scope-aware since ADR-87 D3 (`SCOPE_LOCAL`): local-only operations
+/// (`kasirmu_api::spec::LOCAL_ONLY_OPERATIONS`) are registered in the
+/// shared router source but only on the single-tenant mount, so they
+/// are subtracted from the registered set before the equality — and
+/// graded in the other direction instead: each must still be
+/// registered in the source (a census entry without a route fails),
+/// must be absent from this cloud document, and must be documented
+/// in the local document with `x-oz-scope: "local"`
+/// ([`local_only_operations_are_absent_from_cloud_and_present_locally`]).
 #[test]
 fn every_registered_route_is_documented() {
     let spec = openapi_spec();
     let paths = spec["paths"].as_object().unwrap();
 
-    let registered = source_registered_routes();
+    let mut registered = source_registered_routes();
+    for (method, path) in kasirmu_api::spec::LOCAL_ONLY_OPERATIONS {
+        let verb = method.to_lowercase();
+        let removed = registered
+            .get_mut(*path)
+            .is_some_and(|methods| methods.remove(&verb));
+        if removed {
+            if registered.get(*path).is_some_and(|m| m.is_empty()) {
+                registered.remove(*path);
+            }
+        } else {
+            panic!(
+                "LOCAL_ONLY_OPERATIONS names {method} {path} but no scanned router \
+                 source registers it — remove the census entry or register the route"
+            );
+        }
+        assert!(
+            paths.get(*path).is_none(),
+            "{method} {path} is local-only but documented in the cloud spec"
+        );
+    }
     // Sanity floor: the merged cloud router registers 35 paths today; a
     // wholesale parser failure must fail loudly even before the walk.
     assert!(
@@ -680,6 +710,47 @@ fn every_registered_route_is_documented() {
         violations.len(),
         violations.join("\n")
     );
+}
+
+/// ADR-87 D3 (`SCOPE_LOCAL`), the other direction of
+/// [`every_registered_route_is_documented`]: every local-only
+/// operation is absent from the merged cloud document (path and
+/// `x-oz-scope: "local"` alike) and present in the desktop local
+/// document tagged `"local"` — a local route missing from
+/// `local_spec()` fails here, and one leaking into the cloud spec
+/// fails here and in the drift equality above.
+#[test]
+fn local_only_operations_are_absent_from_cloud_and_present_locally() {
+    let cloud = openapi_spec();
+    let local = kasirmu_api::spec::local_spec(3099);
+    assert!(
+        !kasirmu_api::spec::LOCAL_ONLY_OPERATIONS.is_empty(),
+        "census empty — this test would pass vacuously"
+    );
+    for (method, path) in kasirmu_api::spec::LOCAL_ONLY_OPERATIONS {
+        assert!(
+            cloud["paths"].get(*path).is_none(),
+            "{method} {path} must not be documented in the cloud spec"
+        );
+        let op = &local["paths"][path][method.to_lowercase()];
+        assert_eq!(
+            op["x-oz-scope"],
+            serde_json::json!(kasirmu_api::spec::SCOPE_LOCAL),
+            "{method} {path} must be documented local-scoped in local_spec()"
+        );
+    }
+    // No cloud operation may carry the local scope at all.
+    for (path, item) in cloud["paths"].as_object().unwrap() {
+        for (verb, operation) in item.as_object().unwrap() {
+            if kasirmu_api::spec::is_operation_key(verb) {
+                assert_ne!(
+                    operation["x-oz-scope"],
+                    serde_json::json!("local"),
+                    "{verb} {path} is local-scoped in the cloud document"
+                );
+            }
+        }
+    }
 }
 
 /// Every operation in the spec must declare `security: [{bearerAuth: []}]`

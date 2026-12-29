@@ -654,3 +654,50 @@ pub(super) fn build_base_parameters() -> Value {
         }
     })
 }
+
+/// Component schemas for the local-only (`x-oz-scope: "local"`)
+/// operations. Merged into [`super::local_spec`] only — the base
+/// document must not carry them (ADR-87 D3).
+pub(super) fn build_local_schemas() -> Value {
+    json!({
+        "DailyRevenueRow": {
+            "type": "object",
+            "description": "One store-local day's revenue for one currency. Refunds attribute to the refund's own day, so a refund-only day has total_minor 0, sale_count 0 and negative net_revenue_minor. cogs_minor uses current product costs (reporting-layer semantics), net of refunded goods; gross_profit_minor and gross_margin_percent are measured against net revenue.",
+            "required": ["date", "total_minor", "currency", "sale_count", "cogs_minor", "gross_profit_minor", "gross_margin_percent", "refund_minor", "net_revenue_minor"],
+            "properties": {
+                "date": { "type": "string", "format": "date", "description": "Store-local calendar date, YYYY-MM-DD" },
+                "total_minor": { "type": "integer", "format": "int64", "description": "Gross completed-sale revenue in minor units" },
+                "currency": { "type": "string", "description": "ISO-4217 currency code; one row per day AND currency" },
+                "sale_count": { "type": "integer", "format": "int64", "description": "Completed sales bucketed on this store-local day" },
+                "cogs_minor": { "type": "integer", "format": "int64", "description": "Cost of goods sold in minor units, net of refunded goods" },
+                "gross_profit_minor": { "type": "integer", "format": "int64", "description": "Net revenue minus COGS, in minor units" },
+                "gross_margin_percent": { "type": "number", "description": "Gross profit as a percentage of net revenue; 0.0 when net revenue is not positive" },
+                "refund_minor": { "type": "integer", "format": "int64", "description": "Refunds processed on this store-local day, in minor units" },
+                "net_revenue_minor": { "type": "integer", "format": "int64", "description": "Gross revenue minus refunds; negative on a refund-only day" }
+            }
+        },
+        "PaymentMethodRow": {
+            "type": "object",
+            "description": "One tender's takings over the whole range, per currency. Split-tender sales decompose per rail from their payment legs (a split sale counts once in each rail it used, cash change netted off the cash leg), so the rows sum to completed revenue; `split` appears only for a marker sale whose legs are missing.",
+            "required": ["currency", "payment_method", "total_minor", "sale_count"],
+            "properties": {
+                "currency": { "type": "string", "description": "ISO-4217 currency code; one row per method AND currency" },
+                "payment_method": { "type": "string", "description": "Payment method key (cash, card, qris, ewallet, … or other)" },
+                "total_minor": { "type": "integer", "format": "int64", "description": "Revenue in minor units attributed to this rail" },
+                "sale_count": { "type": "integer", "format": "int64", "description": "Completed sales paid in whole or part this way" }
+            }
+        },
+        "DailySummaryResponse": {
+            "type": "object",
+            "description": "GET /api/v1/reports/daily envelope (local API only). days carries activity days only, date ascending — a day with no sales and no refunds has no row. utc_offset is the fixed offset actually applied to store-local bucketing.",
+            "required": ["from", "to", "utc_offset", "days", "payment_methods"],
+            "properties": {
+                "from": { "type": "string", "format": "date", "description": "Inclusive store-local start date echoed from the query" },
+                "to": { "type": "string", "format": "date", "description": "Inclusive store-local end date echoed from the query" },
+                "utc_offset": { "type": "string", "description": "Fixed UTC offset applied to bucketing, ±HH:MM (from the primary location's timezone; +00:00 when unresolvable)" },
+                "days": { "type": "array", "items": { "$ref": "#/components/schemas/DailyRevenueRow" } },
+                "payment_methods": { "type": "array", "items": { "$ref": "#/components/schemas/PaymentMethodRow" } }
+            }
+        }
+    })
+}
