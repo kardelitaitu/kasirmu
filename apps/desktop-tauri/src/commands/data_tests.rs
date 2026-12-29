@@ -216,3 +216,109 @@ async fn list_restore_candidates_refuses_an_unknown_session() {
         .unwrap_err();
     assert!(matches!(err, AppError::InvalidSession), "got {err:?}");
 }
+
+// ── Export / import / backup doors (desktop port) ─────────────────
+
+fn export_args(output: &str) -> ExportDataArgs {
+    ExportDataArgs {
+        types: vec!["sales".into()],
+        password: "correct horse battery staple".into(),
+        output_path: output.into(),
+        date_from: None,
+        date_to: None,
+    }
+}
+
+#[tokio::test]
+async fn backup_status_is_readable_and_the_export_doors_need_their_permissions() {
+    let (state, _owner_id, _auditor_id) = state_with_users();
+    let app = {
+        let mut s = state;
+        s.db_path = std::path::PathBuf::from("/nonexistent/kasirmu.db");
+        tauri::test::mock_builder()
+            .manage(s)
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap()
+    };
+    let owner = session_for(app.state::<AppState>().inner(), "user-owner", "role-owner");
+    let lite = session_for(
+        app.state::<AppState>().inner(),
+        "user-auditor",
+        "role-auditor",
+    );
+
+    let status = get_backup_status_scoped(owner.clone(), app.state())
+        .await
+        .unwrap();
+    // DbPath is deliberately absent from the DTO (M-7), so the farthest this
+    // fixture can assert is that an absent database reports no backup at all.
+    assert!(status.last_backup.is_none());
+    assert!(status.last_backup_size.is_none());
+
+    let dir = kasirmu_test_support::tempdir();
+    let out = dir.path().join("export.zip").to_string_lossy().to_string();
+    export_data(owner.clone(), export_args(&out), app.state())
+        .await
+        .expect("the owner holds data:export and exports the store");
+    let refused = export_data(lite.clone(), export_args(&out), app.state()).await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "{refused:?}"
+    );
+
+    let preview = import_preview(
+        lite.clone(),
+        ImportPreviewArgs {
+            file_path: "/nonexistent/backup.kasirmu".into(),
+            password: "pw".into(),
+        },
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(preview, Err(AppError::PermissionDenied(_))),
+        "{preview:?}"
+    );
+
+    let imported = import_data(
+        lite.clone(),
+        ImportDataArgs {
+            file_path: "/nonexistent/backup.kasirmu".into(),
+            password: "pw".into(),
+        },
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(imported, Err(AppError::PermissionDenied(_))),
+        "{imported:?}"
+    );
+
+    let backup = create_backup_scoped(lite.clone(), app.state()).await;
+    assert!(
+        matches!(backup, Err(AppError::PermissionDenied(_))),
+        "{backup:?}"
+    );
+
+    let ghost = get_backup_status_scoped("ghost".into(), app.state()).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
+}
+
+#[tokio::test]
+async fn export_without_session_is_local_only_and_typed() {
+    let (state, _owner, _lite) = state_with_users();
+    let dir = kasirmu_test_support::tempdir();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let out = dir.path().join("export.zip").to_string_lossy().to_string();
+    let exported = export_data_without_session(export_args(&out), app.state()).await;
+    // The session-free twin is deliberately NOT a general escape hatch: an
+    // install that is neither revoked nor trialled-out is told to sign in and
+    // use the gated export, which is the refusal this fixture can prove.
+    assert!(
+        matches!(&exported, Err(AppError::Invalid(message)) if message.contains("session-free export is only available")),
+        "{exported:?}"
+    );
+}

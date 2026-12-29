@@ -17230,3 +17230,28 @@ Door cases:
 /Volumes/External/kasirmu-tmp/four54.json. App lib at the same moment: 7392/9932 (74.4%) over 83 files.
 
 Commit: test(coverage): mount the feature, legal-entity and avatar door suites.
+
+## Round 318 - the data shim: export, import, backup and the session-free twin
+
+Goal round 55. commands/data.rs was 38/112 (33.9%) behind a 218-line desktop suite that only drove the restore surface. The six remaining doors - export (session-free and scoped), import preview, import, backup status, backup create - were untouched.
+
+### What landed: 38/112 -> 103/112 (92.0%), 8/8 green
+
+Two cases:
+1. backup_status + permissions: get_backup_status_scoped answers for the owner against a nonexistent db path (last_backup and last_backup_size both None - DbPath is deliberately absent from the DTO per M-7, so "no backup at all" is the farthest provable assertion); export_data succeeds for the owner to a tempdir zip and is PermissionDenied for the settings:read-only auditor; import_preview, import_data and create_backup_scoped are PermissionDenied for that auditor; an unknown token is InvalidSession.
+2. export_without_session: the session-free twin REFUSES an install that is neither revoked nor trialled-out, telling the caller to sign in and use the gated export. That refusal is the invariant - the twin is deliberately not a general escape hatch.
+
+The 9 remaining dark lines are the #[tauri::command] decorators (7) and three permission-gate lines in the restore doors that the pre-existing cases never reach with a valid session (137, 157, 189).
+
+### Traps
+
+- state_with_users returns USER IDS, not session tokens; call session_for(&state, user, role) to mint one (and app.state::<AppState>().inner() to borrow the &AppState it wants).
+- BackupStatus has only last_backup / last_backup_size - there is no db path or backups dir field, by design.
+- ImportDataArgs is exactly { file_path, password }: no mode, no import_roles.
+- export_data_without_session is NOT the happy local export: without a revoked tenant it refuses by design.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/data55.json.
+
+Commit: test(coverage): drive the data export, import and backup doors.
