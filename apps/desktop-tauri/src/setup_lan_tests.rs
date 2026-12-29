@@ -899,6 +899,68 @@ fn implausible_line_position_kds_snapshot_rebuild_preserves_existing_tickets() {
     }
 }
 
+#[test]
+fn peer_refused_kds_snapshot_rebuild_preserves_existing_tickets() {
+    // Publish-side twin of the mobile discovered-ticket gate: a
+    // reconnecting peer refuses a snapshot ticket whole when its
+    // header count is non-positive, its display number is
+    // non-positive, its prep time is negative, a header or line
+    // status is outside the kitchen vocabulary, a line quantity is
+    // below 1 or the quantities overflow i64, or a line names
+    // another ticket as its parent. This rebuild checked only
+    // identities and line positions, so a copied/restored store DB
+    // carrying any of those shapes replaced the last trustworthy
+    // snapshot with a ticket the peer then drops on discovery --
+    // the dish silently never reaches the kitchen board. Refuse
+    // the rebuild like a duplicate-bearing one.
+    for poison in [
+        "zero-item-count",
+        "zero-display-number",
+        "negative-prep-time",
+        "unknown-order-status",
+        "unknown-line-status",
+        "zero-line-qty",
+        "overflowing-line-qty",
+        "foreign-line-parent",
+    ] {
+        let cache = seeded_cache();
+        let mut ticket = cached_ticket();
+        match poison {
+            "zero-item-count" => ticket.order.item_count = 0,
+            "zero-display-number" => ticket.order.display_number = Some(0),
+            "negative-prep-time" => ticket.order.prep_time_seconds = -1,
+            "unknown-order-status" => ticket.order.status = "bogus".to_string(),
+            "unknown-line-status" => ticket.line_items[0].item_status = "bogus".to_string(),
+            "zero-line-qty" => ticket.line_items[0].qty = 0,
+            "overflowing-line-qty" => {
+                ticket.line_items[0].qty = i64::MAX;
+                let mut second = ticket.line_items[0].clone();
+                second.id = "kds-line-recall-line-2".to_string();
+                second.line_position = 1;
+                ticket.line_items.push(second);
+            }
+            _ => ticket.line_items[0].kds_order_id = "kds-other".to_string(),
+        }
+        assert!(
+            !apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]),
+            "{poison}: peer-refused rebuild must be refused"
+        );
+        let guard = cache.read().unwrap();
+        assert_eq!(guard.generated_at, "before", "{poison}");
+        assert_eq!(guard.tickets.len(), 1, "{poison}");
+        assert_eq!(guard.tickets[0].line_items[0].qty, 1, "{poison}");
+    }
+    // The gate must not over-refuse shapes the peer accepts: a
+    // legacy ticket with no display number and a cancelled line on
+    // an active ticket still publishes.
+    let cache = seeded_cache();
+    let mut ticket = cached_ticket();
+    ticket.order.display_number = None;
+    ticket.line_items[0].item_status = "cancelled".to_string();
+    assert!(apply_kds_snapshot_rebuild(&cache, vec![Ok(vec![ticket])]));
+    assert_eq!(cache.read().unwrap().tickets.len(), 1);
+}
+
 fn table_lock_event(terminal_id: &str) -> crate::lan_server::TableSyncEvent {
     crate::lan_server::TableSyncEvent::LockAcquired(crate::lan_server::TableLockAcquired {
         table_id: "table-lease-1".to_string(),

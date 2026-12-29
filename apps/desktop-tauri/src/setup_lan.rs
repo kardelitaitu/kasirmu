@@ -1246,18 +1246,49 @@ fn kds_line_positions_plausible(lines: &[kasirmu_core::KdsLineItem]) -> bool {
         .all(|item| item.line_position >= 0 && positions.insert(item.line_position))
 }
 
+/// Whether a snapshot status is in the kitchen vocabulary a
+/// producer can store (`KdsStatus::as_str` values), mirroring the
+/// peer's discovered-ticket gate.
+fn kds_snapshot_status_known(status: &str) -> bool {
+    matches!(
+        status,
+        "pending" | "preparing" | "ready" | "served" | "cancelled"
+    )
+}
+
 /// Whether one snapshot ticket is publishable at all: ticket, line
 /// and station identities are producer-minted and matched verbatim
 /// downstream, so a blank or padded spelling names nothing a peer
 /// bump/recall or scoped subscription can exact-match, and its
-/// line positions must be a producer shape (above). Shared by both
-/// snapshot writers; cross-ticket ambiguity stays with each caller.
+/// line positions must be a producer shape (above). The header and
+/// line shapes must also be ones the peer accepts on discovery --
+/// a positive header count, a display number from the daily
+/// counter (or `None` legacy), a non-negative prep time, header
+/// and line statuses in the kitchen vocabulary, every line naming
+/// this ticket as its parent, and quantities of at least 1 whose
+/// sum fits `i64` -- because publishing a ticket the peer refuses
+/// whole drops it on reconnect instead of keeping the last
+/// trustworthy snapshot here. The header count is not required to
+/// equal the quantity sum: a summary-only update can set it
+/// independently. Shared by both snapshot writers; cross-ticket
+/// ambiguity stays with each caller.
 pub(crate) fn kds_snapshot_ticket_plausible(ticket: &crate::lan_server::KdsQueueTicket) -> bool {
-    foundation::identity::classify_identity(&ticket.order.id).is_ok()
-        && ticket
-            .line_items
-            .iter()
-            .all(|item| foundation::identity::classify_identity(&item.id).is_ok())
+    let order = &ticket.order;
+    let quantity_sum = ticket.line_items.iter().try_fold(0i64, |sum, item| {
+        (item.qty >= 1).then_some(())?;
+        sum.checked_add(item.qty)
+    });
+    foundation::identity::classify_identity(&order.id).is_ok()
+        && order.item_count >= 1
+        && order.display_number.is_none_or(|n| n >= 1)
+        && order.prep_time_seconds >= 0
+        && kds_snapshot_status_known(&order.status)
+        && quantity_sum.is_some()
+        && ticket.line_items.iter().all(|item| {
+            foundation::identity::classify_identity(&item.id).is_ok()
+                && item.kds_order_id == order.id
+                && kds_snapshot_status_known(&item.item_status)
+        })
         && ticket
             .stations
             .iter()
@@ -1284,8 +1315,11 @@ pub(crate) fn kds_snapshot_ticket_plausible(ticket: &crate::lan_server::KdsQueue
 /// a blank station entry, make it look routed while no scoped peer
 /// can see it) instead of keeping the last trustworthy snapshot.
 /// So is an implausible `line_position` (see
-/// [`kds_line_positions_plausible`]): publishing it would drop the
-/// ticket on the peer instead of keeping the last snapshot here.
+/// [`kds_line_positions_plausible`]), and every other header/line
+/// shape the peer refuses whole on discovery (see
+/// [`kds_snapshot_ticket_plausible`]): publishing any of them would
+/// drop the ticket on the peer instead of keeping the last
+/// snapshot here.
 fn apply_kds_snapshot_rebuild(
     cache: &std::sync::RwLock<crate::lan_server::KdsQueueSnapshot>,
     per_store: Vec<Result<Vec<crate::lan_server::KdsQueueTicket>, String>>,
