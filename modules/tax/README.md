@@ -30,7 +30,7 @@ infinity, including negative bases; near-`i64::MAX` bases refuse.
 negative `rate_bps` displays truthfully (e.g. `-1.50%`) rather than garbling
 through signed division. `TaxRateScope::classify` refuses a present-but-blank
 entity/location id exactly as it refuses the both-set pair; only NULL means
-tenant-global.
+tenant-global. `TaxRepository` get/list refuse a stored `rate_bps` outside `0..=1_000_000` outright; `display_rate` sign-awareness covers wire/display values only.
 
 ## Currently Owns
 
