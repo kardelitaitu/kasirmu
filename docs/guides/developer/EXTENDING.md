@@ -18,7 +18,7 @@ status of each (what is live today vs. wired-but-not-started).
 | Read/write products, stock, sales, rates from an **external process** (KDS, scanner, dashboard, sync job) | REST API (`crates/kasirmu-api`) | Live on **cloud-server**; on the **desktop app** it runs loopback-only behind Settings → Local API (off by default, §2.1); tablet: not started |
 | Batch maintenance against the local SQLite DB (migrations, backup, import/export, CRUD) | `kasir` CLI (`crates/kasirmu-cli`) | Internal-only for beta (ADR-79 G7.4) — see [kasirmu-cli README](../../../crates/kasirmu-cli/README.md) |
 | Drive custom hardware (printer, scanner, drawer, display) | Rust HAL traits (`crates/kasirmu-hal`) | Stable — plugin-guide §HAL |
-| Call the app's internals (Tauri IPC commands — the current surface is **509 distinct commands: 501 registered in the desktop shell, 428 in the tablet**, re-measured 2026-12-29 (was 505/497/428 on 2026-12-28)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=501 tablet=428 distinct=509`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-29 from the checker's own first line: 501 + 428 − 509) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
+| Call the app's internals (Tauri IPC commands — the current surface is **516 distinct commands: 508 registered in the desktop shell, 428 in the tablet**, re-measured 2026-12-30 (was 509/501/428 on 2026-12-29)). This sentence used to carry two different totals from two dates ("450 registered as measured 08-09-26 … **478 distinct as measured 2026-09-14**") with nothing marking which was current, so a reader could not tell what the tree held. Only the latest tuple is kept. **It moves with every command**: re-run `python .agents/skills/docs-auditor/scripts/check-api-surface.py`, which prints `registered   desktop=508 tablet=428 distinct=516`, or `python scripts/verify/verify-ipc-parity.py` for the per-shell gate — and note the "in both" intersection is neither tool's output; it comes from intersecting the two `generate_handler!` lists (`apps/desktop-tauri/src/lib.rs`, `apps/mobile-tauri/src/lib.rs`) and is **420** (re-derived 2026-12-30 from the checker's own first line: 508 + 428 − 516) | **Not an extension surface** — internal front-end↔backend contract, no stability guarantee for third parties | — |
 
 ## 2. REST API at a glance
 
@@ -72,7 +72,7 @@ deployment, by design:
   in the settings table and is deliberately not shown in the UI;
 - **LAN exposure and outbound webhooks are not available on the local
   API.** Both are ADR-87 Phase 3 (ADR-88/89): internal groundwork has
-  landed (TLS identity, webhook registry/destination validation), but
+  landed (TLS identity, keys-only LAN listener with per-peer rate limiting, tier gate and peer/surface audit, webhook registry/destination validation, desktop IPC registry doors and transactional event capture — captured events are not pushed anywhere yet), but
   there is no documented LAN bind to build against and nothing pushes
   events to your scripts today (poll instead, §7.6.1). Webhooks you can
   register against exist only on the cloud surface (§7.4);
@@ -114,7 +114,7 @@ operation carries `x-oz-scope`:
 - `"cloud"` — cloud-server-only;
 - `"local"` — desktop local API only (never served by the cloud; the route answers 404 there).
 
-Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). A third, LAN document (`lan_spec`, ADR-88 D5) is generated but not yet served: it subtracts every operation a named key cannot reach, stamps `x-admin-key`/`x-legacy-full-access` false throughout, advertises `apiKeyAuth` only, and classes grantable writes `grantable-write` and the key-gated spec itself `key-gated-spec`. **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
+Shared/local operations also carry machine-readable auth (ADR-87 D6, generated in `spec/auth.rs` from `READ_KEY_MAP`/`WRITE_KEY_MAP`): `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key`, and `x-legacy-full-access` (mount-dependent: legacy writes are `true` only in the desktop local document, `false` in the base/cloud document; `apiKeyAuth` is advertised only locally). A third, LAN document (`lan_spec`, ADR-88 D5) is served key-gated by the LAN listener when it is started, but no app path starts that listener yet, so it is not yet a documented bind: it subtracts every operation a named key cannot reach, stamps `x-admin-key`/`x-legacy-full-access` false throughout, advertises `apiKeyAuth` only, and classes grantable writes `grantable-write` and the key-gated spec itself `key-gated-spec`. **Cloud-only operations merged by the cloud server do not carry these extensions yet** — absence there means "unclassified", not "public".
 
 Scripts can therefore discover from the running server which surface
 they are talking to. Drift-guard tests in `openapi_tests.rs` (spec 0047)
@@ -941,7 +941,7 @@ Documented so scripts don't build on sand:
    data); no per-endpoint delivery history UI yet (outbox rows are the
    record).
 4. **LAN mode and local webhooks are not available yet** (ADR-88/89
-   groundwork landed; no documented LAN bind, no local delivery) —
+   groundwork landed incl. listener/rate-limit/tier/capture; no documented LAN bind, no local delivery) —
    loopback polling (§7.6) is the local integration shape today; do not
    build against a LAN bind or a local event push.
 5. **utoipa migration** (generating the spec from handler code) is recorded

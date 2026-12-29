@@ -2651,7 +2651,7 @@
    "path": "docs/decisions/2026-12-29-adr88-local-api-lan-exposure.md",
    "class": "claims",
    "title": "ADR-88: Local API LAN exposure",
-   "lines": 555,
+   "lines": 558,
    "headings": [
     "ADR-88: Local API LAN exposure",
     "1. Context",
@@ -2662,7 +2662,7 @@
     "6. Slice sequence",
     "7. Supersession and amendment notes"
    ],
-   "keywords": "address admin already any audit auth bind cashier certificate channel client cloud copy crates credential default discovery door empty every exists fail fingerprint host http identity integration kasir kasirmu key legacy lib limits listener loopback mode mount must named network never nothing peer port pos psk public rate read record refused register rotation route scope scoped settings shop src surface tenant terminal test tls token v1 write"
+   "keywords": "address admin already any audit auth bind certificate channel client cloud copy crates credential default discovery door empty every exists fail failure fingerprint host http identity integration kasirmu key legacy lib limits listener loopback mode mount must named never nothing peer port psk public rate read record refused register rotation route scope scoped settings shop src surface tenant terminal test tier tls token v1 write"
   },
   {
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
@@ -2783,7 +2783,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amplop answers app audit auth bind both cannot carries cashier crates created credential dashboard days default delivery desktop envelope events every exchange fields full grantable http images invalid kasirmu lan legacy list live memos missing must never openapi operations opname payment pembayaran penjualan permissions plan pos post produk push rates reference refund register reports required retur revision revoked router sales scope scripts secret served settings sinkronisasi src stok store tenant toko topology v1 v7 view writes",
+   "keywords": "against amplop answers app audit auth bind both cannot carries cashier crates created credential dashboard days default delivery desktop envelope events every exchange full grantable images invalid kasirmu lan legacy limit list live memos missing must never openapi operations opname payment pembayaran penjualan permissions plan pos post produk push rates reference refund register reports required retur revision revoked router sales scope scripts secret served settings sinkronisasi src stok store tenant toko topology v1 v7 view writes yet",
    "audited": "2026-12-09"
   },
   {

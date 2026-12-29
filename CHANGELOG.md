@@ -73,6 +73,9 @@ Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before ta
 - **Exchange-rate dates canonicalize**: a non-padded `effective_date` (`2026-8-1`) is stored zero-padded (`2026-08-01`) and collides with its padded twin as a duplicate instead of evading the uniqueness rule.
 - **Local API token mint is gated on the served store**: a branch-scoped `settings:edit` holder can no longer mint a script token while the local API serves another branch's store; the gate judges the served store at mint time and secret rotation still revokes outstanding tokens.
 - **Tablet KDS refresh survives wrapped LAN frames**: a raw LAN frame whose `type` is unrecognised (or non-string/null) no longer masks a recognised `event` tag, so `order.course_fired` / `sale.completed` refreshes fire instead of being silently dropped; a recognised `type` still wins.
+- **Local API LAN foundations** (ADR-88, partial): the keys-only TLS listener, per-peer rate limiting, per-request tier gate, handshake cap and peer/surface audit have landed as backend seams; LAN mode is not yet reachable from the app and stays default-off, so nothing on the LAN can reach the local API yet.
+- **LAN table leases refuse blank identity**: a table lease naming a blank, padded or control-character table/terminal id is refused and stores nothing, so an empty terminal can no longer mint a shared holder.
+- **HAL loopback results name the addressed transaction**: approved capture/refund results now carry the addressed transaction id instead of an attempts-derived one.
 
 ---
 

@@ -2,16 +2,19 @@
 num: 88
 area: api
 title: "ADR-88: Local API LAN exposure — a keys-only TLS listener beside loopback, never a widened loopback"
-status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; implementation in progress 2026-12-29/30 — Slice 2 (`MountSurface`, keys-only Lan surface, `lan_spec`), Slice 3 (TLS identity: sealed key, fingerprint pairing) and the door TLS accept loop have landed, with further slices landing; LAN mode is not yet a documented, user-reachable bind — slice sequence in §6
+status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; implementation in progress 2026-12-29/30 — Slices 2–5 have landed (Slice 2 `MountSurface`/keys-only Lan surface/`lan_spec`, Slice 3 TLS identity with sealed key and fingerprint pairing, Slice 4 keys-only TLS listener, Slice 5 per-peer rate limiting, peer/surface audit and the 16-in-64 handshake cap) plus Slice 6 backend seams (per-request tier gate, door service/lifecycle, `local_api.lan_security` audit action); remaining is desktop commands/boot/UI wiring, so LAN mode is not yet a documented, user-reachable bind and stays default-off — slice sequence in §6
 ---
 
 # ADR-88: Local API LAN exposure
 
 **Status:** ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 on 2026-12-29 and the
 defaults recorded here were presented without objection. This record is that decision;
-implementation is in progress (Slices 2–3 and the door TLS accept loop landed
-2026-12-29/30, further slices landing), but LAN mode is not yet a documented,
-user-reachable bind. One default is explicitly commercial and remains vetoable before it
+implementation is in progress (Slices 2–5 and the Slice 6 backend seams — tier
+gate, door service/lifecycle, audit action — landed 2026-12-29/30; desktop
+commands/boot/UI wiring remains), but LAN mode is not yet a documented,
+user-reachable bind and stays default-off. Implemented refusals answer `429
+rate_limited` with `Retry-After` when shed and `403 lan_tier_required` below the
+D10 tier; failure summaries flush on a 15 s timer in the listener. One default is explicitly commercial and remains vetoable before it
 is built into UI copy or pricing pages: the tier split in D10.
 
 Implementation note (Slice 3): the sealed key is `settings.local_api.lan_tls_key` under

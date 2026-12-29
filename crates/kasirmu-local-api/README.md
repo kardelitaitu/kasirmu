@@ -25,7 +25,8 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `rotate_secret` / `load_or_create_secret` | Manage the per-install signing secret. |
 | `StoreAuditSink` | Writes request auditing into the served store's `audit_log`. |
 | `tls_identity` | LAN TLS identity (ADR-88 D3): generate/seal/store, fail-closed load, fingerprint/PEM pairing, rotation; groundwork, not yet a user-reachable LAN bind. |
-| `webhooks` / `webhook_destination` / `webhook_doors` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap and validation-only ping (D9); capture/delivery not landed, nothing is sent. |
+| `lan` / `lan_doors` | Keys-only LAN TLS listener (ADR-88 Slice 4) with per-peer rate limiting, tier gate and peer/surface audit, plus the door service/lifecycle seams (`LanStatusDto`/`LanCertDto`, boot decision, atomic settings persist); backend complete, no app caller yet, default-off. |
+| `webhooks` / `webhook_destination` / `webhook_doors` | Webhook endpoint registry store (ADR-89 D4), registration destination shape validation (D5), and the door service with tier cap and validation-only ping (D9); capture seats landed in core (events accumulate undelivered); delivery not landed, nothing is sent. Key and webhook doors trim padded store ids as creation bound them and refuse blank/control ones. |
 | `SETTINGS_*` constants | Keys listed below. |
 
 ## Settings keys (global DB, device-level)
@@ -38,12 +39,15 @@ It has no Tauri dependency, so a headless binary can drive it.
 | `local_api.store_id` | The store to serve. Unset = the primary store. |
 | `local_api.lan_tls_cert` | LAN TLS certificate PEM — public pairing material, non-exportable device key. |
 | `local_api.lan_tls_key` | Sealed LAN TLS private key — deny-listed, never exported. |
+| `local_api.lan_enabled` | `"1"` enables the LAN listener. Default off; no app path starts it yet. |
+| `local_api.lan_bind` | Entered private-IP bind for the LAN listener (exact bind, fail-closed, no fallback). |
+| `local_api.lan_port` | LAN listen port. Default `3100` (range 1024–65535; refuses the loopback port and 9180). |
 
 ## Invariants
 
 - **Loopback only (served listener).** Mirrors the `lan_server` precedent:
   settings-driven, default-off, bound to `127.0.0.1`. The crate also holds the
-  ADR-88/89 LAN-identity and webhook-registry groundwork, not yet exposed as a
+  ADR-88/89 LAN listener/door-service and webhook-registry/capture groundwork, not yet exposed as a
   user-reachable LAN bind or local event push.
 - **One store at a time.** The store id resolves on the global DB and the file is
   opened as a dedicated WAL connection to `store-{id}.sqlite` — the same file the
