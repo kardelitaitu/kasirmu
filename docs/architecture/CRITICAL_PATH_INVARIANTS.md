@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:174`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:192`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -141,7 +141,7 @@ The per-line money bound is cumulative, not per refund: `refund_line_claim_ceili
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4482` — `refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
-- `platform/sync/src/queue_tests.rs:5628` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
+- `platform/sync/src/queue_tests.rs:5696` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
 
 **Scope note.** `platform/sync` re-derives all three bounds when replaying a refund whose sale and sale line are present locally (`apply_refund_with_sale_in_tx`, `platform/sync/src/queue/appliers_refund.rs`), using the same shared `refund_line_claim_ceiling` helper, so a split-refund sequence is refused at the same split on every terminal. A refund whose sale line is absent locally is not verifiable per-line and remains bounded by the cumulative header money cap alone.
 
