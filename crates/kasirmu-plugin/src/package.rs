@@ -477,6 +477,15 @@ impl KasirpkArchive {
                 .by_index(i)
                 .map_err(|e| PluginError::Archive(e.to_string()))?;
 
+            // zip 9: `name()` is fallible — a name that is not valid
+            // UTF-8 refuses. Resolve it once, before the unix-type
+            // and directory checks below, so every refusal can name
+            // the entry; an unreadable name is refused by index,
+            // since the name itself cannot be shown honestly.
+            let raw_name = file.name().map_err(|e| {
+                PluginError::Archive(format!("entry {i} has an unreadable name ({e}) — rejected"))
+            })?;
+
             // A recorded unix file type must be a regular file or a
             // directory. A symlink (or fifo/device/socket) entry is
             // refused even though this extractor would write it as a
@@ -488,8 +497,7 @@ impl KasirpkArchive {
                 let file_type = mode & 0o170000;
                 if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
                     return Err(PluginError::Archive(format!(
-                        "entry '{}' has a non-regular unix file type — rejected",
-                        file.name()
+                        "entry '{raw_name}' has a non-regular unix file type — rejected"
                     )));
                 }
             }
@@ -501,15 +509,12 @@ impl KasirpkArchive {
             // an archive validate here while another extractor
             // creates the directory it names.
             if file.is_dir() {
-                sanitise_entry_name(file.name().strip_suffix('/').unwrap_or(file.name()))?;
+                sanitise_entry_name(raw_name.strip_suffix('/').unwrap_or(&raw_name))?;
                 continue;
             }
 
             // Reject traversal / absolute / drive-prefixed entry names at parse
             // time so a malicious archive fails closed (PLG-01).
-            let raw_name = file
-                .name()
-                .map_err(|e| PluginError::Archive(e.to_string()))?;
             let name = sanitise_entry_name(&raw_name)?;
 
             // Ambiguous identity is refused, not resolved per door: a
