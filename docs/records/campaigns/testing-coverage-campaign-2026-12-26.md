@@ -18037,3 +18037,17 @@ The last four `local_api_*` wrappers (`set_enabled`, `set_port`, `set_store`, `r
 **Measured (filtered llvm-cov, `commands::local_api::tests`):** local_api.rs 499/569 = 87.7% -> **548/567 = 96.6%** (+49 lines; denominator -2 from the removed parameters). The file is done — the remaining 19 dark lines are decorators and signature lines.
 
 Lesson: three seams in a row (`media_cache_dir`, `log_dir`+`logo_picker`, `local_api_image_dir`) all came from the same anti-pattern — **an `app.path()` lookup inside a command body**. Carrying the resolved value on the state is the uniform repair; whether the refusal is an `Option`, a `Result`, or a closure depends on what the door must tell the user.
+
+### Round 354 — the sync-bootstrap failure arms: unreadable settings, a rejected registration, an unreadable secret
+
+Three arms of `apps/desktop-tauri/src/sync_bootstrap.rs` had never executed, all of them the branches that exist because a failure must NOT be read as a fresh install. Each is now driven by a test that asserts the safe direction.
+
+**Tests (3 new, sync_bootstrap::tests 19 -> 22):**
+
+- `a_settings_read_failure_never_provisions_over_the_install` — the settings table is dropped, then the orchestrator runs against a dead URL. The boot guard's `Err` arm answers "leave it alone" and never reaches the probe; `sync_still_unconfigured` on the same unreadable table answers **false**, pinning the rule that an uninspectable install reads as configured, never as absent.
+- `a_rejected_registration_falls_back_to_the_open_mint` — a loopback server whose `/api/v1/terminals` answers 500: the bootstrap falls back to the open mint, persists URL + key + enabled, and stores **no half-pairing** (terminal id None, secret None). This is the legacy-dev-server compatibility arm.
+- `an_unreadable_stored_secret_is_repaired_by_a_fresh_pairing` — the stored secret is a valid ciphertext from a different at-rest domain (same shape, other key, so decryption fails closed). The stored id exists but its secret is unreadable, so the pairing re-runs and the server's canonical id + new secret replace the broken pair.
+
+**Measured (filtered llvm-cov, `sync_bootstrap::tests`):** sync_bootstrap.rs 178/202 = 88.1% -> **187/202 = 92.6%** (+9 lines). The remaining 15 are the mirror-failure and settings-write-failure arms whose only realistic trigger is a real I/O fault, plus decorator/format lines.
+
+Two fixture lessons: the settings table has **no row** for a key that was never written, so `UPDATE settings SET value=... WHERE key=...` reports 0 rows and leaves `get_sync_terminal_secret` answering `Ok(None)` — the fixture must `INSERT OR REPLACE` and assert the affected-row count; and a same-domain ciphertext cannot be corrupted by flipping one base64 character (decryption still succeeded), while a ciphertext from another at-rest domain (here `encrypt_lan_psk`) fails closed as intended.
