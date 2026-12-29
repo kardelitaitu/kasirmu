@@ -16340,7 +16340,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17015,
+   "lines": 17041,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16672,7 +16672,8 @@
     "Round 306 - the first full desktop-lib coverage baseline, and the ranking it bought",
     "Round 307 - the desktop customer doors, 43 tablet cases ported plus the two Wave-B helpers",
     "Round 308 - the desktop health doors, and the AppHandle wall",
-    "Round 309 - the seven fiscal doors, driven through their gates"
+    "Round 309 - the seven fiscal doors, driven through their gates",
+    "Round 310 - the seven memo doors, driven through the authoring lifecycle"
    ],
    "keywords": "amplop cabang case diskon envelope features gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather retur return sinkronisasi specta src still stok struk tmp toko v1 void"
   },

@@ -17012,3 +17012,29 @@ Four cases over the flow_state fixture (store db opened through StoreDatabaseMan
 apps/desktop-tauri/src/commands/fiscal.rs 0/92 (0.0%) -> 85/92 (92.4%), 4/4 green. The seven dark lines are the per-door decorator/signature lines 27, 53, 74, 90, 114, 129, 145. Report /Volumes/External/kasirmu-tmp/fiscal46.json.
 
 Commit: test(coverage): drive the seven fiscal doors through their gates.
+
+## Round 310 - the seven memo doors, driven through the authoring lifecycle
+
+Goal round 47. memo.rs was 0/83. The tablet suite ported 12 of its 15 cases and covered just the display read and the local ack (21/83, 25.3%) because most of its cases are about the CLOUD leg of the read: three of them seed a fake cloud and assert the wire contract, and they fail on the desktop shell for a structural reason worth recording - the desktop memo table lives in the GLOBAL database while the tablet fixture passes one connection that is both global and store, so the cloud-ack fallback resolves no recipient. Those three were dropped rather than adapted; the desktop coverage instead comes from the authoring doors the tablet suite never drives.
+
+### What landed
+
+Four cases over a single global-db fixture (seeded roles + owner/lite users + one terminal-1 row):
+
+1. author lifecycle: create -> list_authored -> publish -> list_active (pending) -> acknowledge (acknowledged) -> revise (revision 2, blank title allowed) -> stop -> list_active empty.
+2. publish fan-out refusal: with the terminal row deleted, an Organization memo with zero recipients stays a draft and is refused with a message naming recipients.
+3. gates: a sales:view-only role is PermissionDenied on create, publish, list_authored, stop and revise; an unknown token on list_authored is InvalidSession. The stop/revise cases run against a REAL published memo so the refusal is the authorization gate, not the store's not-found short circuit.
+4. state refusals: revise on a draft is refused naming published, and a blank correction body is refused.
+
+### Traps
+
+- AppState::for_test_with_conn takes ONE connection used as the global db; a memo test's terminal row must be seeded there because that is where the memo tables and memo_recipients live.
+- AppState::db is a tokio::sync::Mutex, so blocking_lock() inside a #[tokio::test] panics with "Cannot block the current thread from within a runtime" - use .lock().await.
+- state() returns State, not &AppState: author_session needs app.state::<AppState>().inner().
+- stop_memo_scoped on a MISSING memo returns Invalid("memo not found"), not PermissionDenied, because a missing memo skips the author-or-memo:stop gate.
+
+### Measured
+
+apps/desktop-tauri/src/commands/memo.rs 0/83 (0.0%) -> 76/83 (91.6%), 16/16 green. The seven dark lines are the per-door decorator/signature lines 51, 65, 81, 94, 111, 129, 143. Report /Volumes/External/kasirmu-tmp/memo47b.json.
+
+Commit: test(coverage): drive the seven memo doors through the authoring lifecycle.
