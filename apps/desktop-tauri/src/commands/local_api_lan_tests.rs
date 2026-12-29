@@ -917,3 +917,204 @@ async fn a_double_start_failure_stops_lan_and_records_both_errors() {
     let last = status.last_error.expect("the refusal must be surfaced");
     assert!(last.contains("rollback also failed"), "{last}");
 }
+
+/// A first enable whose START fails (the signing secret cannot be
+/// created) refuses, records the reason and persists nothing: the
+/// install is left exactly as it was.
+#[tokio::test]
+async fn a_first_enable_whose_start_fails_persists_nothing() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping start-failure arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "DELETE FROM settings WHERE key = 'local_api.secret';
+             CREATE TRIGGER block_secret_ins BEFORE INSERT ON settings
+             WHEN NEW.key = 'local_api.secret'
+             BEGIN SELECT RAISE(ABORT, 'secret write blocked for test'); END;",
+        )
+        .unwrap();
+    }
+    let err = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("local_api.secret"), "{err}");
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.enabled && !status.running, "{status:?}");
+    let last = status.last_error.expect("the failure must be surfaced");
+    assert!(last.contains("local_api.secret"), "{last}");
+}
+
+/// A rotation whose restart cannot re-open the signing secret rolls
+/// the CERTIFICATE ROWS back too: the next boot must find the pair
+/// that was pinned before the attempt, not a rotated cert with a
+/// listener that never came up.
+#[tokio::test]
+async fn a_rotation_that_cannot_restart_the_listener_restores_the_certificate() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping rotate-rollback arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let enabled = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    let pinned = enabled
+        .fingerprint
+        .clone()
+        .expect("identity minted at enable");
+
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "DELETE FROM settings WHERE key = 'local_api.secret';
+             CREATE TRIGGER block_secret_ins BEFORE INSERT ON settings
+             WHEN NEW.key = 'local_api.secret'
+             BEGIN SELECT RAISE(ABORT, 'secret write blocked for test'); END;",
+        )
+        .unwrap();
+    }
+
+    let err = rotate_identity_door(&state, "editor-token")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("rollback restart also failed"),
+        "{err}"
+    );
+    assert!(err.to_string().contains("LAN is stopped"), "{err}");
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running, "{status:?}");
+    assert_eq!(
+        status.fingerprint,
+        Some(pinned),
+        "the certificate rows must be the pre-attempt pair"
+    );
+    let last = status.last_error.expect("the failure must be surfaced");
+    assert!(last.contains("rollback restart also failed"), "{last}");
+}
+
+/// A served store that cannot be re-opened during the rotate's
+/// security emit is LOGGED, not fatal to the rotation (best-effort
+/// row, webhook precedent) — but the restart that follows fails on
+/// the same store, so the door rolls the certificate back and
+/// reports that LAN is stopped.
+#[tokio::test]
+async fn an_unopenable_store_during_the_security_emit_still_rolls_back_cleanly() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping emit-failure arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let enabled = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    let pinned = enabled
+        .fingerprint
+        .clone()
+        .expect("identity minted at enable");
+
+    // Replace the served store's database file with a DIRECTORY:
+    // open_wal_connection cannot open it (CANTOPEN), so the emit's
+    // sink cannot be built and the restart fails on the same path.
+    let store_path = state.db_manager.checked_store_db_path("store-1").unwrap();
+    std::fs::remove_file(&store_path).unwrap();
+    std::fs::create_dir(&store_path).unwrap();
+
+    let err = rotate_identity_door(&state, "editor-token")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("rollback restart also failed"),
+        "{err}"
+    );
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running, "{status:?}");
+    assert_eq!(
+        status.fingerprint,
+        Some(pinned),
+        "certificate rows must be restored"
+    );
+    let _ = std::fs::remove_dir(&store_path);
+}
+
+/// A save onto a NEW port restarts the listener and persists the new
+/// port: the restart branch that keeps settings and listener in step
+/// (the failure of which is covered above) has to work when nothing
+/// refuses.
+#[tokio::test]
+async fn a_new_port_restarts_and_persists_the_listener() {
+    let Some((bind, port_a)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping port-change arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind.clone()),
+        port_a,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+
+    let mut port_b = 0u16;
+    for _ in 0..8 {
+        let probe = std::net::TcpListener::bind((bind.as_str(), 0)).unwrap();
+        let p = probe.local_addr().unwrap().port();
+        drop(probe);
+        if p != port_a {
+            port_b = p;
+            break;
+        }
+    }
+    assert_ne!(port_b, port_a, "could not pick a second free port");
+
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port_b,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    assert!(status.running, "{status:?}");
+    assert_eq!(status.port, port_b);
+    assert!(status.last_error.is_none(), "{status:?}");
+    let base = status.base_url.expect("a running door carries a base url");
+    assert!(base.contains(&port_b.to_string()), "{base}");
+    let _op = state.local_api_op.lock().await;
+    stop_lan(&state, false).await;
+}
