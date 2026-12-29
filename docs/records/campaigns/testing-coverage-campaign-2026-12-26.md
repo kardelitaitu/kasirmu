@@ -17148,3 +17148,32 @@ Port adaptations:
 Reports /Volumes/External/kasirmu-tmp/three50.json (before) and three50b.json (after).
 
 Commit: test(coverage): port the audit, category and product-variant door suites.
+
+## Round 315 - the setup wizard shim and the reachable half of product images
+
+Goal round 52. setup.rs was 0/55 and products_images.rs 0/60.
+
+### setup.rs 0/55 -> 50/55 (90.9%), 9/9 green
+
+Ported the tablet wire-contract suite (6 cases) and added three door cases over a real app (global fresh_db + a tempdir store manager, owner and lite sessions):
+1. get_preset_features reads the one owner (kasirmu_core::features::preset_feature_keys) for simple-retail and restaurant, returns the sorted registry order, and refuses an unknown slug with a message naming it.
+2. first_run_state -> provision_device -> first_run_state again: unprovisioned before, Provisioned { location, owner, mode local } after; get_enabled_features then contains the preset key the provisioning persisted; and a REPLAY of provision_device is accepted (idempotent) rather than erroring.
+3. seed_default_roles_scoped: the owner seeds a non-zero role set, a lite session is PermissionDenied, an unknown token InvalidSession.
+
+Provisioning traps: provision_device REFUSES a session-less call once the install has users ("provisioning another terminal on an install that already has users requires an owner session"), so the fixture passes the owner token; the owner_username must not collide with an existing user (Conflict: user already exists (username)); ProvisionDeviceArgs also carries device_credential_id, seed_sample_products (Option<bool>) and tax_preset; FirstRunStateDto is an ENUM (Unprovisioned / Provisioned { .. }) with a "state" wire tag, so a test matches the variant, not a .state field.
+
+### products_images.rs 0/60 -> 23/60 (38.3%), 3/3 green - and that is the reachable ceiling
+
+1. list_images is slot-ordered (not insertion order) and answers an empty list for an unknown product.
+2. clearing the PRIMARY slot PROMOTES the first alternative into slot 1 - the row that survives is slot 1 carrying the alternative's hash - and repeating the clear is still Ok.
+3. both reachable doors gate on products:read/update; an unknown token is InvalidSession.
+
+The other 37 lines are the AppHandle wall: products_set_image_scoped takes a concrete tauri::AppHandle (it resolves the media root through the live handle), so AppHandle<MockRuntime> does not satisfy the signature and the door cannot be called from a mock-runtime test; resolve_image_path is the same. Recorded as a boundary, not a gap: the ingest pipeline itself has its own bridge tests.
+
+The five dark setup lines (27, 44, 75, 91, 105) are #[tauri::command] decorators.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/setup51.json, setup51b.json and si51.json.
+
+Commit: test(coverage): drive the setup doors and the reachable product-image doors.
