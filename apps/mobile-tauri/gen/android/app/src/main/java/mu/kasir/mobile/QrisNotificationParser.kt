@@ -19,8 +19,10 @@ data class ParsedQrisPayment(
  * Stricter than the Rust parser in `crates/qris-core/src/notification.rs`:
  * same package allowlist and reject phrasing (non-settled, negated, promo,
  * and plain outgoing forms), but exact case-sensitive package matching,
- * abbreviated-amount refusal, wallet top-up refusal, and
- * outgoing ke-direction refusal that the Rust parser does not
+ * abbreviated-amount refusal, wallet top-up refusal,
+ * outgoing ke-direction refusal, and outgoing spend refusal
+ * (bill payment, belanja, withdraw/cash out, isi ulang,
+ * cicilan/angsuran) that the Rust parser does not
  * yet implement. This listener path is the live auto-confirm
  * surface, so it must not be relaxed to the Rust twin's current rules.
  */
@@ -276,6 +278,34 @@ object QrisNotificationParser {
             """(?!(?:rekening|saldo|akun|dompet)(?:\s*[.,;|]|\s*$))"""
     )
 
+    // Outgoing spend without a ke/to destination: the owner paying
+    // a bill or spending from the same bank/e-wallet app the POS
+    // listens to. "Pembayaran PLN Rp 50.000 berhasil", "Belanja
+    // QRIS Rp 50.000 berhasil", "Isi ulang e-money Rp 50.000
+    // berhasil" (a top-up by another name), "Withdraw Rp 50.000
+    // berhasil" and "Pembayaran cicilan Rp 50.000 berhasil" carry
+    // the pembayaran/berhasil/qris payment keywords, name no
+    // destination for OUTGOING_DIRECTION_REGEX, and match no
+    // reject phrase, so money that just left read as money
+    // arriving and could auto-confirm a pending sale of that
+    // amount. Belanja is anchored to its spend forms (qris/
+    // online/di/Rp) so a settled text that merely mentions
+    // belanja ("QRIS masuk ... untuk belanja") still parses. A
+    // pattern, not REJECT_KEYWORDS entries, for the same parity
+    // reason as TOP_UP_REGEX: that list is graded phrase for
+    // phrase against the Rust twin, which does not yet refuse
+    // these forms. Refusing is fail-safe -- a settled payment
+    // whose text also carries one of these forms falls back to
+    // manual confirmation.
+    private val OUTGOING_SPEND_REGEX = Regex(
+        """\b(?:berbelanja\b|belanja\s+(?:qris|online|di|rp\.?)""" +
+            """(?![a-z])|withdraw(?:al|n)?\b|cash[\s-]?out\b|""" +
+            """isi\s+ulang\b|cicilan\b|angsuran\b)""" +
+            """|\bpembayaran\s+(?:pln|listrik|bpjs|pdam|telkom|""" +
+            """indihome|internet|telepon|pascabayar|pajak|""" +
+            """kartu\s+kredit)\b"""
+    )
+
     /**
      * Returns null if the package is not an exact known bank/e-wallet
      * package (payment keywords alone are never sufficient: any app can
@@ -314,6 +344,7 @@ object QrisNotificationParser {
         if (REJECT_KEYWORDS.any { lowerContent.contains(it) }) return null
         if (TOP_UP_REGEX.containsMatchIn(lowerContent)) return null
         if (OUTGOING_DIRECTION_REGEX.containsMatchIn(lowerContent)) return null
+        if (OUTGOING_SPEND_REGEX.containsMatchIn(lowerContent)) return null
 
         val amountMinor = extractAmount(content) ?: return null
         if (amountMinor <= 0) return null

@@ -913,6 +913,58 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingSpendNeverParsesAsPayment() {
+        // Money leaving with no ke/to destination: bill payments,
+        // belanja, withdraw/cash out, isi ulang (a top-up by
+        // another name) and cicilan/angsuran all carry the
+        // pembayaran/berhasil/qris payment keywords and matched
+        // no refusal, so the owner's own spend read as money
+        // arriving and could auto-confirm a pending sale.
+        for ((pkg, text) in listOf(
+            "id.dana" to "Pembayaran PLN Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran listrik sebesar Rp 50.000 berhasil",
+            "id.dana" to "Pembayaran BPJS Kesehatan Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran pajak Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran kartu kredit Rp 50.000 berhasil",
+            "id.dana" to "Belanja QRIS Rp 50.000 berhasil",
+            "id.dana" to "Belanja online Rp 50.000 berhasil",
+            "ovo.id" to "Withdraw Rp 50.000 berhasil",
+            "id.dana" to "Cash out Rp 50.000 berhasil",
+            "id.dana" to "Isi ulang e-money Rp 50.000 berhasil",
+            "com.bca" to "Pembayaran cicilan Rp 50.000 berhasil",
+            "com.bca" to "Angsuran Rp 50.000 berhasil dibayar"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Settled incoming phrasing still parses with the exact
+        // amount, including a text that merely mentions belanja
+        // without a spend form after it.
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI",
+            "com.bca" to "QRIS masuk Rp 50.000 dari BUDI untuk belanja",
+            "id.dana" to "Dana masuk Rp 50.000 via QRIS",
+            "com.bca" to
+                "Transfer masuk Rp 50.000 dari BUDI ke rekening kamu"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(settled)
+            assertEquals(50000L, settled!!.amountMinor)
+        }
+    }
+
+    @Test
     fun separatorGroupedAmountNeverTruncatesToFirstGroup() {
         // Thousands grouped with a dash, slash, underscore or
         // apostrophe ("Rp 50-000" is 50.000), and exponent forms
