@@ -142,6 +142,22 @@ pub(crate) fn apply_recalled(db: &rusqlite::Connection, recalled: &KdsOrderRecal
         );
         return;
     }
+    // Both producers publish Recalled only for a resulting status of
+    // preparing or pending (ready has its own OrderReady event;
+    // served/cancelled publish nothing). The core router sends a
+    // non-served ticket through the forward-only writer, so an
+    // implausible recall_to was not refused there: cancelled
+    // cancelled a live ticket, served served a ready one, and ready
+    // un-served a served ticket under a spelling no producer emits.
+    // Refuse wire drift whole, mirroring the desktop arm (5934fefa9).
+    if !matches!(recalled.recall_to.as_str(), "preparing" | "pending") {
+        tracing::warn!(
+            order = %recalled.kds_order_id,
+            recall_to = %recalled.recall_to,
+            "refusing a KDS recall with an implausible target status"
+        );
+        return;
+    }
     let store = kasirmu_core::db::Store::new(db);
     // KDS-03: a served ticket must take the recall writer, not the
     // forward-only one.

@@ -209,6 +209,58 @@ fn whole_ticket_recall_still_applies() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+fn recalled_to(recall_to: &str) -> KdsOrderRecalled {
+    let mut event = recalled(None);
+    event.recall_to = recall_to.to_string();
+    event
+}
+
+#[test]
+fn recall_with_an_implausible_target_status_moves_nothing() {
+    // Both producers publish Recalled only for a resulting status of
+    // preparing or pending (ready has its own OrderReady event;
+    // served/cancelled publish nothing). This arm passed recall_to
+    // straight to the core router, which routes a non-served ticket
+    // through the forward-only writer -- so a recall claiming
+    // cancelled cancelled a live ticket, one claiming served served
+    // a ready ticket, and one claiming ready un-served a served
+    // ticket under a spelling no producer emits. Implausible target
+    // statuses are wire drift, refused whole (desktop twin 5934fefa9).
+    for (seeded, recall_to) in [
+        ("preparing", "cancelled"),
+        ("ready", "served"),
+        ("served", "ready"),
+        ("preparing", "bogus"),
+        ("preparing", ""),
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        db.execute(
+            "UPDATE kds_orders SET status = ?1 WHERE id = 'kds-line-recall'",
+            [seeded],
+        )
+        .unwrap();
+        apply_recalled(&db, &recalled_to(recall_to));
+        assert_eq!(
+            ticket_status(&db),
+            seeded,
+            "recall_to {recall_to:?} must not move a {seeded} ticket"
+        );
+    }
+    // The legitimate producer spellings still apply.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    apply_recalled(&db, &recalled_to("pending"));
+    assert_eq!(ticket_status(&db), "pending");
+    apply_recalled(&db, &recalled_to("preparing"));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
 fn seed_pending_ticket(db: &rusqlite::Connection, order_id: &str, line_id: &str) {
     let mut order = discovered(1);
     order.id = order_id.into();
