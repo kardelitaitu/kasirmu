@@ -46,6 +46,11 @@ this project adheres to [Semantic Versioning](https://semver.org/).
 
 Release notes: see docs/records/releases/CHANGELOG-0.0.44.md (reviewed before tagging).
 
+- **Paired-terminal image push starts working** (ADR-87 D8): the desktop push client posts batches to `POST /api/v1/images:batch`, which the router now registers (alias of `POST /api/v1/images`, same handler), and the `terminal` preset carries `products:upload_images`, so a paired terminal's scoped token can push product images.
+- **Scoped tokens and API keys can write grantable routes without the install secret** (ADR-87 slice 5): on the grantable master-data routes (product create, stock adjust, tax/exchange rates) the scope key replaces the `X-Admin-Key` factor, and sale create/status and image upload are scope-gated the same way. A legacy token keeps the admin-key factor on master-data writes; terminal-scoped tokens still cannot write master data.
+- **Token mint defaults to the `dashboard` preset** (ADR-87 D9 Stage A): minting with no scope field no longer produces a legacy full-access token. Scripts that re-mint scopeless tokens and relied on legacy reach must opt in explicitly with `full_access: true` (or choose a preset / explicit `permissions`); the in-tree sync fallback already does.
+- **Integration presets** (ADR-87 D8): `accounting` (sales/refunds/stock/daily reads, PII-bearing), `inventory-sync`, `catalog-sync`, and `ecommerce-sync` (deliberately without `sales:view`) join `terminal` / `dashboard` / `audit` on every mint door.
+
 ---
 
 ## [0.0.43] — 2026-12-22

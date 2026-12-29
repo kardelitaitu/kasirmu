@@ -2635,7 +2635,7 @@
    "path": "docs/decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md",
    "class": "claims",
    "title": "ADR-87: The local API becomes a scoped integration surface",
-   "lines": 259,
+   "lines": 274,
    "headings": [
     "ADR-87: The local API becomes a scoped integration surface",
     "1. Context",
@@ -2645,7 +2645,7 @@
     "5. Consequences",
     "6. Slice sequence"
    ],
-   "keywords": "admin both cloud crates daily door grantable image images install inventory kasirmu list mint never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src status stock stok store sync tenant terminal tokens toko v1 view"
+   "keywords": "admin both client cloud crates daily door grantable image images inventory kasirmu list mint never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src status stock stok store sync tenant terminal tokens toko v1 view"
   },
   {
    "path": "docs/decisions/README.md",

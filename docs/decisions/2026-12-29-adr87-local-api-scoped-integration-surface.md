@@ -2,7 +2,7 @@
 num: 87
 area: api
 title: "ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network"
-status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4 verify + D5 lifecycle backend (mint/list/revoke doors pending) (see implementation note)
+status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices 1-5 landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist + integration presets + image batch alias, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4/D5 API keys incl. IPC doors, handler gate replacement, unified mint with dashboard default (see implementation note); remaining: UI slice 6, x-required-permissions/docs slice 7, Phase 3
 ---
 
 # ADR-87: The local API becomes a scoped integration surface
@@ -25,14 +25,29 @@ scoped claims (`a3297513c`), global-DB verification with fail-closed store
 binding wired into the desktop local API (`9a78eddb6`), and D5 lifecycle —
 rotation revokes all live keys in the same transaction as the secret
 write, backup/restore/pre-migration copies are stripped of key rows,
-write-audit rows carry `key_id` (`b27c32e49`). Not yet landed: D4
-mint/list/revoke IPC doors and UI (no operator door creates a key yet, so
-verification serves only rows that already exist, and the revoked-key
-count rotation produces is log-only until that UI carries it), rotation
-confirm copy, creation/revocation audit events, the remaining Phase-2 items (scope
-replacing the install-secret admin factor — master-data grantable routes
-still stack `X-Admin-Key` meanwhile — integration presets, image batch-path
-reconciliation, `x-required-permissions`), and Phase 3.
+write-audit rows carry `key_id` (`b27c32e49`), and the D4
+mint/list/revoke IPC doors (`53a9fae53`; IPC-only mint, so no HTTP door
+creates a key). Slice 5 landed 2026-12-29: the handler gate replacement
+(`5172941fa` — on the grantable master-data routes scope replaces the
+install-secret admin factor, so a scoped token or API key writes with
+no `X-Admin-Key`, while a legacy token keeps that factor and terminal
+identity stays refused on master-data writes), the four integration presets
+`accounting` / `inventory-sync` / `catalog-sync` / `ecommerce-sync` on
+every mint door (`e1ffa0fad`), the unified mint (`c51faa761` — one of
+`preset`, `permissions`, or `full_access: true`, scopeless defaulting to
+the `dashboard` preset per D9 Stage A, deprecated `read_preset` /
+`read_permissions` aliases must agree), and the image batch alias
+(`eb2234105` — `POST /api/v1/images:batch` registered to the batch
+handler the push client already posts to, census now 22 = 10 grantable
++ 1 read-class + 1 terminal channel + 10 admin-only, client path pinned
+to the router by contract test; paired-terminal image push works). The
+unpaired sync fallback mints with explicit `full_access: true`
+(`9ae39343a`), so the dashboard default does not silently narrow the
+operator sync credential. Not yet landed: the UI (slice 6 — key
+list/create/revoke, scope picker, full-access warning, rotation confirm
+copy; until it lands the revoked-key count rotation produces is
+log-only), `x-required-permissions` and the worked docs/examples
+(slice 7), and Phase 3 (LAN exposure, webhooks).
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-75 (legacy token full access is loopback-only; this record decides its §5
