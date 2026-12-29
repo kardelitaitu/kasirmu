@@ -197,3 +197,45 @@ fn get_and_list_project_every_column_unswapped() {
         "list_tax_rates must project every column unswapped"
     );
 }
+
+/// Stored `is_default`/`is_inclusive` outside {0, 1} (no schema
+/// CHECK) must refuse, never project as true via `!= 0`:
+/// `is_inclusive` decides whether tax is extracted from or added
+/// to the price, and `is_default` disagrees with the SQL
+/// `is_default = 1` selectors elsewhere, so a corrupt 2/-1 would
+/// silently reprice sales through this door.
+#[test]
+fn non_boolean_tax_flags_refuse_on_get_and_list() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-1", "VAT", 1100, false, true);
+    let repo = TaxRepository::new(&conn);
+    for field in ["is_default", "is_inclusive"] {
+        for bad in [2_i64, -1] {
+            conn.execute(
+                &format!(
+                    "UPDATE tax_rates SET is_default = 0, is_inclusive = 0, \
+                     {field} = ?1 WHERE id = 't-1'"
+                ),
+                rusqlite::params![bad],
+            )
+            .unwrap();
+            let err = repo.get_tax_rate("t-1").unwrap_err();
+            assert!(
+                matches!(&err, TaxError::Validation { field: f, .. } if *f == field),
+                "stored {field}={bad} must refuse on get, got {err:?}"
+            );
+            let err = repo.list_tax_rates().unwrap_err();
+            assert!(
+                matches!(&err, TaxError::Validation { field: f, .. } if *f == field),
+                "stored {field}={bad} must refuse on list, got {err:?}"
+            );
+        }
+    }
+    conn.execute(
+        "UPDATE tax_rates SET is_default = 1, is_inclusive = 0 WHERE id = 't-1'",
+        [],
+    )
+    .unwrap();
+    let rate = repo.get_tax_rate("t-1").unwrap().unwrap();
+    assert!(rate.is_default && !rate.is_inclusive);
+}
