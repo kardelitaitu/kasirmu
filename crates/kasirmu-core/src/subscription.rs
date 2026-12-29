@@ -126,7 +126,8 @@ pub struct TenantSubscription {
 /// response value on this struct while the settings row held the
 /// machine-bound ciphertext, so the row carried the weaker of two copies of
 /// one credential. It no longer does — since `5e054714e` both call sites
-/// (`license.rs:174` on activate, `license.rs:285` on renew) hand
+/// (`crates/kasirmu-bridge/src/license.rs:197` on activate,
+/// `crates/kasirmu-bridge/src/license.rs:466` on renew) hand
 /// `store_subscription` four arguments and no key, so this struct never
 /// receives one. That makes `signature` and `signed_payload` the live
 /// secrets on this row and `api_key` the least of the three; all three stay
