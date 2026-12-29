@@ -32,6 +32,41 @@ fn resolve_image_push_cache_dir<E: std::fmt::Display>(
     }
 }
 
+/// Whether a periodic daemon's first sweep runs at startup or only
+/// after its first full period. Trash purge and audit-chain
+/// verification sweep immediately (a desktop that was off past a
+/// deadline must not wait another hour); session cleanup, KDS
+/// health, memo expiry, topology retention and audit retention
+/// wait one period so boot is not competing with sweeps.
+#[derive(Clone, Copy)]
+pub(crate) enum FirstTick {
+    Immediate,
+    AfterPeriod,
+}
+
+/// Build a daemon's tick interval.
+///
+/// Missed ticks are SKIPPED, never burst: a desktop asleep with the
+/// lid closed stops polling for hours, and tokio's default `Burst`
+/// behaviour would then fire every missed tick back-to-back on
+/// wake — e.g. ~720 KDS health sweeps after 12 hours at a 60s
+/// period, each taking database locks to redo work the first sweep
+/// already did. With `Skip`, exactly one sweep runs promptly on
+/// wake and the cadence resumes.
+pub(crate) async fn daemon_interval(
+    period: std::time::Duration,
+    first: FirstTick,
+) -> tokio::time::Interval {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    if matches!(first, FirstTick::AfterPeriod) {
+        // Consume the immediate first tick; the caller's loop tick
+        // then lands one full period after startup.
+        interval.tick().await;
+    }
+    interval
+}
+
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // ── Background prune daemon (ADR #6 Q4 / P-1 Ledger Retention) ─
     let prune_db = app.state::<AppState>().db.clone();
@@ -71,9 +106,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let session_store = app.state::<AppState>().session_store.clone();
         platform_startup::spawn_daemon("session cleanup", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-            // Skip the first tick so startup isn't delayed.
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(std::time::Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 let Ok(mut store) = session_store.write() else {
@@ -120,8 +154,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let db_manager = app.state::<AppState>().db_manager.clone();
         platform_startup::spawn_daemon("kds health monitoring", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(std::time::Duration::from_secs(60), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 for store_id in db_manager.open_store_ids() {
@@ -168,9 +202,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let db = app.state::<AppState>().db.clone();
         platform_startup::spawn_daemon("memo expiry sweep", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-            // Skip the first tick so startup isn't delayed.
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(std::time::Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -269,9 +302,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let db = app.state::<AppState>().db.clone();
         platform_startup::spawn_daemon("topology revision retention", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-            // Skip the first tick so startup isn't delayed.
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(std::time::Duration::from_secs(300), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 let conn = db.lock().await;
@@ -311,9 +343,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         let db = app.state::<AppState>().db.clone();
         let db_manager = app.state::<AppState>().db_manager.clone();
         platform_startup::spawn_daemon("audit retention sweep", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(900));
-            // Skip the first tick so startup isn't delayed.
-            interval.tick().await;
+            let mut interval =
+                daemon_interval(std::time::Duration::from_secs(900), FirstTick::AfterPeriod).await;
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -391,7 +422,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
     {
         let db = app.state::<AppState>().db.clone();
         platform_startup::spawn_daemon("trash purge sweep", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+            let mut interval =
+                daemon_interval(std::time::Duration::from_secs(3600), FirstTick::Immediate).await;
             // First tick fires immediately: startup sweep, then hourly.
             loop {
                 interval.tick().await;
@@ -424,7 +456,8 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
         let chain_db = app.state::<AppState>().db.clone();
         let chain_db_manager = app.state::<AppState>().db_manager.clone();
         platform_startup::spawn_daemon("audit chain verification", async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(3600));
+            let mut interval =
+                daemon_interval(std::time::Duration::from_secs(3600), FirstTick::Immediate).await;
             // First tick fires immediately: startup verification, then hourly.
             loop {
                 interval.tick().await;

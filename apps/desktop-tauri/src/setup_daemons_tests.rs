@@ -94,3 +94,63 @@ fn audit_retention_tier_missing_row_skips_the_sweep() {
 
     assert_eq!(audit_retention_tier(&store), None);
 }
+
+#[tokio::test]
+async fn daemon_interval_missed_ticks_are_skipped_not_burst() {
+    // A desktop asleep with the lid closed stops polling for hours.
+    // Tokio's default Burst behaviour would fire every missed tick
+    // back-to-back on wake — hundreds of redundant sweeps taking
+    // database locks. Exactly one due tick may fire promptly; the
+    // next must wait for its scheduled boundary.
+    let mut interval = daemon_interval(
+        std::time::Duration::from_millis(200),
+        FirstTick::AfterPeriod,
+    )
+    .await;
+    // Sleep past three periods (200/400/600ms) without polling.
+    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+    // The one due tick fires promptly on wake.
+    tokio::time::timeout(std::time::Duration::from_millis(100), interval.tick())
+        .await
+        .expect("the due tick must fire promptly on wake");
+    // No burst: the next tick is the 800ms boundary, still well
+    // over 30ms away even with scheduler jitter on the wake.
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), interval.tick())
+            .await
+            .is_err(),
+        "missed ticks must be skipped, not burst back-to-back"
+    );
+}
+
+#[tokio::test]
+async fn daemon_interval_immediate_first_tick_fires_at_once() {
+    // Trash purge / audit-chain verification sweep at startup: a
+    // desktop that was off past a deadline must not wait an hour.
+    let mut interval =
+        daemon_interval(std::time::Duration::from_secs(3600), FirstTick::Immediate).await;
+    tokio::time::timeout(std::time::Duration::from_millis(100), interval.tick())
+        .await
+        .expect("immediate first tick must fire at startup");
+}
+
+#[tokio::test]
+async fn daemon_interval_after_period_delays_first_sweep() {
+    // Session cleanup / KDS health / memo expiry / topology and
+    // audit retention wait one full period so boot does not compete
+    // with sweeps.
+    let mut interval = daemon_interval(
+        std::time::Duration::from_millis(200),
+        FirstTick::AfterPeriod,
+    )
+    .await;
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), interval.tick())
+            .await
+            .is_err(),
+        "first sweep must wait one full period"
+    );
+    tokio::time::timeout(std::time::Duration::from_millis(400), interval.tick())
+        .await
+        .expect("first sweep must land after one period");
+}
