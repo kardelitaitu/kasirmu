@@ -15,9 +15,13 @@ package main
 // Hashing is HMAC-SHA-256 keyed by a per-install random salt stored as
 // the kind="salt" row of the same collection (superuser-only rules).
 // The salt never leaves the server; without it the hashes cannot be
-// dictionary-checked against candidate emails. If the salt row is ever
-// lost, retained hashes stop matching — the lock degrades to the
-// pre-retention behaviour rather than bricking claims.
+// dictionary-checked against candidate emails. A partial unique index
+// keeps the salt a singleton (concurrent minting cannot create
+// competing salts), boot dedupes any duplicates a pre-index deployment
+// carries, and minting over already-retained rows — the previous salt
+// was lost and its hashes are orphaned — logs a loud WARNING with the
+// orphaned count. The lock still degrades to the pre-retention
+// behaviour rather than bricking claims, but never silently.
 
 import (
 	"crypto/hmac"
@@ -33,12 +37,24 @@ import (
 
 const trialFraudCollection = "trial_fraud_hashes"
 
+// trialFraudSaltIndex is the partial unique index that makes the salt
+// a singleton at the database level: at most one kind="salt" row can
+// exist, so concurrent minting cannot create competing salts (the hash
+// unique index alone allowed any number of distinct salts).
+const trialFraudSaltIndex = "idx_trial_fraud_salt_singleton"
+
+const trialFraudSaltIndexDDL = "CREATE UNIQUE INDEX " + trialFraudSaltIndex +
+	" ON trial_fraud_hashes (kind) WHERE kind = 'salt'"
+
 // ensureTrialFraudHashes creates the fraud-prevention hash collection
 // (and its salt row) for deployments that predate erasure retention.
 // Idempotent; existing collections get superuser-only rules enforced.
 func ensureTrialFraudHashes(app core.App) error {
 	if existing, err := app.FindCollectionByNameOrId(trialFraudCollection); err == nil {
 		if err := ensureSuperuserOnlyRules(app, existing); err != nil {
+			return err
+		}
+		if err := ensureTrialFraudSaltSingletonIndex(app, existing); err != nil {
 			return err
 		}
 		return ensureTrialFraudSalt(app)
@@ -48,7 +64,8 @@ func ensureTrialFraudHashes(app core.App) error {
 	coll.Fields.Add(&core.SelectField{Name: "kind", Required: true, Values: []string{"salt", "email", "device", "pair"}, MaxSelect: 1})
 	coll.Fields.Add(&core.DateField{Name: "retained_at", Required: true})
 	coll.Indexes = append(coll.Indexes,
-		"CREATE UNIQUE INDEX idx_trial_fraud_hash ON trial_fraud_hashes (hash)")
+		"CREATE UNIQUE INDEX idx_trial_fraud_hash ON trial_fraud_hashes (hash)",
+		trialFraudSaltIndexDDL)
 	// Superuser-only: nil rules; "" would be PUBLIC guest access.
 	coll.CreateRule = nil
 	coll.ListRule = nil
@@ -62,13 +79,90 @@ func ensureTrialFraudHashes(app core.App) error {
 	return ensureTrialFraudSalt(app)
 }
 
+// trialFraudSaltRows lists every salt row in deterministic primary
+// order: earliest retained_at first, id as the tie-break. The first row
+// is the salt every reader and the dedupe repair agree on, even while
+// a legacy deployment still carries duplicates.
+func trialFraudSaltRows(app core.App) ([]*core.Record, error) {
+	return app.FindRecordsByFilter(trialFraudCollection,
+		"kind = {:kind}", "+retained_at,+id", 0, 0,
+		map[string]any{"kind": "salt"})
+}
+
+// trialFraudSaltRow returns the primary (earliest) salt row, or nil
+// when there is none or the read fails. Callers that must distinguish
+// "absent" from "unreadable" use trialFraudSaltRows directly.
+func trialFraudSaltRow(app core.App) *core.Record {
+	rows, err := app.FindRecordsByFilter(trialFraudCollection,
+		"kind = {:kind}", "+retained_at,+id", 1, 0,
+		map[string]any{"kind": "salt"})
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	return rows[0]
+}
+
+// dedupeTrialFraudSalts removes duplicate salt rows a pre-index
+// deployment may carry (the old concurrent-mint race), keeping the
+// deterministic earliest. The removal is loud — hashes keyed by a
+// removed salt stop matching — but never logs hash values. It must run
+// before the singleton index is added, which sqlite would otherwise
+// refuse to build over duplicates.
+func dedupeTrialFraudSalts(app core.App) error {
+	rows, err := trialFraudSaltRows(app)
+	if err != nil {
+		return fmt.Errorf("listing trial fraud salt rows: %w", err)
+	}
+	if len(rows) <= 1 {
+		return nil
+	}
+	for _, extra := range rows[1:] {
+		if err := app.Delete(extra); err != nil {
+			return fmt.Errorf("deleting duplicate trial fraud salt row: %w", err)
+		}
+	}
+	log.Printf("WARNING trial fraud: removed %d duplicate salt row(s) and kept the earliest; retained hashes keyed by a removed salt will no longer match", len(rows)-1)
+	return nil
+}
+
+// ensureTrialFraudSaltSingletonIndex adds the partial unique index to
+// an existing collection that predates it, deduping salts first. Any
+// failure aborts the boot ensure: running without the index would
+// silently reopen the competing-salts race.
+func ensureTrialFraudSaltSingletonIndex(app core.App, coll *core.Collection) error {
+	for _, idx := range coll.Indexes {
+		if strings.Contains(idx, trialFraudSaltIndex) {
+			return nil
+		}
+	}
+	if err := dedupeTrialFraudSalts(app); err != nil {
+		return err
+	}
+	coll.Indexes = append(coll.Indexes, trialFraudSaltIndexDDL)
+	if err := app.Save(coll); err != nil {
+		return fmt.Errorf("adding trial fraud salt singleton index: %w", err)
+	}
+	log.Printf("migrated: added %s partial unique index on %s (at most one salt row)", trialFraudSaltIndex, trialFraudCollection)
+	return nil
+}
+
 func ensureTrialFraudSalt(app core.App) error {
-	if _, err := app.FindFirstRecordByData(trialFraudCollection, "kind", "salt"); err == nil {
+	if trialFraudSaltRow(app) != nil {
 		return nil
 	}
 	coll, err := app.FindCollectionByNameOrId(trialFraudCollection)
 	if err != nil {
 		return fmt.Errorf("%s collection not found: %w", trialFraudCollection, err)
+	}
+	// Retained rows already present mean a previous salt was lost and
+	// its hashes are about to be orphaned by the re-mint. Count before
+	// minting so the warning cannot be lost, and refuse to mint when
+	// the count is unreadable rather than orphaning them silently.
+	// Mint-path only, so materializing the retained rows is fine.
+	retained, err := app.FindRecordsByFilter(trialFraudCollection,
+		"kind != {:kind}", "", 0, 0, map[string]any{"kind": "salt"})
+	if err != nil {
+		return fmt.Errorf("counting retained trial fraud hashes: %w", err)
 	}
 	raw := make([]byte, 32)
 	if _, err := randRead(raw); err != nil {
@@ -79,16 +173,27 @@ func ensureTrialFraudSalt(app core.App) error {
 	rec.Set("kind", "salt")
 	rec.Set("retained_at", time.Now().UTC())
 	if err := app.Save(rec); err != nil {
+		// Losing the mint race is success: the singleton index refused
+		// this row because a concurrent winner's salt now exists, and
+		// that winner is the salt every reader will use. Only a save
+		// failure with no winner row is a real failure.
+		if trialFraudSaltRow(app) != nil {
+			return nil
+		}
 		return fmt.Errorf("saving trial fraud salt: %w", err)
+	}
+	if len(retained) > 0 {
+		log.Printf("WARNING trial fraud: minted a new salt while %d retained hash row(s) already exist; the previous salt was lost and those retained hashes are orphaned and will no longer match", len(retained))
 	}
 	return nil
 }
 
-// trialFraudSalt returns the per-install HMAC key, or "" when the
-// collection/salt is absent (retention not provisioned yet).
+// trialFraudSalt returns the per-install HMAC key (the earliest salt
+// row, deterministically), or "" when the collection/salt is absent
+// (retention not provisioned yet).
 func trialFraudSalt(app core.App) string {
-	row, err := app.FindFirstRecordByData(trialFraudCollection, "kind", "salt")
-	if err != nil {
+	row := trialFraudSaltRow(app)
+	if row == nil {
 		return ""
 	}
 	return row.GetString("hash")
