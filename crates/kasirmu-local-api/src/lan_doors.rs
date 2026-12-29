@@ -340,6 +340,50 @@ pub fn build_status(
     }
 }
 
+/// Opaque snapshot of the stored identity rows, for rotate
+/// rollback: if the listener refuses to restart under the fresh
+/// identity, the previous rows go back so the old fingerprint —
+/// the one paired clients pin — serves again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdentityRows {
+    cert: Option<String>,
+    key: Option<String>,
+}
+
+/// Read both identity rows verbatim (sealed key stays sealed).
+pub fn snapshot_identity_rows(global: &Connection) -> Result<IdentityRows, String> {
+    let get = |key: &str| {
+        kasirmu_core::Settings::get(global, key).map_err(|e| format!("reading {key}: {e}"))
+    };
+    Ok(IdentityRows {
+        cert: get(tls_identity::SETTINGS_LAN_TLS_CERT)?,
+        key: get(tls_identity::SETTINGS_LAN_TLS_KEY)?,
+    })
+}
+
+/// Restore a snapshot in one transaction; absent rows are removed,
+/// never left half-restored.
+pub fn restore_identity_rows(global: &Connection, rows: &IdentityRows) -> Result<(), String> {
+    let tx = global
+        .unchecked_transaction()
+        .map_err(|e| format!("restoring LAN identity: {e}"))?;
+    for (key, value) in [
+        (tls_identity::SETTINGS_LAN_TLS_CERT, &rows.cert),
+        (tls_identity::SETTINGS_LAN_TLS_KEY, &rows.key),
+    ] {
+        match value {
+            Some(v) => kasirmu_core::Settings::set(&tx, key, v)
+                .map_err(|e| format!("restoring {key}: {e}"))?,
+            None => {
+                kasirmu_core::Settings::remove(&tx, key)
+                    .map_err(|e| format!("restoring {key}: {e}"))?;
+            }
+        }
+    }
+    tx.commit()
+        .map_err(|e| format!("restoring LAN identity: {e}"))
+}
+
 #[cfg(test)]
 #[path = "lan_doors_tests.rs"]
 mod tests;

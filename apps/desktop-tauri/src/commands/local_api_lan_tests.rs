@@ -1,0 +1,428 @@
+//! Desktop LAN door tests (ADR-88 Slice 6): permission/branch
+//! gates, status without identity generation, tier-gated enable,
+//! validation refusals persisting nothing, enable/disable
+//! lifecycle with the `lan_disabled` audit row, rotate/export
+//! pinned behaviour, boot decision application.
+
+use super::*;
+use tauri::Manager as _;
+
+/// File-backed global DB (identity/key/provider seams open it by
+/// path) inside a scratch dir the test owns; store DBs ride the
+/// state's own scratch manager. Served store resolves to the
+/// primary `store-1`.
+async fn lan_app() -> (
+    tauri::App<tauri::test::MockRuntime>,
+    kasirmu_test_support::ScratchDir,
+) {
+    use kasirmu_core::db::assignments::{AssignmentSpec, ScopeMode, ScopeType};
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-desktop-lan");
+    let global_path = scratch.path().join("global.db");
+    let mut conn = rusqlite::Connection::open(&global_path).unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch(
+        "INSERT OR REPLACE INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+            ('store-1', 'One', '', '', 'USD', 'UTC', 1, 'x', 'x'),
+            ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x');
+         INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-editor', 'Editor', 'Settings grant', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('role-reader', 'Reader', 'Read only', '[\"settings:read\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('role-noperm', 'None', 'No grants', '[]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('role-branch', 'Branch', 'Branch settings', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('role-other', 'Other', 'Other branch', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+         INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-editor', 'editor', 'hash', 'Editor', 'role-editor', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('user-reader', 'reader', 'hash', 'Reader', 'role-reader', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('user-noperm', 'noperm', 'hash', 'No Perm', 'role-noperm', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('user-branch', 'branch', 'hash', 'Branch', 'role-branch', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('user-other', 'other', 'hash', 'Other', 'role-other', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    kasirmu_core::Settings::set(&conn, "local_api.store_id", "store-1").unwrap();
+    for (user, role, branch) in [
+        ("user-branch", "role-branch", "store-1"),
+        ("user-other", "role-other", "store-b"),
+    ] {
+        kasirmu_core::db::Store::new(&conn)
+            .set_assignment(
+                user,
+                role,
+                &AssignmentSpec {
+                    scope_mode: ScopeMode::Scoped,
+                    branches_all: false,
+                    branches: vec![branch.into()],
+                    workspaces_all: true,
+                    workspaces: vec![],
+                    scope_type: ScopeType::Organization,
+                    scope_id: None,
+                },
+            )
+            .unwrap();
+    }
+    let mut state = crate::state::AppState::for_test();
+    state.db = std::sync::Arc::new(tokio::sync::Mutex::new(conn));
+    state.db_path = global_path;
+    state.local_api_image_dir = Ok(scratch.path().join("images"));
+    {
+        let mut guard = state.session_store.write().unwrap();
+        for (token, user, role) in [
+            ("editor-token", "user-editor", "role-editor"),
+            ("reader-token", "user-reader", "role-reader"),
+            ("noperm-token", "user-noperm", "role-noperm"),
+            ("branch-token", "user-branch", "role-branch"),
+            ("other-token", "user-other", "role-other"),
+        ] {
+            guard.insert(
+                token.into(),
+                kasirmu_core::session::SessionContext::new(
+                    user.into(),
+                    role.into(),
+                    "term-1".into(),
+                    "store-1".into(),
+                    "inst-1".into(),
+                    "admin".into(),
+                    None,
+                    0,
+                ),
+            );
+        }
+    }
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, scratch)
+}
+
+async fn audit_kinds(state: &AppState, store_id: &str, expected: &str) -> Vec<String> {
+    // Security rows land via the sink's async writer; poll briefly.
+    for _ in 0..250 {
+        let kinds = {
+            let (conn, _path) =
+                local_api::open_api_store_connection(&state.db_manager, store_id).unwrap();
+            let conn = conn.lock().await;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT details FROM audit_log WHERE action = 'local_api.lan_security' ORDER BY rowid",
+                )
+                .unwrap();
+            let rows: Vec<String> = stmt
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            rows
+        };
+        if kinds.iter().any(|d| d.contains(expected)) {
+            return kinds;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    Vec::new()
+}
+
+/// An assigned private bind + free port on this machine, when one
+/// exists (CI sandboxes may have no LAN interface at all).
+fn assigned_bind_and_port() -> Option<(String, u16)> {
+    let bind = local_api::lan::suggested_bind()?;
+    let listener = std::net::TcpListener::bind((bind, 0)).ok()?;
+    let port = listener.local_addr().ok()?.port();
+    drop(listener);
+    Some((bind.to_string(), port))
+}
+
+#[tokio::test]
+async fn lan_doors_permission_and_branch_matrix() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // Reader + served-branch user read status; other-branch and
+    // noperm refuse; ghost session is invalid.
+    assert!(status_door(&state, "reader-token").await.is_ok());
+    assert!(status_door(&state, "branch-token").await.is_ok());
+    assert!(matches!(
+        status_door(&state, "other-token").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        status_door(&state, "noperm-token").await,
+        Err(AppError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        status_door(&state, "ghost").await,
+        Err(AppError::InvalidSession)
+    ));
+    // Reader cannot mutate through any door.
+    for result in [
+        update_config_door(&state, "reader-token", false, None, 3100, None)
+            .await
+            .map(|_| ()),
+        rotate_identity_door(&state, "reader-token")
+            .await
+            .map(|_| ()),
+        export_cert_door(&state, "reader-token").await.map(|_| ()),
+        update_config_door(&state, "other-token", false, None, 3100, None)
+            .await
+            .map(|_| ()),
+    ] {
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn status_fresh_install_generates_no_identity() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.enabled && !status.running);
+    assert_eq!(status.bind, None);
+    assert_eq!(status.port, 3100);
+    assert_eq!(status.fingerprint, None);
+    assert_eq!(status.cert_expiry_state, "none");
+    assert_eq!(status.store_id, "store-1");
+    let db = state.db.lock().await;
+    assert!(
+        local_api::tls_identity::peek_identity(&db)
+            .unwrap()
+            .is_none(),
+        "status read minted an identity"
+    );
+}
+
+#[tokio::test]
+async fn free_tier_enable_refused_and_nothing_persists() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let err = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some("192.168.1.50".into()),
+        3100,
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("paid plan"), "{err}");
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.enabled && !status.running);
+    assert_eq!(status.bind, None, "refusal persisted the bind");
+}
+
+#[tokio::test]
+async fn invalid_and_unassigned_binds_refuse_without_persisting() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    for bind in ["8.8.8.8", "kasirmu.local", "0.0.0.0"] {
+        let err = update_config_door(
+            &state,
+            "editor-token",
+            true,
+            Some(bind.into()),
+            3100,
+            Some(LanTierAccess::ReadWrite),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Invalid(_)), "{bind}: {err:?}");
+    }
+    // Unassigned private address: honest not-assigned refusal.
+    let err = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some("10.255.255.1".into()),
+        3100,
+        Some(LanTierAccess::ReadWrite),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("not assigned") || err.to_string().contains("cannot assign"),
+        "{err}"
+    );
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.enabled && status.bind.is_none() && !status.running);
+
+    // Saving the same address DISABLED persists intent only.
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        false,
+        Some("10.255.255.1".into()),
+        3200,
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+    assert!(!status.enabled && !status.running);
+    assert_eq!(status.bind.as_deref(), Some("10.255.255.1"));
+    assert_eq!(status.port, 3200);
+}
+
+#[tokio::test]
+async fn enable_disable_lifecycle_and_lan_disabled_event() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping lifecycle arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind.clone()),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    assert!(status.enabled && status.running, "{status:?}");
+    assert_eq!(status.bind.as_deref(), Some(bind.as_str()));
+    assert!(status.fingerprint.is_some(), "identity minted at enable");
+    assert_eq!(status.cert_expiry_state, "ok");
+    assert!(status.base_url.is_some());
+
+    // Same-config re-save: no restart, still running.
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind.clone()),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    assert!(status.running);
+
+    // Disable: stops, persists off, emits lan_disabled.
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        false,
+        Some(bind),
+        port,
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+    assert!(!status.enabled && !status.running);
+    let kinds = audit_kinds(&state, "store-1", "lan_disabled").await;
+    assert!(
+        kinds.iter().any(|d| d.contains("lan_disabled")),
+        "lan_disabled row missing: {kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|d| d.contains("lan_enabled")),
+        "lan_enabled row missing: {kinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn rotate_and_export_pinned_behaviour() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // No bind stored: both refuse naming the remedy.
+    let err = export_cert_door(&state, "editor-token").await.unwrap_err();
+    assert!(err.to_string().contains("bind"), "{err}");
+    let err = rotate_identity_door(&state, "editor-token")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("bind"), "{err}");
+
+    // Save a disabled config; export generates, second export is
+    // the same identity.
+    update_config_door(
+        &state,
+        "editor-token",
+        false,
+        Some("192.168.1.50".into()),
+        3100,
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+    let cert = export_cert_door(&state, "editor-token").await.unwrap();
+    assert!(cert.cert_pem.contains("BEGIN CERTIFICATE"));
+    assert_eq!(cert.fingerprint_sha256.len(), 64);
+    let again = export_cert_door(&state, "editor-token").await.unwrap();
+    assert_eq!(again.fingerprint_sha256, cert.fingerprint_sha256);
+
+    // Rotate while disabled: fingerprint changes, event emitted.
+    let status = rotate_identity_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running);
+    assert_ne!(
+        status.fingerprint_sha256.as_deref(),
+        Some(cert.fingerprint_sha256.as_str())
+    );
+    let kinds = audit_kinds(&state, "store-1", "cert_rotated").await;
+    assert!(
+        kinds.iter().any(|d| d.contains("cert_generated")),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|d| d.contains("cert_rotated")),
+        "{kinds:?}"
+    );
+}
+
+#[tokio::test]
+async fn boot_start_lan_applies_decision_without_blocking() {
+    let (app, scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let image_dir = scratch.path().join("images");
+
+    // Disabled: skip, no error recorded.
+    {
+        let _op = state.local_api_op.lock().await;
+        boot_start_lan(&state, image_dir.clone()).await;
+    }
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running && status.last_error.is_none());
+
+    // Enabled with an unbindable config: refused, surfaced in
+    // status, boot unblocked (this returns at all).
+    {
+        let db = state.db.lock().await;
+        lan_doors::persist_lan_settings(&db, true, Some("10.255.255.1"), 3100).unwrap();
+    }
+    {
+        let _op = state.local_api_op.lock().await;
+        boot_start_lan(&state, image_dir.clone()).await;
+    }
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running);
+    assert!(
+        status.last_error.is_some(),
+        "boot failure must surface in status"
+    );
+
+    // Enabled with a real bind: starts independent of loopback.
+    // (Clear the identity the refused arm minted for the other
+    // bind — SAN mismatch would rightly refuse this start.)
+    if let Some((bind, port)) = assigned_bind_and_port() {
+        {
+            let db = state.db.lock().await;
+            kasirmu_core::Settings::remove(&db, local_api::tls_identity::SETTINGS_LAN_TLS_CERT)
+                .unwrap();
+            kasirmu_core::Settings::remove(&db, local_api::tls_identity::SETTINGS_LAN_TLS_KEY)
+                .unwrap();
+            lan_doors::persist_lan_settings(&db, true, Some(&bind), port).unwrap();
+        }
+        {
+            let _op = state.local_api_op.lock().await;
+            boot_start_lan(&state, image_dir).await;
+        }
+        let status = status_door(&state, "editor-token").await.unwrap();
+        assert!(status.running, "{status:?}");
+        assert!(status.last_error.is_none());
+        let _op = state.local_api_op.lock().await;
+        stop_lan(&state, false).await;
+    }
+}

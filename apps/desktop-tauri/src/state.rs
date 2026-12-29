@@ -330,6 +330,19 @@ pub struct AppState {
     /// dies with the process.
     pub local_api: Mutex<Option<crate::local_api::LocalApiHandle>>,
 
+    /// Handle to the LAN local API listener (ADR-88) when running.
+    /// Separate slot beside loopback rather than `LocalApiServers`:
+    /// the loopback slot is manipulated directly by
+    /// `commands::local_api`, and LAN lifecycle is owned by
+    /// `commands::local_api_lan`. Same `local_api_op` serialisation
+    /// discipline as loopback; stopped first in [`Drop`] because it
+    /// is the network-facing surface.
+    pub local_api_lan: Mutex<Option<crate::local_api::lan::LanApiHandle>>,
+
+    /// Last LAN start failure this process saw (boot or toggle),
+    /// surfaced by the LAN status door until a start succeeds.
+    pub local_api_lan_last_error: Mutex<Option<String>>,
+
     /// Serializes every local-API lifecycle transition (enable, disable,
     /// port change, boot auto-start). The check-then-act sequences span
     /// awaits (bind, persist), so without this lock a Settings toggle
@@ -644,6 +657,8 @@ impl AppState {
             picker_ticket_secret: uuid::Uuid::new_v4().as_bytes().to_vec(),
             topology_apply_lock: Mutex::new(()),
             local_api: Mutex::new(None),
+            local_api_lan: Mutex::new(None),
+            local_api_lan_last_error: Mutex::new(None),
             local_api_op: Mutex::new(()),
             table_lease_tracker: Arc::new(RwLock::new(kasirmu_lan::TableLeaseTracker::new())),
             kds_queue_cache: Arc::new(RwLock::new(kasirmu_lan::KdsQueueSnapshot::default())),
@@ -1197,6 +1212,20 @@ impl Drop for AppState {
         // Outer Option = lock acquired; inner = a handle was present.
         // Conflating them would burn the full retry window on every
         // drop of a state that never started the server.
+        // LAN first: it is the network-facing listener (ADR-88),
+        // so it closes before loopback and the kernel drain.
+        let lan_acquired = retry_bounded(200, std::time::Duration::from_millis(10), || {
+            self.local_api_lan.try_lock().ok().map(|mut g| g.take())
+        });
+        match lan_acquired {
+            Some(Some(handle)) => handle.stop(),
+            Some(None) => {}
+            None => {
+                tracing::warn!(
+                    "LAN local API lock contended at drop; listener may not have stopped"
+                );
+            }
+        }
         let acquired = retry_bounded(200, std::time::Duration::from_millis(10), || {
             self.local_api.try_lock().ok().map(|mut g| g.take())
         });
@@ -1303,6 +1332,8 @@ impl AppState {
             picker_ticket_secret: b"test-picker-ticket-secret".to_vec(),
             topology_apply_lock: Mutex::new(()),
             local_api: Mutex::new(None),
+            local_api_lan: Mutex::new(None),
+            local_api_lan_last_error: Mutex::new(None),
             local_api_op: Mutex::new(()),
             kds_queue_cache: Arc::new(RwLock::new(kasirmu_lan::KdsQueueSnapshot::default())),
             table_lease_tracker: Arc::new(RwLock::new(kasirmu_lan::TableLeaseTracker::new())),

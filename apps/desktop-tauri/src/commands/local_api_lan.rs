@@ -1,0 +1,650 @@
+//! IPC doors + lifecycle for LAN mode (ADR-88 D2/D3/D7/D10,
+//! Slice 6 backend).
+//!
+//! LAN is a second listener beside loopback: its own toggle, bind,
+//! port, TLS identity, and handle slot (`state.local_api_lan`),
+//! sharing the loopback lifecycle op lock (`local_api_op`) so every
+//! check-then-act transition serialises against boot, the loopback
+//! toggles, and each other. A separate slot rather than
+//! `LocalApiServers` because the loopback slot is manipulated
+//! directly by `commands::local_api`; converting it would sweep
+//! that file. Service logic (DTOs, tier mapping, boot decision,
+//! status assembly, persistence) lives in
+//! `kasirmu_local_api::lan_doors`; these doors gate and orchestrate.
+//!
+//! Gates mirror the loopback doors: `settings:read` for status,
+//! `settings:edit` for mutations, plus branch scope against the
+//! served store (the running handle's store, else the persisted
+//! selection the next start will serve).
+//!
+//! Tier (D10): enabling refuses on a free/lapsed plan naming the
+//! paid-plan remedy; disabling and saving a disabled config are
+//! never tier-gated. Per-request enforcement is the mount's
+//! provider, consulted on every request, so a downgrade lands
+//! without a restart and this file never re-checks tier on reads.
+//!
+//! Residual hook owed in `commands::local_api` (not edited here):
+//! store-switch and secret-rotation restart loopback only. After
+//! either succeeds, under the same op lock, LAN must restart onto
+//! the new served store / secret (or stop with `last_error` set)
+//! via [`restart_lan_for_served_change`]. Until then a running LAN
+//! listener keeps serving its start-time store; rotated-away keys
+//! still refuse because key rows are revoked in the global DB.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::commands::authz::{require_permission_for_session, require_permission_for_user_scoped};
+use crate::error::AppError;
+use crate::local_api;
+use crate::local_api::lan::{LanConfig, read_lan_settings, validate_lan_config, validate_lan_save};
+use crate::local_api::lan_doors::{
+    self, DbLanTierProvider, LanBootDecision, LanCertDto, LanRunningFacts, LanStatusDto,
+};
+use crate::local_api::{ApiKeyMount, StoreAuditSink};
+use crate::state::AppState;
+use kasirmu_api::lan_tier::LanTierAccess;
+use kasirmu_core::permissions;
+
+fn image_dir_for(state: &AppState) -> Result<PathBuf, AppError> {
+    state
+        .local_api_image_dir
+        .clone()
+        .map_err(AppError::Internal)
+}
+
+/// Branch-scope gate against the LAN served store under
+/// `permission`. Duplicated from `commands::local_api` (private
+/// there) so this sibling does not edit that file.
+async fn authorize_served(
+    state: &AppState,
+    session: &kasirmu_core::session::SessionContext,
+    permission: &str,
+) -> Result<String, AppError> {
+    let running_store = state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| h.store_id.clone());
+    let db = state.db.lock().await;
+    let target = running_store.unwrap_or_else(|| local_api::resolve_store_id(&db));
+    let store = kasirmu_core::db::Store::new(&db);
+    require_permission_for_user_scoped(
+        &store,
+        &session.user_id,
+        permission,
+        Some(&target),
+        Some(&session.type_key),
+    )?;
+    Ok(target)
+}
+
+async fn gate(
+    state: &AppState,
+    token: &str,
+    permission: &str,
+) -> Result<kasirmu_core::session::SessionContext, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permission).await?;
+    authorize_served(state, &session, permission).await?;
+    Ok(session)
+}
+
+async fn set_last_error(state: &AppState, error: Option<String>) {
+    *state.local_api_lan_last_error.lock().await = error;
+}
+
+async fn build_status(state: &AppState) -> Result<LanStatusDto, AppError> {
+    let running = state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| LanRunningFacts {
+            base_url: h.base_url.clone(),
+            store_id: h.store_id.clone(),
+        });
+    let last_error = state.local_api_lan_last_error.lock().await.clone();
+    let db = state.db.lock().await;
+    let settings = read_lan_settings(&db).map_err(AppError::Internal)?;
+    let served = local_api::resolve_store_id(&db);
+    Ok(lan_doors::build_status(
+        &db,
+        &settings,
+        running.as_ref(),
+        &served,
+        last_error,
+        chrono::Utc::now(),
+    ))
+}
+
+/// Bind + register the LAN handle (callers hold the op lock).
+/// The tier provider opens its own global-DB connection and is
+/// consulted per request (D10 downgrade without restart).
+async fn start_lan_and_store(
+    state: &AppState,
+    image_dir: PathBuf,
+    config: LanConfig,
+) -> Result<(), AppError> {
+    let (secret, store_id) = {
+        let db = state.db.lock().await;
+        let secret = local_api::load_or_create_secret(&db).map_err(AppError::Internal)?;
+        (secret, local_api::resolve_store_id(&db))
+    };
+    let (api_db, api_db_path) = local_api::open_api_store_connection(&state.db_manager, &store_id)
+        .map_err(AppError::Internal)?;
+    let tier = DbLanTierProvider::open(&state.db_path).map_err(AppError::Internal)?;
+    let handle = local_api::lan::start_lan(
+        api_db.clone(),
+        api_db_path,
+        image_dir,
+        secret,
+        Some(Arc::new(StoreAuditSink::new(api_db, store_id.clone()))),
+        ApiKeyMount::new(state.db_path.clone(), &store_id),
+        config,
+        Arc::new(tier),
+    )
+    .await
+    .map_err(AppError::Internal)?;
+    *state.local_api_lan.lock().await = Some(handle);
+    Ok(())
+}
+
+/// Stop the running LAN listener (callers hold the op lock).
+/// `emit_disabled` records `lan_disabled` through the handle's
+/// sink BEFORE stopping — only a real disable emits; restarts and
+/// rollbacks stop silently or the trail would claim the operator
+/// turned LAN off mid-restart. The take is scoped to its own
+/// statement so the slot guard never spans the stop await.
+async fn stop_lan(state: &AppState, emit_disabled: bool) -> bool {
+    let handle = state.local_api_lan.lock().await.take();
+    match handle {
+        Some(handle) => {
+            if emit_disabled {
+                handle.record_security_event(
+                    "lan_disabled",
+                    &format!("{}:{}", handle.bind, handle.port),
+                );
+            }
+            handle.stop_async().await;
+            true
+        }
+        None => false,
+    }
+}
+
+/// Best-effort security event when no handle carries a sink
+/// (rotate/export while stopped): construct the served store's
+/// sink; failure is logged, the act stands (webhook precedent).
+async fn emit_security(state: &AppState, kind: &str, detail: &str) {
+    let result = async {
+        let store_id = {
+            let db = state.db.lock().await;
+            local_api::resolve_store_id(&db)
+        };
+        let (api_db, _) = local_api::open_api_store_connection(&state.db_manager, &store_id)?;
+        let sink = StoreAuditSink::new(api_db, store_id);
+        let now = chrono::Utc::now().timestamp();
+        kasirmu_api::api_audit::AuditSink::record_security(
+            &sink,
+            &kasirmu_api::api_audit::LanSecurityEvent {
+                kind: kind.to_string(),
+                peer_ip: None,
+                surface: "lan".to_string(),
+                count: 1,
+                first_at: now,
+                last_at: now,
+                detail: Some(detail.chars().take(256).collect()),
+            },
+        );
+        // Short-lived sink: flush or the writer thread races
+        // process/test teardown and the row can vanish.
+        sink.flush().await;
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(e) = result {
+        tracing::error!(error = %e, kind, "LAN security audit row failed; act stands");
+    }
+}
+
+/// Restart LAN onto the current served store/secret after a
+/// loopback store-switch or secret rotation. Callers hold the op
+/// lock. This is the hook `commands::local_api` owes (see module
+/// docs); boot/update/rotate use their own paths. A stopped or
+/// disabled LAN is left alone; a restart failure leaves LAN down
+/// with `last_error` set and returns the error — never a listener
+/// silently serving the old store.
+pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<(), AppError> {
+    let running = state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| LanConfig {
+            bind: h.bind,
+            port: h.port,
+        });
+    let Some(config) = running else {
+        return Ok(());
+    };
+    stop_lan(state, false).await;
+    match start_lan_and_store(state, image_dir_for(state)?, config).await {
+        Ok(()) => {
+            set_last_error(state, None).await;
+            Ok(())
+        }
+        Err(e) => {
+            set_last_error(state, Some(e.to_string())).await;
+            Err(e)
+        }
+    }
+}
+
+/// Boot auto-start (callers hold the op lock): re-read persisted
+/// intent + tier under the lock, apply the pure boot decision.
+/// Independent of the loopback toggle (D2). Every refusal/failure
+/// lands in `last_error` + the log; boot never blocks on LAN.
+/// `start_lan` itself emits `lan_start_failed` / `lan_enabled`.
+pub(crate) async fn boot_start_lan(state: &AppState, image_dir: PathBuf) {
+    let decision = {
+        let running = state.local_api_lan.lock().await.is_some();
+        let db = state.db.lock().await;
+        let settings = match read_lan_settings(&db) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(error = %e, "LAN auto-start: cannot read LAN settings");
+                set_last_error(state, Some(e)).await;
+                return;
+            }
+        };
+        let (_, access) = lan_doors::current_tier(&db);
+        let loopback_port = local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT);
+        lan_doors::boot_decision(&settings, access, running, loopback_port)
+    };
+    match decision {
+        LanBootDecision::SkipDisabled | LanBootDecision::SkipRunning => {}
+        LanBootDecision::RefuseTier(msg) | LanBootDecision::RefuseConfig(msg) => {
+            tracing::warn!(error = %msg, "LAN auto-start refused");
+            set_last_error(state, Some(msg)).await;
+        }
+        LanBootDecision::Start(config) => {
+            match start_lan_and_store(state, image_dir, config).await {
+                Ok(()) => set_last_error(state, None).await,
+                Err(e) => {
+                    tracing::warn!(
+                        error = %e,
+                        "LAN auto-start failed — fix it in Settings"
+                    );
+                    set_last_error(state, Some(e.to_string())).await;
+                }
+            }
+        }
+    }
+}
+
+async fn persist_lan(
+    state: &AppState,
+    enabled: bool,
+    bind: Option<&str>,
+    port: u16,
+) -> Result<(), AppError> {
+    let db = state.db.lock().await;
+    lan_doors::persist_lan_settings(&db, enabled, bind, port).map_err(AppError::Internal)
+}
+
+async fn status_door(state: &AppState, token: &str) -> Result<LanStatusDto, AppError> {
+    gate(state, token, permissions::SETTINGS_READ).await?;
+    build_status(state).await
+}
+
+/// Door body of `local_api_lan_update_config_scoped`.
+/// `access_override` is the test seam for tier cases (the debug
+/// caps policy promotes a genuine Free row, so deterministic
+/// free/Plus doors inject access; production passes `None`).
+async fn update_config_door(
+    state: &AppState,
+    token: &str,
+    enabled: bool,
+    bind: Option<String>,
+    port: u16,
+    access_override: Option<LanTierAccess>,
+) -> Result<LanStatusDto, AppError> {
+    gate(state, token, permissions::SETTINGS_EDIT).await?;
+    let image_dir = image_dir_for(state)?;
+    let _op = state.local_api_op.lock().await;
+
+    let (previous, loopback_port, access) = {
+        let db = state.db.lock().await;
+        let previous = read_lan_settings(&db).map_err(AppError::Internal)?;
+        let loopback_port = local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT);
+        let access = access_override.unwrap_or_else(|| lan_doors::current_tier(&db).1);
+        (previous, loopback_port, access)
+    };
+    let running = state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| LanConfig {
+            bind: h.bind,
+            port: h.port,
+        });
+
+    // Validate BEFORE persist/start; a refusal changes nothing.
+    // Enabling onto the exact config already running shape-checks
+    // only — a bind test would collide with our own listener.
+    let bind_ref = bind.as_deref();
+    let same_as_running = enabled
+        && running.is_some_and(|r| {
+            bind_ref.is_some_and(|b| b.trim() == r.bind.to_string()) && port == r.port
+        });
+    // Shape first, then tier, then the bind test: a free plan
+    // hears the tier remedy, not a bind probe result, and no
+    // socket is touched for a save that will refuse anyway.
+    if enabled {
+        validate_lan_config(bind_ref.unwrap_or_default(), port, loopback_port)
+            .map_err(AppError::Invalid)?;
+        if access == LanTierAccess::NoAccess {
+            return Err(AppError::Invalid(
+                lan_doors::tier_refusal(access).unwrap_or_else(|| "LAN tier refusal".into()),
+            ));
+        }
+    }
+    let config = if same_as_running {
+        Some(
+            validate_lan_config(bind_ref.unwrap_or_default(), port, loopback_port)
+                .map_err(AppError::Invalid)?,
+        )
+    } else {
+        validate_lan_save(enabled, bind_ref, port, loopback_port).map_err(AppError::Invalid)?
+    };
+    if !enabled {
+        // Persist intent first, then stop: a crash between leaves
+        // boot honouring "off" (loopback disable precedent).
+        persist_lan(state, false, bind_ref, port).await?;
+        let was_on = previous.enabled || running.is_some();
+        stop_lan(state, was_on).await;
+        set_last_error(state, None).await;
+        return build_status(state).await;
+    }
+
+    let config = config.expect("enabled save validated a config");
+    if same_as_running {
+        persist_lan(state, true, bind_ref, port).await?;
+        set_last_error(state, None).await;
+        return build_status(state).await;
+    }
+
+    match running {
+        None => {
+            // Start before persist (loopback enable precedent): a
+            // failed start persists nothing, so boot never inherits
+            // an enabled config that has never bound.
+            if let Err(e) = start_lan_and_store(state, image_dir, config).await {
+                set_last_error(state, Some(e.to_string())).await;
+                return Err(e);
+            }
+            if let Err(e) = persist_lan(state, true, bind_ref, port).await {
+                stop_lan(state, false).await;
+                return Err(e);
+            }
+            set_last_error(state, None).await;
+        }
+        Some(old_config) => {
+            // Restart LAN only; loopback untouched. Failure rolls
+            // back to the old config/handle and surfaces the
+            // ORIGINAL error; settings never moved.
+            stop_lan(state, false).await;
+            match start_lan_and_store(state, image_dir.clone(), config).await {
+                Ok(()) => {
+                    if let Err(e) = persist_lan(state, true, bind_ref, port).await {
+                        // New listener up, settings stale: roll
+                        // back to the persisted config's listener.
+                        stop_lan(state, false).await;
+                        let _ = start_lan_and_store(state, image_dir, old_config).await;
+                        return Err(e);
+                    }
+                    set_last_error(state, None).await;
+                }
+                Err(original) => match start_lan_and_store(state, image_dir, old_config).await {
+                    Ok(()) => {
+                        return Err(AppError::Internal(format!(
+                            "{original} (previous LAN listener restored)"
+                        )));
+                    }
+                    Err(rollback) => {
+                        let msg = format!(
+                            "{original} (rollback also failed: {rollback}; LAN is stopped)"
+                        );
+                        set_last_error(state, Some(msg.clone())).await;
+                        return Err(AppError::Internal(msg));
+                    }
+                },
+            }
+        }
+    }
+    build_status(state).await
+}
+
+/// Door body of `local_api_lan_rotate_identity_scoped`.
+/// Rollback semantics: running + restart failure restores the
+/// previous identity rows and listener, original error surfaced;
+/// enabled-but-stopped rotates then attempts start as the remedy
+/// (failure keeps the new identity, `last_error` set); disabled
+/// rotates only. Tier never gates rotation — it is the identity
+/// remedy, not an enable.
+async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatusDto, AppError> {
+    gate(state, token, permissions::SETTINGS_EDIT).await?;
+    let image_dir = image_dir_for(state)?;
+    let _op = state.local_api_op.lock().await;
+
+    let (settings, loopback_port) = {
+        let db = state.db.lock().await;
+        (
+            read_lan_settings(&db).map_err(AppError::Internal)?,
+            local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT),
+        )
+    };
+    let Some(bind) = settings.bind.as_deref() else {
+        return Err(AppError::Invalid(
+            "no LAN bind address is stored; enter and save the bind address before rotating the certificate"
+                .into(),
+        ));
+    };
+    let config =
+        validate_lan_config(bind, settings.port, loopback_port).map_err(AppError::Invalid)?;
+    let running = state
+        .local_api_lan
+        .lock()
+        .await
+        .as_ref()
+        .map(|h| LanConfig {
+            bind: h.bind,
+            port: h.port,
+        });
+
+    let snapshot = {
+        let db = state.db.lock().await;
+        lan_doors::snapshot_identity_rows(&db).map_err(AppError::Internal)?
+    };
+    if running.is_some() {
+        stop_lan(state, false).await;
+    }
+    let identity = {
+        let db = state.db.lock().await;
+        match local_api::tls_identity::rotate_identity(&db, config.bind) {
+            Ok(identity) => identity,
+            Err(e) => {
+                // Rotation refused without touching rows; restore
+                // the listener we stopped, if any.
+                if let Some(old) = running {
+                    let _ = start_lan_and_store(state, image_dir, old).await;
+                }
+                return Err(AppError::Invalid(e.to_string()));
+            }
+        }
+    };
+    emit_security(state, "cert_rotated", &identity.fingerprint_sha256()).await;
+
+    if let Some(old) = running {
+        if let Err(original) = start_lan_and_store(state, image_dir.clone(), old).await {
+            // Roll back identity + listener to the pinned pair.
+            let restored = {
+                let db = state.db.lock().await;
+                lan_doors::restore_identity_rows(&db, &snapshot)
+            };
+            match restored {
+                Ok(()) => match start_lan_and_store(state, image_dir, old).await {
+                    Ok(()) => {
+                        return Err(AppError::Internal(format!(
+                            "{original} (previous certificate and LAN listener restored)"
+                        )));
+                    }
+                    Err(rollback) => {
+                        let msg = format!(
+                            "{original} (rollback restart also failed: {rollback}; LAN is stopped)"
+                        );
+                        set_last_error(state, Some(msg.clone())).await;
+                        return Err(AppError::Internal(msg));
+                    }
+                },
+                Err(restore_err) => {
+                    let msg = format!(
+                        "{original} (restoring the previous certificate also failed: {restore_err}; LAN is stopped)"
+                    );
+                    set_last_error(state, Some(msg.clone())).await;
+                    return Err(AppError::Internal(msg));
+                }
+            }
+        }
+        set_last_error(state, None).await;
+    } else if settings.enabled {
+        // Enabled but down (e.g. expired cert refused boot):
+        // rotation is the remedy, so attempt the start now.
+        match start_lan_and_store(state, image_dir, config).await {
+            Ok(()) => set_last_error(state, None).await,
+            Err(e) => {
+                set_last_error(state, Some(e.to_string())).await;
+                return Err(e);
+            }
+        }
+    }
+    build_status(state).await
+}
+
+/// Door body of `local_api_lan_export_cert_scoped`. Pinned
+/// generation behaviour: an existing identity exports as-is (even
+/// expired — the DTO carries expiry for the panel to warn); no
+/// identity + a valid stored bind generates one (`cert_generated`
+/// emitted) so pairing material exists before first enable; no
+/// identity + no bind refuses naming the remedy; a corrupt
+/// identity refuses naming rotation, never silently regenerates.
+async fn export_cert_door(state: &AppState, token: &str) -> Result<LanCertDto, AppError> {
+    gate(state, token, permissions::SETTINGS_EDIT).await?;
+    let _op = state.local_api_op.lock().await;
+    let (settings, loopback_port) = {
+        let db = state.db.lock().await;
+        (
+            read_lan_settings(&db).map_err(AppError::Internal)?,
+            local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT),
+        )
+    };
+    let existing = {
+        let db = state.db.lock().await;
+        local_api::tls_identity::peek_identity(&db).map_err(|e| AppError::Invalid(e.to_string()))?
+    };
+    if let Some(identity) = existing {
+        return Ok(LanCertDto::from(&identity));
+    }
+    let Some(bind) = settings.bind.as_deref() else {
+        return Err(AppError::Invalid(
+            "no LAN certificate exists yet and no bind address is stored; enter and save the bind address first"
+                .into(),
+        ));
+    };
+    let config =
+        validate_lan_config(bind, settings.port, loopback_port).map_err(AppError::Invalid)?;
+    let identity = {
+        let db = state.db.lock().await;
+        local_api::tls_identity::load_or_create_identity(&db, config.bind)
+            .map_err(|e| AppError::Invalid(e.to_string()))?
+    };
+    emit_security(state, "cert_generated", &identity.fingerprint_sha256()).await;
+    Ok(LanCertDto::from(&identity))
+}
+
+/// LAN status: persisted intent, running state, bind/port,
+/// suggested bind (never auto-adopted), fingerprint + cert expiry
+/// (null/`none` before an identity exists — a status read never
+/// generates one), last start error, and tier state/refusal.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_lan_status_scoped(
+    session_token: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LanStatusDto, AppError> {
+    // Visible gate in the wrapper (registration sweep reads it);
+    // the door re-gates.
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_READ).await?;
+    }
+    status_door(&state, &session_token).await
+}
+
+/// Save LAN config `{enabled, bind, port}`: validated (bind-test
+/// when enabling) and tier-gated at enable before anything
+/// persists; starts/stops/restarts LAN only, rolling back on
+/// restart failure. Disabling emits `lan_disabled`.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_lan_update_config_scoped(
+    session_token: String,
+    enabled: bool,
+    bind: Option<String>,
+    port: u16,
+    state: tauri::State<'_, AppState>,
+) -> Result<LanStatusDto, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    update_config_door(&state, &session_token, enabled, bind, port, None).await
+}
+
+/// Rotate the LAN TLS identity; restarts LAN if running with
+/// rollback to the previous certificate/listener on failure.
+/// Emits `cert_rotated`; returns the new status/fingerprint.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_lan_rotate_identity_scoped(
+    session_token: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LanStatusDto, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    rotate_identity_door(&state, &session_token).await
+}
+
+/// Export the LAN certificate PEM + fingerprint for pairing.
+/// Generates the identity only when a valid bind is stored.
+#[tauri::command]
+#[specta::specta]
+pub async fn local_api_lan_export_cert_scoped(
+    session_token: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<LanCertDto, AppError> {
+    {
+        let session = state.resolve_session(&session_token)?;
+        require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    }
+    export_cert_door(&state, &session_token).await
+}
+
+#[cfg(test)]
+#[path = "local_api_lan_tests.rs"]
+mod tests;
