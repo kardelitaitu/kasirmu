@@ -6,7 +6,7 @@
 // threading them keeps the About dialog answering with the desktop shell's
 // values. The runtime host probes live in the bridge verbatim.
 
-use tauri::{Manager, State};
+use tauri::State;
 
 use crate::error::AppError;
 use crate::state::AppState;
