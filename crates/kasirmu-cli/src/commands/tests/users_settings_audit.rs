@@ -1241,6 +1241,47 @@ fn export_csv_window_equal_bounds_include_that_day_only() {
     );
 }
 
+/// An asymmetric window through the command lane itself: the populated
+/// between-window pin calls `render_export_csv_between` directly, and the
+/// equal-bounds pin cannot tell the bounds apart, so a bounds swap inside
+/// `validate_window` (exporting the empty reversed range) survived mutation
+/// testing. Padded bounds are accepted the same way — the trim is part of
+/// the command contract, not an accident.
+#[test]
+fn export_csv_window_asymmetric_bounds_are_honoured_in_order() {
+    let conn = setup_in_memory_db();
+    conn.execute_batch(
+        "INSERT INTO sales (id, user_id, status, total_minor, payment_method, currency,
+                            line_count, subtotal_minor, tax_total_minor, created_at, updated_at)
+         VALUES ('sale-in', 'u1', 'completed', 1150, 'cash', 'USD', 1, 1150, 0,
+                 '2026-01-01T10:00:00.000Z', '2026-01-01T10:00:00.000Z'),
+                ('sale-out', 'u1', 'completed', 2200, 'cash', 'USD', 1, 2200, 0,
+                 '2026-01-03T10:00:00.000Z', '2026-01-03T10:00:00.000Z');",
+    )
+    .unwrap();
+    let dir = kasirmu_test_support::ScratchDir::new("kasir-export-asymmetric-window");
+    let path = dir.path().join("report.csv");
+
+    super::run_export_window(
+        &conn,
+        "daily-summary",
+        Some(" 2026-01-01 "),
+        Some(" 2026-01-02 "),
+        Some(path.to_str().unwrap()),
+    )
+    .expect("padded asymmetric bounds are a valid window");
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        written.contains("sale-in"),
+        "the sale inside the window is reported: {written}"
+    );
+    assert!(
+        !written.contains("sale-out"),
+        "the sale after the window is not: {written}"
+    );
+}
+
 /// `--output` without a window writes today's report to the file (header
 /// included) instead of stdout, creating a missing parent directory.
 #[test]
