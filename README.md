@@ -157,6 +157,8 @@ started.
   is internal-only. v0.0.43 publishes only the unsigned macOS arm64 DMG
   (+checksum); Windows, Android and Linux builds are not attached and
   there is no auto-update in that build.
+  Unsigned desktop and Android debug test builds may appear on the
+  rolling `dev-builds` prerelease; they are not pilot builds.
 - **No full accounting ledger yet:** revenue, COGS, gross profit, shift
   cash tracking, purchase history, and receivables/payables exist; chart
   of accounts and double-entry journal entries arrive with Phase 8.

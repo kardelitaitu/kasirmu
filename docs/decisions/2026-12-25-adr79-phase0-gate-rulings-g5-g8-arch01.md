@@ -206,3 +206,25 @@ but it is not promised to pilot merchants - no signing gate, no hardware
 validation claim, no support commitment. Any doc or website line implying
 Linux or iOS pilot support, or macOS/Android absence, is drift against
 this table.
+
+### Amendment 2026-12-29 - narrow G7.2 exception: unsigned dev-builds prerelease
+
+Owner ruling 2026-12-29. G7.2 stands for every versioned and pilot
+release: signed (and, on macOS, notarized) installers remain a
+pilot-entry gate, and an unsigned pilot build for merchants is still
+rejected. One narrow exception is created for testing only: unsigned
+kasir.mu desktop app builds and the Android tablet debug APK
+(debug-key signed, sideload-only) from the manual, non-mandatory
+`desktop-package-dev.yml` workflow (`workflow_dispatch` only, no
+pull-request/push trigger, no ruleset required context) may be published
+to a single rolling GitHub prerelease tagged `dev-builds`, clearly
+labelled unsigned internal test builds, not for merchants or pilot, with
+SmartScreen (Windows) and Gatekeeper right-click-open (macOS) warnings
+expected, no auto-update, and Linux operator-only. The prerelease is
+refreshed only when every platform leg succeeds, and its body names the
+built-from commit. This exception does not extend to the `kasir` CLI
+(D-CLI unchanged: internal workflow artifact only). The signed Android
+APK sideload/closed-track pilot promise (G7.3) is unchanged: the debug
+APK is not that APK, is not Play Store distributed, and will not update
+over a signed install. Any unsigned desktop installer or debug APK on a
+versioned release remains a G7.2/G7.3 violation.

@@ -2511,7 +2511,7 @@
    "path": "docs/decisions/2026-12-25-adr79-phase0-gate-rulings-g5-g8-arch01.md",
    "class": "claims",
    "title": "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
-   "lines": 209,
+   "lines": 231,
    "headings": [
     "ADR-79: Phase 0 gate rulings G5-G8 and ARCH-01 - formats versioned, pilot platform declared",
     "1. Context",
@@ -2525,9 +2525,10 @@
     "3. Consequences",
     "4. Clarifying decisions (2026-12-25, delegated by owner)",
     "D-CLI - G7.4 stands; cli-package becomes internal-only",
-    "D-PLATFORM - pilot platform matrix, canonical"
+    "D-PLATFORM - pilot platform matrix, canonical",
+    "Amendment 2026-12-29 - narrow G7.2 exception: unsigned dev-builds prerelease"
    ],
-   "keywords": "amplop android any artifact build built cloud cutover desktop entry installs ios key lands macos merchant migration operator option post promised published recovery refund rejected release restore retur schema sideload sideloading signed support unsigned update v1 v2 v3"
+   "keywords": "amplop android any apk artifact built cashier cloud cutover desktop entry installer installs ios kasir key lands macos manual merchant migration operator option pos promised published refund rejected release retur schema sideload sideloading signed support update v1 v2 v3 workflow"
   },
   {
    "path": "docs/decisions/2026-12-25-adr80-phase0-g3-6-sync-canonicality.md",
@@ -3832,7 +3833,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3586,
+   "lines": 3587,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -3941,7 +3942,7 @@
     "Re-run 2026-10-26 (round 243): 94 of 97, and the number keeps growing for a good reason",
     "Two environment prerequisites, and the red they produce when missing (2026-11-05)"
    ],
-   "keywords": "above across add added against alone answer any apps argument artifact asserts block body branch cabang cargo carries case cases change core corrected coverage covered crate create dead debt deliberately desktop dev diff digest docker docstring documented edit either error evidence exactly exit failed features finds fixed fixture floor full gateways grades handler header inside instead jeda job json kasirmu kuota lane lanjutkan lesson lines live main makes matches measurement message migration mirrors mjs module modules moved must mutation name naming needed next outlet output paragraph parity passed pattern pause payment pembayaran pin place plus point printed prints push quota ran rather reading ref refund release replay result resume retur returns row rule rust scan screen scripts sentence session seven single sites six src staged state statement stops struk symbol table target tool total true tsx v1 v2 v3 website without written yml",
+   "keywords": "above across add added against alone answer any app argument artifact asserts block body branch cabang cargo carries case cases change core corrected coverage covered crate create dead debt deliberately desktop dev diff digest docker docstring documented edit either error evidence exactly exit failed features finds fixed fixture floor full gateways grades handler header inside instead jeda job json kasirmu kuota lane lanjutkan lesson lines live main makes matches measurement message migration mirrors mjs module modules moved must mutation name naming needed next outlet output paragraph parity passed pattern pause payment pembayaran pin place plus point printed prints push quota ran rather reading ref refund release replay result resume retur returns row rule rust scan screen scripts sentence session seven single sites six src staged state statement stops struk symbol table target tool total true tsx v1 v2 v3 website without written yml",
    "audited": "2026-10-11"
   },
   {
@@ -3968,7 +3969,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 576,
+   "lines": 580,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -3984,7 +3985,7 @@
     "Retiring a gate",
     "Removing a gate"
    ],
-   "keywords": "added advisory android audit bak bindings block blocking build cargo checker cli clippy comment commit coverage deploy dev dispatch dmg docker drift every fails file fmt github guard ipc json key kuota list live main manifest migration needs never nextest nightly northflank nothing opname parity path push quota read records release required restored retired row run rust self shell specta static step still stock stok tag test typecheck updater v0 verify website yml",
+   "keywords": "added adr advisory android apps audit bak bindings block blocking build cargo checker cli comment commit coverage deploy desktop dev dispatch dmg docker drift every fails file floors fmt github guard ipc json key kuota list live main manifest migration never nextest nightly nothing opname parity path push quota read records release required retired row run rust self shell sideload sideloading specta static step still stock stok tag test typecheck updater v0 verify website yml",
    "audited": "2026-12-20"
   },
   {

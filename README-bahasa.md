@@ -132,7 +132,9 @@ Yang belum ada, secara terbuka: penandatanganan/notarisasi masih menjadi
 gerbang masuk pilot yang belum terpenuhi — belum ada installer
 Windows/macOS bertanda tangan dan belum ada APK Android bertanda tangan
 (sideload atau jalur tertutup, bukan Play Store) yang diterbitkan, dan
-belum ada platform yang terbukti produksi dalam skala besar. Buku besar
+belum ada platform yang terbukti produksi dalam skala besar. Build uji desktop dan
+Android debug tanpa tanda tangan dapat muncul di prerelease bergulir
+`dev-builds`; itu bukan build pilot. Buku besar
 akuntansi penuh belum ada (pendapatan, COGS, laba kotor, kas shift,
 riwayat pembelian, serta piutang/utang sudah ada; bagan akun dan jurnal
 double-entry menyusul di Fase 8). QRIS statis dan dinamis sudah berfungsi
