@@ -33,6 +33,11 @@ kept rather than deleted.
   `max_input_bytes` are enforced with a header-only probe. Zero-size sources are
   rejected.
 - **Crop math is saturating**, with a solid-colour trim guard.
+- **Border trim is alpha-aware.** A pixel is border only when it equals the
+  corner pixel exactly, alpha included, or when both are fully transparent
+  (invisible pixels have no colour). An opaque edge sharing a transparent
+  corner's RGB is content, and a solid/fully-transparent image returns with
+  its alpha intact rather than as an opaque conversion.
 - **One decode per pipeline run** (finding M-2).
 - `#![deny(unsafe_code)]` at the crate root.
 - `clippy::double_must_use` is allowed crate-wide because `async_trait` generates
