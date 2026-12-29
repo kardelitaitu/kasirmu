@@ -340,6 +340,16 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "use days or expires_at, not both"})
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths hold, and fetch the subscription
+		// only under it: this handler saves the whole record, so
+		// fetching outside the lock let a concurrent pause or
+		// renewal land between fetch and save and be overwritten
+		// by the stale snapshot (pause silently undone, renewed
+		// expiry rewound). Mirrors handlePause (pause.go).
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
 		// Find the latest subscription.
 		subs, err := app.FindRecordsByFilter("subscriptions",
 			"tenant_id = {:tid}", "-starts_at", 1, 0,
@@ -348,6 +358,19 @@ func handleAdminRenew(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "no subscription found"})
 		}
 		sub := subs[0]
+
+		// Renew extends a live or lapsed subscription; it must not
+		// silently unpause (destroying the freeze credit resume
+		// pays out, with the pause window still set) or resurrect
+		// a revoked subscription. Unpausing is resume; revival is
+		// grant-subscription, which also flips the tenant and
+		// clears device revocations.
+		switch sub.GetString("status") {
+		case "paused":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before renewing"})
+		case "revoked":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
+		}
 
 		var newExpiry time.Time
 		if req.ExpiresAt != "" {

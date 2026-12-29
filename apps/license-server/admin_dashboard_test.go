@@ -167,3 +167,124 @@ func TestAdminHealthB31_ReportsCurrentVersion(t *testing.T) {
 		t.Fatal("B31: resolved an empty repo version")
 	}
 }
+
+// ── Admin renew stale-snapshot / tenant-lock ────────────────────────
+//
+// handleAdminRenew fetched the latest subscription with no tenant lock
+// and saved the whole record with status forced to "active". A pause
+// (or resume/renewal) landing between fetch and save was overwritten:
+// a paused subscription silently became active again with its pause
+// window still set, destroying the freeze credit resume would pay
+// out, and a renewed expiry was rewound to the stale snapshot + days.
+// The tenant-facing renew/pause/resume paths all hold tenantLocks;
+// admin renew must serialize on the same lock, fetch fresh under it,
+// and refuse states renew does not permit (paused/revoked — revival
+// is grant-subscription's job, unpausing is resume's).
+
+func TestAdminRenew_RefusesPausedOrRevokedSubscription(t *testing.T) {
+	for _, status := range []string{"paused", "revoked"} {
+		t.Run(status, func(t *testing.T) {
+			app, mux := dashboardMux(t)
+			defer app.Cleanup()
+			tenantID, _ := seedDashboardTenant(t, app, "renew-"+status+"@test.com")
+			t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+			subs, err := app.FindRecordsByFilter("subscriptions",
+				"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
+			if err != nil || len(subs) == 0 {
+				t.Fatalf("seed sub lookup: %v", err)
+			}
+			subs[0].Set("status", status)
+			if status == "paused" {
+				subs[0].Set("paused_at", "2026-12-01T00:00:00Z")
+				subs[0].Set("paused_until", "2027-02-01T00:00:00Z")
+			}
+			if err := app.Save(subs[0]); err != nil {
+				t.Fatalf("set sub %s: %v", status, err)
+			}
+
+			rec := doJSON(mux, http.MethodPost,
+				"/api/v1/admin/tenants/"+tenantID+"/renew",
+				"Bearer secret-admin-key", `{"days": 30}`)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("admin renew of %s sub: expected 409, got %d: %s",
+					status, rec.Code, rec.Body.String())
+			}
+
+			got, err := app.FindRecordById("subscriptions", subs[0].Id)
+			if err != nil {
+				t.Fatalf("reload sub: %v", err)
+			}
+			if got.GetString("status") != status {
+				t.Errorf("status = %q, want %q (renew must not resurrect)", got.GetString("status"), status)
+			}
+			if exp := got.GetDateTime("expires_at").Time(); !exp.Equal(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)) {
+				t.Errorf("expires_at = %s, want unchanged 2027-01-01", exp.Format(time.RFC3339))
+			}
+			if status == "paused" && got.GetDateTime("paused_until").Time().IsZero() {
+				t.Errorf("paused_until cleared by refused renew")
+			}
+		})
+	}
+}
+
+func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	tenantID, _ := seedDashboardTenant(t, app, "renew-lock@test.com")
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+
+	// Hold the per-tenant lock the way a concurrent tenant
+	// renew/pause/resume does. Admin renew must wait for it, then
+	// extend the expiry that landed meanwhile — not the stale
+	// 2027-01-01 snapshot.
+	unlock := tenantLocks.lock(tenantID)
+	type result struct {
+		code int
+		body string
+	}
+	done := make(chan result, 1)
+	go func() {
+		rec := doJSON(mux, http.MethodPost,
+			"/api/v1/admin/tenants/"+tenantID+"/renew",
+			"Bearer secret-admin-key", `{"days": 30}`)
+		done <- result{rec.Code, rec.Body.String()}
+	}()
+
+	select {
+	case r := <-done:
+		unlock()
+		t.Fatalf("admin renew completed (%d: %s) while tenant lock held — not serialized", r.code, r.body)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// A renewal lands under the lock: expiry moves to 2028-01-01.
+	subs, err := app.FindRecordsByFilter("subscriptions",
+		"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
+	if err != nil || len(subs) == 0 {
+		unlock()
+		t.Fatalf("seed sub lookup: %v", err)
+	}
+	subs[0].Set("expires_at", "2028-01-01T00:00:00Z")
+	if err := app.Save(subs[0]); err != nil {
+		unlock()
+		t.Fatalf("land renewal: %v", err)
+	}
+	unlock()
+
+	select {
+	case r := <-done:
+		if r.code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", r.code, r.body)
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(r.body), &body); err != nil {
+			t.Fatalf("bad JSON: %v", err)
+		}
+		if body["expires_at"] != "2028-01-31T00:00:00Z" {
+			t.Fatalf("expires_at = %v, want 2028-01-31T00:00:00Z (fresh expiry + 30d, not stale snapshot)", body["expires_at"])
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("admin renew did not complete after tenant lock released")
+	}
+}
