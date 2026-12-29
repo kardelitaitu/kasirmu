@@ -1428,3 +1428,183 @@ async fn payment_receipt_params_language_and_padded_phone_are_exact() {
     assert_eq!(params[1]["currency_code"], "IDR");
     assert_eq!(params[1]["amount_1000"], 50_000_000);
 }
+
+/// Mutation pins (2026-12-30 slice): every bound below was asserted
+/// only through the constant itself (queue/capacity/window/backoff
+/// tests all read the constant they grade), so an off-by-one drift
+/// in any of them survived the whole suite. These are the
+/// operator-facing caps: concurrency, queue depth, retry count and
+/// delay bounds, and the dedupe memory/window. Pin the exact values
+/// so changing one is a deliberate, reviewed act.
+#[test]
+fn notification_bounds_are_exact() {
+    assert_eq!(MAX_CONCURRENT_NOTIFICATIONS, 16);
+    assert_eq!(MAX_QUEUED_NOTIFICATIONS, 64);
+    assert_eq!(MAX_RATE_LIMIT_RETRIES, 3);
+    assert_eq!(MIN_RETRY_DELAY_SECS, 1);
+    assert_eq!(MAX_RETRY_DELAY_SECS, 60);
+    assert_eq!(DEDUPE_CAPACITY, 256);
+    assert_eq!(DEDUPE_WINDOW.as_secs(), 600);
+}
+
+/// Mutation pin: the floor (Retry-After: 0) and cap (3600) backoff
+/// tests both pass if the delay is clamped to always-max, which
+/// would park every rate-limited retry for a full minute. A
+/// mid-range Retry-After must be honoured exactly.
+#[tokio::test(start_paused = true)]
+async fn rate_limit_backoff_uses_retry_after_inside_bounds() {
+    let client = Arc::new(FlakyRateLimitClient {
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        succeed_on_attempt: 2,
+        retry_after_seconds: 5,
+    });
+    let started = tokio::time::Instant::now();
+    let res = send_template_with_retry(
+        &fresh_limiter(),
+        &(client as Arc<dyn NotificationClient>),
+        "+62812345",
+        "order_confirmed",
+        &[],
+        None,
+        "test_mid_backoff",
+    )
+    .await;
+    assert!(res.is_ok());
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+}
+
+/// Mutation pin: exhausting the retries returned the provider's
+/// RateLimited error, but only the variant was asserted — zeroing
+/// `retry_after_seconds` on the way out survived, which would tell
+/// any caller that honours it to retry immediately.
+#[tokio::test(start_paused = true)]
+async fn retry_exhaustion_preserves_rate_limit_details() {
+    let client = Arc::new(FlakyRateLimitClient {
+        attempts: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        succeed_on_attempt: 10,
+        retry_after_seconds: 7,
+    });
+    let res = send_template_with_retry(
+        &fresh_limiter(),
+        &(client.clone() as Arc<dyn NotificationClient>),
+        "+62812345",
+        "order_confirmed",
+        &[],
+        None,
+        "test_exhaustion_details",
+    )
+    .await;
+    assert!(
+        matches!(
+            &res,
+            Err(NotificationError::RateLimited {
+                retry_after_seconds: 7,
+                message,
+            }) if message == "too many requests"
+        ),
+        "{res:?}"
+    );
+    assert_eq!(client.attempts.load(std::sync::atomic::Ordering::SeqCst), 4);
+}
+
+/// A client that blocks inside `send_template` until the gate opens,
+/// counting how many sends have entered it.
+#[derive(Debug)]
+struct GatedClient {
+    entered: Arc<std::sync::atomic::AtomicUsize>,
+    gate: std::sync::Mutex<tokio::sync::watch::Receiver<bool>>,
+}
+
+#[async_trait::async_trait]
+impl NotificationClient for GatedClient {
+    async fn send_template(
+        &self,
+        _to: &str,
+        _template_name: &str,
+        _parameters: &[TemplateParameter],
+        _language: Option<&str>,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        self.entered
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut gate = self.gate.lock().unwrap().clone();
+        let _ = gate.wait_for(|open| *open).await;
+        Ok(NotificationStatus {
+            message_id: Some("gated".into()),
+            accepted: true,
+            status: "sent".into(),
+        })
+    }
+
+    async fn send_text(
+        &self,
+        _to: &str,
+        _body: &str,
+    ) -> crate::NotificationResult<NotificationStatus> {
+        unimplemented!()
+    }
+
+    fn verify_webhook_signature(
+        &self,
+        _payload: &[u8],
+        _sig: &str,
+    ) -> crate::NotificationResult<bool> {
+        Ok(true)
+    }
+}
+
+/// Mutation pin: dropping the concurrency permit before the send
+/// (instead of holding it for the attempt, releasing only for the
+/// backoff sleep) survived — the cap then bounds nothing. With one
+/// permit and the first send blocked inside the client, a second
+/// send must not enter the client until the first finishes.
+/// Current-thread runtime + yields make the negative deterministic.
+#[tokio::test(flavor = "current_thread")]
+async fn concurrency_permit_is_held_for_the_whole_send() {
+    let limiter = NotificationLimiter::new(1, MAX_QUEUED_NOTIFICATIONS);
+    let (gate_tx, gate_rx) = tokio::sync::watch::channel(false);
+    let client = Arc::new(GatedClient {
+        entered: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        gate: std::sync::Mutex::new(gate_rx),
+    });
+    let spawn_send = |limiter: Arc<NotificationLimiter>, client: Arc<GatedClient>| {
+        tokio::spawn(async move {
+            send_template_with_retry(
+                &limiter,
+                &(client as Arc<dyn NotificationClient>),
+                "+62812345",
+                "order_confirmed",
+                &[],
+                None,
+                "test_permit_held",
+            )
+            .await
+        })
+    };
+    let first = spawn_send(Arc::clone(&limiter), Arc::clone(&client));
+    let second = spawn_send(Arc::clone(&limiter), Arc::clone(&client));
+
+    for _ in 0..1_000 {
+        if client.entered.load(std::sync::atomic::Ordering::SeqCst) >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        client.entered.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "first send must enter the client"
+    );
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        client.entered.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "second send entered the client while the first held the only permit"
+    );
+
+    gate_tx.send(true).unwrap();
+    assert!(first.await.unwrap().is_ok());
+    assert!(second.await.unwrap().is_ok());
+    assert_eq!(client.entered.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
