@@ -1,7 +1,12 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
 use tauri::{State, command};
 
 use kasirmu_core::Table;
 use kasirmu_core::db::Store;
+use kasirmu_core::permissions::{SALES_PROCESS, SALES_VIEW};
+use kasirmu_core::session::SessionContext;
 
 use foundation::{validate_identity, validate_identity_exact};
 
@@ -11,10 +16,21 @@ use crate::state::AppState;
 
 /// Lock a store database, naming the failure the same way at every door.
 fn lock_store(
-    conn: &std::sync::Arc<std::sync::Mutex<rusqlite::Connection>>,
-) -> Result<std::sync::MutexGuard<'_, rusqlite::Connection>, AppError> {
+    conn: &Arc<Mutex<rusqlite::Connection>>,
+) -> Result<MutexGuard<'_, rusqlite::Connection>, AppError> {
     conn.lock()
         .map_err(|e| AppError::Internal(format!("store db lock: {e}")))
+}
+
+/// Table reads accept either sales permission (bridge parity).
+async fn require_table_read(state: &AppState, session: &SessionContext) -> Result<(), AppError> {
+    if require_permission_for_session(state, session, SALES_PROCESS)
+        .await
+        .is_err()
+    {
+        require_permission_for_session(state, session, SALES_VIEW).await?;
+    }
+    Ok(())
 }
 
 /// List tables resolved from a session token. ADR #7.
@@ -27,19 +43,11 @@ pub async fn list_tables_scoped(
     state: State<'_, AppState>,
 ) -> Result<Vec<Table>, AppError> {
     let session = state.resolve_session(&session_token)?;
-    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
-        .await
-        .is_err()
-    {
-        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
-            .await?;
-    }
+    require_table_read(&state, &session).await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let tables = store.list_tables(section.as_deref())?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(tables)
 }
 
@@ -53,19 +61,11 @@ pub async fn get_table_scoped(
     state: State<'_, AppState>,
 ) -> Result<Option<Table>, AppError> {
     let session = state.resolve_session(&session_token)?;
-    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
-        .await
-        .is_err()
-    {
-        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
-            .await?;
-    }
+    require_table_read(&state, &session).await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let table = store.get_table(&id)?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(table)
 }
 
@@ -115,10 +115,8 @@ pub async fn create_table_scoped(
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let created = store.create_table(&table)?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(created)
 }
 
@@ -136,10 +134,8 @@ pub async fn update_table_scoped(
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let result = store.update_table(&table)?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(result)
 }
 
@@ -157,10 +153,8 @@ pub async fn delete_table_scoped(
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     store.delete_table(&id)?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(())
 }
 
@@ -179,8 +173,7 @@ pub async fn update_table_status_scoped(
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let table = store.update_table_status(&id, &status)?;
     drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
 
@@ -214,6 +207,40 @@ fn broadcast_lease(event: kasirmu_lan::TableSyncEvent) {
     }
 }
 
+/// Table key each outstanding claim broadcast under, by terminal + tab.
+/// Mobile has no lease tracker and the release door only carries the
+/// tab id, so without this the release published the tab id as
+/// `table_id` and no peer could match it to the claimed table (the
+/// lease lingered to TTL, still raising conflicts). Process-global
+/// like the LAN uplink itself; entries are consumed on release and
+/// the map is bounded in `remember_lease_table`.
+fn lease_table_keys() -> &'static Mutex<HashMap<String, String>> {
+    static KEYS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    KEYS.get_or_init(Default::default)
+}
+
+/// Lock the lease key map, recovering a poisoned guard: entries are
+/// whole strings written by single insert/remove steps, so a panic
+/// under the guard cannot leave one half-written (desktop parity).
+fn lock_lease_table_keys() -> MutexGuard<'static, HashMap<String, String>> {
+    lease_table_keys().lock().unwrap_or_else(|poisoned| {
+        tracing::warn!("lease key map poisoned; recovering guard");
+        poisoned.into_inner()
+    })
+}
+
+fn remember_lease_table(terminal_id: &str, tab_id: &str, table_id: &str) {
+    let mut keys = lock_lease_table_keys();
+    if keys.len() >= 512 {
+        keys.clear();
+    }
+    keys.insert(format!("{terminal_id}\0{tab_id}"), table_id.to_string());
+}
+
+fn take_lease_table(terminal_id: &str, tab_id: &str) -> Option<String> {
+    lock_lease_table_keys().remove(&format!("{terminal_id}\0{tab_id}"))
+}
+
 /// Claim the cross-terminal edit lease for an open bill / tab. ADR #7.
 ///
 /// Mobile tablets are peers on the LAN bridge: the claim is published as a
@@ -236,11 +263,12 @@ pub async fn claim_table_lease_scoped(
     let lock = kasirmu_lan::TableLockAcquired {
         table_id: table_number.unwrap_or_else(|| tab_id.clone()),
         terminal_id: terminal_id.clone(),
-        terminal_label: Some(terminal_id),
-        held_cart_id: Some(tab_id),
+        terminal_label: Some(terminal_id.clone()),
+        held_cart_id: Some(tab_id.clone()),
         lease_ttl_ms: kasirmu_lan::table_sync::DEFAULT_TABLE_LEASE_TTL_MS,
         acquired_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
+    remember_lease_table(&terminal_id, &tab_id, &lock.table_id);
     broadcast_lease(kasirmu_lan::TableSyncEvent::LockAcquired(lock));
     Ok(())
 }
@@ -256,7 +284,9 @@ pub async fn release_table_lease_scoped(
     let terminal_id = lease_terminal_id(&state, &session_token).await?;
     validate_identity("tab_id", &tab_id).map_err(|e| AppError::Invalid(e.to_string()))?;
     let released = kasirmu_lan::TableLockReleased {
-        table_id: tab_id,
+        // Publish the key the claim broadcast under; the tab id alone
+        // matches nothing on a peer when a table number was claimed.
+        table_id: take_lease_table(&terminal_id, &tab_id).unwrap_or(tab_id),
         terminal_id,
         released_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     };
@@ -279,10 +309,8 @@ pub async fn assign_table_order_scoped(
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let table = store.assign_table_order(&table_id, &sale_id)?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(table)
 }
 
@@ -300,10 +328,8 @@ pub async fn release_table_scoped(
         .await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let table = store.release_table(&table_id)?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(table)
 }
 
@@ -316,19 +342,11 @@ pub async fn list_sections_scoped(
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, AppError> {
     let session = state.resolve_session(&session_token)?;
-    if require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_PROCESS)
-        .await
-        .is_err()
-    {
-        require_permission_for_session(&state, &session, kasirmu_core::permissions::SALES_VIEW)
-            .await?;
-    }
+    require_table_read(&state, &session).await?;
     let conn_arc = state.resolve_store(&session_token)?;
     let db_guard = lock_store(&conn_arc)?;
-    let db = &*db_guard;
-    let store = Store::new(&db);
+    let store = Store::new(&db_guard);
     let sections = store.list_sections()?;
-    drop(db_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the db lock
     Ok(sections)
 }
 
