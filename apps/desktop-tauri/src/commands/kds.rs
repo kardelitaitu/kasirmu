@@ -127,13 +127,21 @@ async fn refresh_kds_queue_cache(
     // a peer bump/recall would name two rows or steal the line from
     // its real ticket. Every such shape is dropped here (both
     // carriers, for a resident-elsewhere line) and re-read from this
-    // store below, so the snapshot carries only live rows.
+    // store below, so the snapshot carries only live rows. An
+    // implausible cached ticket (malformed line/station identity,
+    // negative or duplicated line_position) is a miss for the same
+    // reason: reusing it would fail the final plausibility check,
+    // keep the poisoned snapshot, and refuse every later refresh
+    // for that unchanged order forever, while a live re-read heals
+    // it -- and a genuinely implausible live read still refuses.
     let mut cached_tickets: HashMap<_, _> = HashMap::new();
     if let Ok(guard) = cache.read() {
         let (mut ambiguous, mut owners) = (HashSet::new(), HashMap::new());
         for ticket in &guard.tickets {
             let oid = ticket.order.id.as_str();
-            let mut bad = ambiguous.contains(oid) || cached_tickets.contains_key(oid);
+            let mut bad = ambiguous.contains(oid)
+                || cached_tickets.contains_key(oid)
+                || !crate::setup_lan::kds_snapshot_ticket_plausible(ticket);
             for item in &ticket.line_items {
                 bad |= item.kds_order_id != oid;
                 if let Some(owner) = owners.insert(item.id.as_str(), oid) {
@@ -268,10 +276,9 @@ pub async fn update_kds_status_scoped(
         kasirmu_bridge::kds::update_kds_status_scoped(&ctx, &session_token, &id, &status).await?;
     if matches!(order.status.as_str(), "ready" | "preparing" | "pending") {
         // All bridge awaits complete before the kernel lock is taken.
-        let stations =
-            kasirmu_bridge::kds_routing::resolve_kds_targets(&ctx, &session_token, &order.id)
-                .await
-                .unwrap_or_default();
+        let stations = resolve_kds_targets(&ctx, &session_token, &order.id)
+            .await
+            .unwrap_or_default();
         let bumped_by = ctx.terminal_id().await;
         let occurred_at = chrono::Utc::now().to_rfc3339();
         let event = if order.status == "ready" {
@@ -325,14 +332,12 @@ pub async fn create_kds_order_from_sale_scoped(
             .await?;
     if !orders.is_empty() {
         for order in &orders {
-            let stations =
-                kasirmu_bridge::kds_routing::resolve_kds_targets(&ctx, &session_token, &order.id)
-                    .await
-                    .unwrap_or_default();
-            let items =
-                kasirmu_bridge::kds::get_kds_order_lines_scoped(&ctx, &session_token, &order.id)
-                    .await
-                    .unwrap_or_default();
+            let stations = resolve_kds_targets(&ctx, &session_token, &order.id)
+                .await
+                .unwrap_or_default();
+            let items = bridge_kds_lines(&ctx, &session_token, &order.id)
+                .await
+                .unwrap_or_default();
             let event = KdsSyncEvent::OrderPlaced(KdsOrderPlaced {
                 kds_order_id: order.id.clone(),
                 sale_id: order.sale_id.clone(),
@@ -447,10 +452,9 @@ pub async fn update_kds_line_item_status_scoped(
         &status,
     )
     .await?;
-    let stations =
-        kasirmu_bridge::kds_routing::resolve_kds_targets(&ctx, &session_token, &item.kds_order_id)
-            .await
-            .unwrap_or_default();
+    let stations = resolve_kds_targets(&ctx, &session_token, &item.kds_order_id)
+        .await
+        .unwrap_or_default();
     match kasirmu_bridge::kds::get_kds_order_scoped(&ctx, &session_token, &item.kds_order_id).await
     {
         Ok(Some(parent)) => {

@@ -899,3 +899,71 @@ async fn an_implausible_line_position_refuses_the_queue_cache_refresh() {
         );
     }
 }
+
+/// A poisoned CACHE entry must heal, not wedge every later refresh:
+/// the final plausibility check refuses the whole refresh and keeps
+/// the previous snapshot, so reusing a cached ticket whose lines
+/// carry implausible positions (or a blank line/station identity)
+/// for an unchanged order refuses forever until that order turns
+/// dirty. Like an ambiguous entry, an implausible cached ticket is
+/// a miss: re-read its lines and stations live, where plausible
+/// rows replace the poison. A genuinely implausible LIVE read still
+/// refuses whole (pinned above).
+#[tokio::test]
+async fn an_implausible_cached_ticket_is_re_read_not_reused() {
+    for poison in [
+        "negative-position",
+        "duplicate-position",
+        "blank-line",
+        "blank-station",
+    ] {
+        let (state, _temp_dir) = kds_state();
+        let cache = state.kds_queue_cache.clone();
+        {
+            let ctx = state.bridge_ctx();
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        // Poison only the cached snapshot; live DB rows stay plausible.
+        {
+            let mut guard = cache.write().unwrap();
+            assert_eq!(guard.tickets.len(), 1, "seeded refresh: {guard:?}");
+            assert_eq!(guard.tickets[0].line_items.len(), 2);
+            guard.generated_at = "sentinel".into();
+            guard.tickets[0].stations = vec!["grill-1".into()];
+            match poison {
+                "negative-position" => guard.tickets[0].line_items[1].line_position = -1,
+                "duplicate-position" => guard.tickets[0].line_items[1].line_position = 0,
+                "blank-line" => guard.tickets[0].line_items[1].id = " ".into(),
+                _ => guard.tickets[0].stations = vec![" ".into()],
+            }
+        }
+        {
+            let ctx = state.bridge_ctx();
+            // No dirty order: the unchanged ticket would be reused.
+            refresh_kds_queue_cache(&ctx, KDS_TOKEN, &cache, None).await;
+        }
+        let guard = cache.read().unwrap();
+        assert_ne!(
+            guard.generated_at, "sentinel",
+            "{poison}: a poisoned cache entry must heal, not refuse forever"
+        );
+        assert_eq!(guard.tickets.len(), 1, "{poison}: {guard:?}");
+        let line_ids: Vec<&str> = guard.tickets[0]
+            .line_items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(line_ids, vec!["kds-l1", "kds-l2"], "{poison}: live lines");
+        let positions: Vec<i64> = guard.tickets[0]
+            .line_items
+            .iter()
+            .map(|item| item.line_position)
+            .collect();
+        assert_eq!(positions, vec![0, 1], "{poison}: live positions");
+        assert!(
+            guard.tickets[0].stations.is_empty(),
+            "{poison}: routing is re-read live: {:?}",
+            guard.tickets[0].stations
+        );
+    }
+}
