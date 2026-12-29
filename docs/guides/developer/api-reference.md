@@ -465,6 +465,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 ### `commands::kds` (9)
 
 KDS doors: `kds:view` gates the reads (queue/list/order/lines) and `kds:update` create-from-sale, status and line-item bumps, item replacement and chit printing — the grants are distinct (`kds:update` alone cannot read the queue or a ticket; `kds:view` alone cannot advance or print one), and a trashed or deactivated holder is refused `PermissionDenied` on read and write doors alike. Absence is answered per door, never as an existence oracle: `get_kds_order_scoped` answers `None` and `print_kds_chit_scoped` answers `false` (also `false` when no printer is registered) for an unknown, blank or other-instance id, while `update_kds_status_scoped` refuses `NotFound` for the same ids. Create-from-sale retry returns the existing ticket instead of duplicating it, and an invalid item replacement refuses `Validation` with nothing persisted.
+ Replicated recalls (`KdsOrderRecalled`) apply only for target status `preparing` or `pending` on both shells; any other `recall_to` (`ready`, `served`, `cancelled`, or unknown) is refused whole with a warning and moves nothing.
 
 - **`create_kds_order_from_sale_scoped`** [D+T] — Create KDS orders in the store resolved from a session token. ADR #7.
 - **`get_kds_order_lines_scoped`** [D+T] — Get all line items for a KDS order (scoped — ADR #7).
