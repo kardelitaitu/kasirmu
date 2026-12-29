@@ -33,6 +33,46 @@ impl AccountType {
     }
 }
 
+/// One tenant-scoped chart-of-accounts entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    /// Stable account identifier.
+    pub id: String,
+    /// Owning tenant identifier.
+    pub tenant_id: String,
+    /// Human-facing account code, unique within the tenant.
+    pub code: String,
+    /// Display name.
+    pub name: String,
+    /// Accounting class.
+    pub account_type: AccountType,
+    /// ISO currency code.
+    pub currency: String,
+    /// Optional parent account identifier.
+    pub parent_id: Option<String>,
+    /// Whether new postings may use this account.
+    pub active: bool,
+}
+
+/// Validate a chart-of-accounts entry before persistence.
+pub fn validate_account(account: &Account) -> Result<(), LedgerError> {
+    for (field, value) in [
+        ("id", &account.id),
+        ("tenant_id", &account.tenant_id),
+        ("code", &account.code),
+        ("name", &account.name),
+        ("currency", &account.currency),
+    ] {
+        if value.trim().is_empty() {
+            return Err(LedgerError::EmptyAccountField { field });
+        }
+    }
+    if account.parent_id.as_deref() == Some(account.id.as_str()) {
+        return Err(LedgerError::SelfParent);
+    }
+    Ok(())
+}
+
 /// The side of a double-entry line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntryDirection {
@@ -75,6 +115,15 @@ pub struct Journal {
 /// Posting-contract violations.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum LedgerError {
+    /// A required account field was blank.
+    #[error("account {field} must not be empty")]
+    EmptyAccountField {
+        /// Blank account field name.
+        field: &'static str,
+    },
+    /// An account cannot be its own parent.
+    #[error("account cannot be its own parent")]
+    SelfParent,
     /// A required journal identity field was blank.
     #[error("journal {field} must not be empty")]
     EmptyJournalField {

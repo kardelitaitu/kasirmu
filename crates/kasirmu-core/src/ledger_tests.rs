@@ -21,6 +21,42 @@ fn line(account_id: &str, direction: EntryDirection, amount_minor: i64) -> Journ
 }
 
 #[test]
+fn account_validation_rejects_self_parent_and_blank_code() {
+    let mut account = Account {
+        id: "cash".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1000".into(),
+        name: "Cash".into(),
+        account_type: AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: Some("cash".into()),
+        active: true,
+    };
+    assert_eq!(validate_account(&account), Err(LedgerError::SelfParent));
+    account.parent_id = None;
+    account.code.clear();
+    assert_eq!(
+        validate_account(&account),
+        Err(LedgerError::EmptyAccountField { field: "code" })
+    );
+}
+
+#[test]
+fn account_validation_accepts_tenant_scoped_entry() {
+    let account = Account {
+        id: "cash".into(),
+        tenant_id: "tenant-1".into(),
+        code: "1000".into(),
+        name: "Cash".into(),
+        account_type: AccountType::Asset,
+        currency: "IDR".into(),
+        parent_id: None,
+        active: true,
+    };
+    assert_eq!(validate_account(&account), Ok(()));
+}
+
+#[test]
 fn balanced_journal_is_valid() {
     let journal = journal(vec![
         line("cash", EntryDirection::Debit, 10_000),
