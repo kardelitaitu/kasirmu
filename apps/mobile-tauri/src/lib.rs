@@ -22,15 +22,18 @@ mod app_builder;
 mod app_setup;
 pub mod ipc_specta;
 /// Long-lived background daemons (session, memo, audit, sync).
-#[cfg(not(test))]
+/// Compiled in test builds too (like the desktop shell) so the
+/// schedule/prune logic pinned in `setup_daemons_tests` runs;
+/// nothing calls `configure` under test.
+#[cfg_attr(test, allow(dead_code))]
 mod setup_daemons;
 /// LAN phases (image download cache, LAN peer client).
 #[cfg(not(test))]
 mod setup_lan;
 
 /// The audit retention sweep's tier gate, kept out of
-/// `setup_daemons` so it is testable (same reason as `sync_origin`:
-/// `setup_daemons` is `cfg(not(test))`).
+/// `setup_daemons` so the gate is testable in isolation (the
+/// desktop twin lives inside its `setup_daemons`).
 #[cfg_attr(test, allow(dead_code))]
 mod audit_retention;
 /// All `#[tauri::command]` handlers.
@@ -112,7 +115,9 @@ static TEST_MANIFEST_DIRECTIVES: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win
 use crate::error::AppError;
 
 /// Global hook for Android WorkManager to nudge the tablet sync daemon.
-#[cfg(not(test))]
+/// Compiled in test builds because `setup_daemons` is; only the
+/// Android JNI entry points below read it.
+#[cfg_attr(test, allow(dead_code))]
 static SYNC_WAKEUP_HOOK: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>> =
     std::sync::OnceLock::new();
 
