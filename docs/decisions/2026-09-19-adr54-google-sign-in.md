@@ -70,7 +70,13 @@ logout, rotation, or expiry inside the 30-second TTL; Google-OAuth codes
 remain unbound bearer codes. Consume validates before burning
 (`14dba165f`): no refusal spends a code, only the successful atomic take
 does. The bearer residual above therefore now applies in full only to
-the OAuth-minted code.
+the OAuth-minted code. Credential events now also purge pending codes
+(`dd8f55266`): admin revoke, email rename, password reset and erasure drop
+all of the tenant's codes, password change drops all except the surviving
+session's — including unbound Google-minted codes, which therefore cannot
+resurrect on reactivation inside the TTL. The web Google callback likewise
+refuses a non-active tenant before identity resolution (`71f3f01e6`,
+`?oauth=account_not_active`, no mutation, no code).
 
 ### 1.2 Email is already the account root, not merely one method
 

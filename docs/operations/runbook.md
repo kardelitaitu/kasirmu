@@ -129,7 +129,7 @@ HTTP 429s in its access logs.
 ### 3.3 Webhook 5xx (payments)
 
 - **Symptom:** `webhook_5xx_total` increases.
-- **Action:** Webhooks are the payment-authenticity boundary — a 5xx means Stripe/Square events failed server-side. Check `STRIPE_WEBHOOK_SECRET` / `SQUARE_WEBHOOK_SIGNATURE_KEY` and `SQUARE_WEBHOOK_URL` first (a blank `SQUARE_WEBHOOK_URL` counts as unset and answers 500 not-configured; padded values are trimmed) (a misconfigured secret is the most common cause), then DB errors. Stripe redelivers with backoff, so the damage self-heals once the root cause is fixed.
+- **Action:** Webhooks are the payment-authenticity boundary — a 5xx means Stripe/Square events failed server-side. Check `STRIPE_WEBHOOK_SECRET` / `SQUARE_WEBHOOK_SIGNATURE_KEY` and `SQUARE_WEBHOOK_URL` first (a blank `SQUARE_WEBHOOK_URL` counts as unset and answers 500 not-configured; padded values are trimmed) (a misconfigured secret is the most common cause), then DB errors. Stripe redelivers with backoff, so the damage self-heals once the root cause is fixed. A `gateway reference … matches multiple sales` 500 is neither: two distinct sales (possibly two tenants) carry payment rows naming one gateway payment, and the handler refuses to finalise either. Remove or correct the duplicate `payments` row; the event was not recorded, so the provider's redelivery then finalizes the real sale.
 - **Escalation:** any sustained increase over 15 min → on-call (payment/plan state may be stale).
 
 ### 3.4 Token-mint brute force
