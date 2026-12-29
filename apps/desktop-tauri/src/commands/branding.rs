@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 use tauri::State;
-use tauri_plugin_dialog::DialogExt;
 
 use crate::commands::authz::require_permission_for_session;
 use crate::error::AppError;
@@ -54,35 +53,20 @@ pub async fn get_brand_settings(state: State<'_, AppState>) -> Result<BrandSetti
         .map_err(Into::into)
 }
 
-/// Open a native file picker filtered to image files and return the
-/// chosen path, or `None` if the user cancelled. Helper for
-/// `pick_logo_file_scoped` only: the unscoped command was deleted in the
-/// Wave 5 census (it opened a native dialog with no session at all).
-async fn pick_logo_file(app_handle: tauri::AppHandle) -> Result<Option<String>, AppError> {
-    use tokio::sync::oneshot;
-
-    let (tx, rx) = oneshot::channel();
-    app_handle
-        .dialog()
-        .file()
-        .add_filter("Images", &["png", "jpg", "jpeg", "gif", "svg", "webp"])
-        .pick_file(move |file| {
-            let _ = tx.send(file);
-        });
-    // `rx.await` ERRORS only when the sender is dropped without sending, which
-    // means the picker callback never ran. The plugin dispatches it with
-    // `let _ = handle.run_on_main_thread(...)`
-    // (tauri-plugin-dialog-2.7.1/src/desktop.rs:148), discarding the Result, so a
-    // failed dispatch drops the callback silently -- and the previous
-    // `.unwrap_or(None)` reported that to the user as a cancelled dialog. The two
-    // are different events and only one of them is the user's doing, so the failure
-    // is now named rather than folded into a `None` the UI renders as a no-op.
-    let file = rx.await.map_err(|_| {
+/// Ask the injected picker for an image path, or `None` when the operator
+/// cancels. The picker is carried on [`AppState`] (see `state::LogoPicker`):
+/// the dialog plugin needs a real `AppHandle`, which a mock runtime cannot
+/// build, so the door's own logic — permission gate, cancel, dispatch failure —
+/// is drivable only through the injected closure.
+async fn pick_logo_file(state: &AppState) -> Result<Option<String>, AppError> {
+    let picker = state.logo_picker.clone().ok_or_else(|| {
         AppError::Internal(
-            "the file picker callback never ran (main-thread dispatch did not complete)".into(),
+            "no native file picker is available in this runtime; the branding logo \
+             door needs the dialog plugin"
+                .into(),
         )
     })?;
-    Ok(file.map(|f| f.to_string()))
+    (picker)().await.map_err(AppError::Internal)
 }
 
 // ── Scoped variants (ADR #7) ────────────────────────────────────
@@ -140,13 +124,12 @@ pub async fn set_brand_logo_path_scoped(
 #[specta::specta]
 pub async fn pick_logo_file_scoped(
     session_token: String,
-    app_handle: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<String>, AppError> {
     // F-017: enforce per-domain permission on this scoped command.
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    pick_logo_file(app_handle).await
+    pick_logo_file(&state).await
 }
 
 /// Decide which app data directory may contain the brand logo. A

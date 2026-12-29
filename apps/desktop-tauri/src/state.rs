@@ -58,6 +58,7 @@ so it must never be handed to anyone.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -168,6 +169,19 @@ fn store_db_dir(db_path: &std::path::Path) -> Result<PathBuf, AppError> {
     }
 }
 
+/// Native image picker used by the branding logo door.
+///
+/// Production wires the Tauri dialog plugin in [`AppState::new`]; a test wires
+/// a fake. The picker is a boxed closure returning a boxed future because the
+/// real dialog answers from a main-thread callback, and because a concrete
+/// `AppHandle` cannot be constructed under `MockRuntime` — carrying the picker
+/// on the state is what makes the door drivable there at all.
+pub type LogoPicker = Arc<
+    dyn Fn() -> Pin<Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Shared application state.
 pub struct AppState {
     /// SQLite connection for the local store. Wrapped in `Arc<Mutex<..>>` so
@@ -197,6 +211,11 @@ pub struct AppState {
     /// archive packs no log entries) instead of resolving against the launch
     /// CWD.
     pub log_dir: Option<PathBuf>,
+
+    /// Native image picker for the branding logo door, or `None` in a runtime
+    /// with no dialog plugin (tests, headless). The door refuses rather than
+    /// guessing a path when it is absent.
+    pub logo_picker: Option<LogoPicker>,
 
     /// Path to the SQLite database file (for diagnostics + `kasirmu-cli` reuse).
     pub db_path: PathBuf,
@@ -566,6 +585,7 @@ impl AppState {
         // and no command path has to reach back into the handle.
         let media_cache_dir = resolve_media_cache_dir(Some(app.path().app_cache_dir()));
         let log_dir = resolve_log_dir(app.path().app_log_dir()).ok();
+        let logo_picker = Some(tauri_logo_picker(app));
 
         Ok(Self {
             db,
@@ -574,6 +594,7 @@ impl AppState {
             app: Some(app.clone()),
             media_cache_dir,
             log_dir,
+            logo_picker,
             db_path,
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
@@ -1231,6 +1252,7 @@ impl AppState {
             app: None,
             media_cache_dir: None,
             log_dir: None,
+            logo_picker: None,
             db_path: ":memory:".into(),
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
@@ -1304,6 +1326,40 @@ pub(crate) fn resolve_app_data_dir<E: std::fmt::Display>(
 /// did for a failed resolution. Split from the `AppHandle`
 /// lookup so the refusal paths are testable without mocking
 /// Tauri; mirrors `resolve_app_data_dir`.
+/// Build the production logo picker: the Tauri dialog plugin, filtered to
+/// image files, awaited through a oneshot the plugin's main-thread callback
+/// completes. Split out of the branding door so the queueing detail lives once,
+/// next to the field it fills.
+fn tauri_logo_picker(app: &AppHandle) -> LogoPicker {
+    use tauri_plugin_dialog::DialogExt as _;
+
+    let app = app.clone();
+    Arc::new(move || {
+        let app = app.clone();
+        Box::pin(async move {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            app.dialog()
+                .file()
+                .add_filter("Images", &["png", "jpg", "jpeg", "gif", "svg", "webp"])
+                .pick_file(move |file| {
+                    let _ = tx.send(file);
+                });
+            // `rx.await` ERRORS only when the sender is dropped without sending,
+            // which means the picker callback never ran: the plugin dispatches it
+            // with `let _ = handle.run_on_main_thread(...)`
+            // (tauri-plugin-dialog-2.7.1/src/desktop.rs:148), discarding the Result,
+            // so a failed dispatch drops the callback silently and the user sees a
+            // cancelled dialog. The two are different events, so the failure is
+            // named rather than folded into a `None` the UI renders as a no-op.
+            let file = rx.await.map_err(|_| {
+                "the file picker callback never ran (main-thread dispatch did not complete)"
+                    .to_string()
+            })?;
+            Ok(file.map(|f| f.to_string()))
+        })
+    })
+}
+
 pub(crate) fn resolve_log_dir<E: std::fmt::Display>(
     resolved: Result<PathBuf, E>,
 ) -> Result<PathBuf, String> {

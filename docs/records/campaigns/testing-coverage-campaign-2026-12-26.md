@@ -17992,3 +17992,18 @@ Seam 2 of [the seams plan](../../plans/_active/todo-coverage-seams-kasirmu-app.m
 **Measured (filtered llvm-cov, `commands::health::tests`):** health.rs 52/90 = 57.8% -> **85/89 = 95.5%** (+33 lines). The four remaining dark lines are decorator/signature lines — the file has no wall left.
 
 Lesson: the wall was never the dialog or the opener plugin; it was a **startup-resolved path expressed as a per-call Tauri lookup**. Any door that evaluates `app.path()` inside its body is a seam candidate of exactly this shape, and `resolve_log_dir` / `resolve_media_cache_dir` already carry the refusal logic a plain field can reuse.
+
+### Round 351 — the picker seam: the branding logo door becomes drivable
+
+Seam 2's second half. `pick_logo_file_scoped` took a concrete `tauri::AppHandle` to call the dialog plugin's callback-based `pick_file`, so the door — its SETTINGS_EDIT gate, its cancel path and its dispatch-failure path — could never run under `MockRuntime`. The 22 lines behind it were the whole reason branding sat at 60.6%.
+
+**Production:** `AppState` gains `pub logo_picker: Option<state::LogoPicker>`, where `LogoPicker` is a boxed closure returning a boxed future (`Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send>> + Send + Sync>`). `tauri_logo_picker(app)` in `state.rs` builds the production closure once in `AppState::new`: the dialog plugin, the image filter and the oneshot the main-thread callback completes all live there now, with the comment explaining why a failed dispatch must not be folded into a cancel. `branding::pick_logo_file` takes the state and refuses with `Internal("no native file picker is available in this runtime…")` when the slot is empty — a headless runtime gets a named refusal, not a `None` the UI renders as an operator cancel. The door drops its `app_handle` parameter; `verify-ipc-parity.py` still answers `IPC parity: OK`.
+
+**Tests (2 new, branding::tests 5 -> 7):**
+
+- `pick_logo_file_scoped_answers_the_picker_choice_or_its_absence` — the door hands back the picker's exact path, and `Ok(None)` (cancel) is a value the UI renders as a no-op. The fake picker panics if asked twice, pinning one ask per call.
+- `pick_logo_file_scoped_enforces_the_grant_and_names_a_dispatch_failure` — the SETTINGS_EDIT gate runs BEFORE the picker (the fake would panic if an OS dialog could appear for a lite session); a missing picker names the cause; the dispatch-failure `Err` keeps its own message instead of becoming a cancel.
+
+**Measured (filtered llvm-cov, `commands::branding::tests`):** branding.rs 60/99 = 60.6% -> **82/90 = 91.1%** (+22 lines; the denominator shrank by nine because the moved helper no longer carries its own AppHandle plumbing). The eight remaining dark lines are decorators and signature lines.
+
+Lesson: a callback-based plugin API is still a path seam in disguise — **hoist the closure construction to startup and carry the closure on the state**, exactly like the path fields. The door keeps its gates; only the transport moves.

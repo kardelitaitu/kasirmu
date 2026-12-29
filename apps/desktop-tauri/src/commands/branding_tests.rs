@@ -195,3 +195,116 @@ async fn branding_doors_gate_and_the_logo_path_needs_a_handle() {
     let ghost = get_brand_settings_scoped("ghost".into(), app.state()).await;
     assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
 }
+
+// ── the injected picker seam ──────────────────────────────────────
+
+/// A picker that answers with a fixed result, and panics if asked twice: the
+/// door must ask at most once per call.
+fn fixed_picker(result: Result<Option<String>, String>) -> crate::state::LogoPicker {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(result)));
+    std::sync::Arc::new(move || {
+        let answer = slot
+            .lock()
+            .unwrap()
+            .take()
+            .expect("the door must ask the picker at most once per call");
+        Box::pin(async move { answer })
+    })
+}
+
+fn branding_app_with_picker(
+    picker: Option<crate::state::LogoPicker>,
+) -> tauri::App<tauri::test::MockRuntime> {
+    let conn = seeded_db();
+    let dir = kasirmu_test_support::tempdir();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager = platform_core::StoreDatabaseManager::new(
+        dir.path().to_path_buf(),
+        kasirmu_core::migrations::ALL,
+    );
+    state.logo_picker = picker;
+    for (token, user, role, store) in [
+        ("owner-token", "user-owner", "role-owner", "store-a"),
+        ("lite-token", "user-lite", "role-lite", "store-a"),
+    ] {
+        state.session_store.write().unwrap().insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "terminal-1".into(),
+                store.into(),
+                "instance-1".into(),
+                "pos".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn pick_logo_file_scoped_answers_the_picker_choice_or_its_absence() {
+    let chosen = "/Users/operator/Pictures/logo.png".to_string();
+    let app = branding_app_with_picker(Some(fixed_picker(Ok(Some(chosen.clone())))));
+    assert_eq!(
+        pick_logo_file_scoped("owner-token".into(), app.state())
+            .await
+            .unwrap(),
+        Some(chosen),
+        "the door must hand back the picker's path, not a copy it invents"
+    );
+
+    // Cancelling is a value, not an error: the UI renders it as a no-op.
+    let app = branding_app_with_picker(Some(fixed_picker(Ok(None))));
+    assert_eq!(
+        pick_logo_file_scoped("owner-token".into(), app.state())
+            .await
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn pick_logo_file_scoped_enforces_the_grant_and_names_a_dispatch_failure() {
+    // The permission gate runs BEFORE the picker: a lite session must not make
+    // an OS dialog appear, so the fixed picker would panic if it were asked.
+    let app = branding_app_with_picker(Some(fixed_picker(Ok(Some("/never".into())))));
+    let refused = pick_logo_file_scoped("lite-token".into(), app.state()).await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "SETTINGS_EDIT is required before any dialog opens: {refused:?}"
+    );
+
+    // A runtime with no dialog plugin (tests, headless) names the cause; it must
+    // not answer None, which the UI would read as an operator cancel.
+    let app = branding_app_with_picker(None);
+    let absent = pick_logo_file_scoped("owner-token".into(), app.state()).await;
+    match absent {
+        Err(AppError::Internal(message)) => {
+            assert!(
+                message.contains("no native file picker"),
+                "the refusal must name the missing picker: {message}"
+            );
+        }
+        other => panic!("a missing picker is an internal refusal, got {other:?}"),
+    }
+
+    // A failed main-thread dispatch arrives as the picker's Err and must keep
+    // its cause, distinct from a cancel.
+    let app = branding_app_with_picker(Some(fixed_picker(Err(
+        "the file picker callback never ran (main-thread dispatch did not complete)".into(),
+    ))));
+    let failed = pick_logo_file_scoped("owner-token".into(), app.state()).await;
+    match failed {
+        Err(AppError::Internal(message)) => assert!(
+            message.contains("callback never ran"),
+            "a dispatch failure must not be folded into a cancel: {message}"
+        ),
+        other => panic!("a dispatch failure is an internal refusal, got {other:?}"),
+    }
+}
