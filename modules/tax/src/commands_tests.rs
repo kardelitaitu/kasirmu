@@ -1597,3 +1597,53 @@ fn scope_and_window_dto_wire_is_camel_case() {
     assert!(value.get("effective_from").is_none());
     assert!(value.get("effective_to").is_none());
 }
+
+/// An all-absent (legacy-shape) update of a rate that is stored
+/// location-scoped and windowed must preserve that scope and window:
+/// the returned DTO reports the stored tier, and claiming the
+/// default flag clears only the location tier, never the
+/// tenant-global default other locations price on.
+#[test]
+fn legacy_update_of_scoped_rate_preserves_scope_window_and_global_default() {
+    let conn = temp_conn();
+    let mut global = create_args("Global VAT", 1100);
+    global.is_default = true;
+    let global = run_create_tax_rate(&conn, &global).unwrap();
+
+    let mut scoped = create_args("Loc VAT", 700);
+    scoped.is_default = true;
+    scoped.location_id = Some("default".into());
+    scoped.effective_from = Some("2026-01-01".into());
+    let scoped = run_create_tax_rate(&conn, &scoped).unwrap();
+
+    // Legacy shape: no scope/window fields at all, default claimed.
+    let mut update = update_args(&scoped.id, "Loc VAT 2", 800);
+    update.is_default = true;
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+
+    let scope = updated.scope.as_ref().expect("scope reported");
+    assert_eq!(scope.scope, "location");
+    assert_eq!(scope.location_id.as_deref(), Some("default"));
+    let window = updated.window.as_ref().expect("window reported");
+    assert_eq!(window.effective_from.as_deref(), Some("2026-01-01"));
+    assert!(window.effective_to.is_none());
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    let global_row = rows.iter().find(|r| r.id == global.id).unwrap();
+    assert!(
+        global_row.is_default,
+        "global default must survive a location-tier default claim"
+    );
+    let scoped_row = rows.iter().find(|r| r.id == scoped.id).unwrap();
+    assert!(scoped_row.is_default);
+    assert_eq!(scoped_row.scope.as_ref().unwrap().scope, "location");
+    assert_eq!(
+        scoped_row
+            .window
+            .as_ref()
+            .unwrap()
+            .effective_from
+            .as_deref(),
+        Some("2026-01-01")
+    );
+}
