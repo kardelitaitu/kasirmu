@@ -3458,3 +3458,48 @@ fn kasirpkg_export_refuses_fifo_and_symlink_to_fifo_output() {
         );
     }
 }
+
+/// TOCTOU arm of the import FIFO refusal: `read_package_file` stats
+/// the path before opening, so a static FIFO already refuses above —
+/// but a path swapped for a FIFO between that stat and the open must
+/// refuse too, not block in `File::open` waiting for a writer. The
+/// swap is a race no fixture can schedule, so this drives the open
+/// door directly on a FIFO (and a symlink to one) on a thread with a
+/// receive timeout: the Red state fails bounded instead of hanging
+/// the suite. A regular file must still open through the same door.
+#[cfg(unix)]
+#[test]
+fn kasirpkg_import_open_refuses_fifo_swapped_in_after_stat() {
+    let (_path, dir) = temp_path("fifo-swap-input");
+    let fifo = dir.path().join("pipe.kasirpkg");
+    make_fifo(&fifo);
+    let link = dir.path().join("link.kasirpkg");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+    for input in [fifo, link] {
+        let input_str = input.to_str().unwrap().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = super::import::open_package_file(&input_str)
+                .map(|(_file, metadata)| metadata.len())
+                .map_err(|err| format!("{err:#}"));
+            let _ = tx.send(result);
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| {
+                panic!("opening {input:?} did not return within 20s — it is blocked on the FIFO")
+            });
+        let rendered = result.expect_err("a FIFO swapped in after the stat is not a package");
+        assert!(
+            rendered.contains("not a regular file"),
+            "{input:?}: refusal must say the input is not a regular file, got: {rendered}"
+        );
+    }
+
+    let regular = dir.path().join("real.kasirpkg");
+    std::fs::write(&regular, b"package-bytes").unwrap();
+    let (_file, metadata) = super::import::open_package_file(regular.to_str().unwrap()).unwrap();
+    assert!(metadata.is_file(), "a regular file still opens");
+    assert_eq!(metadata.len(), 13, "handle metadata describes the file");
+}
