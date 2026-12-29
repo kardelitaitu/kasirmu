@@ -41,13 +41,17 @@ pub fn openapi_spec() -> Value {
          Breaking changes will ship under a new version prefix (`/api/v2/`) — \
          the old version remains available for at least 6 months after the new \
          one lands.\n\n\
-         ## Pagination\nList endpoints accept `?limit` (default 50, max 200) and \
-         `?offset` (default 0) query parameters and return a `PaginatedResponse` \
-         envelope with `data`, `total`, `limit`, and `offset` fields.\n\n\
-         ## Errors\nAll error responses share a common envelope: \
-         `{ \"error\": { \"code\": \"MACHINE_READABLE\", \"message\": \"Human description\", \
-         \"details\": [...] } }`. The `code` field is stable across versions — \
-         use it for programmatic error handling, not the message string.\n\n\
+         ## Pagination\nThe keyset-paged list endpoints (products, sales, refunds) \
+         accept `?limit` (default 100, clamped to 1..=500) and `?after`, the opaque \
+         cursor a previous response returned as `next_after`, and answer an envelope \
+         carrying the page plus `has_more` and `next_after`. There is no offset \
+         paging on these endpoints; other list endpoints return flat arrays as \
+         their operation descriptions state.\n\n\
+         ## Errors\nError responses are a flat object: \
+         `{ \"error\": \"<message or stable code>\" }`. Scope refusals use the stable \
+         value `insufficient_scope` (with a `required` array naming the missing \
+         keys); other messages are human-readable and not a stable contract — \
+         branch on the HTTP status, not the message string.\n\n\
          ## Rate Limiting\nSync endpoints return `X-RateLimit-Remaining`, \
          `X-RateLimit-Reset`, and `Retry-After` headers when nearing the \
          per-tenant limit.\n\n\

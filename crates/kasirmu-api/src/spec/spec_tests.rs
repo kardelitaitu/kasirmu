@@ -266,3 +266,105 @@ fn fully_populated_schemas_declare_every_property_required() {
         );
     }
 }
+
+/// ADR-87 D1: `SaleDetail` must declare exactly the fields the
+/// raw-status DTO serializes — the schema previously omitted
+/// customer/user/payment fields the handler served.
+#[test]
+fn sale_detail_matches_the_dto() {
+    let dto = crate::routes::integration_list::SaleDetailDto {
+        id: "s-1".into(),
+        status: "refunded".into(),
+        total: kasirmu_core::Money {
+            minor_units: 1000,
+            currency: "IDR".parse().unwrap(),
+        },
+        line_count: 0,
+        currency: "IDR".parse().unwrap(),
+        payment_method: None,
+        tendered_minor: None,
+        user_id: None,
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        updated_at: "2026-01-01T00:00:00.000Z".into(),
+        lines: Vec::new(),
+        discount_percent: 0,
+        discount_label: None,
+        subtotal: kasirmu_core::Money {
+            minor_units: 1000,
+            currency: "IDR".parse().unwrap(),
+        },
+        tax_total: kasirmu_core::Money {
+            minor_units: 0,
+            currency: "IDR".parse().unwrap(),
+        },
+        customer_id: None,
+        base_currency: None,
+        base_total_minor: None,
+        tender_rate_millionths: None,
+        tip_minor: 0,
+        service_charge_minor: 0,
+        version: 1,
+    };
+    assert_eq!(
+        schema_field_names("SaleDetail"),
+        field_names(&dto),
+        "SaleDetail must declare exactly the fields SaleDetailDto serializes"
+    );
+    // Raw status: no enum may close the value set.
+    let spec = base_spec();
+    assert!(
+        spec["components"]["schemas"]["SaleDetail"]["properties"]["status"]
+            .get("enum")
+            .is_none(),
+        "SaleDetail.status must not carry an enum — raw stored values surface verbatim"
+    );
+}
+
+/// ADR-87 D1: the list envelopes and refund schema match their
+/// serialized shapes exactly.
+#[test]
+fn list_envelopes_and_refund_detail_match_their_structs() {
+    let sales = crate::routes::integration_list::ListSalesResponse {
+        sales: Vec::new(),
+        has_more: false,
+        next_after: None,
+    };
+    assert_eq!(schema_field_names("ListSalesResponse"), field_names(&sales));
+    let refunds = crate::routes::integration_list::ListRefundsResponse {
+        refunds: Vec::new(),
+        has_more: false,
+        next_after: None,
+    };
+    assert_eq!(
+        schema_field_names("ListRefundsResponse"),
+        field_names(&refunds)
+    );
+    let refund = kasirmu_core::Refund {
+        id: "r-1".into(),
+        sale_id: "s-1".into(),
+        total: kasirmu_core::Money {
+            minor_units: 500,
+            currency: "IDR".parse().unwrap(),
+        },
+        reason: String::new(),
+        note: String::new(),
+        processed_by: "cashier-1".into(),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        lines: Vec::new(),
+    };
+    assert_eq!(schema_field_names("RefundDetail"), field_names(&refund));
+}
+
+/// ADR-87 D1 operations exist in the base (both-scope) document.
+#[test]
+fn sales_and_refunds_list_operations_are_in_the_base_spec() {
+    let spec = base_spec();
+    assert_eq!(
+        spec["paths"]["/api/v1/sales"]["get"]["operationId"],
+        json!("listSales")
+    );
+    assert_eq!(
+        spec["paths"]["/api/v1/refunds"]["get"]["operationId"],
+        json!("listRefunds")
+    );
+}
