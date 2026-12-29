@@ -42,8 +42,7 @@ impl Store<'_> {
                 unit: row.get("unit")?,
             })
         })?;
-        let results: Result<Vec<_>, _> = rows.collect();
-        Ok(results?)
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Look up all recipe ingredients for a composite product with joined product details.
@@ -76,8 +75,7 @@ impl Store<'_> {
                 cost_minor: row.get("cost_minor")?,
             })
         })?;
-        let results: Result<Vec<_>, _> = rows.collect();
-        Ok(results?)
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Author or replace the recipe for a parent product.
@@ -150,18 +148,33 @@ impl Store<'_> {
                 });
             }
 
-            let ing_exists: bool = tx
+            // Only a missing row is NotFound; a read fault stays a
+            // storage error, as at the parent probe above. Checkout
+            // deducts an ingredient only when its type tracks stock
+            // (retail): a nested restaurant dish or a service named
+            // here would be skipped silently -- neither it nor its
+            // leaves move -- while availability reads 0 servings and
+            // costing reads 0. Refuse at authoring; a stocked retail
+            // sub-assembly stays legal.
+            let ing_type: Option<String> = tx
                 .query_row(
-                    "SELECT 1 FROM products WHERE id = ?1",
+                    "SELECT product_type FROM products WHERE id = ?1",
                     params![item.ingredient_product_id],
-                    |_| Ok(true),
+                    |row| row.get(0),
                 )
-                .unwrap_or(false);
-
-            if !ing_exists {
-                return Err(CoreError::NotFound {
+                .optional()?
+                .ok_or_else(|| CoreError::NotFound {
                     entity: "product",
                     id: item.ingredient_product_id.clone(),
+                })?;
+            if matches!(ing_type.as_deref(), Some("restaurant" | "service")) {
+                return Err(CoreError::Validation {
+                    field: "ingredient_product_id",
+                    message: format!(
+                        "ingredient {} is a {} product and tracks no stock checkout can deduct; recipe ingredients must be retail products",
+                        item.ingredient_product_id,
+                        ing_type.as_deref().unwrap_or_default()
+                    ),
                 });
             }
         }
@@ -176,10 +189,9 @@ impl Store<'_> {
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         for item in ingredients {
             let row_id = uuid::Uuid::now_v7().to_string();
-            let unit = if item.unit.trim().is_empty() {
-                "pcs"
-            } else {
-                item.unit.trim()
+            let unit = match item.unit.trim() {
+                "" => "pcs",
+                trimmed => trimmed,
             };
             tx.execute(
                 "INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required, unit, created_at, updated_at)
@@ -202,16 +214,13 @@ impl Store<'_> {
 
     /// Delete a recipe for a product.
     ///
-    /// Deletes all ingredient rows for `parent_product_id` in a single transaction.
+    /// Deletes all ingredient rows for parent_product_id (one atomic statement).
     /// Returns the number of recipe rows removed.
     pub fn delete_recipe(&self, parent_product_id: &str) -> Result<usize, CoreError> {
-        let tx = self.conn.unchecked_transaction()?;
-        let count = tx.execute(
+        Ok(self.conn.execute(
             "DELETE FROM product_recipes WHERE parent_product_id = ?1",
             params![parent_product_id],
-        )?;
-        tx.commit()?;
-        Ok(count)
+        )?)
     }
 }
 

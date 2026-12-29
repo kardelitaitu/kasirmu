@@ -608,3 +608,120 @@ fn a_recipe_read_fault_is_not_reported_as_a_missing_product() {
         Ok(items) => panic!("a read fault must not succeed: {items:?}"),
     }
 }
+
+#[test]
+fn set_recipe_rejects_a_nested_restaurant_ingredient() {
+    // Nested BOM: `salad` is a restaurant dish with its own recipe, so
+    // its stock IS its ingredients. Checkout deducts a recipe
+    // ingredient only when it tracks inventory, so naming `salad` in
+    // the burger recipe would silently deduct nothing for it — its
+    // leaves never move, no warning fires — while availability reads
+    // its (absent) finished-goods stock and reports 0 servings.
+    // Authoring must refuse the shape instead of settling it wrong.
+    let conn = fresh();
+    seed_products(&conn);
+    conn.execute(
+        "UPDATE products SET product_type = 'restaurant' WHERE id IN ('burger', 'salad')",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    store
+        .set_recipe(
+            "salad",
+            &[RecipeIngredientInput {
+                ingredient_product_id: "cheese".into(),
+                quantity_required: 1,
+                unit: "pcs".into(),
+            }],
+        )
+        .unwrap();
+
+    let err = store
+        .set_recipe(
+            "burger",
+            &[
+                RecipeIngredientInput {
+                    ingredient_product_id: "bun".into(),
+                    quantity_required: 1,
+                    unit: "pcs".into(),
+                },
+                RecipeIngredientInput {
+                    ingredient_product_id: "salad".into(),
+                    quantity_required: 1,
+                    unit: "pcs".into(),
+                },
+            ],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "ingredient_product_id"),
+        "got {err:?}"
+    );
+    // The refused write leaves no partial recipe behind.
+    assert!(store.get_recipe_ingredients("burger").unwrap().is_empty());
+}
+
+#[test]
+fn set_recipe_rejects_a_service_ingredient() {
+    // Same silent-skip shape without nesting: a service tracks no
+    // stock, so checkout would skip it as an ingredient entirely.
+    let conn = fresh();
+    seed_products(&conn);
+    conn.execute(
+        "UPDATE products SET product_type = 'service' WHERE id = 'cheese'",
+        [],
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let err = store
+        .set_recipe(
+            "burger",
+            &[RecipeIngredientInput {
+                ingredient_product_id: "cheese".into(),
+                quantity_required: 1,
+                unit: "pcs".into(),
+            }],
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "ingredient_product_id"),
+        "got {err:?}"
+    );
+    assert!(store.get_recipe_ingredients("burger").unwrap().is_empty());
+}
+
+#[test]
+fn set_recipe_allows_a_stocked_retail_sub_assembly() {
+    // Boundary: a retail ingredient that itself has a recipe is a
+    // stocked sub-assembly — checkout deducts its finished-goods
+    // stock one level deep, which is coherent. Only ingredients
+    // whose type tracks no stock are refused.
+    let conn = fresh();
+    seed_products(&conn);
+    let store = Store::new(&conn);
+    store
+        .set_recipe(
+            "cheese",
+            &[RecipeIngredientInput {
+                ingredient_product_id: "bun".into(),
+                quantity_required: 1,
+                unit: "pcs".into(),
+            }],
+        )
+        .unwrap();
+
+    let details = store
+        .set_recipe(
+            "burger",
+            &[RecipeIngredientInput {
+                ingredient_product_id: "cheese".into(),
+                quantity_required: 2,
+                unit: "pcs".into(),
+            }],
+        )
+        .unwrap();
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].ingredient_product_id, "cheese");
+}
