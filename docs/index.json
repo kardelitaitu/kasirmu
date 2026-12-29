@@ -3552,7 +3552,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 104,
+   "lines": 105,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3569,7 +3569,7 @@
     "Session Lock",
     "Terminal status"
    ],
-   "keywords": "again available bill buttons cannot card cart cashier change counts device discount diskon enter heartbeat instead label lanjutkan left min name number open party pembayaran pengguna penjualan produk read receipt refund resume retur saved screen section select size struk tab table tap urgent",
+   "keywords": "again available bill board buttons cannot cashier clock counts device enter future heartbeat lanjutkan last min minutes name number open party pembayaran pengguna penjualan produk read receipt refund resume retur saved screen section select size struk tab table tap ticket time urgent",
    "audited": "2026-10-11"
   },
   {
@@ -4177,7 +4177,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account active android apk apps asia btn builds cart cli code confirm crates desktop destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account android apps btn builds cannot cart cli code confirm crates desktop destination dmg features free kasirmu lease merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt release retail row seed select sideload sideloading src stock stok struk tables text toko v0",
    "audited": "2026-12-08"
   },
   {
