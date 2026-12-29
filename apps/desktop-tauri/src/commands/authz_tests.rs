@@ -533,3 +533,122 @@ async fn resource_gate_refuses_a_sibling_location() {
         "the resource arm names the reason: {text}"
     );
 }
+
+/// The From impl is the seam every bridge answer crosses on its way to the
+/// wire; a variant that silently fell into the wildcard would turn a typed
+/// refusal into a generic Internal. One case per variant.
+#[test]
+fn every_bridge_error_variant_maps_to_its_own_app_error() {
+    use kasirmu_bridge::error::BridgeError;
+
+    let core = AppError::from(BridgeError::Core {
+        sub_kind: kasirmu_core::CoreErrorKind::Validation,
+        message: "bad field".into(),
+    });
+    assert!(
+        matches!(&core, AppError::Core { message, .. } if message == "bad field"),
+        "{core:?}"
+    );
+
+    let invalid = AppError::from(BridgeError::Invalid("bad arg".into()));
+    assert!(
+        matches!(&invalid, AppError::Invalid(m) if m == "bad arg"),
+        "{invalid:?}"
+    );
+
+    let denied = AppError::from(BridgeError::PermissionDenied("no".into()));
+    assert!(
+        matches!(&denied, AppError::PermissionDenied(m) if m == "no"),
+        "{denied:?}"
+    );
+
+    let session = AppError::from(BridgeError::InvalidSession);
+    assert!(matches!(session, AppError::InvalidSession), "{session:?}");
+
+    let internal = AppError::from(BridgeError::Internal("boom".into()));
+    assert!(
+        matches!(&internal, AppError::Internal(m) if m == "boom"),
+        "{internal:?}"
+    );
+
+    let hardware = AppError::from(BridgeError::Hardware {
+        sub_kind: kasirmu_hal::HalErrorKind::NotFound,
+        message: "no printer".into(),
+    });
+    assert!(
+        matches!(&hardware, AppError::Hardware { message, .. } if message == "no printer"),
+        "{hardware:?}"
+    );
+
+    let topology = AppError::from(BridgeError::TopologyValidation {
+        code: "topology-port-conflict".into(),
+        node_id: Some("node-1".into()),
+        wire_id: Some("wire-1".into()),
+        port_id: Some("port-1".into()),
+        message: "two wires on one port".into(),
+    });
+    match topology {
+        AppError::TopologyValidation {
+            code,
+            node_id,
+            wire_id,
+            port_id,
+            message,
+        } => {
+            assert_eq!(code, "topology-port-conflict");
+            assert_eq!(node_id.as_deref(), Some("node-1"));
+            assert_eq!(wire_id.as_deref(), Some("wire-1"));
+            assert_eq!(port_id.as_deref(), Some("port-1"));
+            assert_eq!(message, "two wires on one port");
+        }
+        other => panic!("expected the topology arm, got {other:?}"),
+    }
+}
+
+/// The gate's CoreError adapter keeps a denial a denial and a validation a
+/// validation: anything that reached the sink as Internal would arrive at
+/// the UI without its reason.
+#[test]
+fn the_gate_error_adapter_preserves_the_core_refusal_reason() {
+    use kasirmu_core::CoreError;
+
+    let denied = map_gate_error(CoreError::PermissionDenied(
+        "role lacks reports:view".into(),
+    ));
+    assert!(
+        matches!(&denied, AppError::PermissionDenied(m) if m.contains("reports:view")),
+        "{denied:?}"
+    );
+
+    let invalid = map_gate_error(CoreError::Validation {
+        field: "permission".into(),
+        message: "unknown permission key".into(),
+    });
+    // A core validation keeps its typed sub-discriminator; only BridgeError
+    // has a dedicated Invalid variant on this side.
+    assert!(
+        matches!(
+            &invalid,
+            AppError::Core { sub_kind: kasirmu_core::CoreErrorKind::Validation, message }
+                if message.contains("unknown permission")
+        ),
+        "{invalid:?}"
+    );
+
+    // Every other core kind keeps its own sub-discriminator too, so the UI
+    // still receives a typed reason rather than a bare Internal.
+    let other = map_gate_error(CoreError::NotFound {
+        entity: "user",
+        id: "user-missing".into(),
+    });
+    assert!(
+        matches!(
+            other,
+            AppError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                ..
+            }
+        ),
+        "{other:?}"
+    );
+}

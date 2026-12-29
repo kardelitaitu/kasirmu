@@ -17690,3 +17690,27 @@ Several rounds' narrative quoted dark-line counts dumped from raw llvm segments.
 /Volumes/External/kasirmu-tmp/sync71b.json.
 
 Commit: test(coverage): drive the two sync probe doors.
+
+## Round 337 - the error seam: BridgeError and CoreError into AppError
+
+Goal round 72. authz.rs's remaining reachable dark was the conversion seam every bridge answer crosses: impl From<BridgeError> for AppError (24 lines, all arms) and map_gate_error (the CoreError adapter the permission gate returns through).
+
+### What landed: two cases, 13/13 green (authz filter 60 -> 82 covered lines)
+
+1. Every BridgeError variant maps to its OWN AppError variant: Core{..} keeps sub_kind and message, Invalid/PermissionDenied/Internal keep their text, InvalidSession stays a unit, Hardware keeps sub_kind, and TopologyValidation keeps all five fields (code, node_id, wire_id, port_id, message) - a variant that silently fell into the wildcard would turn a typed refusal into a generic Internal at the UI.
+2. map_gate_error preserves the core reason: PermissionDenied keeps its message, and a CoreError::Validation and CoreError::NotFound keep their typed sub-discriminators (AppError::Core { sub_kind, .. }) rather than being flattened.
+
+### Measurement note (honest)
+
+The authz FILTERED run reads 82/113 (72.6%) after this slice; it was 60/113 before. The file's full-run figure is higher because bridge_ctx and TauriEventSink::emit are exercised by other modules' suites - a per-file run cannot see them. Do not compare the filtered number with the full-sweep percentage.
+
+### Traps
+
+- map_gate_error takes a CoreError, not a BridgeError (the gate resolves through the core path).
+- CoreError::NotFound and ::Conflict are STRUCT variants (entity, id / entity, field, ..), and both map to AppError::Core { sub_kind }, NOT to AppError::Invalid or Internal - my first two drafts assumed flattening and the failures printed the real shape.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/authz72.json (filtered).
+
+Commit: test(coverage): pin the bridge and core error seams.
