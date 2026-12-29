@@ -673,7 +673,7 @@ async fn client_stub_noise_refusal_backoff_grows_instead_of_fixed_200ms() {
 }
 
 #[tokio::test]
-async fn client_stub_noise_malformed_discovery_swallowed_then_ping_empty_raw_kds_uplink() {
+async fn client_stub_noise_malformed_discovery_delivered_raw_then_ping_empty_raw_kds_uplink() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind stub");
     let addr = listener.local_addr().expect("addr").to_string();
     let (handle, mut rx) = start_lan_client(config(addr, Some("shop-psk")));
@@ -682,8 +682,12 @@ async fn client_stub_noise_malformed_discovery_swallowed_then_ping_empty_raw_kds
     let discover = noise_recv(&mut stream, &mut transport).await;
     assert!(discover.contains(r#""op":"discover""#), "{discover}");
 
-    // Malformed discovery plaintext is swallowed (no Discovery, no raw
-    // fallback — unlike plain mode); the connection stays up.
+    // A first frame that is not a discovery response is delivered as
+    // the raw event it is, exactly like plain mode and like every
+    // steady-state frame: swallowing it also ate a real broadcast or
+    // replay event whenever the forwarder never answered discovery
+    // (no payload configured), losing one event per (re)connect. The
+    // connection stays up either way.
     noise_send(&mut stream, &mut transport, b"not a discovery response").await;
     noise_send(&mut stream, &mut transport, PING.as_bytes()).await;
     noise_send(&mut stream, &mut transport, b"").await;
@@ -691,8 +695,12 @@ async fn client_stub_noise_malformed_discovery_swallowed_then_ping_empty_raw_kds
     noise_send(&mut stream, &mut transport, KDS_BUMPED.as_bytes()).await;
 
     match next_event(&mut rx).await {
+        LanEvent::RawJson(s) => assert_eq!(s, "not a discovery response"),
+        other => panic!("expected malformed first frame as RawJson, got {other:?}"),
+    }
+    match next_event(&mut rx).await {
         LanEvent::RawJson(s) => assert!(s.contains("sale-7"), "{s}"),
-        other => panic!("expected raw sale after swallowed discovery/ping/empty, got {other:?}"),
+        other => panic!("expected raw sale after ping/empty, got {other:?}"),
     }
     assert!(matches!(
         next_event(&mut rx).await,

@@ -470,3 +470,117 @@ async fn lan_client_stops_promptly_when_shutdown_lands_during_backoff() {
         "client task must end promptly on shutdown during backoff, got {closed:?}"
     );
 }
+
+/// Failure-injection twin of `lan_client_plain_connects_and_receives_event`:
+/// when the forwarder has no discovery payload configured, phase 1 never
+/// answers the client's discover, so the first frame on the wire is a real
+/// broadcast/replay event. The cleartext client forwards that line as an
+/// event; the noise client used to consume it as the (unparseable)
+/// discovery response and drop it, silently losing exactly one event per
+/// (re)connect — a table lock or KDS transition the tablet then never sees
+/// until some later snapshot or renewal happens to repeat it.
+#[tokio::test]
+async fn lan_client_noise_first_frame_event_is_not_eaten_as_discovery() {
+    let port = 19187;
+    let bind_addr = format!("127.0.0.1:{port}");
+    let psk = "secret-first-frame";
+
+    // The first-seen callback fires once the handshake has proved the
+    // peer key, which is after the accept loop subscribed this peer to
+    // the broadcast ring: broadcasting only after it fires puts the
+    // event in the ring deterministically, with no sleep guessing how
+    // long Argon2id took under load.
+    let (seen_tx, mut seen_rx) = tokio::sync::mpsc::channel::<()>(1);
+    let forwarder = LanEventForwarder::new(bind_addr.clone(), Some(psk.into()))
+        .with_psk_v2(PskV2Config::generate(psk).unwrap().0)
+        .with_require_psk(true)
+        // Deliberately no `.with_discovery(...)`: nothing answers the
+        // discover, so the broadcast below is the first frame back.
+        .with_first_seen_peer_callback(Arc::new(move |_key_hex, _peer_addr| {
+            let _ = seen_tx.try_send(());
+        }));
+    let handle = forwarder.handle();
+    tokio::spawn(forwarder.run());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let config = LanClientConfig {
+        server_addr: bind_addr,
+        psk: Some(psk.into()),
+        noise_static_secret_hex: None,
+        device_id: Some("tablet-first-frame".into()),
+        station_ids: vec![],
+        want_queue: false,
+        want_tables: false,
+    };
+    let (client_handle, mut event_rx) = start_lan_client(config);
+
+    timeout(Duration::from_secs(10), seen_rx.recv())
+        .await
+        .expect("timed out waiting for the handshake to prove the peer")
+        .expect("first-seen channel closed");
+
+    let mut table = sample_table();
+    table.status = "occupied".into();
+    table.active_sale_id = Some("sale-first-frame".into());
+    let status_event = TableSyncEvent::StatusChanged(TableStatusChanged {
+        table,
+        occurred_at: "2026-12-30T02:40:00Z".into(),
+    });
+    handle.broadcast(serde_json::to_string(&status_event).unwrap());
+
+    let received = timeout(Duration::from_secs(8), event_rx.recv())
+        .await
+        .expect("first noise frame event was eaten as the discovery response")
+        .expect("channel error");
+    match received {
+        LanEvent::Table(TableSyncEvent::StatusChanged(ev)) => {
+            assert_eq!(ev.table.status, "occupied");
+            assert_eq!(ev.table.active_sale_id.as_deref(), Some("sale-first-frame"));
+        }
+        other => panic!("expected the first-frame table event, got {other:?}"),
+    }
+
+    client_handle.stop();
+}
+
+/// The shared first-frame classifier both transports use while awaiting
+/// discovery: a discovery payload stays a discovery event, a real event
+/// that wins the race is delivered as itself, and heartbeat/empty
+/// frames are noise. Pinning the classifier directly keeps the noise
+/// and cleartext arms from drifting into different first-frame
+/// behaviour again.
+#[test]
+fn discovery_reply_event_classifies_first_frame() {
+    let discover = KdsDiscoverResponse {
+        restaurant_pos_id: "pos-1".into(),
+        devices: vec![],
+        version: "0.0.44".into(),
+        transports: vec!["noise-psk-v2".into()],
+        active_queue: None,
+        table_states: None,
+        active_leases: None,
+    };
+    match discovery_reply_event(&serde_json::to_string(&discover).unwrap()) {
+        Some(LanEvent::Discovery(d)) => assert_eq!(d.restaurant_pos_id, "pos-1"),
+        other => panic!("expected discovery, got {other:?}"),
+    }
+
+    let table_ev = TableSyncEvent::StatusChanged(TableStatusChanged {
+        table: sample_table(),
+        occurred_at: "2026-12-30T02:40:00Z".into(),
+    });
+    match discovery_reply_event(&serde_json::to_string(&table_ev).unwrap()) {
+        Some(LanEvent::Table(TableSyncEvent::StatusChanged(ev))) => {
+            assert_eq!(ev.table.id, "tbl-live");
+        }
+        other => panic!("expected the table event itself, got {other:?}"),
+    }
+
+    assert!(discovery_reply_event(r#"{"type":"ping"}"#).is_none());
+    assert!(discovery_reply_event("").is_none());
+    assert!(discovery_reply_event("  \n ").is_none());
+    match discovery_reply_event(r#"{"sale_id":"s-1"}"#) {
+        Some(LanEvent::RawJson(s)) => assert_eq!(s, r#"{"sale_id":"s-1"}"#),
+        other => panic!("expected raw json event, got {other:?}"),
+    }
+}
