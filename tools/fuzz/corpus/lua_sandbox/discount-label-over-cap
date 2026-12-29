@@ -1,0 +1,2 @@
+function apply_discount(_) return { percent = 10, label = string.rep('x', 257) } end
+-- probe 12 padding: seed length selects its boundary probe, do not trim xxxxxxxxxxxxxxx

@@ -1,0 +1,2 @@
+function calc_line_tax(_, _, _, _) return { rate_bps = 500.9, is_inclusive = true } end
+-- probe 21 padding: seed length selects its boundary probe, do not trim xxxxxxxxxxxxxxxxxxxxx
