@@ -175,7 +175,8 @@ fn last_component(path: &str) -> &str {
     }
 }
 
-/// Parse `manifest.json` refusing duplicate object keys at any depth.
+/// Parse `manifest.json` refusing duplicate object keys at any depth
+/// and any shape without a usable plugin identity.
 ///
 /// `serde_json::Value` keeps only the last copy of a repeated key, so
 /// a manifest carrying two `id` (or nested permission) fields would
@@ -183,7 +184,7 @@ fn last_component(path: &str) -> &str {
 /// first-wins JSON reader sees another — the same ambiguous-identity
 /// hole the entry-name refusals close, reopened inside the manifest
 /// body. The same key name in different objects stays legal.
-fn parse_manifest(data: &[u8]) -> Result<Value, serde_json::Error> {
+fn parse_manifest(data: &[u8]) -> Result<Value, String> {
     struct StrictValue(Value);
 
     impl<'de> serde::Deserialize<'de> for StrictValue {
@@ -270,7 +271,35 @@ fn parse_manifest(data: &[u8]) -> Result<Value, serde_json::Error> {
         }
     }
 
-    serde_json::from_slice::<StrictValue>(data).map(|v| v.0)
+    let value = serde_json::from_slice::<StrictValue>(data)
+        .map(|v| v.0)
+        .map_err(|e| e.to_string())?;
+    // Identity shape: the module manifest schema requires `id`,
+    // `name`, and `version` as strings, but any JSON value used to
+    // open cleanly here — `null`, an array wrapping a manifest, or a
+    // numeric `id` validated as a plugin while an installer or
+    // reviewer extracting identity would default, coerce, or refuse
+    // differently per reader. Extra sections stay legal; this door
+    // pins identity, not the full schema (field formats belong to
+    // the schema check at install time).
+    let object = value
+        .as_object()
+        .ok_or_else(|| "manifest must be a JSON object".to_string())?;
+    for field in ["id", "name", "version"] {
+        match object.get(field) {
+            Some(Value::String(text)) if !text.trim().is_empty() => {}
+            Some(Value::String(_)) => {
+                return Err(format!("manifest field '{field}' must not be blank"));
+            }
+            Some(_) => {
+                return Err(format!("manifest field '{field}' must be a string"));
+            }
+            None => {
+                return Err(format!("manifest is missing required field '{field}'"));
+            }
+        }
+    }
+    Ok(value)
 }
 
 /// The recognised entry types inside an `.kasirpkg` archive.
