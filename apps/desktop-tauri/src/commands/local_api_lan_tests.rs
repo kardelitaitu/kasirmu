@@ -155,14 +155,14 @@ async fn lan_doors_permission_and_branch_matrix() {
     ));
     // Reader cannot mutate through any door.
     for result in [
-        update_config_door(&state, "reader-token", false, None, 3100, None)
+        update_config_door(&state, "reader-token", false, None, 3100, None, None)
             .await
             .map(|_| ()),
         rotate_identity_door(&state, "reader-token")
             .await
             .map(|_| ()),
         export_cert_door(&state, "reader-token").await.map(|_| ()),
-        update_config_door(&state, "other-token", false, None, 3100, None)
+        update_config_door(&state, "other-token", false, None, 3100, None, None)
             .await
             .map(|_| ()),
     ] {
@@ -203,6 +203,7 @@ async fn free_tier_enable_refused_and_nothing_persists() {
         true,
         Some("192.168.1.50".into()),
         3100,
+        None,
         Some(LanTierAccess::NoAccess),
     )
     .await
@@ -224,6 +225,7 @@ async fn invalid_and_unassigned_binds_refuse_without_persisting() {
             true,
             Some(bind.into()),
             3100,
+            None,
             Some(LanTierAccess::ReadWrite),
         )
         .await
@@ -237,6 +239,7 @@ async fn invalid_and_unassigned_binds_refuse_without_persisting() {
         true,
         Some("10.255.255.1".into()),
         3100,
+        None,
         Some(LanTierAccess::ReadWrite),
     )
     .await
@@ -255,6 +258,7 @@ async fn invalid_and_unassigned_binds_refuse_without_persisting() {
         false,
         Some("10.255.255.1".into()),
         3200,
+        None,
         Some(LanTierAccess::NoAccess),
     )
     .await
@@ -278,6 +282,7 @@ async fn enable_disable_lifecycle_and_lan_disabled_event() {
         true,
         Some(bind.clone()),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -295,6 +300,7 @@ async fn enable_disable_lifecycle_and_lan_disabled_event() {
         true,
         Some(bind.clone()),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -308,6 +314,7 @@ async fn enable_disable_lifecycle_and_lan_disabled_event() {
         false,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::NoAccess),
     )
     .await
@@ -344,6 +351,7 @@ async fn rotate_and_export_pinned_behaviour() {
         false,
         Some("192.168.1.50".into()),
         3100,
+        None,
         Some(LanTierAccess::NoAccess),
     )
     .await
@@ -390,7 +398,7 @@ async fn boot_start_lan_applies_decision_without_blocking() {
     // status, boot unblocked (this returns at all).
     {
         let db = state.db.lock().await;
-        lan_doors::persist_lan_settings(&db, true, Some("10.255.255.1"), 3100).unwrap();
+        lan_doors::persist_lan_settings(&db, true, Some("10.255.255.1"), 3100, false).unwrap();
     }
     {
         let _op = state.local_api_op.lock().await;
@@ -413,7 +421,7 @@ async fn boot_start_lan_applies_decision_without_blocking() {
                 .unwrap();
             kasirmu_core::Settings::remove(&db, local_api::tls_identity::SETTINGS_LAN_TLS_KEY)
                 .unwrap();
-            lan_doors::persist_lan_settings(&db, true, Some(&bind), port).unwrap();
+            lan_doors::persist_lan_settings(&db, true, Some(&bind), port, false).unwrap();
         }
         {
             let _op = state.local_api_op.lock().await;
@@ -442,7 +450,7 @@ async fn registered_wrappers_refuse_before_the_door_on_every_token_class() {
         local_api_lan_status_scoped(ghost.into(), state.clone())
             .await
             .map(|_| ()),
-        local_api_lan_update_config_scoped(ghost.into(), false, None, 3100, state.clone())
+        local_api_lan_update_config_scoped(ghost.into(), false, None, 3100, None, state.clone())
             .await
             .map(|_| ()),
         local_api_lan_rotate_identity_scoped(ghost.into(), state.clone())
@@ -463,9 +471,16 @@ async fn registered_wrappers_refuse_before_the_door_on_every_token_class() {
         local_api_lan_status_scoped("noperm-token".into(), state.clone())
             .await
             .map(|_| ()),
-        local_api_lan_update_config_scoped("noperm-token".into(), false, None, 3100, state.clone())
-            .await
-            .map(|_| ()),
+        local_api_lan_update_config_scoped(
+            "noperm-token".into(),
+            false,
+            None,
+            3100,
+            None,
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
         local_api_lan_rotate_identity_scoped("noperm-token".into(), state.clone())
             .await
             .map(|_| ()),
@@ -498,9 +513,16 @@ async fn registered_wrappers_read_with_settings_read_and_mutate_with_settings_ed
     );
 
     for result in [
-        local_api_lan_update_config_scoped("reader-token".into(), false, None, 3100, state.clone())
-            .await
-            .map(|_| ()),
+        local_api_lan_update_config_scoped(
+            "reader-token".into(),
+            false,
+            None,
+            3100,
+            None,
+            state.clone(),
+        )
+        .await
+        .map(|_| ()),
         local_api_lan_rotate_identity_scoped("reader-token".into(), state.clone())
             .await
             .map(|_| ()),
@@ -522,6 +544,7 @@ async fn registered_wrappers_read_with_settings_read_and_mutate_with_settings_ed
         true,
         Some("0.0.0.0".into()),
         3100,
+        None,
         state.clone(),
     )
     .await;
@@ -531,6 +554,7 @@ async fn registered_wrappers_read_with_settings_read_and_mutate_with_settings_ed
         true,
         Some("0.0.0.0".into()),
         3100,
+        None,
         None,
     )
     .await;
@@ -552,7 +576,7 @@ async fn boot_refuses_an_enabled_config_with_no_stored_bind() {
     let state = app.state::<crate::state::AppState>();
     {
         let db = state.db.lock().await;
-        lan_doors::persist_lan_settings(&db, true, None, 3100).unwrap();
+        lan_doors::persist_lan_settings(&db, true, None, 3100, false).unwrap();
     }
     {
         let _op = state.local_api_op.lock().await;
@@ -625,6 +649,7 @@ async fn a_failed_first_enable_persist_stops_the_listener_it_just_started() {
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -654,6 +679,7 @@ async fn a_failed_restart_persist_puts_the_previous_listener_back() {
         true,
         Some(bind.clone()),
         port_a,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -679,6 +705,7 @@ async fn a_failed_restart_persist_puts_the_previous_listener_back() {
         true,
         Some(bind),
         port_b,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -718,6 +745,7 @@ async fn a_refused_rotation_restores_the_listener_and_keeps_the_certificate() {
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -782,6 +810,7 @@ async fn restart_puts_the_listener_back_on_the_same_bind() {
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -823,6 +852,7 @@ async fn a_failed_restart_leaves_lan_down_and_records_the_reason() {
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -874,6 +904,7 @@ async fn a_double_start_failure_stops_lan_and_records_both_errors() {
         true,
         Some(bind.clone()),
         port_a,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -905,6 +936,7 @@ async fn a_double_start_failure_stops_lan_and_records_both_errors() {
         true,
         Some(bind),
         port_b,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -945,6 +977,7 @@ async fn a_first_enable_whose_start_fails_persists_nothing() {
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -974,6 +1007,7 @@ async fn a_rotation_that_cannot_restart_the_listener_restores_the_certificate() 
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -1032,6 +1066,7 @@ async fn an_unopenable_store_during_the_security_emit_still_rolls_back_cleanly()
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -1083,6 +1118,7 @@ async fn a_new_port_restarts_and_persists_the_listener() {
         true,
         Some(bind.clone()),
         port_a,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -1106,6 +1142,7 @@ async fn a_new_port_restarts_and_persists_the_listener() {
         true,
         Some(bind),
         port_b,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -1136,6 +1173,7 @@ async fn a_successful_rotation_while_running_restarts_the_listener() {
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -1174,6 +1212,7 @@ async fn a_rotation_of_an_enabled_but_stopped_lan_that_cannot_start_reports_why(
         true,
         Some(bind),
         port,
+        None,
         Some(LanTierAccess::Read),
     )
     .await
@@ -1216,4 +1255,112 @@ async fn status_against_an_unreadable_settings_table_errors() {
     }
     let err = status_door(&state, "editor-token").await.unwrap_err();
     assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+}
+
+/// ADR-88 D8 toggle independence at the door, without ever
+/// broadcasting in a test: discovery-on + LAN-off persists intent
+/// and advertises nothing; LAN-on + discovery-off runs with no
+/// advertiser; `None` keeps the persisted toggle; a persisted
+/// toggle change audits `discovery_toggled`. (Discovery-on while
+/// running is covered by the fake-registrar controller tests in
+/// kasirmu-local-api — a real advertiser must not broadcast from
+/// a test.)
+#[tokio::test]
+async fn discovery_toggle_is_independent_and_audited() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    // Fresh install: both off.
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.discovery_enabled && !status.discovery_running);
+    assert_eq!(status.discovery_error, None);
+
+    // Discovery on, LAN off: intent persists, nothing advertises,
+    // the listener does not start.
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        false,
+        None,
+        3100,
+        Some(true),
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+    assert!(!status.enabled && !status.running, "{status:?}");
+    assert!(status.discovery_enabled, "{status:?}");
+    assert!(!status.discovery_running);
+    assert_eq!(status.discovery_error, None);
+    let kinds = audit_kinds(&state, "store-1", "discovery_toggled").await;
+    assert!(
+        kinds.iter().any(|d| d.contains("discovery_toggled")),
+        "discovery_toggled row missing: {kinds:?}"
+    );
+
+    // `None` keeps the persisted toggle across an unrelated save.
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        false,
+        None,
+        3200,
+        None,
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+    assert!(
+        status.discovery_enabled,
+        "None must keep intent: {status:?}"
+    );
+    assert_eq!(status.port, 3200);
+
+    // Toggle back off: persisted, audited again.
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        false,
+        None,
+        3200,
+        Some(false),
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+    assert!(!status.discovery_enabled && !status.discovery_running);
+
+    // LAN on + discovery off: listener runs, no advertiser.
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping LAN-on arm");
+        return;
+    };
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind.clone()),
+        port,
+        Some(false),
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    assert!(status.enabled && status.running, "{status:?}");
+    assert!(!status.discovery_enabled && !status.discovery_running);
+    assert_eq!(status.discovery_error, None);
+
+    // Disable LAN: discovery intent untouched (still off here).
+    let status = update_config_door(
+        &state,
+        "editor-token",
+        false,
+        Some(bind),
+        port,
+        None,
+        Some(LanTierAccess::NoAccess),
+    )
+    .await
+    .unwrap();
+    assert!(!status.running && !status.discovery_running);
 }

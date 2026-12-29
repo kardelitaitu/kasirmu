@@ -2715,8 +2715,14 @@ async fn lan_running_state() -> Option<(
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_STORE, "store-1").unwrap();
     kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &loopback_port.to_string())
         .unwrap();
-    local_api::lan_doors::persist_lan_settings(&conn, true, Some(&bind.to_string()), lan_port)
-        .unwrap();
+    local_api::lan_doors::persist_lan_settings(
+        &conn,
+        true,
+        Some(&bind.to_string()),
+        lan_port,
+        false,
+    )
+    .unwrap();
 
     let image_dir = scratch.path().join("images");
     let mut state = AppState::for_test();

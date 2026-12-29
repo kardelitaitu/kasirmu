@@ -146,6 +146,9 @@ fn read_lan_settings_defaults_off_none_3100() {
     let conn = migrated_conn();
     let settings = read_lan_settings(&conn).unwrap();
     assert!(!settings.enabled);
+    // Discovery defaults off independently (ADR-88 D8): a fresh
+    // install never broadcasts.
+    assert!(!settings.discovery_enabled);
     assert_eq!(settings.bind, None);
     assert_eq!(settings.port, DEFAULT_LAN_PORT);
     assert_eq!(DEFAULT_LAN_PORT, 3100);
@@ -159,6 +162,12 @@ fn read_lan_settings_reads_stored_values() {
     kasirmu_core::Settings::set(&conn, SETTINGS_LAN_PORT, "3200").unwrap();
     let settings = read_lan_settings(&conn).unwrap();
     assert!(settings.enabled);
+    // LAN on does not imply discovery on (toggle independence).
+    assert!(!settings.discovery_enabled);
+    kasirmu_core::Settings::set(&conn, SETTINGS_LAN_DISCOVERY_ENABLED, "1").unwrap();
+    assert!(read_lan_settings(&conn).unwrap().discovery_enabled);
+    kasirmu_core::Settings::set(&conn, SETTINGS_LAN_DISCOVERY_ENABLED, "0").unwrap();
+    assert!(!read_lan_settings(&conn).unwrap().discovery_enabled);
     assert_eq!(settings.bind.as_deref(), Some(LAN_BIND));
     assert_eq!(settings.port, 3200);
 
@@ -2194,6 +2203,9 @@ fn manual_lan_handle(
             task,
             audit,
             flusher: Some(flusher),
+            discovery: std::sync::Mutex::new(crate::lan_discovery::DiscoveryController::new(
+                crate::lan_discovery::MdnsDiscoveryRegistrar,
+            )),
         },
         shutdown_rx,
         task_dropped,

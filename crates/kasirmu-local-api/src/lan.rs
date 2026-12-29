@@ -12,7 +12,10 @@
 //! Settings (global DB, beside the existing `local_api.*` family):
 //! `local_api.lan_enabled` (default off), `local_api.lan_bind` (an
 //! entered private IP literal), `local_api.lan_port` (default
-//! [`DEFAULT_LAN_PORT`]). Validation is fail-closed at save
+//! [`DEFAULT_LAN_PORT`]), and `local_api.lan_discovery_enabled`
+//! (default off, independent — ADR-88 D8; the advertiser itself
+//! lives in [`crate::lan_discovery`] and is owned by the handle,
+//! so it starts/stops/re-advertises with this listener). Validation is fail-closed at save
 //! ([`validate_lan_save`], including a bind test when enabling) and
 //! re-runs at start ([`start_lan`]): if DHCP has moved the register
 //! and the entered address is no longer local, LAN mode fails
@@ -32,6 +35,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 use tokio::sync::{Mutex, oneshot};
 
+use crate::lan_discovery::{DiscoveryController, MdnsDiscoveryRegistrar, build_advertisement};
 use crate::{ApiKeyMount, LocalApiHandle, StoreApiKeyVerifier, api_keys, tls_identity};
 
 /// Settings key: `"1"` enables LAN mode (default off).
@@ -40,6 +44,10 @@ pub const SETTINGS_LAN_ENABLED: &str = "local_api.lan_enabled";
 pub const SETTINGS_LAN_BIND: &str = "local_api.lan_bind";
 /// Settings key: LAN TCP port (default [`DEFAULT_LAN_PORT`]).
 pub const SETTINGS_LAN_PORT: &str = "local_api.lan_port";
+/// Settings key: `"1"` enables opt-in mDNS discovery (ADR-88 D8,
+/// default off, independent of [`SETTINGS_LAN_ENABLED`] so turning
+/// LAN on never silently starts broadcasting).
+pub use crate::lan_discovery::SETTINGS_LAN_DISCOVERY_ENABLED;
 /// Default LAN port (ADR-88 D2). Distinct from loopback's 3099 and
 /// the terminal channel's 9180, which validation refuses outright.
 pub const DEFAULT_LAN_PORT: u16 = 3100;
@@ -70,6 +78,11 @@ pub struct LanConfig {
 pub struct LanSettings {
     /// Whether LAN mode is switched on (persisted intent).
     pub enabled: bool,
+    /// Whether opt-in mDNS discovery is switched on (persisted
+    /// intent, ADR-88 D8). Independent of `enabled`: the
+    /// advertisement exists only while both are on and the
+    /// listener is actually running.
+    pub discovery_enabled: bool,
     /// Entered bind literal, when one is stored.
     pub bind: Option<String>,
     /// Configured port (default [`DEFAULT_LAN_PORT`]).
@@ -237,6 +250,11 @@ pub fn read_lan_settings(conn: &Connection) -> Result<LanSettings, String> {
         enabled_raw.as_deref().map(str::trim),
         Some("1") | Some("true")
     );
+    let discovery_raw = get(SETTINGS_LAN_DISCOVERY_ENABLED)?;
+    let discovery_enabled = matches!(
+        discovery_raw.as_deref().map(str::trim),
+        Some("1") | Some("true")
+    );
     let bind = get(SETTINGS_LAN_BIND)?
         .map(|raw| raw.trim().to_string())
         .filter(|raw| !raw.is_empty());
@@ -246,6 +264,7 @@ pub fn read_lan_settings(conn: &Connection) -> Result<LanSettings, String> {
         .unwrap_or(DEFAULT_LAN_PORT);
     Ok(LanSettings {
         enabled,
+        discovery_enabled,
         bind,
         port,
     })
@@ -364,6 +383,11 @@ pub struct LanApiHandle {
     /// Aggregated auth-failure summary flusher (D7): aborted with
     /// the listener so no timer outlives the surface it audits.
     flusher: Option<tokio::task::JoinHandle<()>>,
+    /// Opt-in mDNS advertiser (D8), owned by the handle so every
+    /// stop/restart/rotation/drop stops or re-advertises with the
+    /// listener. Behind a mutex because the discovery toggle
+    /// reconciles it while the listener keeps running.
+    discovery: std::sync::Mutex<DiscoveryController<MdnsDiscoveryRegistrar>>,
 }
 
 impl LanApiHandle {
@@ -386,11 +410,58 @@ impl LanApiHandle {
         }
     }
 
+    /// Discovery state for status: `(advertising, last_error)`.
+    /// A poisoned lock answers not-running with the poison named —
+    /// status must render, never fail wholesale.
+    pub fn discovery_status(&self) -> (bool, Option<String>) {
+        match self.discovery.lock() {
+            Ok(controller) => (
+                controller.is_running(),
+                controller.error().map(str::to_string),
+            ),
+            Err(_) => (false, Some("discovery state lock poisoned".to_string())),
+        }
+    }
+
+    /// Reconcile the advertiser to the discovery toggle while the
+    /// listener keeps running (same-config re-save). Non-fatal by
+    /// construction: a registration failure is recorded for
+    /// status, the listener is untouched.
+    pub fn set_discovery_enabled(&self, enabled: bool) {
+        let desired = if enabled {
+            match build_advertisement(self.bind, self.port, &self.fingerprint_sha256) {
+                Ok(advertisement) => Some(advertisement),
+                Err(e) => {
+                    if let Ok(mut controller) = self.discovery.lock() {
+                        controller.record_error(e);
+                    }
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        if let Ok(mut controller) = self.discovery.lock() {
+            controller.reconcile(desired);
+        }
+    }
+
+    /// Stop advertising, if advertising. Called first by both
+    /// stop paths so the broadcast ends before the listener does;
+    /// dropping the handle without stopping also unregisters
+    /// (controller/registration `Drop`).
+    fn stop_discovery(&self) {
+        if let Ok(mut controller) = self.discovery.lock() {
+            controller.stop();
+        }
+    }
+
     /// Signal graceful shutdown and abort the task without waiting.
     /// Prefer [`Self::stop_async`] when an await point is available
     /// — it guarantees the listener socket is released before
     /// returning, so an immediate re-bind cannot race teardown.
     pub fn stop(self) {
+        self.stop_discovery();
         let _ = self.shutdown.send(());
         if let Some(flusher) = self.flusher {
             flusher.abort();
@@ -402,6 +473,7 @@ impl LanApiHandle {
     /// Graceful shutdown awaited up to 2 s (abort fallback). Returns
     /// only after the serve task — and with it the listener — is gone.
     pub async fn stop_async(self) {
+        self.stop_discovery();
         let LanApiHandle {
             bind,
             port,
@@ -436,6 +508,10 @@ struct LanMount {
     tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
     store_id: String,
     config: LanConfig,
+    /// Resolved discovery intent for this start (D8): the
+    /// persisted toggle, or the save's explicit value when the
+    /// start is part of a config save that has not persisted yet.
+    discovery_enabled: bool,
 }
 
 /// Refuse the empty-secret start the loopback mount also refuses:
@@ -477,6 +553,7 @@ fn prepare_identity_and_keys(
         tls_identity::LanTlsIdentity,
         kasirmu_api::api_key_auth::ApiKeyAuth,
         bool,
+        bool,
     ),
     String,
 > {
@@ -496,6 +573,17 @@ fn prepare_identity_and_keys(
         .map_err(|e| format!("LAN TLS identity refused: {e}"))?;
     let identity = tls_identity::load_or_create_identity(&global, bind)
         .map_err(|e| format!("LAN TLS identity refused: {e}"))?;
+    // Discovery intent (D8) rides the same global-DB read.
+    // Fail-closed OFF on a read fault — never broadcast on an
+    // unreadable setting — but non-fatal: the listener itself
+    // does not depend on the advertiser.
+    let discovery_enabled = match read_lan_settings(&global) {
+        Ok(settings) => settings.discovery_enabled,
+        Err(e) => {
+            tracing::warn!(error = %e, "cannot read LAN discovery setting; discovery stays off");
+            false
+        }
+    };
     drop(global);
 
     let store = api_keys::ApiKeyStore::open(&keys.global_db_path).map_err(|e| {
@@ -510,7 +598,7 @@ fn prepare_identity_and_keys(
         }),
         served_store_id: Some(keys.store_id.clone()),
     };
-    Ok((identity, api_keys, !existed))
+    Ok((identity, api_keys, !existed, discovery_enabled))
 }
 
 /// Build the LAN router and spawn the TLS serve loop on an
@@ -617,6 +705,17 @@ fn serve_lan(
     let flusher = audit_sink
         .as_ref()
         .map(|sink| spawn_summary_flusher(limiter, sink.clone(), SUMMARY_FLUSH_PERIOD));
+    // Discovery (D8): advertise only when the toggle is on AND
+    // this listener is running — both hold exactly here. Failure
+    // is non-fatal (recorded on the controller for status); the
+    // listener above is already serving either way.
+    let mut discovery = DiscoveryController::new(MdnsDiscoveryRegistrar);
+    if mount.discovery_enabled {
+        match build_advertisement(bind, bound_port, &identity.fingerprint_sha256()) {
+            Ok(advertisement) => discovery.reconcile(Some(advertisement)),
+            Err(e) => discovery.record_error(e),
+        }
+    }
     Ok(LanApiHandle {
         bind,
         port: bound_port,
@@ -629,6 +728,7 @@ fn serve_lan(
         task,
         audit: audit_sink,
         flusher,
+        discovery: std::sync::Mutex::new(discovery),
     })
 }
 
@@ -745,6 +845,8 @@ fn record_cert_generated(
 /// ([`validate_lan_save`]) and reads settings
 /// ([`read_lan_settings`]); this entry re-checks everything it can
 /// see. Loopback is untouched whether this succeeds or fails.
+/// Discovery intent is read from the persisted toggle (D8): boot,
+/// store-switch and rotation restarts advertise iff it is on.
 #[allow(clippy::too_many_arguments)]
 pub async fn start_lan(
     db: Arc<Mutex<Connection>>,
@@ -756,10 +858,46 @@ pub async fn start_lan(
     config: LanConfig,
     tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
 ) -> Result<LanApiHandle, String> {
+    start_lan_with_discovery(
+        db, db_path, image_dir, secret, audit, keys, config, tier, None,
+    )
+    .await
+}
+
+/// [`start_lan`] with the discovery intent stated explicitly
+/// (ADR-88 D8): `Some` overrides the persisted toggle, `None`
+/// reads it. A config save starts the listener before it
+/// persists (so a failed start persists nothing), and the
+/// advertiser must honour the save's toggle value, not the
+/// not-yet-updated persisted one — turning discovery off in the
+/// same save that restarts LAN must not broadcast even briefly.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_lan_with_discovery(
+    db: Arc<Mutex<Connection>>,
+    db_path: PathBuf,
+    image_dir: PathBuf,
+    secret: String,
+    audit: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>>,
+    keys: ApiKeyMount,
+    config: LanConfig,
+    tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
+    discovery_enabled: Option<bool>,
+) -> Result<LanApiHandle, String> {
     // ADR-88 D7: the sink is cloned before the mount consumes it,
     // so the attempt itself — success or refusal — is auditable.
     let audit_sink = audit.clone();
-    let result = start_lan_inner(db, db_path, image_dir, secret, audit, keys, config, tier).await;
+    let result = start_lan_inner(
+        db,
+        db_path,
+        image_dir,
+        secret,
+        audit,
+        keys,
+        config,
+        tier,
+        discovery_enabled,
+    )
+    .await;
     record_lan_start(&audit_sink, &result);
     result
 }
@@ -774,10 +912,12 @@ async fn start_lan_inner(
     keys: ApiKeyMount,
     config: LanConfig,
     tier: Arc<dyn kasirmu_api::lan_tier::LanTierProvider>,
+    discovery_override: Option<bool>,
 ) -> Result<LanApiHandle, String> {
     refuse_empty_secret(&secret)?;
     let config = revalidate_config(config)?;
-    let (identity, api_keys, created) = prepare_identity_and_keys(&keys, config.bind)?;
+    let (identity, api_keys, created, persisted_discovery) =
+        prepare_identity_and_keys(&keys, config.bind)?;
     record_cert_generated(&audit, &identity, created);
     let listener = tokio::net::TcpListener::bind(SocketAddr::new(config.bind, config.port))
         .await
@@ -792,6 +932,7 @@ async fn start_lan_inner(
             tier,
             store_id: keys.store_id.clone(),
             config,
+            discovery_enabled: discovery_override.unwrap_or(persisted_discovery),
         },
         identity,
         api_keys,
@@ -846,7 +987,8 @@ async fn start_lan_on_listener_inner(
 ) -> Result<LanApiHandle, String> {
     refuse_empty_secret(&secret)?;
     let config = revalidate_config(config)?;
-    let (identity, api_keys, created) = prepare_identity_and_keys(&keys, config.bind)?;
+    let (identity, api_keys, created, _persisted_discovery) =
+        prepare_identity_and_keys(&keys, config.bind)?;
     record_cert_generated(&audit, &identity, created);
     serve_lan(
         LanMount {
@@ -858,6 +1000,9 @@ async fn start_lan_on_listener_inner(
             tier,
             store_id: keys.store_id.clone(),
             config,
+            // Test seam: never broadcast on a real network, even
+            // if the fixture's persisted toggle is on.
+            discovery_enabled: false,
         },
         identity,
         api_keys,

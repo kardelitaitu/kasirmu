@@ -55,6 +55,7 @@ pub mod api_key_doors;
 pub mod api_keys;
 mod audit;
 pub mod lan;
+pub mod lan_discovery;
 pub mod lan_doors;
 pub mod tls_identity;
 pub mod webhook_destination;
@@ -66,7 +67,7 @@ pub(crate) use audit::{AlwaysFails, AuditTarget};
 pub use audit::{StoreAuditSink, await_audit_writers};
 pub use lan::{
     DEFAULT_LAN_PORT, LanApiHandle, LanConfig, LanSettings, LocalApiServers, read_lan_settings,
-    start_lan, suggested_bind, validate_lan_config, validate_lan_save,
+    start_lan, start_lan_with_discovery, suggested_bind, validate_lan_config, validate_lan_save,
 };
 
 /// Settings key: "1" enables the local API (default off).

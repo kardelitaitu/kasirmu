@@ -3917,6 +3917,7 @@ dependencies = [
  "kasirmu-api",
  "kasirmu-core",
  "kasirmu-test-support",
+ "mdns-sd",
  "platform-core",
  "rand 0.10.1",
  "rcgen",

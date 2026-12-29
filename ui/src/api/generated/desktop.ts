@@ -1918,19 +1918,22 @@ export const commands = {
 	 */
 	localApiRevokeAllKeysScoped: (sessionToken: string, storeId: string, options?: InvokeOptions) => __TAURI_INVOKE<number>("local_api_revoke_all_keys_scoped", { sessionToken, storeId }, options),
 	/**
-	 *  LAN status: persisted intent, running state, bind/port,
+	 *  LAN status: persisted intent (LAN + discovery), running
+	 *  state, discovery advertising state/error, bind/port,
 	 *  suggested bind (never auto-adopted), fingerprint + cert expiry
 	 *  (null/`none` before an identity exists — a status read never
 	 *  generates one), last start error, and tier state/refusal.
 	 */
 	localApiLanStatusScoped: (sessionToken: string, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_status_scoped", { sessionToken }, options),
 	/**
-	 *  Save LAN config `{enabled, bind, port}`: validated (bind-test
-	 *  when enabling) and tier-gated at enable before anything
-	 *  persists; starts/stops/restarts LAN only, rolling back on
-	 *  restart failure. Disabling emits `lan_disabled`.
+	 *  Save LAN config `{enabled, bind, port, discoveryEnabled}`:
+	 *  validated (bind-test when enabling) and tier-gated at enable
+	 *  before anything persists; starts/stops/restarts LAN only,
+	 *  rolling back on restart failure. Disabling emits
+	 *  `lan_disabled`. `discoveryEnabled: null` keeps the persisted
+	 *  discovery toggle (ADR-88 D8, independent of `enabled`).
 	 */
-	localApiLanUpdateConfigScoped: (sessionToken: string, enabled: boolean, bind: string | null, port: number, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_update_config_scoped", { sessionToken, enabled, bind, port }, options),
+	localApiLanUpdateConfigScoped: (sessionToken: string, enabled: boolean, bind: string | null, port: number, discoveryEnabled: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<LanStatusDto_Serialize>("local_api_lan_update_config_scoped", { sessionToken, enabled, bind, port, discoveryEnabled }, options),
 	/**
 	 *  Rotate the LAN TLS identity; restarts LAN if running with
 	 *  rollback to the previous certificate/listener on failure.
@@ -7899,6 +7902,25 @@ export type LanStatusDto_Deserialize = {
 	/**  Whether the LAN listener is currently bound. */
 	running: boolean,
 	/**
+	 *  Persisted discovery intent
+	 *  (`local_api.lan_discovery_enabled`, ADR-88 D8), independent
+	 *  of `enabled`: turning LAN on never broadcasts, turning
+	 *  discovery on never starts the listener.
+	 */
+	discoveryEnabled: boolean,
+	/**
+	 *  Whether the mDNS advertisement is currently registered.
+	 *  True only while discovery is enabled AND the listener is
+	 *  running AND registration succeeded.
+	 */
+	discoveryRunning: boolean,
+	/**
+	 *  Why the advertiser failed, when discovery is enabled and
+	 *  the listener is running but registration refused. The
+	 *  listener keeps serving; this is a discovery-only fault.
+	 */
+	discoveryError?: string | null,
+	/**
 	 *  Entered bind literal, when one is stored (never the
 	 *  suggestion silently adopted — D2).
 	 */
@@ -7961,6 +7983,25 @@ export type LanStatusDto_Serialize = {
 	enabled: boolean,
 	/**  Whether the LAN listener is currently bound. */
 	running: boolean,
+	/**
+	 *  Persisted discovery intent
+	 *  (`local_api.lan_discovery_enabled`, ADR-88 D8), independent
+	 *  of `enabled`: turning LAN on never broadcasts, turning
+	 *  discovery on never starts the listener.
+	 */
+	discoveryEnabled: boolean,
+	/**
+	 *  Whether the mDNS advertisement is currently registered.
+	 *  True only while discovery is enabled AND the listener is
+	 *  running AND registration succeeded.
+	 */
+	discoveryRunning: boolean,
+	/**
+	 *  Why the advertiser failed, when discovery is enabled and
+	 *  the listener is running but registration refused. The
+	 *  listener keeps serving; this is a discovery-only fault.
+	 */
+	discoveryError: string | null,
 	/**
 	 *  Entered bind literal, when one is stored (never the
 	 *  suggestion silently adopted — D2).

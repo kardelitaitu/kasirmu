@@ -23,6 +23,13 @@
 //! provider, consulted on every request, so a downgrade lands
 //! without a restart and this file never re-checks tier on reads.
 //!
+//! Discovery (ADR-88 D8) rides the handle: the advertiser is
+//! owned by `LanApiHandle`, so boot/store-switch/rotation
+//! restarts re-advertise from the persisted toggle and stops end
+//! the broadcast; this file only resolves the save's toggle
+//! value, passes it to the start, reconciles a same-config
+//! toggle, and audits `discovery_toggled` on a persisted change.
+//!
 //! Store-switch and secret-rotation in `commands::local_api` call
 //! [`restart_lan_for_served_change`] after either succeeds, under
 //! the same op lock, so a running LAN listener moves onto the new
@@ -100,10 +107,7 @@ async fn build_status(state: &AppState) -> Result<LanStatusDto, AppError> {
         .lock()
         .await
         .as_ref()
-        .map(|h| LanRunningFacts {
-            base_url: h.base_url.clone(),
-            store_id: h.store_id.clone(),
-        });
+        .map(LanRunningFacts::from);
     let last_error = state.local_api_lan_last_error.lock().await.clone();
     let db = state.db.lock().await;
     let settings = read_lan_settings(&db).map_err(AppError::Internal)?;
@@ -125,6 +129,7 @@ async fn start_lan_and_store(
     state: &AppState,
     image_dir: PathBuf,
     config: LanConfig,
+    discovery: Option<bool>,
 ) -> Result<(), AppError> {
     let (secret, store_id) = {
         let db = state.db.lock().await;
@@ -134,7 +139,7 @@ async fn start_lan_and_store(
     let (api_db, api_db_path) = local_api::open_api_store_connection(&state.db_manager, &store_id)
         .map_err(AppError::Internal)?;
     let tier = DbLanTierProvider::open(&state.db_path).map_err(AppError::Internal)?;
-    let handle = local_api::lan::start_lan(
+    let handle = local_api::lan::start_lan_with_discovery(
         api_db.clone(),
         api_db_path,
         image_dir,
@@ -143,6 +148,7 @@ async fn start_lan_and_store(
         ApiKeyMount::new(state.db_path.clone(), &store_id),
         config,
         Arc::new(tier),
+        discovery,
     )
     .await
     .map_err(AppError::Internal)?;
@@ -229,7 +235,7 @@ pub(crate) async fn restart_lan_for_served_change(state: &AppState) -> Result<()
     };
     stop_lan(state, false).await;
     let result = match image_dir_for(state) {
-        Ok(image_dir) => start_lan_and_store(state, image_dir, config).await,
+        Ok(image_dir) => start_lan_and_store(state, image_dir, config, None).await,
         Err(e) => Err(e),
     };
     match result {
@@ -272,7 +278,7 @@ pub(crate) async fn boot_start_lan(state: &AppState, image_dir: PathBuf) {
             set_last_error(state, Some(msg)).await;
         }
         LanBootDecision::Start(config) => {
-            match start_lan_and_store(state, image_dir, config).await {
+            match start_lan_and_store(state, image_dir, config, None).await {
                 Ok(()) => set_last_error(state, None).await,
                 Err(e) => {
                     tracing::warn!(
@@ -286,14 +292,27 @@ pub(crate) async fn boot_start_lan(state: &AppState, image_dir: PathBuf) {
     }
 }
 
+/// Persist a LAN save; a discovery toggle change that actually
+/// persisted audits `discovery_toggled` (ADR-88 D7/D8) — every
+/// caller is a save success path, so a refused/rolled-back save
+/// never claims a toggle happened.
 async fn persist_lan(
     state: &AppState,
     enabled: bool,
     bind: Option<&str>,
     port: u16,
+    discovery: bool,
+    toggled: bool,
 ) -> Result<(), AppError> {
     let db = state.db.lock().await;
-    lan_doors::persist_lan_settings(&db, enabled, bind, port).map_err(AppError::Internal)
+    lan_doors::persist_lan_settings(&db, enabled, bind, port, discovery)
+        .map_err(AppError::Internal)?;
+    drop(db);
+    if toggled {
+        let detail = if discovery { "enabled" } else { "disabled" };
+        emit_security(state, "discovery_toggled", detail).await;
+    }
+    Ok(())
 }
 
 async fn status_door(state: &AppState, token: &str) -> Result<LanStatusDto, AppError> {
@@ -311,6 +330,7 @@ async fn update_config_door(
     enabled: bool,
     bind: Option<String>,
     port: u16,
+    discovery: Option<bool>,
     access_override: Option<LanTierAccess>,
 ) -> Result<LanStatusDto, AppError> {
     gate(state, token, permissions::SETTINGS_EDIT).await?;
@@ -333,6 +353,11 @@ async fn update_config_door(
             bind: h.bind,
             port: h.port,
         });
+    // `None` keeps the persisted toggle (back-compat for callers
+    // that predate the discovery field); independence is the
+    // point — neither toggle implies the other (D8).
+    let discovery = discovery.unwrap_or(previous.discovery_enabled);
+    let toggled = discovery != previous.discovery_enabled;
 
     // Validate BEFORE persist/start; a refusal changes nothing.
     // Enabling onto the exact config already running shape-checks
@@ -365,7 +390,7 @@ async fn update_config_door(
     if !enabled {
         // Persist intent first, then stop: a crash between leaves
         // boot honouring "off" (loopback disable precedent).
-        persist_lan(state, false, bind_ref, port).await?;
+        persist_lan(state, false, bind_ref, port, discovery, toggled).await?;
         let was_on = previous.enabled || running.is_some();
         stop_lan(state, was_on).await;
         set_last_error(state, None).await;
@@ -374,7 +399,10 @@ async fn update_config_door(
 
     let config = config.expect("enabled save validated a config");
     if same_as_running {
-        persist_lan(state, true, bind_ref, port).await?;
+        persist_lan(state, true, bind_ref, port, discovery, toggled).await?;
+        if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
+            handle.set_discovery_enabled(discovery);
+        }
         set_last_error(state, None).await;
         return build_status(state).await;
     }
@@ -384,33 +412,35 @@ async fn update_config_door(
             // Start before persist (loopback enable precedent): a
             // failed start persists nothing, so boot never inherits
             // an enabled config that has never bound.
-            if let Err(e) = start_lan_and_store(state, image_dir, config).await {
+            if let Err(e) = start_lan_and_store(state, image_dir, config, Some(discovery)).await {
                 set_last_error(state, Some(e.to_string())).await;
                 return Err(e);
             }
-            if let Err(e) = persist_lan(state, true, bind_ref, port).await {
+            if let Err(e) = persist_lan(state, true, bind_ref, port, discovery, toggled).await {
                 stop_lan(state, false).await;
                 return Err(e);
             }
             set_last_error(state, None).await;
         }
-        Some(old_config) => {
+        Some(old) => {
             // Restart LAN only; loopback untouched. Failure rolls
             // back to the old config/handle and surfaces the
             // ORIGINAL error; settings never moved.
             stop_lan(state, false).await;
-            match start_lan_and_store(state, image_dir.clone(), config).await {
+            match start_lan_and_store(state, image_dir.clone(), config, Some(discovery)).await {
                 Ok(()) => {
-                    if let Err(e) = persist_lan(state, true, bind_ref, port).await {
+                    if let Err(e) =
+                        persist_lan(state, true, bind_ref, port, discovery, toggled).await
+                    {
                         // New listener up, settings stale: roll
                         // back to the persisted config's listener.
                         stop_lan(state, false).await;
-                        let _ = start_lan_and_store(state, image_dir, old_config).await;
+                        let _ = start_lan_and_store(state, image_dir, old, None).await;
                         return Err(e);
                     }
                     set_last_error(state, None).await;
                 }
-                Err(original) => match start_lan_and_store(state, image_dir, old_config).await {
+                Err(original) => match start_lan_and_store(state, image_dir, old, None).await {
                     Ok(()) => {
                         return Err(AppError::Internal(format!(
                             "{original} (previous LAN listener restored)"
@@ -488,7 +518,7 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
             // Rotation refused without touching rows; restore the
             // listener we stopped, if any.
             if let Some(old) = running {
-                let _ = start_lan_and_store(state, image_dir, old).await;
+                let _ = start_lan_and_store(state, image_dir, old, None).await;
             }
             return Err(AppError::Invalid(e.to_string()));
         }
@@ -496,14 +526,14 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
     emit_security(state, "cert_rotated", &identity.fingerprint_sha256()).await;
 
     if let Some(old) = running {
-        if let Err(original) = start_lan_and_store(state, image_dir.clone(), old).await {
+        if let Err(original) = start_lan_and_store(state, image_dir.clone(), old, None).await {
             // Roll back identity + listener to the pinned pair.
             let restored = {
                 let db = state.db.lock().await;
                 lan_doors::restore_identity_rows(&db, &snapshot)
             };
             match restored {
-                Ok(()) => match start_lan_and_store(state, image_dir, old).await {
+                Ok(()) => match start_lan_and_store(state, image_dir, old, None).await {
                     Ok(()) => {
                         return Err(AppError::Internal(format!(
                             "{original} (previous certificate and LAN listener restored)"
@@ -530,7 +560,7 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
     } else if settings.enabled {
         // Enabled but down (e.g. expired cert refused boot):
         // rotation is the remedy, so attempt the start now.
-        match start_lan_and_store(state, image_dir, config).await {
+        match start_lan_and_store(state, image_dir, config, None).await {
             Ok(()) => set_last_error(state, None).await,
             Err(e) => {
                 set_last_error(state, Some(e.to_string())).await;
@@ -582,7 +612,8 @@ async fn export_cert_door(state: &AppState, token: &str) -> Result<LanCertDto, A
     Ok(LanCertDto::from(&identity))
 }
 
-/// LAN status: persisted intent, running state, bind/port,
+/// LAN status: persisted intent (LAN + discovery), running
+/// state, discovery advertising state/error, bind/port,
 /// suggested bind (never auto-adopted), fingerprint + cert expiry
 /// (null/`none` before an identity exists — a status read never
 /// generates one), last start error, and tier state/refusal.
@@ -601,10 +632,12 @@ pub async fn local_api_lan_status_scoped(
     status_door(&state, &session_token).await
 }
 
-/// Save LAN config `{enabled, bind, port}`: validated (bind-test
-/// when enabling) and tier-gated at enable before anything
-/// persists; starts/stops/restarts LAN only, rolling back on
-/// restart failure. Disabling emits `lan_disabled`.
+/// Save LAN config `{enabled, bind, port, discoveryEnabled}`:
+/// validated (bind-test when enabling) and tier-gated at enable
+/// before anything persists; starts/stops/restarts LAN only,
+/// rolling back on restart failure. Disabling emits
+/// `lan_disabled`. `discoveryEnabled: null` keeps the persisted
+/// discovery toggle (ADR-88 D8, independent of `enabled`).
 #[tauri::command]
 #[specta::specta]
 pub async fn local_api_lan_update_config_scoped(
@@ -612,13 +645,23 @@ pub async fn local_api_lan_update_config_scoped(
     enabled: bool,
     bind: Option<String>,
     port: u16,
+    discovery_enabled: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<LanStatusDto, AppError> {
     {
         let session = state.resolve_session(&session_token)?;
         require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     }
-    update_config_door(&state, &session_token, enabled, bind, port, None).await
+    update_config_door(
+        &state,
+        &session_token,
+        enabled,
+        bind,
+        port,
+        discovery_enabled,
+        None,
+    )
+    .await
 }
 
 /// Rotate the LAN TLS identity; restarts LAN if running with

@@ -30,8 +30,8 @@ use kasirmu_core::entitlements::Entitlements;
 use kasirmu_core::subscription::SubscriptionTier;
 
 use crate::lan::{
-    LanConfig, LanSettings, SETTINGS_LAN_BIND, SETTINGS_LAN_ENABLED, SETTINGS_LAN_PORT,
-    suggested_bind, validate_lan_config,
+    LanApiHandle, LanConfig, LanSettings, SETTINGS_LAN_BIND, SETTINGS_LAN_DISCOVERY_ENABLED,
+    SETTINGS_LAN_ENABLED, SETTINGS_LAN_PORT, suggested_bind, validate_lan_config,
 };
 use crate::tls_identity::{self, ExpiryState};
 
@@ -45,6 +45,19 @@ pub struct LanStatusDto {
     pub enabled: bool,
     /// Whether the LAN listener is currently bound.
     pub running: bool,
+    /// Persisted discovery intent
+    /// (`local_api.lan_discovery_enabled`, ADR-88 D8), independent
+    /// of `enabled`: turning LAN on never broadcasts, turning
+    /// discovery on never starts the listener.
+    pub discovery_enabled: bool,
+    /// Whether the mDNS advertisement is currently registered.
+    /// True only while discovery is enabled AND the listener is
+    /// running AND registration succeeded.
+    pub discovery_running: bool,
+    /// Why the advertiser failed, when discovery is enabled and
+    /// the listener is running but registration refused. The
+    /// listener keeps serving; this is a discovery-only fault.
+    pub discovery_error: Option<String>,
     /// Entered bind literal, when one is stored (never the
     /// suggestion silently adopted — D2).
     pub bind: Option<String>,
@@ -249,16 +262,18 @@ pub fn boot_decision(
     }
 }
 
-/// Persist the three LAN settings in ONE transaction: a failed
-/// save leaves the previous triple intact, never a partial
-/// enabled-without-bind (or bind-without-port) state for boot to
-/// inherit. Callers validate first (`validate_lan_save` + tier);
-/// this is the write half only.
+/// Persist the four LAN settings in ONE transaction: a failed
+/// save leaves the previous set intact, never a partial
+/// enabled-without-bind (or bind-without-port, or a discovery
+/// toggle without the config it was saved beside) state for boot
+/// to inherit. Callers validate first (`validate_lan_save` +
+/// tier); this is the write half only.
 pub fn persist_lan_settings(
     global: &Connection,
     enabled: bool,
     bind: Option<&str>,
     port: u16,
+    discovery_enabled: bool,
 ) -> Result<(), String> {
     let tx = global
         .unchecked_transaction()
@@ -269,6 +284,10 @@ pub fn persist_lan_settings(
     set(SETTINGS_LAN_ENABLED, if enabled { "1" } else { "0" })?;
     set(SETTINGS_LAN_BIND, bind.map(str::trim).unwrap_or(""))?;
     set(SETTINGS_LAN_PORT, &port.to_string())?;
+    set(
+        SETTINGS_LAN_DISCOVERY_ENABLED,
+        if discovery_enabled { "1" } else { "0" },
+    )?;
     tx.commit()
         .map_err(|e| format!("persisting LAN settings: {e}"))
 }
@@ -281,6 +300,22 @@ pub struct LanRunningFacts {
     pub base_url: String,
     /// Store the listener serves.
     pub store_id: String,
+    /// Whether the discovery advertisement is registered (D8).
+    pub discovery_running: bool,
+    /// Last advertiser failure, when registration refused.
+    pub discovery_error: Option<String>,
+}
+
+impl From<&LanApiHandle> for LanRunningFacts {
+    fn from(handle: &LanApiHandle) -> Self {
+        let (discovery_running, discovery_error) = handle.discovery_status();
+        Self {
+            base_url: handle.base_url.clone(),
+            store_id: handle.store_id.clone(),
+            discovery_running,
+            discovery_error,
+        }
+    }
 }
 
 /// Assemble the status DTO. Identity is PEEKED, never generated:
@@ -321,6 +356,11 @@ pub fn build_status(
     LanStatusDto {
         enabled: settings.enabled,
         running: running.is_some(),
+        discovery_enabled: settings.discovery_enabled,
+        // No running listener, no advertisement and no error to
+        // surface: discovery-on-but-LAN-off is intent, not a fault.
+        discovery_running: running.is_some_and(|r| r.discovery_running),
+        discovery_error: running.and_then(|r| r.discovery_error.clone()),
         bind: settings.bind.clone(),
         port: settings.port,
         suggested_bind: suggested_bind().map(|ip| ip.to_string()),

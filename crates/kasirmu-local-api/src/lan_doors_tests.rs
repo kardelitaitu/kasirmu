@@ -107,6 +107,7 @@ fn tier_access_fails_closed_on_unreadable_or_lapsed() {
 fn settings(enabled: bool, bind: Option<&str>, port: u16) -> LanSettings {
     LanSettings {
         enabled,
+        discovery_enabled: false,
         bind: bind.map(str::to_string),
         port,
     }
@@ -193,6 +194,8 @@ fn status_never_generates_identity() {
         Utc::now(),
     );
     assert!(!status.enabled && !status.running);
+    assert!(!status.discovery_enabled && !status.discovery_running);
+    assert_eq!(status.discovery_error, None);
     assert_eq!(status.fingerprint, None);
     assert_eq!(status.fingerprint_sha256, None);
     assert_eq!(status.cert_expires_at, None);
@@ -214,6 +217,8 @@ fn status_reports_identity_and_running_facts() {
     let running = LanRunningFacts {
         base_url: "https://192.168.1.50:3100/api/v1".into(),
         store_id: "store-live".into(),
+        discovery_running: true,
+        discovery_error: None,
     };
     let status = build_status(
         &conn,
@@ -224,6 +229,11 @@ fn status_reports_identity_and_running_facts() {
         Utc::now(),
     );
     assert!(status.enabled && status.running);
+    // Discovery intent off in the fixture settings, advertiser
+    // facts carried from the running handle.
+    assert!(!status.discovery_enabled);
+    assert!(status.discovery_running);
+    assert_eq!(status.discovery_error, None);
     assert_eq!(
         status.fingerprint.as_deref(),
         Some(identity.fingerprint_display().as_str())
@@ -260,17 +270,50 @@ fn status_surfaces_corrupt_identity_without_failing() {
 #[test]
 fn persist_lan_settings_roundtrips_atomically() {
     let conn = migrated_conn();
-    persist_lan_settings(&conn, true, Some(" 192.168.1.50 "), 3200).unwrap();
+    persist_lan_settings(&conn, true, Some(" 192.168.1.50 "), 3200, true).unwrap();
     let read = crate::lan::read_lan_settings(&conn).unwrap();
     assert!(read.enabled);
+    assert!(read.discovery_enabled);
     assert_eq!(read.bind.as_deref(), Some("192.168.1.50"));
     assert_eq!(read.port, 3200);
 
-    persist_lan_settings(&conn, false, None, 3100).unwrap();
+    persist_lan_settings(&conn, false, None, 3100, false).unwrap();
     let read = crate::lan::read_lan_settings(&conn).unwrap();
     assert!(!read.enabled);
+    assert!(!read.discovery_enabled);
     assert_eq!(read.bind, None);
     assert_eq!(read.port, 3100);
+}
+
+#[test]
+fn status_discovery_matrix() {
+    let conn = migrated_conn();
+    // Discovery on, LAN off: intent only — not running, no error
+    // (toggle independence, ADR-88 D8).
+    let mut intent = settings(false, None, 3100);
+    intent.discovery_enabled = true;
+    let status = build_status(&conn, &intent, None, "store-a", None, Utc::now());
+    assert!(status.discovery_enabled);
+    assert!(!status.discovery_running);
+    assert_eq!(status.discovery_error, None);
+
+    // Listener running, advertiser refused: error surfaced,
+    // listener facts untouched (non-fatal discovery fault).
+    let running = LanRunningFacts {
+        base_url: "https://192.168.1.50:3100/api/v1".into(),
+        store_id: "store-a".into(),
+        discovery_running: false,
+        discovery_error: Some("mDNS daemon refused".into()),
+    };
+    let mut on = settings(true, Some("192.168.1.50"), 3100);
+    on.discovery_enabled = true;
+    let status = build_status(&conn, &on, Some(&running), "store-a", None, Utc::now());
+    assert!(status.running && status.discovery_enabled);
+    assert!(!status.discovery_running);
+    assert_eq!(
+        status.discovery_error.as_deref(),
+        Some("mDNS daemon refused")
+    );
 }
 
 #[test]
@@ -405,14 +448,15 @@ fn snapshot_restore_and_persist_surface_storage_faults() {
     let bare = Connection::open_in_memory().unwrap();
     let err = snapshot_identity_rows(&bare).unwrap_err();
     assert!(err.contains("reading"), "got: {err}");
-    let err = persist_lan_settings(&bare, true, Some("192.168.1.50"), 3100).unwrap_err();
+    let err = persist_lan_settings(&bare, true, Some("192.168.1.50"), 3100, false).unwrap_err();
     assert!(err.contains("persisting"), "got: {err}");
 
     // A caller already inside a transaction cannot be handed the
     // atomic write.
     let conn = migrated_conn();
     conn.execute_batch("BEGIN").unwrap();
-    let persist_err = persist_lan_settings(&conn, true, Some("192.168.1.50"), 3100).unwrap_err();
+    let persist_err =
+        persist_lan_settings(&conn, true, Some("192.168.1.50"), 3100, false).unwrap_err();
     let restore_err = restore_identity_rows(
         &conn,
         &IdentityRows {
@@ -432,7 +476,7 @@ fn snapshot_restore_and_persist_surface_storage_faults() {
     );
 
     // Refuse the port write: the previous triple stays intact.
-    persist_lan_settings(&conn, true, Some("192.168.1.50"), 3200).unwrap();
+    persist_lan_settings(&conn, true, Some("192.168.1.50"), 3200, true).unwrap();
     conn.execute_batch(
         "CREATE TRIGGER refuse_lan_port_insert BEFORE INSERT ON settings \
          WHEN NEW.key = 'local_api.lan_port' \
@@ -442,7 +486,7 @@ fn snapshot_restore_and_persist_surface_storage_faults() {
          BEGIN SELECT RAISE(ABORT, 'refused'); END;",
     )
     .unwrap();
-    let err = persist_lan_settings(&conn, false, Some("10.0.0.9"), 3300).unwrap_err();
+    let err = persist_lan_settings(&conn, false, Some("10.0.0.9"), 3300, false).unwrap_err();
     assert!(err.contains("local_api.lan_port"), "got: {err}");
     let read = crate::lan::read_lan_settings(&conn).unwrap();
     assert!(read.enabled, "failed save leaves the previous triple");
