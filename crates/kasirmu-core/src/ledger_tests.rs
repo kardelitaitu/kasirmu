@@ -80,6 +80,25 @@ fn unbalanced_journal_is_rejected() {
 }
 
 #[test]
+fn reversal_inverts_directions_and_remains_balanced() {
+    let original = journal(vec![
+        line("cash", EntryDirection::Debit, 10_000),
+        line("sales", EntryDirection::Credit, 10_000),
+    ]);
+    let reversal = original
+        .reversal(
+            "journal-2".into(),
+            "sale_reversal".into(),
+            "sale-1".into(),
+            "Reverse sale".into(),
+        )
+        .unwrap();
+    assert_eq!(reversal.lines[0].direction, EntryDirection::Credit);
+    assert_eq!(reversal.lines[1].direction, EntryDirection::Debit);
+    assert_eq!(reversal.validate(), Ok(()));
+}
+
+#[test]
 fn source_identity_is_required_for_idempotency() {
     let mut journal = journal(vec![
         line("cash", EntryDirection::Debit, 10_000),

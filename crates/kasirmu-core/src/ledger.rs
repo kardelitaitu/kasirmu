@@ -116,6 +116,40 @@ pub enum LedgerError {
 }
 
 impl Journal {
+    /// Build a balanced journal that reverses every line in this journal.
+    ///
+    /// The caller supplies a new journal identity and source key. The original
+    /// journal is validated before its debit and credit directions are inverted.
+    pub fn reversal(
+        &self,
+        id: String,
+        source_type: String,
+        source_id: String,
+        description: String,
+    ) -> Result<Self, LedgerError> {
+        self.validate()?;
+        Ok(Self {
+            id,
+            tenant_id: self.tenant_id.clone(),
+            source_type,
+            source_id,
+            description,
+            lines: self
+                .lines
+                .iter()
+                .map(|line| JournalLine {
+                    account_id: line.account_id.clone(),
+                    currency: line.currency.clone(),
+                    amount_minor: line.amount_minor,
+                    direction: match line.direction {
+                        EntryDirection::Debit => EntryDirection::Credit,
+                        EntryDirection::Credit => EntryDirection::Debit,
+                    },
+                })
+                .collect(),
+        })
+    }
+
     /// Validate identity, line shape, currency, positivity, and balance.
     pub fn validate(&self) -> Result<(), LedgerError> {
         for (field, value) in [
