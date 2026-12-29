@@ -1698,7 +1698,7 @@ at `apps/desktop-tauri/tests/gate_audit.rs:117-121`.
 > runtime behaviour, the thing that makes the wrapper gate observable.
 
 **Which role has to hold `SETTINGS_EDIT` to request a restore.** The permission keys are
-`settings:read` and `settings:edit` (`platform/core/src/rbac.rs:434`, `:436`). Of the built-in
+`settings:read` and `settings:edit` (`platform/core/src/rbac.rs:479`, `:481`). Of the built-in
 role presets (`platform/core/src/rbac_presets.rs`), the roles that carry `SETTINGS_EDIT` are:
 
 | Role | `SETTINGS_EDIT`? | Evidence |
