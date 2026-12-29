@@ -423,3 +423,40 @@ fn known_nested_sub_tags_smuggled_through_extra_fail_validation_like_the_parser(
         p.additional_data.unwrap().extra
     );
 }
+
+#[test]
+fn unemittable_extra_tags_fail_validation_like_the_serializer() {
+    // Tags are two decimal digits on the wire: the serializer refuses
+    // a tag past 99, but validate() blessed one in every `extra` vec,
+    // so a payload could pass validation and then fail to serialise
+    // at all. Mirror the serializer at all three nesting levels.
+    let mut p = valid();
+    p.extra.push((100, "x".to_string()));
+    assert!(validate(&p).is_err(), "extra tag 100 must fail validation");
+
+    let mut p = valid();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((255, "x".to_string()));
+    assert!(
+        validate(&p).is_err(),
+        "merchant sub-tag 255 must fail validation"
+    );
+
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        extra: vec![(100, "x".to_string())],
+        ..Default::default()
+    });
+    assert!(
+        validate(&p).is_err(),
+        "additional-data sub-tag 100 must fail validation"
+    );
+
+    // Tag 99 is the last emittable unknown tag and stays legitimate.
+    let mut p = valid();
+    p.extra.push((99, "edge".to_string()));
+    assert!(validate(&p).is_ok(), "extra tag 99 is fine");
+    let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.extra, p.extra);
+}

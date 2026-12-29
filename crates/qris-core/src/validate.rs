@@ -154,9 +154,16 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         // past the empty-optional check above. The parser never puts
         // a known sub-tag there; mirror it. Repeated unknown sub-tags
         // stay legitimate: the nested parser preserves them verbatim.
-        for (sub, _) in &slot.extra_sub_tags {
+        for (sub, value) in &slot.extra_sub_tags {
             if matches!(*sub, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
                 errors.push(QrisError::DuplicateTag(*sub));
+            }
+            if *sub > 99 {
+                errors.push(QrisError::InvalidTagValue {
+                    tag: *sub,
+                    value: value.clone(),
+                    reason: "tag must fit the two-digit wire format (00-99)",
+                });
             }
         }
     }
@@ -197,9 +204,16 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         // or smuggles an absent label past the empty-optional check
         // above. Repeated unknown sub-tags stay legitimate, as in the
         // merchant slot.
-        for (sub, _) in &ad.extra {
+        for (sub, value) in &ad.extra {
             if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(sub) {
                 errors.push(QrisError::DuplicateTag(*sub));
+            }
+            if *sub > 99 {
+                errors.push(QrisError::InvalidTagValue {
+                    tag: *sub,
+                    value: value.clone(),
+                    reason: "tag must fit the two-digit wire format (00-99)",
+                });
             }
         }
     }
@@ -214,11 +228,21 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
     // known/unknown split, so the serialised payload would not
     // re-parse. Mirror both here.
     let mut seen_extra_tags: Vec<u8> = Vec::new();
-    for (tag, _) in &payload.extra {
+    for (tag, value) in &payload.extra {
         let known = matches!(*tag, TAG_PAYLOAD_FORMAT | TAG_INITIATION_METHOD)
             || (TAG_MERCHANT_INFO_START..=TAG_CRC).contains(tag);
         if known || seen_extra_tags.contains(tag) {
             errors.push(QrisError::DuplicateTag(*tag));
+        }
+        // Past 99 the tag cannot be emitted in the two-digit wire
+        // format at all: the serialiser refuses it, so validation
+        // must not bless a payload that cannot be serialised.
+        if *tag > 99 {
+            errors.push(QrisError::InvalidTagValue {
+                tag: *tag,
+                value: value.clone(),
+                reason: "tag must fit the two-digit wire format (00-99)",
+            });
         }
         seen_extra_tags.push(*tag);
     }
