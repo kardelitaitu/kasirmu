@@ -51,6 +51,10 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+# Paused-clock cooldown-boundary pins (resilient_tests.rs):
+# start_paused/advance are test-util gated. Dev-only, same idiom as
+# kasirmu-payment.
+tokio = { workspace = true, features = ["test-util"] }
 
 # Declared explicitly (rather than auto-discovered) so the example's inline
 # `#[cfg(test)] mod tests` block stays inside the example target. The AGENTS.md

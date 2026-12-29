@@ -20,10 +20,11 @@
 //! for the life of the process.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use kasirmu_core::Money;
+use tokio::time::Instant;
 
 use crate::error::HalError;
 use crate::traits::edc::{EdcPaymentResult, EdcSettlementResult, EdcTerminal, TerminalStatus};
@@ -98,6 +99,11 @@ impl Default for ResilientEdcConfig {
 struct BreakerState {
     state: CircuitState,
     consecutive_failures: u32,
+    /// On the tokio clock, not `std::time::Instant`: every breaker
+    /// entry point is async and each operation already runs under a
+    /// tokio timeout, so a runtime is always present, and tests can
+    /// pause/advance the clock to pin the cooldown boundary exactly
+    /// instead of sleeping past it in real time.
     opened_at: Option<Instant>,
     probe_in_flight: bool,
     /// Era counter, bumped every time the breaker opens and every time
