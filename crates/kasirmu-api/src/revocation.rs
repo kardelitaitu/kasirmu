@@ -78,6 +78,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{Duration, Instant};
 
 use deadpool_postgres::Pool;
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex as AsyncMutex;
@@ -363,7 +364,9 @@ fn fresh(key: &str) -> Option<Arc<RevocationTable>> {
     let guard = tables();
     guard
         .get(key)
-        .filter(|entry| entry.loaded_at.elapsed() < SNAPSHOT_TTL)
+        .filter(|entry| {
+            deadline_verdict(entry.loaded_at.elapsed(), SNAPSHOT_TTL, Boundary::Exclusive).is_live()
+        })
         .map(|entry| entry.table.clone())
 }
 

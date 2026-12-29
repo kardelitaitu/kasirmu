@@ -22,6 +22,7 @@ next: none | perf: cache avoids per-cart-open SELECT; the mutator clears it so a
 //! `workspace_instance_id` with a 30-second TTL. The cache is invalidated on
 //! workspace switch to force a fresh SELECT from the database.
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use rusqlite::params;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -59,7 +60,12 @@ const MAX_CACHED_LOCATIONS: usize = 1024;
 fn cache_get(workspace_instance_id: &str) -> Option<LocationId> {
     let cache = LOCATION_CACHE.read().ok()?;
     if let Some(entry) = cache.get(workspace_instance_id)
-        && entry.cached_at.elapsed().as_secs() < CACHE_TTL_SECS
+        && deadline_verdict(
+            entry.cached_at.elapsed().as_secs(),
+            CACHE_TTL_SECS,
+            Boundary::Exclusive,
+        )
+        .is_live()
     {
         return Some(entry.location_id.clone());
     }
@@ -70,7 +76,14 @@ fn cache_get(workspace_instance_id: &str) -> Option<LocationId> {
 fn cache_set(workspace_instance_id: &str, location_id: &LocationId) {
     if let Ok(mut cache) = LOCATION_CACHE.write() {
         if cache.len() >= MAX_CACHED_LOCATIONS {
-            cache.retain(|_, entry| entry.cached_at.elapsed().as_secs() < CACHE_TTL_SECS);
+            cache.retain(|_, entry| {
+                deadline_verdict(
+                    entry.cached_at.elapsed().as_secs(),
+                    CACHE_TTL_SECS,
+                    Boundary::Exclusive,
+                )
+                .is_live()
+            });
             if cache.len() >= MAX_CACHED_LOCATIONS {
                 cache.clear();
             }

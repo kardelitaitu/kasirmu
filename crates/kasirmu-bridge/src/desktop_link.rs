@@ -34,6 +34,7 @@ use foundation::desktop_link::{
     consume_settle_delay, http_response, is_transient_accept_error, parse_callback_target,
     request_line_too_long, validate_loopback_bind,
 };
+use foundation::time_verdict::{Boundary, deadline_verdict};
 
 /// The callback shape and browser handoff live in
 /// `foundation::desktop_link` (pure data, no IO); re-exported here so
@@ -198,7 +199,7 @@ impl LoopbackListener {
             if let Ok(outcome) = rx.try_recv() {
                 return Ok(outcome);
             }
-            if Instant::now() >= deadline {
+            if deadline_verdict(Instant::now(), deadline, Boundary::Exclusive).is_expired() {
                 return Err(BridgeError::Internal(
                     "timed out waiting for the browser to return".to_string(),
                 ));

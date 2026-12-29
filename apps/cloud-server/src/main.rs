@@ -62,6 +62,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{Json, Router};
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use rusqlite::Connection;
 use serde::Serialize;
 use tokio::sync::Mutex;
@@ -89,7 +90,9 @@ impl HealthDepthCache {
         let guard = self.0.lock().await;
         guard
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < Self::TTL)
+            .filter(|(at, _)| {
+                deadline_verdict(at.elapsed(), Self::TTL, Boundary::Exclusive).is_live()
+            })
             .map(|(_, count)| *count)
     }
 

@@ -24,6 +24,7 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use foundation::time_verdict::{Boundary, deadline_verdict};
 use rusqlite::Connection;
 use serde::Deserialize;
 use sha2::Digest;
@@ -234,7 +235,14 @@ impl TenantCountCache {
         let guard = self.0.lock().await;
         guard
             .as_ref()
-            .filter(|(at, _)| at.elapsed() < Self::TENANT_COUNT_CACHE_TTL)
+            .filter(|(at, _)| {
+                deadline_verdict(
+                    at.elapsed(),
+                    Self::TENANT_COUNT_CACHE_TTL,
+                    Boundary::Exclusive,
+                )
+                .is_live()
+            })
             .map(|(_, count)| *count)
     }
 
@@ -1184,7 +1192,12 @@ async fn snapshot_handler(
     {
         let guard = entry.read().await;
         if let Some(data) = guard.as_ref()
-            && data.generated_at.elapsed().as_secs() < SNAPSHOT_CACHE_TTL_SECS
+            && deadline_verdict(
+                data.generated_at.elapsed().as_secs(),
+                SNAPSHOT_CACHE_TTL_SECS,
+                Boundary::Exclusive,
+            )
+            .is_live()
         {
             // O-M25: `Bytes::clone` is a refcount bump, not a copy of the
             // response. This is the line that ran on EVERY cache hit.
@@ -1201,7 +1214,12 @@ async fn snapshot_handler(
         // request may have just refreshed the entry while we waited.
         let mut guard = entry.write().await;
         if let Some(data) = guard.as_ref()
-            && data.generated_at.elapsed().as_secs() < SNAPSHOT_CACHE_TTL_SECS
+            && deadline_verdict(
+                data.generated_at.elapsed().as_secs(),
+                SNAPSHOT_CACHE_TTL_SECS,
+                Boundary::Exclusive,
+            )
+            .is_live()
         {
             // Single-flight loser: serves the winner's bytes, refcount only.
             return Ok((data.bytes.clone(), None));
