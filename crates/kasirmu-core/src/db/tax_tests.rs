@@ -2492,3 +2492,70 @@ fn update_tax_rate_default_claim_clears_only_the_rows_own_tier() {
         .unwrap();
     assert_eq!(resolved.id, "r-loc-peer");
 }
+
+/// HAZARD PIN — TAX-DEFAULT-WINDOW-BLIND-01 (P1, ruling needed).
+///
+/// A windowed tenant-global default is authorable today through the
+/// scoped door (and installable by sync pull, whose twins validate
+/// only window well-formedness). The scoped resolver honours the
+/// window: before `effective_from` and from `effective_to` on, the
+/// row prices nothing. `get_default_tax_rate` — the unscoped sale
+/// path's level-3 answer — takes no business date, so it returns
+/// the row regardless of window: an unscoped sale is taxed at a
+/// future or expired rate while a scoped sale on the same day is
+/// not. This pin records that divergence exactly; it must FAIL
+/// (and be rewritten, not deleted) when the ruling lands — an
+/// as-of-taking default door, window-blind-by-design, or refusing
+/// windowed global defaults at authoring.
+#[test]
+fn hazard_windowed_global_default_is_window_blind_unscoped() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_topology(&conn, "ent-a", "loc-a");
+    let future = TaxRateWindow {
+        effective_from: Some("2027-01-01".into()),
+        effective_to: Some("2028-01-01".into()),
+    };
+    let rate = s
+        .create_tax_rate_scoped(
+            "Future VAT",
+            1200,
+            true,
+            false,
+            &TaxRateScope::Global,
+            &future,
+        )
+        .unwrap();
+
+    // Scoped walk: outside the window the row does not exist.
+    assert_eq!(
+        s.resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2026-12-29")
+            .unwrap(),
+        None,
+        "scoped resolver must skip a not-yet-effective global default"
+    );
+    assert_eq!(
+        s.resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2028-01-01")
+            .unwrap(),
+        None,
+        "scoped resolver must skip an expired global default (exclusive end)"
+    );
+    // Inside the window both doors agree.
+    assert_eq!(
+        s.resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2027-06-01")
+            .unwrap()
+            .unwrap()
+            .id,
+        rate.id
+    );
+
+    // HAZARD: the unscoped default door has no date and ignores the
+    // window entirely, so it hands the future/expired rate to any
+    // unscoped sale priced today.
+    let default = s
+        .get_default_tax_rate()
+        .unwrap()
+        .expect("HAZARD: window-blind default door returns the windowed row");
+    assert_eq!(default.id, rate.id);
+    assert_eq!(default.rate_bps, 1200);
+}
