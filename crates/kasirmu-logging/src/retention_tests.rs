@@ -988,14 +988,20 @@ fn sweep_keeps_calendar_impossible_stamps() {
     let apr31 = backdated(&dir, "kasirmu.2026-04-31-00", 90);
     let non_leap = backdated(&dir, "kasirmu.2025-02-29-00", 90);
     let non_digit = backdated(&dir, "kasirmu.abcd-ef-gh-ij", 90);
+    let day_zero = backdated(&dir, "kasirmu.2026-01-00-00", 90);
     let leap = backdated(&dir, "kasirmu.2024-02-29-00", 90);
+    let jan31 = backdated(&dir, "kasirmu.2026-01-31-00", 90);
 
     let report = retainer.run_now();
-    assert_eq!(report.removed, 1, "only the real leap-day log is swept");
-    for kept in [&feb31, &apr31, &non_leap, &non_digit] {
+    assert_eq!(
+        report.removed, 2,
+        "only the real leap-day and Jan-31 logs are swept"
+    );
+    for kept in [&feb31, &apr31, &non_leap, &non_digit, &day_zero] {
         assert!(kept.exists(), "{kept:?} is not an appender log file");
     }
     assert!(!leap.exists(), "a real leap-day log is still swept");
+    assert!(!jan31.exists(), "a Jan-31 log is still swept");
 }
 
 // A remove that fails (read-only directory) is reported with its

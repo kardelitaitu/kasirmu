@@ -433,3 +433,17 @@ fn numbered_credential_pair_fields_are_redacted() {
         "ordinary fields stay: {output:?}"
     );
 }
+
+// Dotted and hyphenated spellings segment like snake_case: a field
+// named `user.password` or `auth-token` (spellings other callsites can
+// produce even though the `event!` macro cannot spell them as idents)
+// is the same credential, and `api.key` is the same pair as `api_key`.
+#[test]
+fn dotted_and_hyphenated_credential_fields_are_redacted() {
+    for name in ["user.password", "auth-token", "api.key", "x.private-key"] {
+        assert!(is_credential_field(name), "{name} must redact");
+    }
+    for name in ["user.name", "shipping", "tokenizer"] {
+        assert!(!is_credential_field(name), "{name} must not redact");
+    }
+}
