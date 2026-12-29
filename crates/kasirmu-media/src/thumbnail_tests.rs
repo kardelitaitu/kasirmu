@@ -156,14 +156,18 @@ fn extreme_aspect_ratios_saturate_at_one_pixel() {
 
 #[test]
 fn non_square_box_preserves_aspect_in_both_orientations() {
-    // 800x600 into a wide 100x10 box: height binds first at 13x9
-    // (integer scale math), never exceeding either box side.
-    let (_out, dims) = generate_thumbnail(&source_image(), ImageDimensions::new(100, 10)).unwrap();
-    assert_eq!(dims, ImageDimensions::new(13, 9));
+    // 800x600 into a wide 100x10 box: height binds first, so the
+    // frame is 13x10 — one side saturates the box, neither exceeds it.
+    let (out, dims) = generate_thumbnail(&source_image(), ImageDimensions::new(100, 10)).unwrap();
+    assert_eq!(dims, ImageDimensions::new(13, 10));
+    let decoded = image::load_from_memory(&out).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (13, 10));
 
     // The same source into a tall 10x100 box: width binds at 10x7.
-    let (_out, dims) = generate_thumbnail(&source_image(), ImageDimensions::new(10, 100)).unwrap();
+    let (out, dims) = generate_thumbnail(&source_image(), ImageDimensions::new(10, 100)).unwrap();
     assert_eq!(dims, ImageDimensions::new(10, 7));
+    let decoded = image::load_from_memory(&out).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (10, 7));
 }
 
 #[test]
@@ -208,5 +212,74 @@ fn huge_max_dimensions_are_refused_before_resizing() {
             matches!(result, Err(MediaError::InvalidDimensions(_))),
             "max {max:?} must be refused"
         );
+    }
+}
+
+#[test]
+fn thumbnail_reported_dimensions_match_the_actual_frame() {
+    // Mutation survivor (resize vs resize_exact): `resize` re-fits the
+    // frame inside the requested box preserving aspect, so a computed
+    // size whose ratio is not exact came back smaller than the
+    // dimensions reported to the caller — wrong variant metadata in
+    // the pipeline. The reported dims must be the frame's dims, fit
+    // the box, and saturate one box side (the documented contract).
+    for (w, h, box_w, box_h, expected) in [
+        (800, 600, 100, 10, (13, 10)),
+        (800, 600, 10, 100, (10, 7)),
+        (2, 3, 10, 10, (6, 10)),
+        (3, 2, 10, 10, (10, 6)),
+        (7, 5, 64, 64, (64, 45)),
+        (5, 7, 64, 64, (45, 64)),
+    ] {
+        let img =
+            image::DynamicImage::ImageRgb8(RgbImage::from_pixel(w, h, image::Rgb([9, 99, 199])));
+        let (thumb, dims) = thumbnail_img(&img, ImageDimensions::new(box_w, box_h)).unwrap();
+        assert_eq!(
+            (dims.width, dims.height),
+            expected,
+            "{w}x{h} into {box_w}x{box_h}"
+        );
+        assert_eq!(
+            (thumb.width(), thumb.height()),
+            expected,
+            "actual frame for {w}x{h} into {box_w}x{box_h}"
+        );
+        assert!(dims.width == box_w || dims.height == box_h);
+    }
+}
+
+#[test]
+fn thumbnail_output_is_jpeg_not_the_source_format() {
+    // Mutation survivor: encoding PNG instead of JPEG passed every
+    // test (dims and non-empty only). Callers store the bytes as a
+    // JPEG thumbnail, so the format itself is the contract.
+    let (out, _dims) = generate_thumbnail(&source_image(), ImageDimensions::new(64, 64)).unwrap();
+    assert_eq!(&out[0..2], &[0xFF, 0xD8]);
+    assert_eq!(image::guess_format(&out).unwrap(), image::ImageFormat::Jpeg);
+}
+
+#[test]
+fn thumbnail_downscale_averages_instead_of_sampling_nearest() {
+    // Mutation survivor: FilterType::Nearest passed on solid sources.
+    // A 1px checkerboard downscaled 2x with the documented Triangle
+    // filter averages to mid-grey; nearest sampling keeps pure
+    // black/white pixels.
+    let img = RgbImage::from_fn(64, 64, |x, y| {
+        if (x + y) % 2 == 0 {
+            image::Rgb([0, 0, 0])
+        } else {
+            image::Rgb([255, 255, 255])
+        }
+    });
+    let frame = image::DynamicImage::ImageRgb8(img);
+    let (thumb, dims) = thumbnail_img(&frame, ImageDimensions::new(32, 32)).unwrap();
+    assert_eq!(dims, ImageDimensions::new(32, 32));
+    for pixel in thumb.to_rgb8().pixels() {
+        for channel in pixel.0 {
+            assert!(
+                (100..=155).contains(&channel),
+                "checkerboard must average to mid-grey, got {pixel:?}"
+            );
+        }
     }
 }
