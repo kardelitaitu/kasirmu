@@ -3563,3 +3563,60 @@ fn failed_load_rollback_is_prompt_with_many_existing_keys() {
         "table-keyed entry restored"
     );
 }
+
+/// The deadline door bounds a loop of `os.date` calls, but one
+/// call in flight cannot be interrupted: measured, a single
+/// `os.date` over 1.25M `%Y` directives ran about 320 ms before
+/// the memory cap stopped it — past the 250 ms hook budget in
+/// one uninterruptible C call, where every other size-scaled
+/// door measured well under budget at the memory cap. The
+/// format's directive count is therefore budgeted before
+/// delegating, like the pattern/sort/move work budgets: over
+/// budget refuses as a catchable Lua error, while a long
+/// literal format (cheap to copy, no directives) and ordinary
+/// date formats keep working.
+#[test]
+fn sandbox_refuses_os_date_with_huge_directive_count() {
+    let lua = runtime();
+    let started = std::time::Instant::now();
+    let result = lua.load_str("local s = os.date(string.rep('%Y', 100000), 0)");
+    let err = result.expect_err("huge-directive os.date must refuse");
+    assert!(
+        err.to_string().contains("os.date refused"),
+        "refusal must name itself, got: {err}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "refusal must be prompt, took {:?}",
+        started.elapsed()
+    );
+    // Catchable, not poisoning: the same script can fall back.
+    let fallback = lua.load_str(
+        "local ok, err = pcall(os.date, string.rep('%Y', 100000), 0) \
+         assert(not ok) \
+         assert(os.date('!%Y-%m-%d', 0) == '1970-01-01')",
+    );
+    assert!(fallback.is_ok(), "refusal must be catchable: {fallback:?}");
+    // Exactly at the budget is admitted; one directive over refuses.
+    let at_cap = lua.load_str(&format!(
+        "local s = os.date(string.rep('%Y', {MAX_OS_DATE_DIRECTIVES}), 0) \
+         assert(#s == {})",
+        MAX_OS_DATE_DIRECTIVES * 4
+    ));
+    assert!(at_cap.is_ok(), "at-cap os.date must work: {at_cap:?}");
+    let over_cap = lua.load_str(&format!(
+        "local s = os.date(string.rep('%Y', {}), 0)",
+        MAX_OS_DATE_DIRECTIVES + 1
+    ));
+    assert!(over_cap.is_err(), "one directive over cap must refuse");
+    // Ordinary use is unaffected: table form, default format,
+    // literal-heavy formats, and escaped percents.
+    let legit = lua.load_str(
+        "assert(os.date('!%Y', 0) == '1970') \
+         local t = os.date('!*t', 0) assert(t.year == 1970 and t.month == 1) \
+         assert(type(os.date()) == 'string') \
+         local lit = os.date(string.rep('x', 100000), 0) assert(#lit == 100000) \
+         assert(os.date('100%%', 0) == '100%')",
+    );
+    assert!(legit.is_ok(), "legitimate os.date use must work: {legit:?}");
+}

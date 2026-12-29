@@ -80,7 +80,11 @@ next: none — crate stable | perf: N/A
 //!   before delegating, so a loop of individually
 //!   cheap-to-start C calls cannot outrun the deadline between
 //!   counting-hook firings (an unguarded `os.date` loop measured
-//!   about 2.1 s past a zero budget).
+//!   about 2.1 s past a zero budget). `os.date` additionally
+//!   budgets its format directive count before delegating: it is
+//!   the one door whose single in-flight call measured past the
+//!   hook budget (about 320 ms for 1.25M directives) before the
+//!   memory cap stopped it.
 //! - **Move range budget**: `table.move` copies element by
 //!   element in C, nils included, over a range no memory cap
 //!   bounds (measured about 310 ms for 10M nils, tens of seconds
@@ -591,6 +595,38 @@ fn install_sort_guard(
     Ok(())
 }
 
+/// Maximum conversion directives (`%` bytes) one `os.date` call
+/// may expand. Each directive runs a `strftime`-class expansion
+/// in C with no Lua instructions for the hook to count, so the
+/// deadline door alone cannot bound a single call: measured,
+/// 500k `%Y` directives took about 145 ms and 1.25M ran about
+/// 320 ms before the memory cap stopped the call — past the
+/// 250 ms hook budget in one uninterruptible call. This cap
+/// bounds one call to roughly 20 ms of that measured cost while
+/// staying orders of magnitude above any real date format (a
+/// full timestamp uses under a dozen directives). Literal text
+/// is not counted: copying it is memory-cap-bounded and cheap
+/// (2 MB of literals measured about 7 ms).
+const MAX_OS_DATE_DIRECTIVES: usize = 65_536;
+
+/// Refuse an `os.date` format whose directive count exceeds
+/// [`MAX_OS_DATE_DIRECTIVES`], as an ordinary Lua error the
+/// plugin can `pcall`-catch and fall back from.
+fn check_os_date_budget(format: &[u8]) -> mlua::Result<()> {
+    let mut directives = 0usize;
+    for &byte in format {
+        if byte == b'%' {
+            directives += 1;
+            if directives > MAX_OS_DATE_DIRECTIVES {
+                return Err(mlua::Error::RuntimeError(format!(
+                    "os.date refused: format exceeds the sandbox budget ({MAX_OS_DATE_DIRECTIVES} directives); use a shorter date format"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Wrap every remaining stdlib C call whose cost scales with a
 /// plugin-controlled input size — the constructors
 /// (`string.format`, `string.rep`, `table.concat`), the string
@@ -618,6 +654,11 @@ fn install_sort_guard(
 /// results pass through untouched, including method syntax
 /// (`("x"):rep(3)` resolves through the same string table) and
 /// multi-return doors (`string.byte`, `table.unpack`).
+/// `os.date` is the one door that also carries a work budget
+/// (see [`MAX_OS_DATE_DIRECTIVES`]): its per-directive cost is
+/// high enough that a single call can outrun the hook budget
+/// before the memory cap stops it, where the other doors
+/// measured well under budget at the cap.
 fn install_deadline_guards(
     lua: &mlua::Lua,
     state: &Arc<Mutex<InvocationState>>,
@@ -651,12 +692,30 @@ fn install_deadline_guards(
             .get(name)
             .map_err(|e| LuaError::Init(e.to_string()))?;
         let state = Arc::clone(state);
+        let is_os_date = library == "os" && name == "date";
         let wrapper = lua
             .create_function(
-                move |_,
+                move |lua,
                       args: mlua::Variadic<mlua::Value>|
                       -> mlua::Result<mlua::Variadic<mlua::Value>> {
                     check_invocation_deadline(&state)?;
+                    if is_os_date {
+                        // A missing/nil format defaults inside the
+                        // real function; a non-string delegates so
+                        // it raises its own type error. Numbers
+                        // coerce the way Lua coerces them.
+                        match args.first() {
+                            Some(mlua::Value::String(format)) => {
+                                check_os_date_budget(&format.as_bytes())?;
+                            }
+                            Some(value) => {
+                                if let Some(format) = coercible_string_bytes(lua, value) {
+                                    check_os_date_budget(&format)?;
+                                }
+                            }
+                            None => {}
+                        }
+                    }
                     original.call(args)
                 },
             )
