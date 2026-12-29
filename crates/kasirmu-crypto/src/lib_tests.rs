@@ -2509,3 +2509,249 @@ fn standard_base64_v1_payload_still_decrypts() {
         "standard-dialect-secret"
     );
 }
+
+/// Property (deterministic, exhaustive over positions): flipping any single
+/// byte of the sealed payload — nonce, ciphertext or tag region — truncating
+/// the payload or the whole envelope at any length, or extending either must
+/// refuse, never return altered plaintext. The pre-existing tamper cases flip
+/// only the final character; a tag check that covered only part of the
+/// payload, or a reader that ignored trailing bytes, would survive those.
+#[test]
+fn every_payload_byte_flip_truncation_and_extension_refuses() {
+    let key = [0x5au8; 32];
+    let plaintext = "tamper-evidence-secret";
+    let sealed = encrypt(plaintext, &key).expect("seal");
+    let (header, payload) = sealed.rsplit_once('.').expect("v2 envelope");
+    let combined = base64_decode(payload).expect("payload decodes");
+    assert_eq!(
+        combined.len(),
+        12 + plaintext.len() + 16,
+        "fixture shape: nonce || ciphertext || tag"
+    );
+
+    let mut failures = Vec::new();
+    for i in 0..combined.len() {
+        for mask in [0x01u8, 0x80] {
+            let mut tampered = combined.clone();
+            tampered[i] ^= mask;
+            let value = format!("{header}.{}", base64_encode(&tampered));
+            if decrypt(&value, &key).is_ok() {
+                failures.push(format!("payload byte {i} flip mask {mask:#04x} opened"));
+            }
+        }
+    }
+    for len in 0..combined.len() {
+        let value = format!("{header}.{}", base64_encode(&combined[..len]));
+        if decrypt(&value, &key).is_ok() {
+            failures.push(format!("payload truncated to {len} bytes opened"));
+        }
+    }
+    for extra in [0x00u8, 0xff] {
+        let mut extended = combined.clone();
+        extended.push(extra);
+        let value = format!("{header}.{}", base64_encode(&extended));
+        if decrypt(&value, &key).is_ok() {
+            failures.push(format!("payload extended with {extra:#04x} opened"));
+        }
+    }
+    // String-level truncation at every length and extension of the envelope.
+    for len in 0..sealed.len() {
+        if decrypt(&sealed[..len], &key).is_ok() {
+            failures.push(format!("envelope truncated to {len} chars opened"));
+        }
+    }
+    for suffix in ["A", "=", ".extra", " "] {
+        if decrypt(&format!("{sealed}{suffix}"), &key).is_ok() {
+            failures.push(format!("envelope extended with {suffix:?} opened"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "tampered envelopes must refuse, but: {}",
+        failures.join("; ")
+    );
+}
+
+/// Property (deterministic, exhaustive over single-character edits): no
+/// one-character substitution, deletion or insertion in the v2 header
+/// (brand, separators, version, key id) may demote a sealed row to legacy
+/// plaintext in a passthrough family. Demotion is worse than a wrong read:
+/// the passthrough reader hands the corrupted envelope back as the credential
+/// itself, and a rotation sweep would seal over the corrupted string,
+/// destroying the row it was meant to migrate. The pre-existing cases cover
+/// a brand-letter substitution only; separator, version and non-alphanumeric
+/// brand corruptions take different parse paths.
+#[test]
+fn single_char_header_corruptions_never_demote_to_legacy_plaintext() {
+    if master_key_from_env_checked().is_err() {
+        return; // ambient malformed key: writers refuse; covered by the env-process suite
+    }
+    let sealed = encrypt_smtp_at_rest("header-secret").expect("seal");
+    let header_end = sealed.rfind('.').expect("payload separator");
+    assert!(
+        sealed[..header_end].starts_with("kasirmu.v2."),
+        "fixture precondition: v2 header, got {sealed}"
+    );
+
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for pos in 0..=header_end {
+        let original = sealed.as_bytes()[pos] as char;
+        for replacement in ['x', '-', '0', '.'] {
+            if replacement != original {
+                let mut value = sealed.clone();
+                value.replace_range(pos..pos + 1, &replacement.to_string());
+                cases.push((
+                    format!("substitute {original:?} at {pos} with {replacement:?}"),
+                    value,
+                ));
+            }
+        }
+        let mut deleted = sealed.clone();
+        deleted.remove(pos);
+        cases.push((format!("delete {original:?} at {pos}"), deleted));
+        for inserted in ['x', '-', '0', '.'] {
+            let mut value = sealed.clone();
+            value.insert(pos, inserted);
+            cases.push((format!("insert {inserted:?} at {pos}"), value));
+        }
+    }
+    assert!(cases.len() > 200, "edit census must be exhaustive");
+
+    let mut failures = Vec::new();
+    for (label, value) in &cases {
+        if decrypt_smtp_at_rest(value).is_ok() {
+            failures.push(format!("{label}: passthrough reader returned {value:?}"));
+        }
+        if survey_envelope(value) == EnvelopeSurvey::LegacyPlaintext {
+            failures.push(format!("{label}: surveyed as legacy plaintext"));
+        }
+        match rewrap_resumable(AtRestFamily::SmtpAtRest, value) {
+            Ok(RewrapOutcome::Unreadable) => {}
+            other => failures.push(format!("{label}: rewrap outcome {other:?}, not Unreadable")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "single-char header corruptions must refuse, but: {}",
+        failures.join("; ")
+    );
+}
+
+/// Roundtrip identity across payload sizes and content classes: empty,
+/// block-boundary lengths, a large value, and strings carrying NUL, control
+/// characters and multi-byte Unicode. The pre-existing roundtrips use short
+/// ASCII values only, so an empty-plaintext or boundary-length defect in the
+/// nonce/tag framing would not be observed.
+#[test]
+fn roundtrip_identity_across_sizes_and_content_classes() {
+    let key = [0x11u8; 32];
+    let mut plaintexts: Vec<String> = [0usize, 1, 15, 16, 17, 31, 32, 33, 255, 1024, 65_536]
+        .iter()
+        .map(|&size| "x".repeat(size))
+        .collect();
+    plaintexts.push("\0\0leading and embedded\0nul".to_string());
+    plaintexts.push("line one\nline two\r\n\ttabbed".to_string());
+    plaintexts.push("caf\u{e9} \u{1f510} combining e\u{301} \u{65e5}\u{672c}\u{8a9e}".to_string());
+    plaintexts.push("kasirmu.v2.not-an-envelope".to_string());
+
+    for plaintext in &plaintexts {
+        let sealed = encrypt(plaintext, &key).expect("seal");
+        assert_ne!(&sealed, plaintext, "sealed form must not be the plaintext");
+        assert_eq!(
+            decrypt(&sealed, &key).expect("open"),
+            *plaintext,
+            "roundtrip must be identity for {} bytes",
+            plaintext.len()
+        );
+    }
+
+    // The empty plaintext through a public family: the sealed form is a
+    // 28-byte nonce+tag payload and must read back as empty, not as legacy
+    // passthrough of the envelope.
+    if master_key_from_env_checked().is_ok() {
+        let sealed = encrypt_sync_api_key("").expect("seal empty");
+        assert_eq!(decrypt_sync_api_key(&sealed).expect("open empty"), "");
+    }
+}
+
+/// Nonce freshness at volume: 128 seals of one plaintext under one key must
+/// carry 128 distinct nonces (and therefore distinct envelopes). The
+/// pre-existing case compares two seals; this pins the property a broken or
+/// counter-reset RNG seam would violate at scale. GCM nonce reuse under one
+/// key leaks the plaintext XOR and the authentication key.
+#[test]
+fn many_seals_of_one_plaintext_use_distinct_nonces() {
+    let key = [0x42u8; 32];
+    let mut nonces = std::collections::HashSet::new();
+    let mut envelopes = std::collections::HashSet::new();
+    for _ in 0..128 {
+        let sealed = encrypt("same-secret", &key).expect("seal");
+        let payload = sealed.rsplit('.').next().expect("payload segment");
+        let combined = base64_decode(payload).expect("payload decodes");
+        nonces.insert(combined[..12].to_vec());
+        envelopes.insert(sealed);
+    }
+    assert_eq!(nonces.len(), 128, "every seal must draw a fresh nonce");
+    assert_eq!(envelopes.len(), 128, "every envelope must be distinct");
+}
+
+/// Cross-context refusal, exhaustively over families: a row sealed under one
+/// family's legacy derivation must not open under any other family's —
+/// including the licence family the domain-distinctness census omits — and
+/// flipping any single byte of the sealing key must refuse. A domain or
+/// closure mix-up that made two families share a key would otherwise surface
+/// only as a credential transplant between columns.
+#[test]
+fn a_row_sealed_for_one_family_opens_under_no_other_family_or_near_key() {
+    use AtRestFamily::*;
+    let families = [
+        SyncApiKey,
+        SyncTerminalSecret,
+        PgSyncPassword,
+        RateApiKey,
+        LanPsk,
+        LocalApiSecret,
+        SmtpAtRest,
+        ProfileAtRest,
+        CloudExportAtRest,
+        PaymentGatewayAtRest,
+        LicenseApiKey,
+        WebhookSecret,
+        LanTlsKey,
+    ];
+    let keys: Vec<[u8; 32]> = families
+        .iter()
+        .map(|family| {
+            let (domain, legacy) = family.derivation();
+            legacy(domain)
+        })
+        .collect();
+
+    let mut failures = Vec::new();
+    for (i, family) in families.iter().enumerate() {
+        let sealed = encrypt("transplant-secret", &keys[i]).expect("seal");
+        assert_eq!(
+            decrypt(&sealed, &keys[i]).expect("own family opens"),
+            "transplant-secret"
+        );
+        for (j, other) in families.iter().enumerate() {
+            if i != j && decrypt(&sealed, &keys[j]).is_ok() {
+                failures.push(format!("{family:?} row opened under {other:?}"));
+            }
+        }
+        for byte in 0..32 {
+            let mut near_key = keys[i];
+            near_key[byte] ^= 0x01;
+            if decrypt(&sealed, &near_key).is_ok() {
+                failures.push(format!(
+                    "{family:?} row opened with key byte {byte} flipped"
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "cross-context opens must refuse, but: {}",
+        failures.join("; ")
+    );
+}

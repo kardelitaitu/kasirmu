@@ -1774,8 +1774,17 @@ fn parse_envelope(value: &str) -> EnvelopeParse<'_> {
     };
     let digit_len = rest.bytes().take_while(u8::is_ascii_digit).count();
     if digit_len == 0 {
-        // e.g. a legacy password starting "kasirmu.vault…": not ours.
-        return EnvelopeParse::NotEnvelope;
+        // e.g. a legacy password starting "kasirmu.vault…": not ours. But a
+        // value still carrying the full key-id/payload shape behind a
+        // corrupted version segment ("kasirmu.vx.…", "kasirmu.v.…") is a
+        // damaged envelope, not a password: demoting it would hand the
+        // corrupted string back as the credential in a passthrough family
+        // and let a rotation sweep seal over the row.
+        return if looks_like_corrupted_envelope(value) {
+            EnvelopeParse::Malformed
+        } else {
+            EnvelopeParse::NotEnvelope
+        };
     }
     let (digits, after) = rest.split_at(digit_len);
     let Some(body) = after.strip_prefix('.') else {
@@ -1805,29 +1814,72 @@ fn parse_envelope(value: &str) -> EnvelopeParse<'_> {
     }
 }
 
-/// Loose envelope shape with a possibly-corrupted brand segment; see
+/// Loose envelope shape with a possibly-corrupted header; see
 /// [`parse_envelope`].
+///
+/// The recognition bar is the part of the envelope a single-character
+/// corruption cannot plausibly fake: a 16-lowercase-hex key-id segment and a
+/// base64url payload segment past the nonce+tag floor, preceded by a
+/// version-ish segment and a brand segment of at least three characters.
+/// The brand and version segments themselves are judged loosely — any
+/// characters, an extra or missing separator, a merged brand/version — so
+/// corrupting one header character (substituting, deleting or inserting)
+/// cannot demote the row to legacy plaintext. A legacy credential colliding
+/// with the whole key-id/payload shape is not a plausible typed password;
+/// the three-character brand floor keeps short lookalikes
+/// (`ab.v2.<key-id>.<payload>`) on the legacy side, as before.
 fn looks_like_corrupted_envelope(value: &str) -> bool {
-    let mut parts = value.split('.');
-    let (Some(brand), Some(version), Some(key_id), Some(payload), None) = (
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-        parts.next(),
-    ) else {
-        return false;
-    };
-    brand.len() >= 3
-        && brand.bytes().all(|b| b.is_ascii_alphabetic())
-        && version.len() >= 2
-        && version.starts_with('v')
-        && version[1..].bytes().all(|b| b.is_ascii_digit())
-        && key_id.len() == 16
-        && key_id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        && looks_like_v1_ciphertext(payload)
+    fn key_id_shape(segment: &str) -> bool {
+        segment.len() == 16
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+    fn version_shape(segment: &str) -> bool {
+        // "v2", "v02", "x2", "-2", "02", "2", "v", "vx", "v-2", "-v2", …
+        // but not a word: at most four characters, alphanumeric or '-',
+        // and carrying a digit or the version 'v'.
+        segment.is_empty()
+            || (segment.len() <= 4
+                && segment
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && (segment.bytes().any(|b| b.is_ascii_digit()) || segment.starts_with('v')))
+    }
+
+    let parts: Vec<&str> = value.split('.').collect();
+    // Window form: <brand…>.<version>.<key-id>.<payload>[.…]. The brand may
+    // itself contain a corrupted separator, so it is every segment before
+    // the version segment, joined; only its length is judged.
+    for i in 1..parts.len().saturating_sub(2) {
+        if version_shape(parts[i])
+            && key_id_shape(parts[i + 1])
+            && looks_like_v1_ciphertext(parts[i + 2])
+        {
+            let brand_len: usize =
+                parts[..i].iter().map(|part| part.len()).sum::<usize>() + (i - 1);
+            if brand_len >= 3 {
+                return true;
+            }
+        }
+    }
+    // Merged form: the brand/version separator itself was corrupted or
+    // deleted, leaving <brand><version>.<key-id>.<payload> in three
+    // segments. Judge the alphanumeric skeleton of the head segment: a
+    // version tail ("…v<digits>") behind a stem of at least three.
+    if parts.len() == 3 && key_id_shape(parts[1]) && looks_like_v1_ciphertext(parts[2]) {
+        let head: Vec<u8> = parts[0].bytes().filter(u8::is_ascii_alphanumeric).collect();
+        for (index, byte) in head.iter().enumerate() {
+            if *byte == b'v'
+                && index >= 3
+                && index + 1 < head.len()
+                && head[index + 1..].iter().all(u8::is_ascii_digit)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn unsupported_version_error(version: u32) -> CryptoError {
