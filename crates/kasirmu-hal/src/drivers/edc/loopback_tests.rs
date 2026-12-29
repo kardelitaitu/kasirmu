@@ -701,3 +701,38 @@ async fn from_address_known_scenarios_still_parse() {
     let t = LoopbackEdcTerminal::from_address("loopback://paper");
     assert_eq!(t.status().await.unwrap(), TerminalStatus::PaperError);
 }
+
+/// Capture and refund answer for the transaction they were addressed
+/// to, not for whatever attempt happened most recently. A capture
+/// result naming a different sale's id sends the caller reconciling
+/// (and later refunding or reprinting) against the wrong transaction;
+/// void and the unsuccessful refund/void arms already echo the
+/// addressed id, and the mock twin's capture does too.
+#[tokio::test]
+async fn capture_and_refund_name_the_addressed_transaction() {
+    let t = LoopbackEdcTerminal::new();
+    let authorised = t
+        .authorize(idr(15000), Some("INV-1"))
+        .await
+        .expect("approves");
+    // An intervening sale moves the attempt counter past the
+    // authorisation, so an attempts-derived id names this sale.
+    let other = t.sale(idr(20000), None).await.expect("approves");
+    assert_ne!(other.transaction_id.as_deref(), Some(authorised.as_str()));
+
+    let captured = t.capture(&authorised).await.expect("captures");
+    assert!(captured.success);
+    assert_eq!(
+        captured.transaction_id.as_deref(),
+        Some(authorised.as_str()),
+        "capture must name the transaction it captured"
+    );
+
+    let refunded = t.refund(&authorised, None).await.expect("refund answers");
+    assert!(refunded.success);
+    assert_eq!(
+        refunded.transaction_id.as_deref(),
+        Some(authorised.as_str()),
+        "refund must name the transaction it refunded"
+    );
+}

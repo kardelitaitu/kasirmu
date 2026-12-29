@@ -369,6 +369,19 @@ impl LoopbackEdcTerminal {
         }
     }
 
+    /// An approved result for a transaction the caller addressed by id
+    /// (capture, refund): the result names THAT transaction, never an
+    /// attempts-derived id, which after any intervening sale names a
+    /// different charge and sends reconciliation/refund/reprint
+    /// against the wrong transaction. Void and the unsuccessful arms
+    /// already echo the addressed id; this keeps the approved arms
+    /// consistent with them.
+    fn approved_for(&self, transaction_id: &str) -> EdcPaymentResult {
+        let mut result = self.approved(self.attempts.load(Ordering::SeqCst));
+        result.transaction_id = Some(transaction_id.to_owned());
+        result
+    }
+
     /// The shared outcome logic for a charge, so `authorize` and any caller
     /// cannot disagree about what a scripted behaviour means.
     fn result(&self) -> Result<EdcPaymentResult, HalError> {
@@ -493,7 +506,7 @@ impl EdcTerminal for LoopbackEdcTerminal {
         // A capture with no authorisation fails closed, because capturing a
         // transaction that does not exist is how a sale gets charged twice.
         require_id("capture", transaction_id)?;
-        Ok(self.approved(self.attempts.load(Ordering::SeqCst)))
+        Ok(self.approved_for(transaction_id))
     }
 
     async fn refund(
@@ -510,7 +523,7 @@ impl EdcTerminal for LoopbackEdcTerminal {
         // declines, faults, times out or truncates must not report the
         // money as returned.
         match self.next_behaviour() {
-            EdcBehaviour::Approve => Ok(self.approved(self.attempts.load(Ordering::SeqCst))),
+            EdcBehaviour::Approve => Ok(self.approved_for(transaction_id)),
             EdcBehaviour::Decline { reason } => Ok(unsuccessful(transaction_id, reason)),
             EdcBehaviour::TimeoutAfterCharge => Err(HalError::Timeout(30_000)),
             EdcBehaviour::TruncatedResponse => Err(HalError::Protocol(
