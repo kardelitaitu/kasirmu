@@ -17860,3 +17860,33 @@ The door keeps its own gate: it is called directly by the committed suite withou
 No coverage delta (the wrapper bodies still need a real AppHandle), but the tree is no longer red for this reason and the canonical pair can run again.
 
 Commit: fix(authz): gate the local-api wrappers where the registration sweep can see it.
+
+## Round 344 - a real regression: a lapsed paid row could purge the audit log
+
+Goal round 81. The app-lib coverage run aborted on setup_daemons_tests::audit_retention_tier_non_active_status_skips_the_sweep:
+
+  assertion failed: status "grace_period" must not authorise the purge-all sweep
+  left: Some(Free)   right: None
+
+This one was NOT a stale fixture. The test's own comment argues the hazard precisely: a paid row that lapses projects its tier DOWN to Free (ADR-81 D4: the server's unsigned status verdict can only narrow), while the status column still reads grace_period. Free's audit_retention_days() is None, which in this codebase means "no retention entitlement - purge everything". So the pairing tier=Free + status=grace_period is exactly a lapsed paying tenant whose audit log is about to be deleted under the free rule.
+
+### Root cause
+
+crates/kasirmu-core/src/subscription.rs:1136 returned Active for ANY recognised status when the tier was Free ("Free is active forever"), BEFORE the paid-row logic that distinguishes grace from active. The grace_period verdict therefore collapsed to Active, audit_retention_tier read the row as a coherent active Free row, and authorised the sweep at free retention.
+
+### Repair (production change, fail-closed)
+
+The Free branch now requires the row to SAY active:
+
+  if tier == Free {
+      if status.eq_ignore_ascii_case("active") { Active } else { Grace }
+  }
+
+Grace still grants operational entitlements (add-ons flow), so a lapsing tenant keeps working; only Active may rest a retention window. That is the distinction the retention guard was written against, restored at the source instead of patched in the daemon.
+
+### Verified
+
+- setup_daemons_tests::audit_retention_* : 4/4 green (free row purges, tampered row skips, missing row skips, non-active statuses skip including grace_period).
+- kasirmu-core subscription suite: 173/173; entitlements suite: 19/19 - the change did not disturb the broader lifecycle contracts.
+
+Commit: fix(subscription): keep a lapsed paid row out of the free retention rule.

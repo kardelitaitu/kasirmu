@@ -1132,9 +1132,20 @@ impl TenantSubscription {
             "grace_period" | "active" => {}
             _ => return SubscriptionLifecycleState::Unavailable,
         }
-        // Free is active forever (same semantics as is_within_grace_period).
+        // Free is active forever - but only while the row SAYS active. A Free
+        // row carrying grace_period is not a Free subscriber: it is a LAPSED
+        // PAID row, whose tier projects down to Free (ADR-81 D4) while the
+        // server grace verdict still stands. Reading that pairing as Active
+        // let a temporary lapse authorise free-tier retention rules - the
+        // audit sweep would purge the whole log under the "Free keeps nothing"
+        // entitlement. Grace is the operational state (add-ons still flow);
+        // Active is the only state a retention window may rest on.
         if self.tier == SubscriptionTier::Free {
-            return SubscriptionLifecycleState::Active;
+            return if self.status.trim().eq_ignore_ascii_case("active") {
+                SubscriptionLifecycleState::Active
+            } else {
+                SubscriptionLifecycleState::Grace
+            };
         }
         if self.trial_lapsed_or_unreadable_at(now) {
             return SubscriptionLifecycleState::Expired;
