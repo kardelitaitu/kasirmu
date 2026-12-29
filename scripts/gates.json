@@ -2559,6 +2559,7 @@
           "updater compat self-test",
           "updater key from seed self-test",
           "quota coverage self-test",
+          "rust cov preflight self-test",
           "selftest sweep self-test"
         ]
       }

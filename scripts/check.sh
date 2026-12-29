@@ -1550,6 +1550,14 @@ step "ci python pin self-test" "node scripts/checks/check-ci-python-pin.mjs --se
 # reasoning: docs/records/findings/audit-open-findings.md, finding GI-4.
 step "quota coverage self-test" "bash scripts/verify/verify-quota-coverage.sh --self-test" bash scripts/verify/verify-quota-coverage.sh --self-test
 
+# The rust-cov preflight itself is operator-run -- no step here runs its cargo
+# suites -- but its service-URL parse decides which endpoint "proves" a
+# service lane reachable, and a mis-parse probes the wrong endpoint and
+# reports a dark lane green (measured 2026-12-29: a query value containing
+# @host:port won over the authority). Only the parse/refusal self-test is
+# wired; normal mode stays a manual pre-flight before a coverage pair.
+step "rust cov preflight self-test" "bash scripts/verify/verify-rust-cov-preflight.sh --self-test" bash scripts/verify/verify-rust-cov-preflight.sh --self-test
+
 # The two SQLite maintenance scripts carry a --self-test each, because the defect
 # they guard is invisible on the documented (relative-path) invocation: a
 # sqlite3 .backup destination embedded in a dot-command is NOT path-translated by
