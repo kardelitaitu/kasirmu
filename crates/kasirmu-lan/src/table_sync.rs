@@ -121,6 +121,23 @@ pub struct TableLeaseTracker {
     leases: HashMap<String, TableLease>,
 }
 
+/// True when both stamps parse as RFC 3339 and `earlier` names the
+/// strictly earlier instant. Stamps are ordered as instants, never as
+/// text: an offset spelling (`09:30+07:00` = 02:30Z) sorts after a
+/// later UTC stamp lexically. An unparseable stamp on either side
+/// proves no ordering, so it answers false and the caller keeps its
+/// pre-existing behaviour rather than wedging a lease behind a stamp
+/// no producer in this system mints.
+fn stamp_is_before(earlier: &str, later: &str) -> bool {
+    match (
+        foundation::timestamp::parse_stamp(earlier),
+        foundation::timestamp::parse_stamp(later),
+    ) {
+        (Some(a), Some(b)) => a < b,
+        _ => false,
+    }
+}
+
 impl TableLeaseTracker {
     /// Create a new empty tracker.
     #[must_use]
@@ -145,6 +162,16 @@ impl TableLeaseTracker {
     /// doors already apply. When no live lease conflicts, the refusal
     /// `Err` carries an already-expired lease naming the request, so
     /// it can never be mistaken for an active hold.
+    ///
+    /// A claim from the holder stamped strictly before the live
+    /// lease's `acquired_at` is a stale replay from a prior epoch
+    /// (the client uplink queue survives reconnects, so a queued
+    /// frame can land after the terminal re-claimed the table) and
+    /// is refused with the live lease, leaving cart and expiry
+    /// untouched. Both stamps come from the same terminal's clock,
+    /// so ordering them needs no cross-terminal clock agreement.
+    /// An equal stamp is the heartbeat-resend shape and still
+    /// renews; a newer stamp replaces the lease wholesale.
     #[allow(clippy::result_large_err)] // see the comment inside
     pub fn try_acquire(
         &mut self,
@@ -186,6 +213,19 @@ impl TableLeaseTracker {
         {
             return Err(existing.clone());
         }
+        if let Some(existing) = self.leases.get(&lock.table_id)
+            && existing.terminal_id == lock.terminal_id
+            && stamp_is_before(&lock.acquired_at, &existing.acquired_at)
+        {
+            tracing::warn!(
+                table_id = %lock.table_id,
+                terminal_id = %lock.terminal_id,
+                acquired_at = %lock.acquired_at,
+                current_acquired_at = %existing.acquired_at,
+                "refusing a stale table lease claim replayed from a prior epoch"
+            );
+            return Err(existing.clone());
+        }
         // LANTBL-LEASE-TTL-UNBOUNDED-01: the TTL arrives from the wire (see
         // `MAX_REMOTE_LEASE_TTL_MS`) and is clamped before it becomes an expiry. The
         // clamped value is what the lease reports, so a caller comparing
@@ -223,10 +263,28 @@ impl TableLeaseTracker {
     }
 
     /// Release a lease if held by the given terminal.
+    ///
+    /// A release stamped strictly before the live lease's
+    /// `acquired_at` belongs to a prior epoch: redelivered after
+    /// the holder re-claimed the table (the client uplink queue
+    /// survives reconnects), it must not evict the newer lease and
+    /// free the table mid-edit. Same-terminal stamps, so ordering
+    /// them needs no cross-terminal clock agreement; an equal or
+    /// later stamp releases as before.
     pub fn release(&mut self, release: &TableLockReleased) -> bool {
         if let Some(existing) = self.leases.get(&release.table_id)
             && existing.terminal_id == release.terminal_id
         {
+            if stamp_is_before(&release.released_at, &existing.acquired_at) {
+                tracing::warn!(
+                    table_id = %release.table_id,
+                    terminal_id = %release.terminal_id,
+                    released_at = %release.released_at,
+                    current_acquired_at = %existing.acquired_at,
+                    "refusing a stale table lease release replayed from a prior epoch"
+                );
+                return false;
+            }
             self.leases.remove(&release.table_id);
             return true;
         }
