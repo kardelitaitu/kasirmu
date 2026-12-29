@@ -1138,3 +1138,34 @@ fn get_latest_trims_a_padded_as_of_date() {
         assert_eq!(found.rate_millionths, 920_000);
     }
 }
+
+#[test]
+fn list_latest_same_to_currency_pairs_do_not_shadow_each_other() {
+    // Survivor: dropping the inner subquery's from_currency condition
+    // passed every test, because no fixture had two pairs sharing a
+    // to_currency. Without it, the newest row for the shared target
+    // wins for BOTH pairs and the other pair vanishes from the
+    // latest-rates list consumers convert with.
+    let conn = fresh();
+    let repo = CurrencyRepository::new(&conn);
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "GBP", "826", "Pound", 2, "\u{a3}");
+    repo.create_exchange_rate("USD", "EUR", 900_000, "ecb", "2026-06-01")
+        .unwrap();
+    repo.create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-06-28")
+        .unwrap();
+    // Same to_currency, different from_currency, newest date overall.
+    repo.create_exchange_rate("GBP", "EUR", 1_170_000, "ecb", "2026-07-15")
+        .unwrap();
+    let rows = repo.list_latest_exchange_rates().unwrap();
+    assert_eq!(rows.len(), 2, "one row per pair, shared target or not");
+    let usd = rows.iter().find(|r| r.from_currency == "USD").unwrap();
+    assert_eq!(
+        usd.rate_millionths, 920_000,
+        "USD pair keeps its own latest"
+    );
+    assert_eq!(usd.effective_date, "2026-06-28");
+    let gbp = rows.iter().find(|r| r.from_currency == "GBP").unwrap();
+    assert_eq!(gbp.rate_millionths, 1_170_000);
+}
