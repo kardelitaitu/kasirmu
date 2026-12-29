@@ -74,6 +74,11 @@ mod lan_raw_event;
 /// as `lan_raw_event`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
 mod lan_table_lease;
+/// Table-status announcement decisions (announce only transitions this
+/// store applied), kept out of `setup_lan` so they are testable (same
+/// reason as `lan_crdt`: `setup_lan` is `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod lan_table_status;
 /// Sync-URL derivation from the attested origin, kept out of
 /// `app_setup` so it is testable (same reason as `lan_identity`:
 /// `app_setup` is `cfg(not(test))`).
