@@ -95,6 +95,45 @@ fn audit_retention_tier_missing_row_skips_the_sweep() {
     assert_eq!(audit_retention_tier(&store), None);
 }
 
+#[test]
+fn audit_retention_tier_non_active_status_skips_the_sweep() {
+    // The row status is the server UNSIGNED lifecycle verdict
+    // (ADR-81 D4): it can only narrow the effective tier, and every
+    // narrowing verdict -- paused, canceled, revoked, expired --
+    // projects a paid row to Free. Free window is purge-everything,
+    // so treating that projection as a genuine Free row would let a
+    // temporary pause (or a hand-edited status column) irreversibly
+    // delete the whole audit log. An unrecognised status is the same
+    // refusal (unreadable data), and grace_period on a Free
+    // projection is incoherent -- Free has no grace window; that
+    // pairing is what a lapsed paid row projects to. Only a coherent
+    // active Free row may authorise the purge-all sweep; skipping
+    // merely delays deletion to a later tick. Mirrors the mobile
+    // twin fixed in 0f61a9581.
+    for status in [
+        "paused",
+        "canceled",
+        "revoked",
+        "expired",
+        "grace_period",
+        "not-a-real-status",
+    ] {
+        let conn = provisioned_db();
+        conn.execute(
+            "UPDATE tenant_subscription SET status = ?1 WHERE tenant_id = 'default'",
+            rusqlite::params![status],
+        )
+        .unwrap();
+        let store = kasirmu_core::db::Store::new(&conn);
+
+        assert_eq!(
+            audit_retention_tier(&store),
+            None,
+            "status {status:?} must not authorise the purge-all sweep"
+        );
+    }
+}
+
 #[tokio::test]
 async fn daemon_interval_missed_ticks_are_skipped_not_burst() {
     // A desktop asleep with the lid closed stops polling for hours.
