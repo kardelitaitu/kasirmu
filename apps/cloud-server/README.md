@@ -72,7 +72,7 @@ a `CloudServerConfig`.
   non-terminal (a later signed settlement is late-paid).
 - **Refunded Stripe/Square money never finalizes the full sale.** Paid
   Stripe (`charge.captured`/`payment_intent.succeeded`) and Square
-  (`payment.updated`, COMPLETED) events are compared net of refunds —
+  (`payment.created`/`payment.updated`, COMPLETED) events are compared net of refunds —
   collected amount minus `amount_refunded` / `refunded_money.amount` —
   against the issued payment row, so a charge captured then refunded (fully
   or partly) before delivery, or a post-refund Square update still reading
@@ -108,6 +108,22 @@ a `CloudServerConfig`.
   blocks a delayed gross paid/completed delivery from finalizing.
   Inquiry states (`warning_*`, `INQUIRY_*`) and won/prevented disputes
   withdraw no money and record nothing.
+- **A gateway reference naming more than one sale never finalizes.**
+  `gateway_reference` has no uniqueness constraint, so the Stripe/Square sale
+  lookup takes `DISTINCT (sale, tenant, amount, currency)` rows: no match is a
+  404, a read failure is a 500, and more than one distinct match is a
+  retryable 500 that finalizes neither sale and records no processed event —
+  removing the duplicate payment row lets a provider redelivery finalize the
+  real sale. Duplicate rows for the same sale and amount (sync replay of one
+  tender) collapse and stay unambiguous.
+- **`finalize_sale` is enqueued once per sale, not once per event.** Distinct
+  paid events for one payment (Stripe `charge.captured` +
+  `payment_intent.succeeded`, Square `payment.created` + `payment.updated`, a
+  Midtrans settlement after a Stripe capture) each carry their own event id,
+  so an existing `finalize_sale` queue row for the same tenant and sale
+  payload (rows are retained 90 days) makes a later enqueue a no-op success.
+  Fully concurrent Postgres deliveries can both pass the check; the SQLite
+  arm is atomic under the connection lock.
 - **Stale Stripe subscription events never move the plan.** Plan-changing
   events carry an applied-event watermark per tenant (the event `created`
   second); an older redelivery is accepted as `stale_event` with the plan
