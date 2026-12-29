@@ -546,7 +546,7 @@ pub async fn get_workspace_instance_scoped(
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let dto = Store::new(&db).get_workspace_instance(&instance_id, Some(&session.user_id))?;
     if dto.store_id != session.store_id
-        || !sub.allows_workspace_type(&dto.type_key)
+        || !sub.allows_workspace_type_for_connection(&db, &dto.type_key)
         || assignment.is_some_and(|a| !a.matches_scope(Some(&dto.store_id), Some(&dto.type_key)))
     {
         return Err(BridgeError::PermissionDenied(
@@ -796,7 +796,9 @@ pub async fn recover_workspace_instances_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    let effective = sub.effective_tier();
+    // Ledger time (store DB): rollback must not restore paid-tier
+    // instances, nor spare surplus ones from suspension.
+    let effective = sub.effective_tier_for_connection(&db);
     let restored = store.auto_recover_instances(&target, &effective)?;
     tracing::info!(
         store_id = %target,
@@ -842,7 +844,9 @@ pub async fn suspend_surplus_workspace_instances_scoped(
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let store = Store::new(&db);
-    let effective = sub.effective_tier();
+    // Ledger time (store DB): rollback must not restore paid-tier
+    // instances, nor spare surplus ones from suspension.
+    let effective = sub.effective_tier_for_connection(&db);
     let suspended = store.suspend_surplus_instances(&target, &effective)?;
     tracing::info!(
         store_id = %target,

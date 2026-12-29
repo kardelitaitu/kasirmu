@@ -1613,6 +1613,67 @@ async fn s20a_register_second_distinct_device_hits_the_free_quota() {
     assert_eq!(terminals[0].device_id, "dev-a20");
 }
 
+/// The terminal quota tier is judged at STORE ledger time, not the
+/// wall clock: a Plus row expired 7 days ago is inside its 14-day
+/// grace on the wall clock (2 registers), but the store ledger 40
+/// days ahead proves grace lapsed, so the Free cap (1) applies and
+/// the second distinct device refuses.
+#[tokio::test]
+async fn register_judges_terminal_quota_at_store_ledger_time() {
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+    {
+        let expiry = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE tenant_subscription SET tier_key = 'plus', status = 'active', \
+                 expires_at = ?1 WHERE tenant_id = 'default'",
+                rusqlite::params![expiry],
+            )
+            .unwrap();
+    }
+    {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        let ledger_now = (chrono::Utc::now() + chrono::Duration::days(40)).to_rfc3339();
+        db.execute(
+            "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at) \
+             VALUES ('s-ledger', 'completed', 1000, 'USD', 1, ?1, ?1)",
+            rusqlite::params![ledger_now],
+        )
+        .unwrap();
+    }
+    register_terminal_scoped(
+        &ctx,
+        &register,
+        slice5_register_args("POS-A", "dev-ledger-a"),
+    )
+    .await
+    .unwrap();
+    s20a_assert_core_kind(
+        register_terminal_scoped(
+            &ctx,
+            &register,
+            slice5_register_args("POS-B", "dev-ledger-b"),
+        )
+        .await,
+        kasirmu_core::CoreErrorKind::SubscriptionLimitExceeded,
+        "second distinct device after ledger-proven grace lapse",
+    );
+    assert_eq!(
+        list_terminals_scoped(&ctx, &read).await.unwrap().len(),
+        1,
+        "the quota refusal wrote nothing"
+    );
+}
+
 #[tokio::test]
 async fn s20a_terminal_ghost_doors_carry_typed_kinds_and_preserve_the_row() {
     // Every ghost door answers its typed kind (NotFound for a

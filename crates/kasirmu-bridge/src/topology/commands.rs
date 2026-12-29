@@ -838,7 +838,8 @@ pub async fn apply_topology_diff(
         let subscription = TenantSubscription::load(&global_db, "default")?
             .ok_or_else(|| BridgeError::Internal("default tenant subscription not found".into()))?;
         subscription.verify_signature()?;
-        subscription.effective_tier()
+        // Ledger time: rollback must not re-grant the paid warehouse cap.
+        subscription.effective_tier_for_connection(&global_db)
     };
     validate_warehouse_quota(&diagram_nodes, &effective_tier)?;
     validate_warehouse_capacity(

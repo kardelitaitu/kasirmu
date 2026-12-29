@@ -2262,6 +2262,67 @@ async fn s25a_create_refuses_at_the_free_product_quota() {
     );
 }
 
+/// The product quota tier is judged at STORE ledger time, not the
+/// wall clock: a Plus row expired 7 days ago is inside its 14-day
+/// grace on the wall clock (cap 500), but the store ledger 40 days
+/// ahead proves grace lapsed, so the Free cap (200) applies.
+/// `validate_clock_rollback` reads the GLOBAL ledger, which trading
+/// does not advance, so it cannot substitute for this judgement.
+#[tokio::test]
+async fn create_judges_product_quota_at_store_ledger_time() {
+    let expiry = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+    let bridge = s25a_manager_bridge(&format!(
+        "UPDATE tenant_subscription SET tier_key = 'plus', status = 'active', \
+         expires_at = '{expiry}' WHERE tenant_id = 'default';"
+    ));
+    let ctx = bridge.ctx();
+    {
+        let conn = bridge.db_manager().open_store("store-1").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE seq(n) AS (
+                 SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 200
+             )
+             INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+             SELECT 'p-ledger-' || n, 'LEDGER-QUOTA-' || n, 'Quota ' || n, 100, 'USD',
+                    '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'
+             FROM seq;",
+        )
+        .unwrap();
+        let ledger_now = (chrono::Utc::now() + chrono::Duration::days(40)).to_rfc3339();
+        db.execute(
+            "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at) \
+             VALUES ('s-ledger', 'completed', 1000, 'USD', 1, ?1, ?1)",
+            rusqlite::params![ledger_now],
+        )
+        .unwrap();
+    }
+    let err = create_scoped(
+        &ctx,
+        "manager-token",
+        &create_args("SKU-LEDGER-OVERQUOTA", 0),
+    )
+    .await
+    .expect_err("ledger-proven grace lapse must apply the Free product cap");
+    assert!(
+        matches!(
+            err,
+            BridgeError::Core {
+                sub_kind: kasirmu_core::CoreErrorKind::SubscriptionLimitExceeded,
+                ..
+            }
+        ),
+        "quota refusal is SubscriptionLimitExceeded, got {err:?}"
+    );
+    assert!(
+        lookup_product_by_sku(&ctx, "manager-token", "SKU-LEDGER-OVERQUOTA")
+            .await
+            .unwrap()
+            .is_none(),
+        "the over-quota product is not planted"
+    );
+}
+
 #[tokio::test]
 async fn s25a_broken_tax_rates_table_refuses_create_and_update_atomically() {
     let bridge = seeded_cost_gate_bridge();

@@ -988,6 +988,47 @@ async fn s28d_enqueue_subscription_gates_refuse_without_queueing() {
     }
 }
 
+/// The enqueue read-only lock is judged at ledger time, not the
+/// wall clock: a Plus row expired 7 days ago is inside its 14-day
+/// grace on the wall clock (writable), but the ledger 40 days ahead
+/// proves grace lapsed, so enqueue refuses as read-only and queues
+/// nothing. This door has no `validate_clock_rollback` on its path.
+#[tokio::test]
+async fn enqueue_judges_read_only_lock_at_ledger_time() {
+    let bridge = crate::testing::TestBridge::new();
+    let token = bridge.token_granting(permissions::SYNC_MANAGE).await;
+    let ctx = bridge.ctx();
+    {
+        let expiry = (chrono::Utc::now() - chrono::Duration::days(7)).to_rfc3339();
+        let ledger_now = (chrono::Utc::now() + chrono::Duration::days(40)).to_rfc3339();
+        let conn = ctx.db.lock().await;
+        conn.execute(
+            "UPDATE tenant_subscription SET tier_key = 'plus', status = 'active', \
+             expires_at = ?1 WHERE tenant_id = 'default'",
+            rusqlite::params![expiry],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, target_type, target_id, details, outcome, created_at) \
+             VALUES ('aud-ledger', 'user-ledger', 'login', 'user', 'user-ledger', '{}', 'success', ?1)",
+            rusqlite::params![ledger_now],
+        )
+        .unwrap();
+    }
+    let err = enqueue_offline_scoped(&ctx, off15_args("complete_sale", None, None), &token)
+        .await
+        .expect_err("ledger-proven grace lapse must lock the register read-only");
+    assert!(
+        format!("{err:?}").contains("read-only"),
+        "the refusal must name the read-only lock, got {err:?}"
+    );
+    assert_eq!(
+        pending_offline_count_scoped(&ctx, &token).await.unwrap(),
+        0,
+        "nothing may queue behind the read-only lock"
+    );
+}
+
 fn s28d_assert_store_lock_internal<T>(door: &str, result: Result<T, BridgeError>) {
     match result {
         Err(BridgeError::Internal(message)) => {

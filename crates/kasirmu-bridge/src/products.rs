@@ -511,8 +511,12 @@ pub async fn create_scoped(
             .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
         let store = Store::new(&db);
 
+        // Ledger time (store DB): `validate_clock_rollback` above reads
+        // the global ledger, which trading does not advance, so the
+        // quota tier itself must be judged against the store ledger or
+        // a rolled-back clock re-grants the paid cap after grace lapse.
         store.enforce_product_quota(
-            &Entitlements::from_subscription(&sub, UsageCounts::default()).tier,
+            &Entitlements::from_subscription_for_connection(&sub, &db, UsageCounts::default()).tier,
         )?;
 
         let currency: kasirmu_core::Currency = args
