@@ -23,6 +23,7 @@ use axum::http::Method;
 use axum::middleware::Next;
 use axum::response::Response;
 
+use crate::api_key_auth::ApiKeyMarker;
 use crate::auth::ApiTokenClaims;
 
 /// One observed mutating API request.
@@ -40,10 +41,9 @@ pub struct ApiWriteEvent {
     pub terminal_id: Option<String>,
     /// Named API key id (ADR-87 D5) when the write was authenticated
     /// by an API key, so the audit row names the key itself and not
-    /// only its display label. `None` for JWT writes. Population
-    /// from claims lands with the key verifier (sub-slice 4B); the
-    /// field and the sink's details writing land first (4D) so the
-    /// shape is pinned before anything fills it.
+    /// only its display label. `None` for JWT writes. Populated from
+    /// the [`ApiKeyMarker`](crate::api_key_auth::ApiKeyMarker)
+    /// extension the combined auth door inserts (sub-slice 4B).
     pub key_id: Option<String>,
     /// The id of the row the write CREATED, when the response carried one.
     ///
@@ -86,6 +86,10 @@ pub async fn audit_middleware(
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let claims = req.extensions().get::<ApiTokenClaims>().cloned();
+    let key_id = req
+        .extensions()
+        .get::<ApiKeyMarker>()
+        .map(|marker| marker.key_id.clone());
     let watch = is_write(&method) && path.starts_with("/api/v1/");
 
     let response = next.run(req).await;
@@ -103,8 +107,7 @@ pub async fn audit_middleware(
             status,
             token_label: claims.as_ref().map(|c| c.sub.clone()),
             terminal_id: claims.as_ref().and_then(|c| c.terminal_id.clone()),
-            // 4B populates this from the synthesized key claims.
-            key_id: None,
+            key_id,
             resource_id,
         });
         return response;

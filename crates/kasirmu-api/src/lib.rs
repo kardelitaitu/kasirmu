@@ -48,6 +48,7 @@ next: none | perf: N/A
 
 /// JWT auth middleware and token generation.
 pub mod api_audit;
+pub mod api_key_auth;
 pub mod auth;
 /// Network-door limits (body/timeout/concurrency/header/connection
 /// ceilings, admin-before-body gate) shared by every mount.
@@ -340,6 +341,22 @@ pub fn router(state: AppState) -> Router {
     router_with_openapi(state, None, None)
 }
 
+/// Optional mount configuration for [`router_with_options`]: the
+/// pre-built OpenAPI document, the write-audit sink, and named API
+/// key auth (ADR-87 D4). `api_keys: None` is a JWT-only mount —
+/// cloud and standalone — where `kasir_` bearers refuse as
+/// `invalid_token`; the desktop local API passes a verifier bound
+/// to the store it serves.
+#[derive(Default)]
+pub struct RouterOptions {
+    /// Pre-built OpenAPI document served at `GET /api/openapi.json`.
+    pub openapi_json: Option<serde_json::Value>,
+    /// Write-audit sink (desktop local API; see [`api_audit`]).
+    pub audit: Option<std::sync::Arc<dyn api_audit::AuditSink>>,
+    /// Named API key auth for this mount, when it accepts keys.
+    pub api_keys: Option<api_key_auth::ApiKeyAuth>,
+}
+
 /// [`router`] with an optional pre-built OpenAPI document served
 /// publicly at `GET /api/openapi.json`, and an optional write-audit
 /// sink (desktop local API; see [`api_audit`]).
@@ -355,6 +372,28 @@ pub fn router_with_openapi(
     openapi_json: Option<serde_json::Value>,
     audit: Option<std::sync::Arc<dyn api_audit::AuditSink>>,
 ) -> Router {
+    router_with_options(
+        state,
+        RouterOptions {
+            openapi_json,
+            audit,
+            api_keys: None,
+        },
+    )
+}
+
+/// [`router_with_openapi`] with the full [`RouterOptions`], including
+/// named API key auth (ADR-87 D4, sub-slice 4B). The protected
+/// surface's auth layer is the combined door
+/// ([`api_key_auth::combined_auth_middleware`]): `kasir_` bearers go
+/// to the mount's key verifier, everything else delegates to the JWT
+/// middleware unchanged.
+pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
+    let RouterOptions {
+        openapi_json,
+        audit,
+        api_keys,
+    } = options;
     let cors = build_cors(&state.cors_origins);
     let multi_tenant = state.multi_tenant;
     // Slim middleware state: one Arc clone per protected request instead
@@ -549,8 +588,11 @@ pub fn router_with_openapi(
     };
 
     let protected = protected.layer(middleware::from_fn_with_state(
-        auth_state,
-        auth::auth_middleware_with_state,
+        api_key_auth::CombinedAuthState {
+            jwt: auth_state,
+            keys: api_keys,
+        },
+        api_key_auth::combined_auth_middleware,
     ));
 
     Router::new()
