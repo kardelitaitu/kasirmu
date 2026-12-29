@@ -201,37 +201,27 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/loyalty.rs:209), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE loyalty_tiers SET name = ?1, min_points = ?2, points_per_unit ="
     },
-    "crates/kasirmu-core/src/db/memos.rs:384:.execute": {
+    "crates/kasirmu-core/src/db/memos.rs:386:.execute": {
       "fn": "fn stop_memo",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/memo.rs:607), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE memos SET status = 'stopped', stopped_at = ?2, stopped_by = ?3,"
     },
-    "crates/kasirmu-core/src/db/memos.rs:455:.execute": {
+    "crates/kasirmu-core/src/db/memos.rs:469:.execute": {
       "fn": "fn mark_recipient_delivered",
       "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
       "sql": "UPDATE memo_recipients SET delivery_status = 'delivered', delivered_at"
     },
-    "crates/kasirmu-core/src/db/memos.rs:480:.execute": {
+    "crates/kasirmu-core/src/db/memos.rs:494:.execute": {
       "fn": "fn acknowledge_memo",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/memo.rs:428), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE memo_recipients SET delivery_status = 'acknowledged', delivered"
     },
-    "crates/kasirmu-core/src/db/memos.rs:500:.execute": {
-      "fn": "fn sweep_expired",
-      "note": "no production call site anywhere in the walked population, measured 2026-12-14: nothing ungated runs today, and whoever wires the first caller has to open the transaction there. 1 uncovered write(s) in this fn, so the shape (single) is unchanged by wiring one up.",
-      "sql": "UPDATE memos SET status = 'expired', updated_at = ?2 WHERE tenant_id ="
-    },
-    "crates/kasirmu-core/src/db/memos.rs:516:.execute": {
-      "fn": "fn sweep_all_expired",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/desktop-tauri/src/setup_daemons.rs:163, apps/mobile-tauri/src/setup_daemons.rs:62), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
-      "sql": "UPDATE memos SET status = 'expired', updated_at = ?1 WHERE status = 'p"
-    },
-    "crates/kasirmu-core/src/db/memos.rs:532:.execute": {
+    "crates/kasirmu-core/src/db/memos.rs:574:.execute": {
       "fn": "fn sweep_ended_to_archived",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/desktop-tauri/src/setup_daemons.rs:170, apps/mobile-tauri/src/setup_daemons.rs:69), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "UPDATE memos SET status = 'archived', archived_at = ?1, updated_at = ?"
     },
-    "crates/kasirmu-core/src/db/memos.rs:563:.execute": {
+    "crates/kasirmu-core/src/db/memos.rs:604:.execute": {
       "fn": "fn sweep_expired_archives",
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/desktop-tauri/src/setup_daemons.rs:180, apps/mobile-tauri/src/setup_daemons.rs:78), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM memos WHERE status = 'archived' AND archived_at IS NOT NUL"
