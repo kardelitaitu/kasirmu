@@ -34,10 +34,17 @@ use crate::local_api::{self, ApiKeyMount, LocalApiRotateResult, LocalApiStatus, 
 use crate::state::AppState;
 use kasirmu_core::permissions;
 
-/// Resolve the local image store directory (same layout as
+/// Read the image store directory resolved at startup (same layout as
 /// `commands::products_images`: `app_cache_dir()/images`).
-fn image_dir_for(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
-    crate::setup_local_api::resolve_local_api_image_dir(app.path().app_cache_dir())
+///
+/// Carried on [`AppState`] instead of computed from an `AppHandle`: the
+/// resolution keeps its refusal reason as data, so a relative or failed cache
+/// dir surfaces the cause verbatim, and the four Settings toggle wrappers stay
+/// drivable under `MockRuntime` where a real handle cannot be built.
+fn image_dir_for(state: &AppState) -> Result<PathBuf, AppError> {
+    state
+        .local_api_image_dir
+        .clone()
         .map_err(AppError::Internal)
 }
 
@@ -422,7 +429,6 @@ pub async fn local_api_status_scoped(
 pub async fn local_api_set_enabled_scoped(
     session_token: String,
     enabled: bool,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
     // The registered wrapper gates BEFORE the door body. The door gates too
@@ -434,7 +440,7 @@ pub async fn local_api_set_enabled_scoped(
         let session = state.resolve_session(&session_token)?;
         require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     }
-    set_enabled_door(&state, &session_token, enabled, || image_dir_for(&app)).await
+    set_enabled_door(&state, &session_token, enabled, || image_dir_for(&state)).await
 }
 
 /// Door body of `local_api_set_enabled_scoped`: session + `settings:edit`
@@ -469,7 +475,6 @@ async fn set_enabled_door(
 pub async fn local_api_set_port_scoped(
     session_token: String,
     port: u16,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
     // The registered wrapper gates BEFORE the door body. The door gates too
@@ -481,7 +486,7 @@ pub async fn local_api_set_port_scoped(
         let session = state.resolve_session(&session_token)?;
         require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     }
-    set_port_door(&state, &session_token, port, || image_dir_for(&app)).await
+    set_port_door(&state, &session_token, port, || image_dir_for(&state)).await
 }
 
 /// Door body of `local_api_set_port_scoped` (see `set_enabled_door`).
@@ -556,7 +561,6 @@ async fn authorize_store_target(
 pub async fn local_api_set_store_scoped(
     session_token: String,
     store_id: String,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
     // The registered wrapper gates BEFORE the door body. The door gates too
@@ -568,7 +572,7 @@ pub async fn local_api_set_store_scoped(
         let session = state.resolve_session(&session_token)?;
         require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     }
-    set_store_door(&state, &session_token, &store_id, || image_dir_for(&app)).await
+    set_store_door(&state, &session_token, &store_id, || image_dir_for(&state)).await
 }
 
 /// Door body of `local_api_set_store_scoped` (see `set_enabled_door`):
@@ -608,7 +612,6 @@ async fn set_store_door(
 #[specta::specta]
 pub async fn local_api_rotate_secret_scoped(
     session_token: String,
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiRotateResult, AppError> {
     // See local_api_set_enabled_scoped: the wrapper carries the visible gate
@@ -618,7 +621,7 @@ pub async fn local_api_rotate_secret_scoped(
         let session = state.resolve_session(&session_token)?;
         require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
     }
-    rotate_secret_door(&state, &session_token, || image_dir_for(&app)).await
+    rotate_secret_door(&state, &session_token, || image_dir_for(&state)).await
 }
 
 /// Door body of `local_api_rotate_secret_scoped` (see

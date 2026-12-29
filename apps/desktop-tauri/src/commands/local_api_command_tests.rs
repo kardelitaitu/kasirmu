@@ -2301,3 +2301,188 @@ async fn key_wrappers_create_list_revoke_and_revoke_all() {
         "revoke-all must leave no live key: {after:?}"
     );
 }
+
+// ── the Settings toggle wrappers, now that they carry no AppHandle ──
+
+/// A state wired the way startup wires it: a private store root, a real image
+/// dir resolved into the field, a free loopback port and two sessions (owner
+/// with settings:read+edit, lite with none).
+async fn toggle_app() -> (
+    tauri::App<tauri::test::MockRuntime>,
+    u16,
+    kasirmu_test_support::ScratchDir,
+) {
+    let scratch = kasirmu_test_support::ScratchDir::new("kasirmu-local-api-toggle");
+    let tmp = scratch.path().to_path_buf();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::Settings::set(&conn, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+    conn.execute_batch(
+        "INSERT OR REPLACE INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-owner', 'Owner', 'All grants', '[\"settings:read\",\"settings:edit\"]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('role-lite', 'Lite', 'No grants', '[]', '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');
+         INSERT OR REPLACE INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner', 'owner', 'hash', 'Owner', 'role-owner', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z'),
+            ('user-lite', 'lite', 'hash', 'Lite', 'role-lite', 1, '2026-08-01T00:00:00.000Z', '2026-08-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let mut state = AppState::for_test_with_conn(conn);
+    state.db_manager =
+        platform_core::StoreDatabaseManager::new(tmp.clone(), kasirmu_core::migrations::ALL);
+    state.local_api_image_dir = Ok(tmp.join("images"));
+    for (token, user, role) in [
+        ("owner-token", "user-owner", "role-owner"),
+        ("lite-token", "user-lite", "role-lite"),
+    ] {
+        state.session_store.write().unwrap().insert(
+            token.into(),
+            kasirmu_core::session::SessionContext::new(
+                user.into(),
+                role.into(),
+                "term-1".into(),
+                "store-1".into(),
+                "inst-1".into(),
+                "admin".into(),
+                None,
+                0,
+            ),
+        );
+    }
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    (app, port, scratch)
+}
+
+#[tokio::test]
+async fn set_enabled_wrapper_binds_stops_and_gates() {
+    let (app, port, _scratch) = toggle_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let started = local_api_set_enabled_scoped("owner-token".into(), true, state.clone())
+        .await
+        .expect("the owner may start the loopback API");
+    assert!(started.enabled && started.running);
+    assert_eq!(
+        started.base_url.as_deref(),
+        Some(format!("http://127.0.0.1:{port}/api/v1").as_str()),
+        "the wrapper must serve the configured port"
+    );
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_ok(),
+        "the wrapper's server must actually answer"
+    );
+
+    // A caller without SETTINGS_EDIT is refused before anything binds, and an
+    // unknown session is its own refusal (sign in again, not ask a manager).
+    let lite = local_api_set_enabled_scoped("lite-token".into(), true, state.clone()).await;
+    assert!(
+        matches!(lite, Err(AppError::PermissionDenied(_))),
+        "settings:edit gates the toggle: {lite:?}"
+    );
+    let ghost = local_api_set_enabled_scoped("ghost-token".into(), true, state.clone()).await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)));
+
+    let stopped = local_api_set_enabled_scoped("owner-token".into(), false, state.clone())
+        .await
+        .unwrap();
+    assert!(!stopped.enabled && !stopped.running);
+    assert!(
+        reqwest::get(format!("http://127.0.0.1:{port}/api/v1/health"))
+            .await
+            .is_err(),
+        "a disabled server must stop answering"
+    );
+}
+
+#[tokio::test]
+async fn set_enabled_wrapper_surfaces_the_unresolved_image_dir() {
+    // local_api_app relies on the for_test default field: Err("no app cache dir
+    // in this test runtime"). The owner passes the gate and must then get that
+    // cause verbatim — not a silent start with no image root.
+    let app = local_api_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let refused = local_api_set_enabled_scoped("local-api-token".into(), true, state.clone()).await;
+    match refused {
+        Err(AppError::Internal(message)) => assert!(
+            message.contains("no app cache dir"),
+            "the refusal must name the missing cache dir: {message}"
+        ),
+        other => panic!("an unresolved image dir is an internal refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn set_port_and_set_store_wrappers_validate_without_an_app_handle() {
+    let (app, port, _scratch) = toggle_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    for bad in [80u16, 1023, 0] {
+        let refused = local_api_set_port_scoped("owner-token".into(), bad, state.clone()).await;
+        match refused {
+            Err(AppError::Invalid(message)) => assert!(
+                message.contains("port must be between 1024 and 65535"),
+                "a privileged/zero port names the range: {message}"
+            ),
+            other => panic!("port {bad} must be refused, got {other:?}"),
+        }
+    }
+    // While stopped, a valid port is persisted for the next enable/boot.
+    let moved = local_api_set_port_scoped("owner-token".into(), port, state.clone())
+        .await
+        .expect("a valid port must persist");
+    assert!(!moved.running);
+    assert_eq!(moved.port, port);
+
+    // Store selection: an unknown store is refused; the empty reset targets the
+    // primary location (fresh_db seeds none, so it is reported as unknown too).
+    let unknown =
+        local_api_set_store_scoped("owner-token".into(), "ghost-store".into(), state.clone()).await;
+    assert!(
+        matches!(unknown, Err(AppError::Invalid(_))),
+        "an unregistered store must refuse: {unknown:?}"
+    );
+
+    let lite =
+        local_api_set_store_scoped("lite-token".into(), "store-1".into(), state.clone()).await;
+    assert!(matches!(lite, Err(AppError::PermissionDenied(_))));
+}
+
+#[tokio::test]
+async fn rotate_secret_wrapper_rotates_and_gates() {
+    let (app, _port, _scratch) = toggle_app().await;
+    let state = app.state::<crate::state::AppState>();
+
+    let before = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    let rotated = local_api_rotate_secret_scoped("owner-token".into(), state.clone())
+        .await
+        .expect("the owner may rotate the API secret");
+    assert!(!rotated.status.running);
+    let after = {
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    assert_ne!(
+        before, after,
+        "rotation must replace the stored secret, not re-serve it"
+    );
+    assert_eq!(
+        rotated.revoked_api_keys, 0,
+        "no named keys exist yet, so none transition"
+    );
+
+    let lite = local_api_rotate_secret_scoped("lite-token".into(), state.clone()).await;
+    assert!(
+        matches!(lite, Err(AppError::PermissionDenied(_))),
+        "rotation needs settings:edit: {lite:?}"
+    );
+}

@@ -18020,3 +18020,20 @@ The ADR-87 D5 key doors were already driven through their `*_door` bodies, but t
 **Measured (filtered llvm-cov, `commands::local_api::tests`):** local_api.rs 444/569 = 78.0% -> **499/569 = 87.7%** (+55 lines — the wrapper gates plus the lifecycle arms they pull in; notably more than the wrapper bodies themselves, because a gate that passes reaches the run/enable paths).
 
 Lesson: **the registered wrapper is the door the census grades**, and a suite that only calls the private `*_door` body leaves the wrapper's own gate dark while the ledger says the door is gated. Drive the public function too whenever it takes no AppHandle.
+
+### Round 353 — the image-dir seam: the four Settings toggle wrappers lose their AppHandle
+
+The last four `local_api_*` wrappers (`set_enabled`, `set_port`, `set_store`, `rotate_secret`) each took a concrete `tauri::AppHandle` only to compute `app_cache_dir()/images` for the server's image root. Same wall as the diagnostics doors: `AppHandle<MockRuntime>` cannot satisfy it, so the wrappers — the registered surface, and the only place the visible SETTINGS_EDIT gate lives — stayed dark.
+
+**Production:** `AppState` gains `pub local_api_image_dir: Result<PathBuf, String>`, resolved once in `AppState::new` through the existing `resolve_local_api_image_dir` guard. Unlike the media root, the refusal is carried as **data**, not dropped: the wrapper surfaces the exact cause (`app cache dir \"...\" is not absolute…`), which matters because this directory is both served and written. `image_dir_for` becomes a state read; all four wrappers drop the `app` parameter. `verify-ipc-parity.py`: `IPC parity: OK`.
+
+**Tests (4 new, local_api::tests 48 -> 52):**
+
+- `set_enabled_wrapper_binds_stops_and_gates` — owner starts the loopback server on the configured port, `/health` answers, lite is `PermissionDenied` before any bind, ghost is `InvalidSession`, and a disable actually stops the listener.
+- `set_enabled_wrapper_surfaces_the_unresolved_image_dir` — with the for_test default `Err` in the field, the owner passes the gate and gets the missing-cache-dir cause verbatim instead of a silent start with no image root.
+- `set_port_and_set_store_wrappers_validate_without_an_app_handle` — ports 0/80/1023 name the 1024..=65535 range, a valid port persists while stopped, an unregistered store refuses, and lite cannot switch stores.
+- `rotate_secret_wrapper_rotates_and_gates` — the stored secret is replaced (not re-served), no named keys exist so none transition, and lite is refused.
+
+**Measured (filtered llvm-cov, `commands::local_api::tests`):** local_api.rs 499/569 = 87.7% -> **548/567 = 96.6%** (+49 lines; denominator -2 from the removed parameters). The file is done — the remaining 19 dark lines are decorators and signature lines.
+
+Lesson: three seams in a row (`media_cache_dir`, `log_dir`+`logo_picker`, `local_api_image_dir`) all came from the same anti-pattern — **an `app.path()` lookup inside a command body**. Carrying the resolved value on the state is the uniform repair; whether the refusal is an `Option`, a `Result`, or a closure depends on what the door must tell the user.

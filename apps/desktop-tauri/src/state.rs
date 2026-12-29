@@ -217,6 +217,13 @@ pub struct AppState {
     /// guessing a path when it is absent.
     pub logo_picker: Option<LogoPicker>,
 
+    /// Image directory the local REST API may serve and write
+    /// (`app_cache_dir()/images`), or the refusal reason when that resolution
+    /// was relative or failed. Resolved once at startup so the four Settings
+    /// toggle wrappers do not each need a concrete `AppHandle`; the refusal is
+    /// carried as data so the command can surface it verbatim.
+    pub local_api_image_dir: Result<PathBuf, String>,
+
     /// Path to the SQLite database file (for diagnostics + `kasirmu-cli` reuse).
     pub db_path: PathBuf,
 
@@ -586,6 +593,8 @@ impl AppState {
         let media_cache_dir = resolve_media_cache_dir(Some(app.path().app_cache_dir()));
         let log_dir = resolve_log_dir(app.path().app_log_dir()).ok();
         let logo_picker = Some(tauri_logo_picker(app));
+        let local_api_image_dir =
+            crate::setup_local_api::resolve_local_api_image_dir(app.path().app_cache_dir());
 
         Ok(Self {
             db,
@@ -595,6 +604,7 @@ impl AppState {
             media_cache_dir,
             log_dir,
             logo_picker,
+            local_api_image_dir,
             db_path,
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
@@ -1253,6 +1263,7 @@ impl AppState {
             media_cache_dir: None,
             log_dir: None,
             logo_picker: None,
+            local_api_image_dir: Err("no app cache dir in this test runtime".to_string()),
             db_path: ":memory:".into(),
             scanner_cancel: Mutex::new(None),
             kernel: Mutex::new(Kernel::new()),
