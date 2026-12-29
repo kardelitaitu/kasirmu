@@ -3762,22 +3762,29 @@ async fn square_completed_payment_with_refund_never_finalizes_the_full_sale() {
         let conn = state.db.lock().await;
         seed_payment(&conn, "pmt_square_refunded", "sale-square-refunded");
     }
-    // Seeded payment row is 1000 USD.
-    for (event_id, refunded_money) in [
+    // Seeded payment row is 1000 USD. The first delivery is blocked
+    // by the net-amount gate and records refund evidence as terminal
+    // for the payment, so later deliveries for the same payment are
+    // refused as refunded before the amount gate.
+    for (event_id, expected_reason, refunded_money) in [
         (
             "evt_sq_full_refund",
+            "amount_currency_mismatch",
             r#","refunded_money":{"amount":1000,"currency":"USD"}"#,
         ),
         (
             "evt_sq_partial_refund",
+            "refunded",
             r#","refunded_money":{"amount":400,"currency":"USD"}"#,
         ),
         (
             "evt_sq_refund_malformed",
+            "refunded",
             r#","refunded_money":{"amount":"1000","currency":"USD"}"#,
         ),
         (
             "evt_sq_refund_foreign",
+            "refunded",
             r#","refunded_money":{"amount":400,"currency":"EUR"}"#,
         ),
     ] {
@@ -3789,15 +3796,20 @@ async fn square_completed_payment_with_refund_never_finalizes_the_full_sale() {
         let (status, json) = post_square_event(&state, &payload, &signature).await;
         assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
         assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
-        assert_eq!(json["reason"], "amount_currency_mismatch", "{event_id}");
+        assert_eq!(json["reason"], expected_reason, "{event_id}");
     }
     assert_eq!(finalize_queue_count(&state).await, 0);
 
     // An explicit zero refund is the ordinary completed payment and
-    // still finalizes.
+    // still finalizes -- on a fresh payment, since the payment above
+    // is terminally refunded.
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_square_zero_refund", "sale-square-zero-refund");
+    }
     let created_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let payload = format!(
-        r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_sq_zero_refund","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_refunded","object":{{"payment":{{"id":"pmt_square_refunded","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}},"refunded_money":{{"amount":0,"currency":"USD"}}}}}}}}}}"#
+        r#"{{"merchant_id":"m_001","type":"payment.updated","event_id":"evt_sq_zero_refund","created_at":"{created_at}","data":{{"type":"payment","id":"pmt_square_zero_refund","object":{{"payment":{{"id":"pmt_square_zero_refund","status":"COMPLETED","amount_money":{{"amount":1000,"currency":"USD"}},"refunded_money":{{"amount":0,"currency":"USD"}}}}}}}}}}"#
     );
     let signature = square_signature(payload.as_bytes(), url, secret);
     let (status, json) = post_square_event(&state, &payload, &signature).await;
@@ -3894,4 +3906,147 @@ async fn stripe_refund_seen_before_delayed_paid_event_never_finalizes() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["status"], "accepted");
     assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+#[tokio::test]
+async fn square_refund_seen_before_delayed_completed_payment_never_finalizes() {
+    // Square twin of the Stripe refund-terminal fix: delivery order
+    // is not guaranteed. A `refund.created`/`refund.updated` event
+    // names its payment only inside `object.refund.payment_id`
+    // (`data.id` is the refund id), and a delayed gross
+    // `payment.updated` COMPLETED delivery created before the refund
+    // carries no `refunded_money`/`refund_ids` for the net gate to
+    // see. The same holds when the first delivery is a post-refund
+    // `payment.updated` (blocked by the net gate) or one carrying
+    // `refund_ids` with no readable `refunded_money`. Refund evidence
+    // for a payment is terminal for finalizing its sale. A refund
+    // that explicitly FAILED/REJECTED moved no money and is not
+    // evidence.
+    let secret = "sq0csp-refund-terminal-key";
+    let url = "https://example.com/api/webhooks/square";
+    let state = test_state_with_square(secret, url);
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pmt_sq_refund_first", "sale-sq-refund-first");
+        seed_payment(&conn, "pmt_sq_refunded_update", "sale-sq-refunded-update");
+        seed_payment(&conn, "pmt_sq_refund_ids_only", "sale-sq-refund-ids-only");
+        seed_payment(&conn, "pmt_sq_failed_refund", "sale-sq-failed-refund");
+        seed_payment(&conn, "pmt_sq_unrelated_paid", "sale-sq-unrelated-paid");
+    }
+    // Seeded payment rows are 1000 USD.
+    let created_at = || chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    // Refund event first: data.id is the refund, payment_id inside.
+    let payload = serde_json::json!({
+        "merchant_id": "m_001", "type": "refund.updated",
+        "event_id": "evt_sq_refund_first", "created_at": created_at(),
+        "data": {"type": "refund", "id": "rfnd_first", "object": {"refund": {
+            "id": "rfnd_first", "payment_id": "pmt_sq_refund_first",
+            "status": "COMPLETED",
+            "amount_money": {"amount": 1000, "currency": "USD"},
+        }}},
+    })
+    .to_string();
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // Post-refund payment update first (net gate blocks it), and a
+    // payment update carrying refund_ids but no refunded_money.
+    for (event_id, payment_id, extra) in [
+        (
+            "evt_sq_refunded_update_first",
+            "pmt_sq_refunded_update",
+            serde_json::json!({"refunded_money": {"amount": 400, "currency": "USD"}}),
+        ),
+        (
+            "evt_sq_refund_ids_only_first",
+            "pmt_sq_refund_ids_only",
+            serde_json::json!({"refund_ids": ["rfnd_ids_only"]}),
+        ),
+    ] {
+        let mut payment = serde_json::json!({
+            "id": payment_id, "status": "COMPLETED",
+            "amount_money": {"amount": 1000, "currency": "USD"},
+        });
+        payment
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let payload = serde_json::json!({
+            "merchant_id": "m_001", "type": "payment.updated",
+            "event_id": event_id, "created_at": created_at(),
+            "data": {"type": "payment", "id": payment_id,
+                     "object": {"payment": payment}},
+        })
+        .to_string();
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let (status, json) = post_square_event(&state, &payload, &signature).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // A failed refund moved no money: not terminal evidence.
+    let payload = serde_json::json!({
+        "merchant_id": "m_001", "type": "refund.updated",
+        "event_id": "evt_sq_refund_failed", "created_at": created_at(),
+        "data": {"type": "refund", "id": "rfnd_failed", "object": {"refund": {
+            "id": "rfnd_failed", "payment_id": "pmt_sq_failed_refund",
+            "status": "FAILED",
+            "amount_money": {"amount": 1000, "currency": "USD"},
+        }}},
+    })
+    .to_string();
+    let signature = square_signature(payload.as_bytes(), url, secret);
+    let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // Delayed gross COMPLETED deliveries carry no refund fields.
+    for (event_id, payment_id) in [
+        ("evt_sq_delayed_after_refund", "pmt_sq_refund_first"),
+        ("evt_sq_delayed_after_update", "pmt_sq_refunded_update"),
+        ("evt_sq_delayed_after_ids", "pmt_sq_refund_ids_only"),
+    ] {
+        let payload = serde_json::json!({
+            "merchant_id": "m_001", "type": "payment.updated",
+            "event_id": event_id, "created_at": created_at(),
+            "data": {"type": "payment", "id": payment_id, "object": {"payment": {
+                "id": payment_id, "status": "COMPLETED",
+                "amount_money": {"amount": 1000, "currency": "USD"},
+            }}},
+        })
+        .to_string();
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let (status, json) = post_square_event(&state, &payload, &signature).await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // The failed-refund payment and an unrelated payment still
+    // finalize: the marker is per payment and needs real evidence.
+    for (event_id, payment_id) in [
+        ("evt_sq_failed_refund_paid", "pmt_sq_failed_refund"),
+        ("evt_sq_unrelated_paid", "pmt_sq_unrelated_paid"),
+    ] {
+        let payload = serde_json::json!({
+            "merchant_id": "m_001", "type": "payment.updated",
+            "event_id": event_id, "created_at": created_at(),
+            "data": {"type": "payment", "id": payment_id, "object": {"payment": {
+                "id": payment_id, "status": "COMPLETED",
+                "amount_money": {"amount": 1000, "currency": "USD"},
+            }}},
+        })
+        .to_string();
+        let signature = square_signature(payload.as_bytes(), url, secret);
+        let (status, json) = post_square_event(&state, &payload, &signature).await;
+        assert_eq!(status, StatusCode::OK, "{event_id}");
+        assert_eq!(json["status"], "accepted", "{event_id} must finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 2);
 }
