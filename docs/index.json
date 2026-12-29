@@ -2858,7 +2858,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps assignment bindings blank both caller cancel cannot card cashier check count create delete desktop device dinamis entity every gift instance jeda karyawan kategori key kuota langganan lanjutkan legal licence line lisensi listed live local lokasi loyalitas missing name opname order pajak pause payment pelanggan pembayaran pengguna penjualan produk profile quota rate read receipt refused registered requires resolved resume retur row sale sales scope scoped server session set sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko update url user variant workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel card cashier check count create delete desktop device dinamis door entity every gift instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi listed live lokasi loyalitas missing name opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied produk profile quota rate read receipt refused registered requires resolved resume retur row sale sales scope scoped server session set sinkronisasi specta src status stock stok store stored struk summary table tablet tauri tenant token toko trashed update url user variant workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -2921,7 +2921,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "apply because bindings call cart case cashier dev diskon edc error every fail function install invocation kasirmu key load loaded log lua mode name never pajak path pos read refused refuses register scripts signature tax time v1 write",
+   "keywords": "any apply because bindings call cart case cashier dev diskon error every fail function install invocation kasirmu key load loaded log lua mode name never pajak path pos read refused refuses register scripts signature tax time v1 write",
    "audited": "2026-10-11"
   },
   {

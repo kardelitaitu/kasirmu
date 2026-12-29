@@ -769,7 +769,7 @@ compiled cold-boot market profile.
 - **`get_receipt_settings_scoped`** [D+T] — Get receipt settings resolved from a session token. ADR #7.
 - **`get_setting_scoped`** [D+T] — Read a single setting value by key, resolved from a session token (ADR #7).
 - **`get_store_settings_scoped`** [D+T] — Get store settings resolved from a session token. ADR #7.
-- **`get_user_preferences_scoped`** [D+T] — Get user preferences resolved from a session token. ADR #7.
+- **`get_user_preferences_scoped`** [D+T] — Get user preferences resolved from a session token. ADR #7. The holder must be live: a missing, deactivated, or trashed (`deleted_at` set) account is refused `InvalidSession` before any read — session revalidation is windowed, so the door re-reads the live roster directly; no permission gate applies.
 - **`list_credit_sales_scoped`** [D+T] — List credit sales for the store resolved from a session token. ADR #7.
 - **`set_credit_settings_scoped`** [D+T] — Set credit settings resolved from a session token. ADR #7. A negative credit reminder interval or credit max limit is refused and nothing is written; a stored negative reminder interval reads back as the default (24 h), while a planted negative max limit still reads back (only the write doors refuse it).
 - **`set_hardware_settings_scoped`** [D+T] — Set hardware settings resolved from a session token. ADR #7.
@@ -777,7 +777,7 @@ compiled cold-boot market profile.
 - **`set_setting_scoped`** [D+T] — Write (or overwrite) a single setting value resolved from a session token. ADR #7.
 - **`set_settings_scoped`** [D+T] — Write (or overwrite) multiple settings in a single transaction, resolved from a session token. ADR #7.
 - **`set_store_settings_scoped`** [D+T] — Set store settings resolved from a session token. ADR #7.
-- **`set_user_preferences_scoped`** [D+T] — Set user preferences resolved from a session token. ADR #7.
+- **`set_user_preferences_scoped`** [D+T] — Set user preferences resolved from a session token. ADR #7. The holder must be live: a missing, deactivated, or trashed (`deleted_at` set) account is refused `InvalidSession` and nothing is written; no permission gate applies, and the batch caps still bound live writes.
 - **`settle_credit_scoped`** [D+T] — Settle a credit sale resolved from a session token. ADR #7.
 
 ### `commands::setup` (5)
@@ -926,22 +926,22 @@ compiled cold-boot market profile.
 
 ### `commands::terminals` (16)
 
-- **`clear_device_binding_scoped`** [D+T] — Clear a device binding in the store resolved from a session token. ADR #7.
-- **`delete_terminal_override_scoped`** [D+T] — Delete a terminal override in the store resolved from a session token. ADR #7.
-- **`delete_terminal_profile_scoped`** [D] — Delete a terminal profile in the store resolved from a session token. ADR #7.
-- **`delete_terminal_scoped`** [D+T] — Delete a terminal in the store resolved from a session token. ADR #7.
-- **`get_device_binding_scoped`** [D+T] — Get device binding from the store resolved from a session token. ADR #7.
-- **`get_terminal_profile_scoped`** [D] — Get a terminal profile from the store resolved from a session token. ADR #7.
-- **`get_terminal_scoped`** [D+T] — Get a terminal from the store resolved from a session token. ADR #7.
-- **`list_terminal_overrides_scoped`** [D+T] — List terminal overrides from the store resolved from a session token. ADR #7.
-- **`list_terminal_profiles_scoped`** [D] — List terminal profiles from the store resolved from a session token. ADR #7.
-- **`list_terminals_scoped`** [D+T] — List terminals from the store resolved from a session token. ADR #7.
-- **`ping_terminal_scoped`** [D+T] — Ping a terminal in the store resolved from a session token. ADR #7.
-- **`register_terminal_scoped`** [D+T] — Register a terminal in the store resolved from a session token. Blank, padded, or control-character `name`/`device_id` values are refused before the session, `terminals:register` permission, and subscription checks. ADR #7.
-- **`set_device_binding_scoped`** [D+T] — Set a device binding in the store resolved from a session token. ADR #7.
-- **`set_terminal_override_scoped`** [D+T] — Set a terminal override in the store resolved from a session token. ADR #7.
-- **`set_terminal_profile_scoped`** [D] — Set a terminal profile in the store resolved from a session token. ADR #7.
-- **`update_terminal_scoped`** [D+T] — Update a terminal in the store resolved from a session token. ADR #7.
+- **`clear_device_binding_scoped`** [D+T] — Clear a device binding in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`delete_terminal_override_scoped`** [D+T] — Delete a terminal override in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`delete_terminal_profile_scoped`** [D] — Delete a terminal profile in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`delete_terminal_scoped`** [D+T] — Delete a terminal in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_device_binding_scoped`** [D+T] — Get device binding from the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_terminal_profile_scoped`** [D] — Get a terminal profile from the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`get_terminal_scoped`** [D+T] — Get a terminal from the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_terminal_overrides_scoped`** [D+T] — List terminal overrides from the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_terminal_profiles_scoped`** [D] — List terminal profiles from the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`list_terminals_scoped`** [D+T] — List terminals from the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`ping_terminal_scoped`** [D+T] — Ping a terminal in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`register_terminal_scoped`** [D+T] — Register a terminal in the store resolved from a session token. Blank, padded, or control-character `name`/`device_id` values are refused before the session, `terminals:register` permission, and subscription checks. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`set_device_binding_scoped`** [D+T] — Set a device binding in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`set_terminal_override_scoped`** [D+T] — Set a terminal override in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`set_terminal_profile_scoped`** [D] — Set a terminal profile in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
+- **`update_terminal_scoped`** [D+T] — Update a terminal in the store resolved from a session token. ADR #7. A trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any read or write — session revalidation is windowed, so the door re-reads the live account directly.
 
 ### `commands::topology` (10)
 
