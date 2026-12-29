@@ -18644,4 +18644,22 @@ Four cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs` 
 Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **369/441 = 83.7% -> 397/441 = 90.0%** (+28, denominator unchanged). Remaining dark: 44 lines — seven decorators at :589-:652, the audit-row failure log at :207, the image-dir error at :233, the remaining single-arm branches at :388-:415, and the rotate restore-after-restart-failure block at :492-:537.
 
 **One attempt taught the difference between validation and start.** The first version of the double-failure case held a TcpListener on the new port, expecting EADDRINUSE at start. `validate_lan_save` pre-binds the config (`crates/kasirmu-local-api/src/lan.rs:296-298`) and refuses with "already in use by another process" before any listener starts — a correct design (the operator hears the remedy, not a start trace), and a dead end for that arm. The SanMismatch route works because validity is only discovered by `load_or_create_identity` at start (`tls_identity.rs:296`), which is stamped into the assertion.
+### Round 368 — the LAN rotation matrix completed, and an audit arm that never fires (2026-12-30)
+
+Seven cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs` in two commits (18 -> 25 green). The module had never driven the **successful** rotate-while-running path, nor any start failure, so the rotation matrix was half-dark:
+
+`a73c53fc5` — four cases:
+
+| Case | Arm |
+|---|---|
+| `a_first_enable_whose_start_fails_persists_nothing` | None-branch start failure: reason recorded, settings never written |
+| `a_rotation_that_cannot_restart_the_listener_restores_the_certificate` | rotate Ok, restart fails on the secret: snapshot restored, pre-attempt fingerprint back, "rollback restart also failed" |
+| `an_unopenable_store_during_the_security_emit_still_rolls_back_cleanly` | store db replaced by a DIRECTORY: the emit's sink cannot open, restart fails on the same path, rollback is clean |
+| `a_new_port_restarts_and_persists_the_listener` | the restart branch's happy path (new port persisted, base_url moved) |
+
+`18a2de5fa` — three cases: `a_successful_rotation_while_running_restarts_the_listener` (the normal remedy end-to-end), `a_rotation_of_an_enabled_but_stopped_lan_that_cannot_start_reports_why` (enabled-but-down, start fails), `status_against_an_unreadable_settings_table_errors` (a broken profile is an ERROR, not a fabricated "disabled").
+
+Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **397/441 = 90.0% -> 418/441 = 94.8%** (+21, denominator unchanged). Remaining dark: 16 lines — six decorators at :589-:652, the image-dir error at :233 (needs an injected handle with `Err`, since `state.local_api_image_dir` is set before `manage`), the two rollback-restored single returns at :415/:508, `:492`, the `restore_identity_rows` failure block at :520-:525, `:534`, and `:78`.
+
+**An audit arm that cannot fire.** The first attempt at :207 blocked `audit_log` inserts and asserted the rotation stood — it passed and covered nothing. Reading `emit_security` shows why: `AuditSink::record_security(&sink, …)` returns a value nobody consumes and the block ends `Ok::<(), String>(())`, so the `Err` arm at :207 is reachable ONLY through `open_api_store_connection` failing, not through a failed row write. The worthless test was replaced by the store-as-directory case, which does reach it. Lesson: when a "failure" injection changes no published behaviour, the arm may be unreachable by design — read the error plumbing before trusting the test.
 
