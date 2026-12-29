@@ -39,7 +39,15 @@ fn):
     `locked_until`, `*_cutoff`, a `*TTL*` allowance, ...) -- or the
     SQL spelling of one (a verdict column compared to a bind
     parameter or a SQL clock inside a string literal: the
-    SQLite/PG-twin shape), or the fn is itself verdict-named
+    SQLite/PG-twin shape), or the fn is itself verdict-named.
+    The settings origin stamp is in the vocabulary too:
+    `origin_created_at` compared in Rust or SQL (directly, or as
+    the row-value LWW pair) is a time verdict on stored text, and
+    only the canonical-shape-guarded funnel comparison is
+    recognised as judged — the literal must carry the
+    `origin_created_at NOT GLOB` stored-poison guard AND the fn
+    must call `is_canonical_origin_stamp` on the incoming stamp,
+    so removing either half of the hardening re-flags the funnel.
     (`is_expired`, `is_stale`, ...) and compares at all. Baselined
     per fn with the exact comparison count and the sorted
     vocabulary+operator detail pinned, so a new comparison, a
@@ -99,7 +107,7 @@ VOCAB_RE = re.compile(
     r"|starts_at|ends_at|start_at|end_at|due_at|grace_until"
     r"|locked_until|cooldown_until|retry_at|next_attempt_at"
     r"|scheduled_at|effective_at|stale_at|fresh_until|trial_ends\w*"
-    r"|\w+_cutoff|cutoff_at|\w*TTL\w*)$")
+    r"|origin_created_at|\w+_cutoff|cutoff_at|\w*TTL\w*)$")
 # A fn named as the verdict itself: any ordering comparison inside
 # is the hand-rolled verdict, whatever the operands are called
 # (the session is_expired compares `now >= ts`).
@@ -121,10 +129,20 @@ IDENT_RE = re.compile(r"[A-Za-z_][\w]*")
 SQL_CMP_RE = re.compile(
     r"\b(?P<col>[a-z_]*expir[a-z_]*|[a-z_]*deadline[a-z_]*|valid_until"
     r"|valid_from|not_before|starts_at|ends_at|start_at|end_at|due_at"
-    r"|grace_until|locked_until|scheduled_at|effective_at)\b"
+    r"|grace_until|locked_until|scheduled_at|effective_at"
+    r"|origin_created_at)\b"
     r"\s*(?P<op><=|>=|<|>)\s*"
     r"(?:\?\d*|\$\d+|strftime\s*\(|datetime\s*\(|CURRENT_TIMESTAMP"
-    r"|now\s*\()",
+    r"|now\s*\(|(?:[a-z_]+\.)?origin_created_at\b)",
+    re.I)
+# Row-value origin-stamp LWW: `(excluded.origin_created_at, ...) >
+# (settings.origin_created_at, ...)` -- the pair comparison the
+# direct shape above cannot see. Recognised as judged only with
+# both halves of the funnel hardening present (see hand_rolled).
+SQL_ORIGIN_ROWVALUE_RE = re.compile(
+    r"\(\s*(?:[a-z_]+\.)?origin_created_at\b[^)]*\)"
+    r"\s*(?P<op><=|>=|<|>)\s*"
+    r"\(\s*(?:[a-z_]+\.)?origin_created_at\b",
     re.I)
 FN_RE = re.compile(r"\bfn\s+([a-z_][a-z0-9_]*)\s*(?:<[^>{]*>)?\s*\(")
 CFG_TEST_MOD_RE = re.compile(
@@ -140,11 +158,13 @@ RAW_LITERAL_RE = re.compile(r'b?r(#+)"(.*?)"\1|b?r"(.*?)"', re.S)
 # budget (most files mention expiry only as a field name).
 PREFILTER_RE = re.compile(
     r"(?:expir|deadline|valid_until|valid_from|not_before|starts_at"
-    r"|ends_at|due_at|grace_until|locked_until|_cutoff|TTL)"
+    r"|ends_at|due_at|grace_until|locked_until|_cutoff|TTL"
+    r"|origin_created_at)"
     r"[^;{}]{0,80}?(?:<=|>=|<|>)"
     r"|(?:<=|>=|<|>)[^;{}]{0,80}?"
     r"(?:expir|deadline|valid_until|valid_from|not_before|starts_at"
-    r"|ends_at|due_at|grace_until|locked_until|_cutoff|TTL)"
+    r"|ends_at|due_at|grace_until|locked_until|_cutoff|TTL"
+    r"|origin_created_at)"
     r"|fn\s+(?:is_expired|has_expired|is_stale|is_fresh"
     r"|is_within_\w*|within_\w*_window|is_live_at|expired_at)\b"
     r"|time_verdict|deadline_verdict|window_verdict"
@@ -365,6 +385,17 @@ def hand_rolled(fn: dict) -> list[str]:
     for lit in sql_literals(fn["sql_body"]):
         for c in SQL_CMP_RE.finditer(lit):
             tokens.append(f"sql:{c.group('col').lower()}{c.group('op')}")
+        # The origin-stamp row-value comparison is judged only when
+        # the funnel hardening is whole: incoming stamp validated
+        # in Rust (`is_canonical_origin_stamp` in the fn body) and
+        # stored poison treated as unstamped in the same literal
+        # (the NOT GLOB shape guard). Either half missing and the
+        # comparison is a hand-rolled verdict on stored text.
+        guarded = ("is_canonical_origin_stamp" in fn["body"]
+                   and "ORIGIN_CREATED_AT NOT GLOB" in lit.upper())
+        if not guarded:
+            for c in SQL_ORIGIN_ROWVALUE_RE.finditer(lit):
+                tokens.append(f"sql:origin_created_at{c.group('op')}")
     return tokens
 
 
@@ -597,6 +628,36 @@ def self_test() -> int:
         ' AND (starts_at IS NULL OR starts_at <= $1)"; run(q); }')
     check("sql window counted twice",
           len(found) == 1 and found[0]["count"] == 2)
+    # Origin-stamp SQL: direct and row-value shapes caught; the
+    # canonical-shape-guarded funnel comparison recognised only
+    # with BOTH hardening halves present.
+    found, _ = scan(
+        'fn lww(db: &Db) { let q = "UPDATE settings SET value = ?1'
+        ' WHERE origin_created_at > ?2"; run(q); }')
+    check("sql origin stamp caught",
+          len(found) == 1 and found[0]["detail"] == "sql:origin_created_at>")
+    rowvalue = (
+        'fn lww(db: &Db, created_at: &str) { let q = "INSERT INTO settings'
+        ' ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+        ' WHERE (excluded.origin_created_at, excluded.origin_terminal_id)'
+        ' > (settings.origin_created_at, settings.origin_terminal_id)";'
+        ' run(q); }')
+    found, _ = scan(rowvalue)
+    check("sql origin row-value caught",
+          len(found) == 1 and found[0]["detail"] == "sql:origin_created_at>")
+    guarded_sql = rowvalue.replace(
+        "WHERE (excluded", "WHERE settings.origin_created_at NOT GLOB '[0-9]*'"
+        " OR (excluded")
+    found, _ = scan(guarded_sql)
+    check("glob guard alone still caught", len(found) == 1)
+    found, _ = scan(guarded_sql.replace(
+        "let q =", "if !is_canonical_origin_stamp(created_at) { return; }"
+        " let q ="))
+    check("canonical-guarded funnel recognised", found == [])
+    found, _ = scan(rowvalue.replace(
+        "let q =", "if !is_canonical_origin_stamp(created_at) { return; }"
+        " let q ="))
+    check("incoming check alone still caught", len(found) == 1)
     # Comments and config validation are not verdicts.
     found, _ = scan(
         "// now >= expires_at\n"
