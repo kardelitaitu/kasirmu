@@ -16340,7 +16340,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17418,
+   "lines": 17441,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16687,7 +16687,8 @@
     "Round 321 - the Google link door's refusal arms",
     "Round 322 - the QRIS listener wrappers (0% -> 84.1%)",
     "Round 323 - the security shim: adapters through an in-memory keyring, doors through their gate",
-    "Round 324 - the Specta bindings guard, and an honest app-lib baseline"
+    "Round 324 - the Specta bindings guard, and an honest app-lib baseline",
+    "Round 325 - the KDS routing shim"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather real retur return sinkronisasi src still stok struk tmp toko v1 void"
   },

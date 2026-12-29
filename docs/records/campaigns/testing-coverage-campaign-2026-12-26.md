@@ -17415,3 +17415,26 @@ Full lib sweep: 7730/9922 lines = 77.9% over 83 files (74.4% at round 53). Ranke
 /Volumes/External/kasirmu-tmp/exp61.json (module), full61.json (baseline).
 
 Commit: test(coverage): pin the Specta bindings guard and its refusal arms.
+
+## Round 325 - the KDS routing shim
+
+Goal round 62. commands/kds_routing.rs was 0/35: three thin adapters over kasirmu_bridge::kds_routing, never called by any desktop test.
+
+### What landed: 0/35 -> 32/35 (91.4%), 3/3 green
+
+1. Rule set round trip: an unconfigured restaurant lists empty; saving one Sku rule returns it with a SERVER-assigned id, the session's terminal as restaurant_pos_id, and the station intact; the list reads it back by id; saving an empty list is a legal CLEAR (the submitted list is the new truth).
+2. resolve_targets on a real ticket with no registered devices answers an empty Vec (not an error).
+3. Refusals: an unknown order id is Invalid "KDS order not found: ..."; a sales:view-only session is PermissionDenied on get (kds:view); a ghost token is InvalidSession on save (kds:update).
+
+The 3 remaining dark lines are the three #[tauri::command] decorators.
+
+### Traps
+
+- The restaurant scope comes from the SESSION (restaurant_pos_id, falling back to terminal_id), never from the payload; the fixture's Restaurant POS session scopes rules to "terminal-1".
+- kds:view gates both reads (resolve + get) while kds:update gates save, so a reader role can be refused on get but the save gate must be tested through a ghost token (the reader is refused earlier by the same permission check on the resolve path).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/kdsr62.json.
+
+Commit: test(coverage): drive the KDS routing doors.
