@@ -45,9 +45,9 @@ migrations — the drift the loyalty work exposed):
    ``REFERENCES t(col)``): SQLite tolerates forward FK references,
    Postgres does not.
 
-6. Prepend two convergence sections for databases that already exist,
-   because ``CREATE TABLE IF NOT EXISTS`` is inert for COLUMNS and for
-   dropped indexes:
+6. Prepend convergence sections for databases that already exist,
+   because ``CREATE TABLE IF NOT EXISTS`` is inert for COLUMNS, for
+   dropped indexes, and for CHECK constraints:
 
    * a guarded column-reconciliation ``DO`` block covering every column
      of every table (add the column when the table pre-exists without it;
@@ -59,6 +59,12 @@ migrations — the drift the loyalty work exposed):
    * guarded ``DROP INDEX IF EXISTS`` for ``OBSOLETE_PG_INDEXES`` —
      indexes an earlier revision emitted and a later migration removed,
      which an existing database would otherwise keep forever.
+   * a boolean-CHECK convergence block (Boolean B slice 3): per column
+     carrying ``CHECK (col IN (0, 1))`` in the final SQLite schema, a
+     guarded DO block that logs corrupt rows with RAISE NOTICE, repairs
+     them fail-closed to 0, and adds the named constraint
+     ``chk_<table>_<column>_boolean`` when no equivalent CHECK exists.
+     Fresh databases get the CHECK from CREATE TABLE and skip it.
 
 Usage:
 
@@ -1067,6 +1073,48 @@ def _self_test_type_convergence() -> None:
     print("ok: type-convergence self-test (every lossless legacy pair pinned)")
 
 
+def _self_test_boolean_check_convergence() -> None:
+    """Boolean-CHECK convergence: census + guarded repair fixture.
+
+    The executing proof is the Rust case in
+    apps/cloud-server/tests/pg_init_reconciliation.rs (pre-existing
+    table without the constraint, corrupt rows, init repairs and
+    constrains); this pin stops the SQL half being edited away and
+    proves the census picks checked columns only.
+    """
+    db = sqlite3.connect(":memory:")
+    db.executescript(
+        "CREATE TABLE products (id TEXT PRIMARY KEY,"
+        " is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),"
+        " priority INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE plain (id TEXT PRIMARY KEY,"
+        " is_active INTEGER NOT NULL DEFAULT 1);"
+    )
+    cols = boolean_check_columns(db)
+    if cols != [("products", "is_active", "CAST(id AS TEXT)")]:
+        raise SystemExit(
+            f"error: boolean-check census self-test: {cols!r} "
+            "(checked column only; exempt/unchecked excluded)"
+        )
+    if render_boolean_check_convergence([]) != "":
+        raise SystemExit("error: boolean-check self-test: empty census renders a block")
+    rendered = render_boolean_check_convergence(cols)
+    fragments = [
+        ("pre-existing-table guard", "to_regclass('public.products')"),
+        ("constraint-absent guard", "pg_get_constraintdef(con.oid)"),
+        ("corrupt-row notice", "RAISE NOTICE 'boolean repair: products.is_active"),
+        ("fail-closed repair", "UPDATE public.products SET is_active = 0"),
+        ("named constraint",
+         "ADD CONSTRAINT chk_products_is_active_boolean CHECK (is_active IN (0, 1))"),
+    ]
+    for case, fragment in fragments:
+        if fragment not in rendered:
+            raise SystemExit(
+                f"error: boolean-check self-test: {case} missing ({fragment!r})"
+            )
+    print("ok: boolean-check convergence self-test (census, guard, notice, repair, constraint)")
+
+
 def _self_test_rls_gate() -> None:
     """Exercise the coverage gate's fail directions on synthetic sets."""
     check_rls_coverage({"a", "b"}, {"a"}, {"b": "pending write path"})
@@ -1397,7 +1445,9 @@ RECONCILE_TEMPLATE = """\
 --     already existing. On a fresh database it is a no-op and the
 --     CREATE TABLE statements below create everything.
 --   * It restores COLUMNS, TYPES and NOT NULL, never FOREIGN KEY /
---     PRIMARY KEY / UNIQUE / CHECK. Those can be unsatisfiable on legacy
+--     PRIMARY KEY / UNIQUE (boolean CHECKs converge in their own block
+--     below, after this one has made the columns BIGINT). Those can be
+--     unsatisfiable on legacy
 --     rows, and a failure here aborts the whole migration (batch_execute
 --     is one implicit transaction) — i.e. it would re-create the very
 --     outage this block exists to end. A migrated database therefore
@@ -1631,6 +1681,130 @@ def render_reconciliation(
         for table, col, typ, dflt, notnull in specs
     )
     return RECONCILE_TEMPLATE.replace("__ROWS__", rows)
+
+
+CHECK01_RE = re.compile(
+    r"CHECK\s*\(\s*\"?(\w+)\"?\s+IN\s*\(\s*0\s*,\s*1\s*\)\s*\)", re.I
+)
+
+
+def _pg_row_id_expr(db: sqlite3.Connection, table: str) -> str:
+    """Postgres expression naming a row, mirroring the SQLite generator.
+
+    The `id` column when present; else primary-key columns joined; else
+    the first unique index's columns; else ctid. The RAISE NOTICE repair
+    log must name its row or it is not evidence.
+    """
+    cols = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]
+    if "id" in cols:
+        return "CAST(id AS TEXT)"
+    pk = [r[1] for r in db.execute(f'PRAGMA table_info("{table}")') if r[5]]
+    if pk:
+        return " || ':' || ".join(f'CAST("{c}" AS TEXT)' for c in pk)
+    for _seq, name, unique, origin, _partial in db.execute(
+        f'PRAGMA index_list("{table}")'
+    ):
+        if unique and origin == "u":
+            ucols = [r[2] for r in db.execute(f'PRAGMA index_info("{name}")')]
+            return " || ':' || ".join(f'CAST("{c}" AS TEXT)' for c in ucols)
+    return "CAST(ctid AS TEXT)"
+
+
+def boolean_check_columns(
+    db: sqlite3.Connection,
+) -> list[tuple[str, str, str]]:
+    """``(table, column, row_id_expr)`` per CHECK (col IN (0, 1)) column.
+
+    Derived from the final SQLite DDL, so a future boolean column that
+    lands with its CHECK converges on existing PG databases without a
+    generator edit, and the exempt priority-ordering integers (no
+    CHECK) never enter the block.
+    """
+    out: list[tuple[str, str, str]] = []
+    for table, ddl in db.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type='table' "
+        "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+    ):
+        for col in sorted({m.group(1) for m in CHECK01_RE.finditer(ddl or "")}):
+            out.append((table, col, _pg_row_id_expr(db, table)))
+    return out
+
+
+def render_boolean_check_convergence(
+    columns: list[tuple[str, str, str]],
+) -> str:
+    """Guarded repair + named-constraint blocks (Boolean B slice 3).
+
+    Runs after column reconciliation (columns exist, legacy BOOLEAN
+    flags have converged to BIGINT) and before the DDL: on a fresh
+    database every table is absent and the blocks are no-ops, so
+    CREATE TABLE declares the CHECK unnamed as generated. On an
+    existing database lacking an equivalent CHECK, corrupt rows are
+    logged with RAISE NOTICE (table, column, row, old value), repaired
+    fail-closed to 0 -- the value every `= 1` gate already treats them
+    as -- and the named constraint is added. A database that already
+    carries the CHECK (named, or the unnamed CREATE TABLE form) skips
+    the scan entirely, so a converged boot pays no repair queries.
+    NULLs are not repaired: the final schema declares these columns
+    NOT NULL, and a legacy nullable column keeps its NULLs under a
+    CHECK that admits them rather than inventing a value.
+    """
+    if not columns:
+        return ""
+    lines = [
+        "-- ── Boolean CHECK convergence for pre-existing databases ───────────",
+        "-- CREATE TABLE IF NOT EXISTS is inert for constraints: a database",
+        "-- created before Boolean B keeps boolean columns without their",
+        "-- CHECK (col IN (0, 1)) forever. Per column, when the table",
+        "-- exists and no equivalent CHECK does: log each corrupt row",
+        "-- (RAISE NOTICE), repair it fail-closed to 0, add the named",
+        "-- constraint chk_<table>_<column>_boolean. Fresh databases skip",
+        "-- every block (tables absent) and get the CHECK from CREATE",
+        "-- TABLE; converged databases skip the repair scan.",
+    ]
+    for table, col, row_id in columns:
+        constraint = f"chk_{table}_{col}_boolean"
+        lines.extend([
+            "",
+            f"-- {table}.{col}",
+            "DO $oz_bool_chk$",
+            "DECLARE",
+            "    r RECORD;",
+            "BEGIN",
+            f"    IF to_regclass('public.{table}') IS NOT NULL",
+            "       AND EXISTS (SELECT 1 FROM information_schema.columns",
+            "                    WHERE table_schema = 'public'",
+            f"                      AND table_name = '{table}'",
+            f"                      AND column_name = '{col}')",
+            "       AND NOT EXISTS (",
+            "            SELECT 1 FROM pg_constraint con",
+            "              JOIN pg_class tbl ON tbl.oid = con.conrelid",
+            "              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace",
+            "              JOIN pg_attribute a ON a.attrelid = tbl.oid",
+            f"                                 AND a.attname = '{col}'",
+            "             WHERE ns.nspname = 'public'",
+            f"               AND tbl.relname = '{table}'",
+            "               AND con.contype = 'c'",
+            "               AND con.conkey = ARRAY[a.attnum]",
+            "               AND pg_get_constraintdef(con.oid) ~",
+            "                   '(IN \\(0, 1\\)|= ANY \\(ARRAY\\[0, 1\\]\\))')",
+            "    THEN",
+            f"        FOR r IN SELECT {row_id} AS row_id, {col} AS old_value",
+            f"                   FROM public.{table} WHERE {col} NOT IN (0, 1)",
+            "        LOOP",
+            f"            RAISE NOTICE 'boolean repair: {table}.{col} row % old value % -> 0',",
+            "                r.row_id, r.old_value;",
+            "        END LOOP;",
+            f"        UPDATE public.{table} SET {col} = 0 WHERE {col} NOT IN (0, 1);",
+            f"        ALTER TABLE public.{table}",
+            f"            ADD CONSTRAINT {constraint} CHECK ({col} IN (0, 1));",
+            "    END IF;",
+            "END",
+            "$oz_bool_chk$;",
+        ])
+    return "\n".join(lines)
+
+
 def check_reconciliations(
     entries: list[dict[str, str]],
     emitted_indexes: set[str],
@@ -1849,6 +2023,7 @@ def render() -> tuple[str, int, int, int, list[str]]:
     )
     seeds = dump_seeds(db, ordered_names)
     specs = pg_column_specs(db, ordered_names)
+    bool_checks = boolean_check_columns(db)
     db.close()
 
     # Order matters: drop the obsolete indexes, then replay the renames (a
@@ -1862,6 +2037,11 @@ def render() -> tuple[str, int, int, int, list[str]]:
     out.extend([render_obsolete_indexes(), ""])
     out.extend([render_evolution_ops(table_renames, column_renames), ""])
     out.extend([render_reconciliation(specs), ""])
+    # Boolean B slice 3: after reconciliation (columns exist, types
+    # converged), before the DDL (fresh tables declare the CHECK).
+    bool_block = render_boolean_check_convergence(bool_checks)
+    if bool_block:
+        out.extend([bool_block, ""])
     # C38: an anchor_kind "index" reconciliation must run BEFORE the DDL that
     # creates its index, and the index is emitted with its table in the
     # topological loop below — so this block precedes the whole DDL section.
@@ -1913,6 +2093,7 @@ def main(argv: list[str]) -> int:
         _self_test_trigger_gate()
         _self_test_reconciliation_gate()
         _self_test_type_convergence()
+        _self_test_boolean_check_convergence()
         _self_test_registry_ids()
         return 0
     body, n_tables, n_indexes, n_seeds, skipped = render()

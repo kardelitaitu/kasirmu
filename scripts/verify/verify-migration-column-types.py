@@ -179,6 +179,26 @@ WHITELIST: tuple[Allowed, ...] = (
         "20261020_product_type_check.sql", "products_new", "popularity_score",
         "faithful copy of products.popularity_score during the product_type check rebuild",
     ),
+    Allowed(
+        "20261229_boolean_check_constraints.sql", "products_new", "popularity_score",
+        "faithful copy of products.popularity_score during the Boolean B CHECK rebuild",
+    ),
+    Allowed(
+        "20261229_boolean_check_constraints.sql", "tables_new", "pos_x",
+        "faithful copy of tables.pos_x floor-plan geometry during the Boolean B CHECK rebuild",
+    ),
+    Allowed(
+        "20261229_boolean_check_constraints.sql", "tables_new", "pos_y",
+        "faithful copy of tables.pos_y floor-plan geometry during the Boolean B CHECK rebuild",
+    ),
+    Allowed(
+        "20261229_boolean_check_constraints.sql", "tables_new", "width",
+        "faithful copy of tables.width floor-plan geometry during the Boolean B CHECK rebuild",
+    ),
+    Allowed(
+        "20261229_boolean_check_constraints.sql", "tables_new", "height",
+        "faithful copy of tables.height floor-plan geometry during the Boolean B CHECK rebuild",
+    ),
     # Floor-plan canvas geometry on the restaurant `tables` table —
     # display-only coordinates, never money.
     Allowed("20260813_init.sql", "tables", "pos_x", "floor-plan canvas geometry, display-only"),
@@ -681,7 +701,7 @@ def shell_ladder() -> int:
 
 
 def _populate_whitelist_fixtures(mgr: Path) -> None:
-    """Create minimal SQL definitions satisfying all 13 WHITELIST entries."""
+    """Create minimal SQL definitions satisfying all 18 WHITELIST entries."""
     mgr.mkdir(parents=True, exist_ok=True)
     (mgr / "20260813_init.sql").write_text(
         "CREATE TABLE loyalty_tiers (earn_multiplier REAL);\n"
@@ -700,6 +720,11 @@ def _populate_whitelist_fixtures(mgr: Path) -> None:
     )
     (mgr / "20261020_product_type_check.sql").write_text(
         "CREATE TABLE products_new (popularity_score REAL);\n",
+        encoding="utf-8",
+    )
+    (mgr / "20261229_boolean_check_constraints.sql").write_text(
+        "CREATE TABLE products_new (popularity_score REAL);\n"
+        "CREATE TABLE tables_new (pos_x REAL, pos_y REAL, width REAL, height REAL);\n",
         encoding="utf-8",
     )
 
