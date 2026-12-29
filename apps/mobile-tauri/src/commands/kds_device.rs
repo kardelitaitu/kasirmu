@@ -56,3 +56,7 @@ pub async fn list_kds_devices_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "kds_device_tests.rs"]
+mod tests;
