@@ -2450,6 +2450,54 @@ fn test_trial_expired_deadline_terminates_grace_and_lifecycle() {
     assert!(!sub_active.pos_read_only());
 }
 
+/// A trial flag without a usable deadline must fail closed, not fall
+/// back to contract expiry plus tier grace: the producer always emits
+/// `trial_ends_at` for a trial, so malformed/absent/empty/wrongly-typed
+/// is corrupt signed data. Likewise a valid past trial deadline governs
+/// even when `expires_at` is absent (no perpetual-licence bypass), while
+/// a valid future deadline with no contract expiry stays active.
+#[test]
+fn trial_without_usable_deadline_fails_closed() {
+    let now = chrono::DateTime::parse_from_rfc3339("2027-01-15T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    for payload in [
+        r#"{"is_trial":true,"trial_ends_at":"not-a-date"}"#,
+        r#"{"is_trial":true}"#,
+        r#"{"is_trial":true,"trial_ends_at":""}"#,
+        r#"{"is_trial":true,"trial_ends_at":123}"#,
+    ] {
+        let mut sub = sub_with_payload(payload);
+        sub.expires_at = Some("2027-03-01T00:00:00Z".into());
+        assert!(sub.is_trial(), "{payload}");
+        assert!(!sub.is_within_grace_period_at(now), "{payload}");
+        assert_eq!(
+            sub.effective_tier_at(now),
+            SubscriptionTier::Free,
+            "{payload}"
+        );
+        assert_eq!(
+            sub.lifecycle_state_at(now),
+            SubscriptionLifecycleState::Expired,
+            "{payload}"
+        );
+        assert!(sub.pos_read_only_at(now), "{payload}");
+    }
+    let past = sub_with_payload(r#"{"is_trial":true,"trial_ends_at":"2027-01-01T00:00:00Z"}"#);
+    assert_eq!(past.expires_at, None);
+    assert!(!past.is_within_grace_period_at(now));
+    assert_eq!(
+        past.lifecycle_state_at(now),
+        SubscriptionLifecycleState::Expired
+    );
+    let future = sub_with_payload(r#"{"is_trial":true,"trial_ends_at":"2027-02-01T00:00:00Z"}"#);
+    assert!(future.is_within_grace_period_at(now));
+    assert_eq!(
+        future.lifecycle_state_at(now),
+        SubscriptionLifecycleState::Active
+    );
+}
+
 // ── Debug redaction (credential fields never printed) ────────
 
 /// The three secret fields must never reach `Debug` output under either

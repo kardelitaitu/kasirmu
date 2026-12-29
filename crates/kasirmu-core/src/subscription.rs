@@ -788,24 +788,17 @@ impl TenantSubscription {
             return true;
         }
 
+        if self.trial_lapsed_or_unreadable_at(now) {
+            return false;
+        }
         // No expiry — lifetime/perpetual license.
         let Some(expires_at) = &self.expires_at else {
             return true;
         };
-
         let expiry = match chrono::DateTime::parse_from_rfc3339(expires_at) {
             Ok(dt) => dt.with_timezone(&chrono::Utc),
             Err(_) => return false, // Unparseable expiry → assume expired
         };
-
-        // When marked as a trial with an explicit trial_ends_at, the trial deadline
-        // strictly governs offline validity (0 offline grace days post-trial).
-        if self
-            .trial_ends_at_datetime()
-            .is_some_and(|trial_end| now > trial_end)
-        {
-            return false;
-        }
 
         // Saturating: a max-adjacent expiry must not panic the verdict
         // (LICENCE-GRACE-ADD-OVERFLOW-01).
@@ -888,6 +881,14 @@ impl TenantSubscription {
     /// payload. Returns `false` for empty/unparseable payloads.
     pub fn has_addon(&self, addon: &str) -> bool {
         self.addons().iter().any(|a| a.eq_ignore_ascii_case(addon))
+    }
+
+    /// Trial deadline verdict: 0 grace days post-trial, and a trial
+    /// flag with no usable deadline fails closed (the producer always
+    /// emits `trial_ends_at` for a trial) instead of falling back to
+    /// contract expiry plus tier grace.
+    fn trial_lapsed_or_unreadable_at(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.is_trial() && self.trial_ends_at_datetime().is_none_or(|end| now > end)
     }
 
     /// Trial state carried by the signed payload (Phase C), parsed in one
@@ -1129,6 +1130,9 @@ impl TenantSubscription {
         if self.tier == SubscriptionTier::Free {
             return SubscriptionLifecycleState::Active;
         }
+        if self.trial_lapsed_or_unreadable_at(now) {
+            return SubscriptionLifecycleState::Expired;
+        }
         let Some(expires_at) = &self.expires_at else {
             return SubscriptionLifecycleState::Active; // perpetual / lifetime
         };
@@ -1137,16 +1141,6 @@ impl TenantSubscription {
             return SubscriptionLifecycleState::Expired;
         };
         let expiry = expiry.with_timezone(&chrono::Utc);
-
-        // When marked as a trial with an explicit trial_ends_at, the trial deadline
-        // strictly governs offline validity (0 offline grace days post-trial).
-        if self
-            .trial_ends_at_datetime()
-            .is_some_and(|trial_end| now > trial_end)
-        {
-            return SubscriptionLifecycleState::Expired;
-        }
-
         if now <= expiry {
             return SubscriptionLifecycleState::Active;
         }
