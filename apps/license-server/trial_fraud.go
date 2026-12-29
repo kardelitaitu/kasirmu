@@ -21,7 +21,6 @@ package main
 
 import (
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -72,7 +71,7 @@ func ensureTrialFraudSalt(app core.App) error {
 		return fmt.Errorf("%s collection not found: %w", trialFraudCollection, err)
 	}
 	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
+	if _, err := randRead(raw); err != nil {
 		return fmt.Errorf("generating trial fraud salt: %w", err)
 	}
 	rec := core.NewRecord(coll)
@@ -115,6 +114,29 @@ func hasClaimedDevice(devices []string) bool {
 	return false
 }
 
+// normalizeTrialFraudDevice canonicalizes a device fingerprint for
+// hashing. Retention captures raw strings (trial_claims.device_id is the
+// unvalidated machine_id from activation) while claim checks query the
+// normalizeHardwareFingerprint form, so the bare 64-hex spelling of an
+// hw_-prefixed fingerprint must hash identically or the device lock is
+// silently lost across spellings.
+func normalizeTrialFraudDevice(device string) string {
+	device = strings.ToLower(strings.TrimSpace(device))
+	if len(device) == 64 {
+		bare := true
+		for _, c := range device {
+			if !((c >= 'a' && c <= 'f') || (c >= '0' && c <= '9')) {
+				bare = false
+				break
+			}
+		}
+		if bare {
+			return "hw_" + device
+		}
+	}
+	return device
+}
+
 // trialFraudEntries builds the email/device/pair entries for an erased
 // tenant: the normalized email (when present), each distinct normalized
 // device, and the (email, device) pair for each device.
@@ -126,7 +148,7 @@ func trialFraudEntries(email string, devices []string) []trialFraudEntry {
 	}
 	seen := map[string]bool{}
 	for _, device := range devices {
-		device = strings.ToLower(strings.TrimSpace(device))
+		device = normalizeTrialFraudDevice(device)
 		if device == "" || seen[device] {
 			continue
 		}
@@ -214,7 +236,7 @@ func trialFraudBlocked(app core.App, email, device string) bool {
 	}
 	entries := []trialFraudEntry{}
 	email = normalizeEmail(email)
-	device = strings.ToLower(strings.TrimSpace(device))
+	device = normalizeTrialFraudDevice(device)
 	if email != "" {
 		entries = append(entries, trialFraudEntry{"email", email})
 	}
