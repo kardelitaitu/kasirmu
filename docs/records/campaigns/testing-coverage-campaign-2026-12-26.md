@@ -18630,4 +18630,18 @@ Three cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs`
 Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **351/440 = 79.8% -> 369/441 = 83.7%** (+18; the denominator grew by one line because the restructure split the match). Remaining dark: 63 lines — six decorators at :589-:652, the boot path at :207-:245, and the rotate restore-after-restart-failure block at :499-:537, which needs a start that fails *after* a successful rotation.
 
 Lesson recorded: **a hang during a coverage attempt is evidence.** The first instinct was "my trigger broke something"; the sample and the process state (no TCP sockets, 11 minutes elapsed) pointed at the door, and reading the lock scopes found a reentrant-lock deadlock that no assertion could have found.
+### Round 367 — the served-change restart and the double-start failure (2026-12-30)
+
+Four cases appended to `apps/desktop-tauri/src/commands/local_api_lan_tests.rs` (14 -> 18 green), all against `restart_lan_for_served_change` (the helper `local_api.rs:332` calls after a store switch or secret rotation) and the door's start-failure arms:
+
+| Case | Arm it drives |
+|---|---|
+| `restart_is_a_noop_when_lan_is_stopped` | stopped install: a store switch must not conjure a listener |
+| `restart_puts_the_listener_back_on_the_same_bind` | listener up: stop + restart on the SAME bind/port, base_url unchanged |
+| `a_failed_restart_leaves_lan_down_and_records_the_reason` | secret row deleted and its writes blocked: start fails, LAN stays DOWN, `last_error` names `local_api.secret` |
+| `a_double_start_failure_stops_lan_and_records_both_errors` | identity minted for 10.0.0.7 so the stored cert covers neither the new nor the old config: both starts refuse, LAN stopped, record carries BOTH errors |
+
+Measured same-filter pair (`cargo llvm-cov -p kasirmu-app --lib -- 'commands::local_api_lan'`): **369/441 = 83.7% -> 397/441 = 90.0%** (+28, denominator unchanged). Remaining dark: 44 lines — seven decorators at :589-:652, the audit-row failure log at :207, the image-dir error at :233, the remaining single-arm branches at :388-:415, and the rotate restore-after-restart-failure block at :492-:537.
+
+**One attempt taught the difference between validation and start.** The first version of the double-failure case held a TcpListener on the new port, expecting EADDRINUSE at start. `validate_lan_save` pre-binds the config (`crates/kasirmu-local-api/src/lan.rs:296-298`) and refuses with "already in use by another process" before any listener starts — a correct design (the operator hears the remedy, not a start trace), and a dead end for that arm. The SanMismatch route works because validity is only discovered by `load_or_create_identity` at start (`tls_identity.rs:296`), which is stamped into the assertion.
 
