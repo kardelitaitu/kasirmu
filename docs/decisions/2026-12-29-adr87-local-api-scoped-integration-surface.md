@@ -2,7 +2,7 @@
 num: 87
 area: api
 title: "ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network"
-status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices 1-5 landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist + integration presets + image batch alias, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4/D5 API keys incl. IPC doors, handler gate replacement, unified mint with dashboard default (see implementation note); remaining: UI slice 6, x-required-permissions/docs slice 7, Phase 3
+status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices 1-6 landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist + integration presets + image batch alias, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4/D5 API keys incl. IPC doors, handler gate replacement, unified mint with dashboard default (see implementation note); remaining: x-required-permissions/docs slice 7, Phase 3
 ---
 
 # ADR-87: The local API becomes a scoped integration surface
@@ -43,11 +43,15 @@ handler the push client already posts to, census now 22 = 10 grantable
 to the router by contract test; paired-terminal image push works). The
 unpaired sync fallback mints with explicit `full_access: true`
 (`9ae39343a`), so the dashboard default does not silently narrow the
-operator sync credential. Not yet landed: the UI (slice 6 — key
-list/create/revoke, scope picker, full-access warning, rotation confirm
-copy; until it lands the revoked-key count rotation produces is
-log-only), `x-required-permissions` and the worked docs/examples
-(slice 7), and Phase 3 (LAN exposure, webhooks).
+operator sync credential. Slice 6 UI landed 2026-12-29
+(`7b6b1ce8f`, `b830e164d`, `068132041` — API keys panel with
+create/list/revoke/revoke-all and shown-once plaintext, preset picker
+with explicit choice for keys and `dashboard` default for tokens,
+full-access acknowledgement gate, 90/365/never key expiry choice,
+rotation copy naming the revoked-key count, stale 30-day token hint
+corrected to the 24-hour cap, en/id parity). Not yet landed:
+`x-required-permissions` and the worked docs/examples (slice 7), and
+Phase 3 (LAN exposure, webhooks).
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-75 (legacy token full access is loopback-only; this record decides its §5

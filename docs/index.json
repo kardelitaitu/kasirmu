@@ -2635,7 +2635,7 @@
    "path": "docs/decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md",
    "class": "claims",
    "title": "ADR-87: The local API becomes a scoped integration surface",
-   "lines": 274,
+   "lines": 278,
    "headings": [
     "ADR-87: The local API becomes a scoped integration surface",
     "1. Context",
