@@ -1868,6 +1868,35 @@ fn validate_order_non_string_entry_fails_closed() {
     ));
 }
 
+/// Validation errors cross in the order the hook listed them, and
+/// an empty-string entry still counts as an error: a hook that
+/// refuses with `""` must not read as "order is valid" because the
+/// entry was skipped as blank, and the cashier-facing list must
+/// not be silently reordered at the parse site.
+#[test]
+fn validate_order_preserves_error_order_and_empty_entry_still_refuses() {
+    let lua = runtime();
+    lua.load_str("function validate_order(_, _, _) return { 'first', 'second', 'third' } end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec![
+            "first".to_string(),
+            "second".to_string(),
+            "third".to_string()
+        ]
+    );
+
+    let lua = runtime();
+    lua.load_str("function validate_order(_, _, _) return { '' } end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec![String::new()],
+        "an empty-string entry is still a refusal, not a valid order"
+    );
+}
+
 #[test]
 fn nested_invocation_guards_share_the_outermost_budget() {
     // Nested invocations (a load inside a hook, an event callback
