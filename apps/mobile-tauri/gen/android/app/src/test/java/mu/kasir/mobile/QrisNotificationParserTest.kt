@@ -799,6 +799,44 @@ class QrisNotificationParserTest {
             "Saldo akhir. QRIS masuk Rp 50.000"))
     }
 
+    // A wallet top-up is the owner funding their own e-wallet, not a
+    // customer paying: DANA/OVO/GoPay notify it with the same
+    // "berhasil"/"diterima"/"saldo masuk" payment keywords and a
+    // round Rp figure, and only the spellings where "saldo" sits in
+    // the figure's own clause were set aside as a balance figure.
+    // "Top up DANA sebesar Rp 50.000 berhasil" therefore parsed as
+    // money arriving and could auto-confirm a pending sale of that
+    // amount against the owner's own money. Refusing is fail-safe:
+    // a settled QRIS payment whose text mentions a top-up falls
+    // back to manual confirmation.
+    @Test
+    fun walletTopUpNeverParsesAsPayment() {
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Top up DANA sebesar Rp 50.000 berhasil. Saldo masuk ke akun kamu",
+            "ovo.id" to "Topup OVO Rp 50.000 berhasil diterima",
+            "id.dana" to "Top-up berhasil Rp 100.000, dana masuk",
+            "id.dana" to "Isi saldo DANA berhasil. Rp 50.000 diterima",
+            "com.gojek.app" to "Top up GoPay Rp 50.000 berhasil, saldo masuk"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A settled customer payment still parses.
+        val settled = QrisNotificationParser.parse(
+            packageName = "id.dana",
+            title = null,
+            content = "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            postTime = 1726400000000L
+        )
+        assertNotNull(settled)
+        assertEquals(50000L, settled!!.amountMinor)
+    }
+
     @Test
     fun ignoresUnrelatedNotifications() {
         val chatResult = QrisNotificationParser.parse(

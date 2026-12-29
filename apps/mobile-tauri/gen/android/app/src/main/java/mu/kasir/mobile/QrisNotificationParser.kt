@@ -18,8 +18,9 @@ data class ParsedQrisPayment(
  *
  * Stricter than the Rust parser in `crates/qris-core/src/notification.rs`:
  * same package allowlist and reject phrasing (non-settled, negated, promo,
- * and plain outgoing forms), but exact case-sensitive package matching and
- * abbreviated-amount refusal that the Rust parser does not yet implement. This listener path is the live auto-confirm
+ * and plain outgoing forms), but exact case-sensitive package matching,
+ * abbreviated-amount refusal, and wallet top-up refusal that the Rust
+ * parser does not yet implement. This listener path is the live auto-confirm
  * surface, so it must not be relaxed to the Rust twin's current rules.
  */
 object QrisNotificationParser {
@@ -207,6 +208,22 @@ object QrisNotificationParser {
         "saldo", "balance", "sisa", "biaya", "fee", "admin", "potongan", "cashback"
     )
 
+    // Wallet top-up phrasing ("top up"/"top-up"/"topup", "isi saldo"):
+    // the owner funding their own e-wallet, notified with the same
+    // "berhasil"/"diterima"/"saldo masuk" payment keywords and a round
+    // Rp figure. Only the spellings where "saldo" sits in the figure's
+    // own clause were set aside as a balance figure, so "Top up DANA
+    // sebesar Rp 50.000 berhasil" read as money arriving and could
+    // auto-confirm a pending sale against the owner's own money. A
+    // pattern, not REJECT_KEYWORDS entries: that list is graded phrase
+    // for phrase against the Rust twin, which does not yet refuse
+    // top-ups, and this listener path must not wait for it. Refusing
+    // is fail-safe -- a settled payment mentioning a top-up falls
+    // back to manual confirmation.
+    private val TOP_UP_REGEX = Regex(
+        """\b(?:top[\s\p{Z}-]?up|isi[\s\p{Z}]+saldo)\b"""
+    )
+
     /**
      * Returns null if the package is not an exact known bank/e-wallet
      * package (payment keywords alone are never sufficient: any app can
@@ -230,6 +247,7 @@ object QrisNotificationParser {
         if (!isKnownPaymentApp(packageName)) return null
         if (PAYMENT_KEYWORDS.none { lowerContent.contains(it) }) return null
         if (REJECT_KEYWORDS.any { lowerContent.contains(it) }) return null
+        if (TOP_UP_REGEX.containsMatchIn(lowerContent)) return null
 
         val amountMinor = extractAmount(content) ?: return null
         if (amountMinor <= 0) return null
