@@ -126,7 +126,7 @@ and 70 references, so they are live code documented at the wrong layer, not dead
 > legacy global-DB path (deprecated where a scoped twin exists). For full parameter
 > and return types, read the `#[tauri::command]` fn in
 > `apps/desktop-tauri/src/commands/<module>.rs` (or the tablet equivalent). All
-> commands return `Result<T, AppError>`.
+> commands return `Result<T, AppError>`. On the desktop shell, a `platform_core::PlatformError` converted directly to `AppError` keeps its kind: a platform `Validation` refusal surfaces as `{kind:"core", subKind:"validation"}` and any other platform failure as `subKind:"platform"` — neither is relabelled `internal`. Platform failures arriving through the bridge still surface as `internal` on both shells.
 
 > **Count note 2026-09-29 · Buffy · repair pass ·** the page now matches the registries
 > exactly: `registered desktop=481 tablet=345 distinct=496`, `documented 496 entries`,
@@ -255,7 +255,7 @@ The audit doors enforce the Premium+ audit tier, then `audit:view` (list/securit
 ### `commands::browser` (2)
 
 - **`open_product_images`** [T] — Open a Google Images search for a product in the default browser.
-- **`open_product_images_scoped`** [D] — Open a Google Images search for a product in the default browser.
+- **`open_product_images_scoped`** [D] — Open a Google Images search for a product in the default browser. Requires `products:read` (`products:update` alone is refused `PermissionDenied` before any lookup, so the door cannot be used as a catalog probe); a blank/unknown token refuses `InvalidSession`, a trashed or deactivated holder `PermissionDenied`, and an unknown SKU refuses `NotFound` ("product {sku} not found") before the opener runs.
 
 ### `commands::bundles` (6)
 
@@ -675,11 +675,11 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 
 ### `commands::promotions` (7)
 
-- **`apply_promotion_scoped`** [D+T] — Apply a promotion in the store resolved from a session token. ADR #7.
+- **`apply_promotion_scoped`** [D+T] — Apply a promotion in the store resolved from a session token. ADR #7. Requires `promotions:apply`; a session without it is refused `PermissionDenied` and an unknown token `InvalidSession`, before the engine sees the sale/promotion pair.
 - **`create_promotion_scoped`** [D+T] — Create a promotion in the store resolved from a session token. ADR #7.
 - **`delete_promotion_scoped`** [D+T] — Delete a promotion in the store resolved from a session token. ADR #7.
 - **`get_promotion_scoped`** [D+T] — Get a promotion from the store resolved from a session token. ADR #7. Requires `sales:process` or `promotions:edit`.
-- **`get_sale_promotions_scoped`** [D+T] — Get sale promotions from the store resolved from a session token. ADR #7. Requires `sales:view`.
+- **`get_sale_promotions_scoped`** [D+T] — Get sale promotions from the store resolved from a session token. ADR #7. Requires `sales:view`. A sale with no applications (including an unknown sale id) answers an empty list, not an error.
 - **`list_promotions_scoped`** [D+T] — List promotions for the store resolved from a session token. ADR #7. Requires `sales:process` or `promotions:edit`.
 - **`update_promotion_scoped`** [D+T] — Update a promotion in the store resolved from a session token. ADR #7.
 
@@ -977,7 +977,7 @@ Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobi
 
 ### `commands::void` (1)
 
-- **`void_sale_scoped`** [D+T] — Void a sale within the store resolved from a session token. Requires `sales:void`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal.
+- **`void_sale_scoped`** [D+T] — Void a sale within the store resolved from a session token. Requires `sales:void`; a trashed-but-active caller account is refused `PermissionDenied` ("account is not live") after the permission check, before any write — session revalidation is windowed, so the door re-reads the live account directly. Nothing is persisted on refusal. Only an `active` sale can be voided: a second void, or voiding a completed/refunded sale, refuses `Validation` on `status` ("only active sales can be voided (current: …)") and leaves the row untouched; an unknown sale id refuses `NotFound`.
 
 ### `commands::workspaces` (16)
 
