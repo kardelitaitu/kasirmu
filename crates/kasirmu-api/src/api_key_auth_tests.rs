@@ -118,6 +118,8 @@ fn app(
                 served_store_id: Some("store-a".to_string()),
             }),
             host_allowlist: None,
+            lan_tier: None,
+            lan_rate_limiter: None,
         },
     )
     .layer(axum::middleware::from_fn(

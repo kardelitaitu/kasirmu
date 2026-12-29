@@ -66,6 +66,12 @@ fn app_with_host(surface: MountSurface, host_allowlist: Option<Vec<String>>) -> 
                 served_store_id: Some("store-a".into()),
             }),
             host_allowlist,
+            // The mount fixture is a paid (Pro+) shop: tier refusal
+            // is lan_tier_tests' subject, not the surface census.
+            lan_tier: Some(Arc::new(crate::lan_tier::FixedLanTierProvider(
+                crate::lan_tier::LanTierAccess::ReadWrite,
+            ))),
+            lan_rate_limiter: None,
         },
     )
 }

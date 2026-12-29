@@ -569,7 +569,7 @@ pub fn validate_keys(keys: &[String]) -> Result<(), Vec<String>> {
 ///
 /// Double-slash, trailing slashes, and empty segments are not expected
 /// from a running axum server.
-fn path_matches(template: &str, actual: &str) -> bool {
+pub(crate) fn path_matches(template: &str, actual: &str) -> bool {
     let t_segs: Vec<&str> = template.split('/').collect();
     let a_segs: Vec<&str> = actual.split('/').collect();
     if t_segs.len() != a_segs.len() {

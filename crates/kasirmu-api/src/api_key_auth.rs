@@ -192,7 +192,20 @@ pub async fn combined_auth_middleware(
     // credential is examined, so absent routes (admin, mint,
     // health on LAN) do not confirm they exist elsewhere.
     if crate::mount::operation_subtracted(state.surface, req.method().as_str(), req.uri().path()) {
-        return Ok(next.run(req).await);
+        // Answer 404 HERE, not by falling through: subtracted
+        // admin/mint/health routes are unregistered and would 404
+        // downstream, but subtracted protected writes (users,
+        // topology publish, memo sync/ack) ARE registered — falling
+        // through reached their handlers with no claims extension
+        // (extractor 500) instead of the absent-by-construction
+        // 404 D5 promises.
+        return Ok((
+            axum::http::StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({
+                "error": "not_found",
+            })),
+        )
+            .into_response());
     }
     let bearer = req
         .headers()

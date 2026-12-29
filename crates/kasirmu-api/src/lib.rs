@@ -56,6 +56,8 @@ pub mod door;
 /// Per-peer LAN rate limiting (ADR-88 D6): pre-auth and
 /// auth-failure token buckets keyed on the socket peer.
 pub mod lan_rate_limit;
+/// Per-request LAN tier gate (ADR-88 D10): paid read, Pro+ write.
+pub mod lan_tier;
 /// Mount surface declaration (ADR-88 D4).
 pub mod mount;
 /// Postgres data layer for the REST handlers (Phase 1.2).
@@ -364,6 +366,15 @@ pub struct RouterOptions {
     /// answers to. The LAN embedder passes
     /// [`mount::lan_host_allowlist`].
     pub host_allowlist: Option<Vec<String>>,
+    /// LAN tier provider (ADR-88 D10), consulted per request on
+    /// the LAN surface. `None` on LAN fails closed (every request
+    /// refuses `lan_tier_required`); ignored on other surfaces.
+    pub lan_tier: Option<std::sync::Arc<dyn lan_tier::LanTierProvider>>,
+    /// Shared LAN rate limiter (ADR-88 D6). The LAN embedder
+    /// passes its own so its lifecycle can flush aggregated
+    /// auth-failure summaries on a timer (D7) instead of waiting
+    /// for the next request; `None` builds a private limiter.
+    pub lan_rate_limiter: Option<std::sync::Arc<lan_rate_limit::LanRateLimiter>>,
 }
 
 /// [`router`] with an optional pre-built OpenAPI document served
@@ -388,6 +399,8 @@ pub fn router_with_openapi(
             audit,
             api_keys: None,
             host_allowlist: None,
+            lan_tier: None,
+            lan_rate_limiter: None,
         },
     )
 }
@@ -404,6 +417,8 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
         audit,
         api_keys,
         host_allowlist,
+        lan_tier,
+        lan_rate_limiter,
     } = options;
     let cors = build_cors(&state.cors_origins);
     let surface = state.surface;
@@ -624,6 +639,20 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
             read_tiers::read_gate_middleware,
         ));
 
+    // ADR-88 D10 tier gate runs INSIDE auth (added before the auth
+    // layer below, so an unauthenticated peer still gets the
+    // keys-only 401 and no plan oracle) and outside the scope gate,
+    // so a tier refusal names the plan remedy rather than a scope
+    // the key may already hold. LAN only; other surfaces untouched.
+    let protected = if surface == mount::MountSurface::Lan {
+        protected.layer(middleware::from_fn_with_state(
+            lan_tier,
+            lan_tier::lan_tier_middleware,
+        ))
+    } else {
+        protected
+    };
+
     // Write-audit runs INSIDE auth (added before the auth layer, so auth
     // stays outermost and 401s never reach it) and needs the validated
     // claims from request extensions.
@@ -660,7 +689,8 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     let protected = if surface == mount::MountSurface::Lan {
         protected.layer(middleware::from_fn_with_state(
             lan_rate_limit::LanRateLimitState {
-                limiter: std::sync::Arc::new(lan_rate_limit::LanRateLimiter::new()),
+                limiter: lan_rate_limiter
+                    .unwrap_or_else(|| std::sync::Arc::new(lan_rate_limit::LanRateLimiter::new())),
                 security: security_sink,
             },
             lan_rate_limit::lan_rate_limit_middleware,
