@@ -694,6 +694,207 @@ For surfaces without webhooks (desktop §2.2), poll
 `POST /api/sync/pull` with a `since` cursor (cloud) to observe other
 terminals' writes, or re-`GET /api/v1/sales/{id}` for a sale you track.
 
+### 7.6 Integration recipes (ADR-87 presets)
+
+Each recipe assumes a named API key created in Settings → Local API
+with the named preset (shown once — store it in your secret manager),
+exported as `KASIR_KEY`, against the loopback base
+`http://127.0.0.1:3099/api/v1`. A scoped key needs **no**
+`X-Admin-Key`. The Python is standard-library only. Every recipe
+shows the same refusal handling: 403 `insufficient_scope` names the
+missing keys in `required` — fix the key's preset, do not retry.
+
+#### 7.6.1 Accounting incremental sync (`accounting` preset, PII-bearing)
+
+Poll sales and refunds as **separate feeds**, restart each poll
+before your watermark (overlap re-read), page with the opaque
+`next_after` cursor, and upsert by `id` — delivery is at-least-once.
+
+```bash
+BASE=http://127.0.0.1:3099/api/v1
+# first page since a watermark (RFC3339); follow next_after as ?after=…
+curl -s "$BASE/sales?since=2026-12-29T00:00:00Z&limit=500" \
+  -H "Authorization: Bearer $KASIR_KEY"
+curl -s "$BASE/refunds?since=2026-12-29T00:00:00Z&limit=500" \
+  -H "Authorization: Bearer $KASIR_KEY"
+# optional sales-only filter: &status=completed,voided (raw stored values)
+```
+
+```python
+import json, os, sys, urllib.error, urllib.parse, urllib.request
+from datetime import datetime, timedelta, timezone
+
+BASE = "http://127.0.0.1:3099/api/v1"
+KEY = os.environ["KASIR_KEY"]  # accounting preset key
+
+def get(path, params):
+    url = f"{BASE}{path}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {KEY}"})
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as e:
+        body = json.load(e)
+        if e.code == 403 and body.get("error") == "insufficient_scope":
+            sys.exit(f"key lacks scope, missing: {body.get('required')}")
+        raise
+
+def sync(feed, watermark):
+    # overlap: re-read from an hour before the watermark, upsert by id
+    since = (watermark - timedelta(hours=1)).astimezone(timezone.utc)
+    params = {"since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "limit": 500}
+    rows, newest = {}, watermark
+    while True:
+        page = get(f"/{feed}", params)
+        for row in page[feed]:
+            rows[row["id"]] = row  # upsert: later copy wins
+            stamp = row["updated_at"] if feed == "sales" else row["created_at"]
+            newest = max(newest, datetime.fromisoformat(stamp.replace("Z", "+00:00")))
+        if not page["has_more"]:
+            return rows, newest
+        params["after"] = page["next_after"]  # opaque: pass back verbatim
+
+# persist these two watermarks separately between runs
+sales, sales_wm = sync("sales", datetime(2026, 12, 29, tzinfo=timezone.utc))
+refunds, refunds_wm = sync("refunds", datetime(2026, 12, 29, tzinfo=timezone.utc))
+print(len(sales), "sales;", len(refunds), "refunds")
+print("next watermarks:", sales_wm.isoformat(), refunds_wm.isoformat())
+```
+
+#### 7.6.2 Inventory-sync stock adjust (`inventory-sync` preset)
+
+```bash
+BASE=http://127.0.0.1:3099/api/v1
+curl -s "$BASE/inventory/stock?limit=500" \
+  -H "Authorization: Bearer $KASIR_KEY"   # per-location snapshot
+curl -s -X PATCH "$BASE/products/COFFEE-001/stock" \
+  -H "Authorization: Bearer $KASIR_KEY" -H "Content-Type: application/json" \
+  -d '{"delta": 50}'                       # -> {sku, previous_qty, new_qty}
+```
+
+```python
+import json, os, sys, urllib.error, urllib.request
+
+BASE = "http://127.0.0.1:3099/api/v1"
+KEY = os.environ["KASIR_KEY"]  # inventory-sync preset key
+
+def call(method, path, payload=None):
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(
+        f"{BASE}{path}", data=data, method=method,
+        headers={"Authorization": f"Bearer {KEY}",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as e:
+        body = json.load(e)
+        if e.code == 403 and body.get("error") == "insufficient_scope":
+            sys.exit(f"key lacks scope, missing: {body.get('required')}")
+        raise
+
+snapshot = call("GET", "/inventory/stock?limit=500")
+for entry in snapshot["stock"]:
+    if entry["stock_qty"] is not None and entry["stock_qty"] <= 5:
+        print("low:", entry["sku"], entry["stock_qty"], entry["locations"])
+
+print(call("PATCH", "/products/COFFEE-001/stock", {"delta": 50}))
+```
+
+#### 7.6.3 Catalog-sync product create + image batch (`catalog-sync` preset)
+
+Note the preset has no `inventory:adjust`, so `initial_stock` must
+stay omitted/zero here — stock arrives via an `inventory-sync` key
+(§7.6.2), or grant `inventory:adjust` explicitly. Images are WebP
+(≤ 32 KB each, ≤ 512×512); the batch body is big-endian-u32
+length-prefixed frames, ≤ 16 files / 512 KB, answered per hash as
+`stored|duplicate|rejected` in frame order.
+
+```bash
+BASE=http://127.0.0.1:3099/api/v1
+curl -s -X POST "$BASE/products" \
+  -H "Authorization: Bearer $KASIR_KEY" -H "Content-Type: application/json" \
+  -d '{"sku":"COFFEE-001","name":"Espresso","price":{"minor_units":19000,"currency":"IDR"}}'
+# image batch: build the framed body, then post it
+python3 -c '
+import struct, sys
+frames = [open(p, "rb").read() for p in sys.argv[1:]]
+sys.stdout.buffer.write(b"".join(struct.pack(">I", len(f)) + f for f in frames))
+' coffee.webp > /tmp/frames.bin
+curl -s -X POST "$BASE/images:batch" \
+  -H "Authorization: Bearer $KASIR_KEY" \
+  -H "Content-Type: application/octet-stream" --data-binary @/tmp/frames.bin
+```
+
+```python
+import json, os, struct, sys, urllib.error, urllib.request
+
+BASE = "http://127.0.0.1:3099/api/v1"
+KEY = os.environ["KASIR_KEY"]  # catalog-sync preset key
+
+def call(method, path, data, content_type):
+    req = urllib.request.Request(
+        f"{BASE}{path}", data=data, method=method,
+        headers={"Authorization": f"Bearer {KEY}", "Content-Type": content_type})
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as e:
+        body = json.load(e)
+        if e.code == 403 and body.get("error") == "insufficient_scope":
+            sys.exit(f"key lacks scope, missing: {body.get('required')}")
+        raise
+
+product = {"sku": "COFFEE-001", "name": "Espresso",
+           "price": {"minor_units": 19000, "currency": "IDR"}}
+print(call("POST", "/products", json.dumps(product).encode(), "application/json"))
+
+frames = [open("coffee.webp", "rb").read()]
+body = b"".join(struct.pack(">I", len(f)) + f for f in frames)
+print(call("POST", "/images:batch", body, "application/octet-stream")["results"])
+```
+
+#### 7.6.4 Ecommerce sale-status update (`ecommerce-sync` preset)
+
+The preset deliberately cannot read sales back (no `sales:view`) —
+keep the sale id from your order system. Status moves
+`pending → active → completed` (or `active → voided`); skipping a
+step is a 422.
+
+```bash
+BASE=http://127.0.0.1:3099/api/v1
+SALE_ID="sale-id-from-your-order-system"
+curl -s -X PATCH "$BASE/sales/$SALE_ID/status" \
+  -H "Authorization: Bearer $KASIR_KEY" -H "Content-Type: application/json" \
+  -d '{"status":"active"}'   # -> {id, status, updated_at}; then "completed"
+```
+
+```python
+import json, os, sys, urllib.error, urllib.request
+
+BASE = "http://127.0.0.1:3099/api/v1"
+KEY = os.environ["KASIR_KEY"]  # ecommerce-sync preset key
+SALE_ID = os.environ["SALE_ID"]
+
+def set_status(status):
+    req = urllib.request.Request(
+        f"{BASE}/sales/{SALE_ID}/status",
+        data=json.dumps({"status": status}).encode(), method="PATCH",
+        headers={"Authorization": f"Bearer {KEY}",
+                 "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as e:
+        body = json.load(e)
+        if e.code == 403 and body.get("error") == "insufficient_scope":
+            sys.exit(f"key lacks scope, missing: {body.get('required')}")
+        raise
+
+print(set_status("active"))
+print(set_status("completed"))
+```
+
 ## 8. Lua plugins (in-process scripting)
 
 For rules that must run **inside** the sale flow (discounts, per-line tax,
