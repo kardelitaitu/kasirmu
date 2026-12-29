@@ -547,3 +547,56 @@ fn gift_card_balance_projection_conserves_and_never_goes_negative_over_full_rang
         assert!(card.current_balance_minor >= 0 && card.initial_balance_minor >= 0);
     }
 }
+
+// ── Mutation pins: guard boundary and Unicode blank identities ─────────
+//
+// A mutation sweep found survivors in the blank-identity guards:
+// widening the guard to `trim().len() <= 1` passed because no test
+// presented a single-character identity, and narrowing it to
+// `trim_matches(' ')` or `trim_ascii()` passed because the stored
+// whitespace-keyed rows were keyed by ASCII spaces, which every
+// variant trims. A one-character customer id or card number is a real
+// identity and must resolve its own balance; a row keyed by Unicode
+// whitespace (sync/import corruption) is still keyed by nothing and
+// must never resolve — for a gift card the number is the bearer
+// credential, so resolving it would project a spendable balance to a
+// caller who presented effectively nothing.
+#[test]
+fn single_character_identity_resolves_its_own_balance() {
+    let conn = fresh();
+    seed_customer(&conn, "x", "Single");
+    seed_loyalty_account(&conn, "acct-x", "x", 42, 4242);
+    seed_gift_card(&conn, "gc-7", "7", 7000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    let acct = repo.get_account_by_customer("x").unwrap().unwrap();
+    assert_eq!(acct.points, 42);
+    assert_eq!(acct.lifetime_points, 4242);
+    let card = repo.get_gift_card_by_number("7").unwrap().unwrap();
+    assert_eq!(card.current_balance_minor, 7000);
+}
+
+#[test]
+fn unicode_whitespace_keyed_rows_never_resolve() {
+    let conn = fresh();
+    // U+00A0 NO-BREAK SPACE and U+2003 EM SPACE: whitespace to
+    // `str::trim`, invisible to an ASCII-only or space-only guard.
+    for (i, blank) in ["\u{00a0}", "\u{2003}", "\u{00a0}\u{2003}"]
+        .iter()
+        .enumerate()
+    {
+        seed_customer(&conn, blank, "Unicode Blank");
+        seed_loyalty_account(&conn, &format!("acct-ublank-{i}"), blank, 999, 999);
+        seed_gift_card(&conn, &format!("gc-ublank-{i}"), blank, 90_000, "IDR");
+    }
+    let repo = LoyaltyRepository::new(&conn);
+    for blank in ["\u{00a0}", "\u{2003}", "\u{00a0}\u{2003}"] {
+        assert!(
+            repo.get_account_by_customer(blank).unwrap().is_none(),
+            "unicode-blank probe {blank:?} must not resolve an account"
+        );
+        assert!(
+            repo.get_gift_card_by_number(blank).unwrap().is_none(),
+            "unicode-blank probe {blank:?} must not resolve a gift card"
+        );
+    }
+}
