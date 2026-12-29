@@ -3381,3 +3381,80 @@ fn kasirpkg_import_defaults_a_blank_customer_currency_to_usd() {
         "a carried currency is preserved"
     );
 }
+
+// ── non-regular package paths (FIFO twin of the plugin archive door) ──
+
+/// Create a FIFO at `path` (unix only; the hang this pins is a unix
+/// named-pipe semantic).
+#[cfg(unix)]
+fn make_fifo(path: &std::path::Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mkfifo failed: {status}");
+}
+
+/// Import arm pin: a FIFO (or a symlink to one) at the package path
+/// must refuse by name, never block in `File::open` waiting for a
+/// writer. The bounded reader stats before opening, so this returns
+/// immediately; the directory arm is pinned above, this is the FIFO
+/// arm the plugin archive door (27c0a8a31) had to learn separately.
+#[cfg(unix)]
+#[test]
+fn kasirpkg_import_refuses_fifo_and_symlink_to_fifo() {
+    let (_path, dir) = temp_path("fifo-input");
+    let fifo = dir.path().join("pipe.kasirpkg");
+    make_fifo(&fifo);
+    let link = dir.path().join("link.kasirpkg");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+    for input in [&fifo, &link] {
+        let conn = kasirmu_core::migrations::fresh_db();
+        let err = run_import_kasirpkg(&conn, input.to_str().unwrap(), PWD, true)
+            .expect_err("a FIFO is not a package file");
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains("not a regular file"),
+            "{input:?}: refusal must say the input is not a regular file, got: {rendered}"
+        );
+    }
+}
+
+/// Export arm: `std::fs::write` to a FIFO blocks until a reader
+/// appears — an export pointed at a named pipe hung forever instead
+/// of refusing. The export runs on a thread with a receive timeout
+/// so the Red state fails this test instead of hanging the suite;
+/// the refusal itself must be immediate and name the non-regular
+/// output. A symlink to the FIFO refuses the same way (metadata
+/// follows the link).
+#[cfg(unix)]
+#[test]
+fn kasirpkg_export_refuses_fifo_and_symlink_to_fifo_output() {
+    let (_path, dir) = temp_path("fifo-output");
+    let fifo = dir.path().join("pipe.kasirpkg");
+    make_fifo(&fifo);
+    let link = dir.path().join("link.kasirpkg");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+    for output in [fifo, link] {
+        let conn = seeded_source_db();
+        let output_str = output.to_str().unwrap().to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = run_export_kasirpkg(&conn, &output_str, "settings", PWD)
+                .map_err(|err| format!("{err:#}"));
+            let _ = tx.send(result);
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap_or_else(|_| {
+                panic!("export to {output:?} did not return within 20s — it is blocked on the FIFO")
+            });
+        let rendered = result.expect_err("a FIFO is not an export target");
+        assert!(
+            rendered.contains("not a regular file"),
+            "{output:?}: refusal must say the output is not a regular file, got: {rendered}"
+        );
+    }
+}
