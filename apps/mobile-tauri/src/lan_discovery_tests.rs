@@ -106,3 +106,28 @@ fn table_snapshot_without_app_state_is_not_announced() {
         "with no AppState nothing applied, so nothing may be announced"
     );
 }
+
+/// Boundary: a single-ticket queue is the smallest non-empty snapshot.
+/// A threshold drift to "more than one" would leave a one-ticket kitchen
+/// board permanently stale, so exactly one must still announce.
+#[test]
+fn single_ticket_queue_snapshot_is_announced() {
+    let outcome = DiscoveredQueueOutcome::from_snapshot(true, 1);
+    assert!(matches!(outcome, DiscoveredQueueOutcome::Attempted));
+    assert!(
+        outcome.should_announce(),
+        "a one-ticket queue snapshot was ingested, so it must be announced"
+    );
+}
+
+/// Boundary: a table snapshot that changed exactly one row is applied,
+/// not "nothing applied" — one changed table must refresh the floor plan.
+#[test]
+fn single_row_table_snapshot_is_announced() {
+    let outcome = DiscoveredTablesOutcome::<String>::from_apply_result(Ok(1));
+    assert!(matches!(outcome, DiscoveredTablesOutcome::Applied));
+    assert!(
+        outcome.should_announce(),
+        "a table snapshot that changed one row must be announced to the UI"
+    );
+}
