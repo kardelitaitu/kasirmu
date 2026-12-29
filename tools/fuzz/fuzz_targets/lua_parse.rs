@@ -58,6 +58,33 @@
 //!   selects its own probe (`len % 27 == probe index`); do not trim
 //!   that padding or the seed stops exercising its boundary.
 //!
+//! Load/parse verdicts are exact too (strengthened 2026-12-30): the
+//! arbitrary-input arm can only assert no-crash plus the failed-load
+//! restore, because an unknown script has no independent expected
+//! verdict — a parser regression that started ACCEPTING a binary
+//! chunk, a shebang, a BOM, or a statement after `return`, or that
+//! truncated the chunk at an embedded NUL instead of refusing, would
+//! have passed. `LOAD_PROBES` therefore pins 31 deterministic
+//! accept/refuse verdicts (selected by `data.len() % 31`, coprime
+//! with the pricing probes' 27 so corpus seeds can select both via
+//! trailing-comment padding), each with exact `marker` fidelity on
+//! accept and marker-absent plus `LuaError::Script` on refuse:
+//! empty/comment-only, top-level `return` (value discarded, but a
+//! following statement refuses), NUL inside a string (exact length)
+//! vs between statements (refuses, never truncates), shebang / BOM /
+//! binary-chunk signature (all refuse: `load_str` wraps the code in
+//! a `pcall(function() ... end)`, so none of them sits where the
+//! Lua lexer would skip or execute it — bytecode never runs),
+//! unterminated string/long-comment, invalid and over-large escapes,
+//! non-ASCII identifiers, the 200-local limit at its boundary, deep
+//! parenthesis nesting (100 accepts, 1000 refuses on the C-stack
+//! guard instead of crashing), define-then-error atomicity, and one
+//! invalid-UTF-8 input that must be stopped by the harness gate
+//! before `load_str` ever sees it. The 1 MiB script cap is a file
+//! door (`load_file`), not a `load_str` cap, so the probe pins the
+//! exported `MAX_SCRIPT_FILE_SIZE` value instead of pretending the
+//! string door refuses oversize input.
+//!
 //! # Safety
 //!
 //! This fuzz target is `no_main` and compiled only with cargo-fuzz.
@@ -361,6 +388,302 @@ fn run_probe(probe: &Probe) {
     }
 }
 
+/// What one deterministic load probe must produce.
+enum LoadExpect {
+    /// Load succeeds and leaves no `marker` global behind.
+    AcceptNil,
+    /// Load succeeds and `marker` is exactly this integer.
+    AcceptInt(i64),
+    /// Load succeeds and `marker` is exactly this float (bit-equal).
+    AcceptFloat(f64),
+    /// Load succeeds and `marker` is exactly this string, byte-equal.
+    AcceptStr(&'static str),
+    /// Load refuses as `LuaError::Script` and `marker` stays absent:
+    /// a refused chunk never ran, or ran and was rolled back.
+    Refuse,
+    /// The bytes are not UTF-8, so the harness gate must stop them
+    /// before `load_str` (which takes `&str`) ever sees them.
+    GateRefuse,
+}
+
+/// A load probe script: literal bytes, or a generated shape whose
+/// size is the boundary under test.
+enum LoadScript {
+    Static(&'static [u8]),
+    DeepParen(usize),
+    ManyLocals(usize),
+}
+
+/// One deterministic load/parse probe.
+struct LoadProbe {
+    script: LoadScript,
+    expect: LoadExpect,
+}
+
+/// Load probes, in corpus-seed order. The count (31) is coprime
+/// with the pricing probes' 27 so a seed's padded length can select
+/// a chosen probe from each table at once (`len % 31 == index` here,
+/// `len % 27 == 0` for pricing); do not trim seed padding.
+const LOAD_PROBES: &[LoadProbe] = &[
+    // 0: empty chunk accepts, defines nothing.
+    LoadProbe {
+        script: LoadScript::Static(b""),
+        expect: LoadExpect::AcceptNil,
+    },
+    // 1: whitespace/comment-only chunk accepts.
+    LoadProbe {
+        script: LoadScript::Static(b"  -- hi\n\t"),
+        expect: LoadExpect::AcceptNil,
+    },
+    // 2: ordinary assignment, exact value.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = 41 + 1"),
+        expect: LoadExpect::AcceptInt(42),
+    },
+    // 3: top-level return accepts; the value is discarded by the
+    // sandbox wrapper, never surfaced as a load result.
+    LoadProbe {
+        script: LoadScript::Static(b"return 42"),
+        expect: LoadExpect::AcceptNil,
+    },
+    // 4: escaped NUL inside a string is a real byte: length 3.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = #\"a\\0b\""),
+        expect: LoadExpect::AcceptInt(3),
+    },
+    // 5: raw NUL inside a string literal likewise.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = #\"a\0b\""),
+        expect: LoadExpect::AcceptInt(3),
+    },
+    // 6: long comment, then code runs.
+    LoadProbe {
+        script: LoadScript::Static(b"--[[ x ]] marker = 7"),
+        expect: LoadExpect::AcceptInt(7),
+    },
+    // 7: integer literal one past i64::MAX becomes a float, exactly
+    // 2^63; it must not wrap to a negative integer.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = 9223372036854775808"),
+        expect: LoadExpect::AcceptFloat(9_223_372_036_854_775_808.0),
+    },
+    // 8: hex float literal, exact value.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = 0x1p4"),
+        expect: LoadExpect::AcceptFloat(16.0),
+    },
+    // 9: goto skips the first assignment.
+    LoadProbe {
+        script: LoadScript::Static(b"goto skip marker = 1 ::skip:: marker = 2"),
+        expect: LoadExpect::AcceptInt(2),
+    },
+    // 10: 100-deep parenthesis nesting is legitimate.
+    LoadProbe {
+        script: LoadScript::DeepParen(100),
+        expect: LoadExpect::AcceptInt(1),
+    },
+    // 11: exactly 200 locals, at the Lua limit, accepts.
+    LoadProbe {
+        script: LoadScript::ManyLocals(200),
+        expect: LoadExpect::AcceptNil,
+    },
+    // 12: CRLF line endings.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = 1\r\nmarker = 2\r\n"),
+        expect: LoadExpect::AcceptInt(2),
+    },
+    // 13: non-ASCII inside a string, byte-exact.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = \"h\xc3\xa9llo\""),
+        expect: LoadExpect::AcceptStr("héllo"),
+    },
+    // 14: empty statements around a real one.
+    LoadProbe {
+        script: LoadScript::Static(b";;;marker = 3;;;"),
+        expect: LoadExpect::AcceptInt(3),
+    },
+    // 15: plain syntax error refuses.
+    LoadProbe {
+        script: LoadScript::Static(b"function broken("),
+        expect: LoadExpect::Refuse,
+    },
+    // 16: a statement after top-level return refuses; the chunk
+    // must not silently drop either half.
+    LoadProbe {
+        script: LoadScript::Static(b"return 42 marker = 1"),
+        expect: LoadExpect::Refuse,
+    },
+    // 17: break outside a loop refuses.
+    LoadProbe {
+        script: LoadScript::Static(b"break"),
+        expect: LoadExpect::Refuse,
+    },
+    // 18: shebang refuses: the sandbox wrapper means it is not at
+    // chunk start where the lexer would skip it.
+    LoadProbe {
+        script: LoadScript::Static(b"#!/usr/bin/env lua\nmarker = 1"),
+        expect: LoadExpect::Refuse,
+    },
+    // 19: UTF-8 BOM refuses for the same wrapper reason.
+    LoadProbe {
+        script: LoadScript::Static(b"\xef\xbb\xbfmarker = 1"),
+        expect: LoadExpect::Refuse,
+    },
+    // 20: binary-chunk signature refuses; bytecode must never run
+    // through the string door.
+    LoadProbe {
+        script: LoadScript::Static(b"\x1bLua\0marker = 1"),
+        expect: LoadExpect::Refuse,
+    },
+    // 21: raw NUL between statements refuses; the chunk must not
+    // truncate at the NUL and accept the first half.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = 1\0marker = 2"),
+        expect: LoadExpect::Refuse,
+    },
+    // 22: unterminated short string refuses.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = \"abc"),
+        expect: LoadExpect::Refuse,
+    },
+    // 23: unterminated long comment refuses.
+    LoadProbe {
+        script: LoadScript::Static(b"--[[ never ends"),
+        expect: LoadExpect::Refuse,
+    },
+    // 24: invalid escape refuses, never passes through literally.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = \"\\q\""),
+        expect: LoadExpect::Refuse,
+    },
+    // 25: decimal escape past 255 refuses, never wraps to a byte.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = \"\\256\""),
+        expect: LoadExpect::Refuse,
+    },
+    // 26: non-ASCII identifier refuses (strings may carry UTF-8,
+    // names may not).
+    LoadProbe {
+        script: LoadScript::Static(b"h\xc3\xa9llo = 1"),
+        expect: LoadExpect::Refuse,
+    },
+    // 27: 1000-deep nesting refuses on the C-stack guard instead
+    // of crashing the process.
+    LoadProbe {
+        script: LoadScript::DeepParen(1000),
+        expect: LoadExpect::Refuse,
+    },
+    // 28: 201 locals, one past the limit, refuses.
+    LoadProbe {
+        script: LoadScript::ManyLocals(201),
+        expect: LoadExpect::Refuse,
+    },
+    // 29: define-then-error refuses AND rolls the definition back.
+    LoadProbe {
+        script: LoadScript::Static(b"marker = 1 error(\"boom\")"),
+        expect: LoadExpect::Refuse,
+    },
+    // 30: invalid UTF-8 inside a comment is stopped by the harness
+    // gate; lossy conversion would let this load and set marker.
+    LoadProbe {
+        script: LoadScript::Static(b"-- \xff\nmarker = 1"),
+        expect: LoadExpect::GateRefuse,
+    },
+];
+
+/// Materialise a load probe's script bytes.
+fn load_probe_bytes(probe: &LoadProbe) -> Vec<u8> {
+    match &probe.script {
+        LoadScript::Static(bytes) => bytes.to_vec(),
+        LoadScript::DeepParen(depth) => {
+            format!("marker = {}1{}", "(".repeat(*depth), ")".repeat(*depth)).into_bytes()
+        }
+        LoadScript::ManyLocals(count) => (0..*count)
+            .map(|i| format!("local v{i} = {i}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into_bytes(),
+    }
+}
+
+/// Run one load probe in a fresh VM and assert the exact verdict.
+fn run_load_probe(probe: &LoadProbe) {
+    assert_eq!(
+        kasirmu_lua::MAX_SCRIPT_FILE_SIZE,
+        1024 * 1024,
+        "exported MAX_SCRIPT_FILE_SIZE drifted from the 1 MiB file-door cap"
+    );
+    let bytes = load_probe_bytes(probe);
+    if matches!(probe.expect, LoadExpect::GateRefuse) {
+        assert!(
+            std::str::from_utf8(&bytes).is_err(),
+            "gate-refuse probe must not be valid UTF-8: {bytes:?}"
+        );
+        return;
+    }
+    let code = std::str::from_utf8(&bytes).expect("load probe scripts are UTF-8");
+    let lua = kasirmu_lua::LuaRuntime::new().expect("load probe VM must initialise");
+    let result = lua.load_str(code);
+    let marker: mlua::Value = lua
+        .inner()
+        .globals()
+        .get("marker")
+        .unwrap_or(mlua::Value::Nil);
+    match &probe.expect {
+        LoadExpect::Refuse => {
+            assert!(
+                matches!(result, Err(kasirmu_lua::LuaError::Script(_))),
+                "load probe must refuse as a Script error: {code:?}: {result:?}"
+            );
+            assert!(
+                matches!(marker, mlua::Value::Nil),
+                "marker survived a refused load: {code:?}: {marker:?}"
+            );
+        }
+        LoadExpect::AcceptNil => {
+            assert!(
+                result.is_ok(),
+                "load probe must accept: {code:?}: {result:?}"
+            );
+            assert!(
+                matches!(marker, mlua::Value::Nil),
+                "accept-nil probe left a marker: {code:?}: {marker:?}"
+            );
+        }
+        LoadExpect::AcceptInt(want) => {
+            assert!(
+                result.is_ok(),
+                "load probe must accept: {code:?}: {result:?}"
+            );
+            assert!(
+                matches!(marker, mlua::Value::Integer(got) if got == *want),
+                "marker mismatch: {code:?}: got {marker:?}, want {want}"
+            );
+        }
+        LoadExpect::AcceptFloat(want) => {
+            assert!(
+                result.is_ok(),
+                "load probe must accept: {code:?}: {result:?}"
+            );
+            assert!(
+                matches!(marker, mlua::Value::Number(got) if got.to_bits() == want.to_bits()),
+                "marker mismatch: {code:?}: got {marker:?}, want {want}"
+            );
+        }
+        LoadExpect::AcceptStr(want) => {
+            assert!(
+                result.is_ok(),
+                "load probe must accept: {code:?}: {result:?}"
+            );
+            assert!(
+                matches!(&marker, mlua::Value::String(got) if got.as_bytes() == want.as_bytes()),
+                "marker mismatch: {code:?}: got {marker:?}, want {want:?}"
+            );
+        }
+        LoadExpect::GateRefuse => unreachable!("gate-refuse probes return above"),
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     // Only fuzz valid UTF-8 strings (Lua source is text).
     if let Ok(s) = std::str::from_utf8(data) {
@@ -376,6 +699,15 @@ fuzz_target!(|data: &[u8]| {
         // - Keep only the restricted os table (date/time/clock, read-only)
         // - Abort infinite loops via 100K instruction limit
         let load_result = lua.load_str(s);
+        // A load failure is always a Script error (syntax or
+        // runtime): Init/Load variants here would mean the string
+        // door misreports its own failures.
+        if let Err(e) = &load_result {
+            assert!(
+                matches!(e, kasirmu_lua::LuaError::Script(_)),
+                "load_str failure must be a Script error: {e:?}"
+            );
+        }
         let load_failed = load_result.is_err();
 
         // After a FAILED load the atomic restore must leave the sandbox
@@ -510,4 +842,8 @@ fuzz_target!(|data: &[u8]| {
     // whatever the arbitrary script did. Selection by length lets
     // the committed seeds each pin their own probe (see header).
     run_probe(&PROBES[data.len() % PROBES.len()]);
+
+    // Likewise one deterministic load/parse probe per input, so
+    // exact accept/refuse verdicts are checked on every iteration.
+    run_load_probe(&LOAD_PROBES[data.len() % LOAD_PROBES.len()]);
 });
