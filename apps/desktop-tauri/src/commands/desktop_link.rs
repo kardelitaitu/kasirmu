@@ -43,9 +43,7 @@ pub async fn link_device_google(
         }
     };
     let base_url = kasirmu_core::attestation::resolved_origin().url;
-    // Raised in BOTH arms below: a refusal explains itself in the app window, so the merchant
-    // has to be looking at it, not at the browser tab that just finished.
-    let mut account = match kasirmu_bridge::desktop_link::link_device(
+    let linked = kasirmu_bridge::desktop_link::link_device(
         &base_url,
         &api_key,
         &machine_id,
@@ -63,19 +61,13 @@ pub async fn link_device_google(
                 .map_err(|e| kasirmu_bridge::error::BridgeError::Internal(e.to_string()))
         },
     )
-    .await
-    {
-        Ok(account) => account,
-        Err(error) => {
-            if let Some(app) = state.app.as_ref() {
-                crate::app_setup::bring_main_window_to_front(app);
-            }
-            return Err(error.into());
-        }
-    };
+    .await;
+    // Raised on success and refusal alike: a refusal explains itself in the app window, so
+    // the merchant has to be looking at it, not at the browser tab that just finished.
     if let Some(app) = state.app.as_ref() {
         crate::app_setup::bring_main_window_to_front(app);
     }
+    let mut account = linked?;
     // The link earned a sync credential whenever the server could issue one; store it now so
     // the device is ready to sync (ADR #54 §2.5 step 7).
     kasirmu_bridge::desktop_link_guard::store_earned_credential(
@@ -141,10 +133,8 @@ pub async fn link_device_email_request(
     email: String,
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
-    let (api_key, machine_id) = {
-        let ctx = state.bridge_ctx();
-        kasirmu_bridge::license::stored_credentials(&ctx).await?
-    };
+    let (api_key, machine_id) =
+        kasirmu_bridge::license::stored_credentials(&state.bridge_ctx()).await?;
     let base_url = kasirmu_core::attestation::resolved_origin().url;
     kasirmu_core::desktop_link::request_desktop_link_code(&base_url, &api_key, &machine_id, &email)
         .await
@@ -158,10 +148,8 @@ pub async fn link_device_email_consume(
     code: String,
     state: State<'_, AppState>,
 ) -> Result<kasirmu_core::desktop_link::VerifiedAccount, AppError> {
-    let (api_key, machine_id) = {
-        let ctx = state.bridge_ctx();
-        kasirmu_bridge::license::stored_credentials(&ctx).await?
-    };
+    let (api_key, machine_id) =
+        kasirmu_bridge::license::stored_credentials(&state.bridge_ctx()).await?;
     let base_url = kasirmu_core::attestation::resolved_origin().url;
     let mut account = kasirmu_core::desktop_link::consume_desktop_link_code(
         &base_url,
@@ -207,12 +195,28 @@ pub async fn poll_device_pairing(
     let mut resp = kasirmu_core::desktop_link::poll_device_pairing(&base_url, &poll_token)
         .await
         .map_err(AppError::from)?;
-    if resp.status == "claimed" && resp.terminal.is_some() {
-        let terminal = resp.terminal.clone();
+    // The wire vocabulary is exactly "pending" | "claimed" (the
+    // server maps its internal "claiming" to "pending" and answers
+    // expiry with 404), and "claimed" is published only once the
+    // tenant and terminal payload are attached. Anything else is
+    // malformed: passing it through would strand the wizard polling
+    // (it acts only on exact "claimed"), redact a terminal secret
+    // that was never stored, or toast success for a pairing that
+    // never happened. Refuse without echoing the supplied status.
+    let refusal = match (resp.status.as_str(), &resp.tenant_id, &resp.terminal) {
+        ("pending", ..) => None,
+        ("claimed", Some(tenant), Some(_)) if !tenant.trim().is_empty() => None,
+        ("claimed", ..) => Some("pairing claimed without a tenant or terminal credential"),
+        _ => Some("pairing poll returned an unrecognised status"),
+    };
+    if let Some(message) = refusal {
+        return Err(AppError::Internal(message.into()));
+    }
+    if resp.status == "claimed" {
         kasirmu_bridge::desktop_link_guard::store_earned_credential(
             &state.bridge_ctx(),
             resp.tenant_id.as_deref(),
-            terminal.as_ref(),
+            resp.terminal.as_ref(),
         )
         .await?;
     }
