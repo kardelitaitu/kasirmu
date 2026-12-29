@@ -345,7 +345,7 @@ pub async fn request_token_client_credentials(
 
 /// Mint a token using the strongest available authentication:
 /// terminal client credentials first, then the admin key env var, then an
-/// open (label-only) mint for dev servers.
+/// open mint for dev servers (explicit legacy opt-in, ADR-87 D9).
 pub async fn mint_token(server_url: &str, client_credentials: Option<(&str, &str)>) -> TokenResult {
     if let Some((client_id, client_secret)) = client_credentials {
         return request_token_client_credentials(server_url, client_id, client_secret).await;
@@ -363,7 +363,12 @@ pub async fn mint_token(server_url: &str, client_credentials: Option<(&str, &str
 #[cfg(feature = "sync-http")]
 pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
     let token_url = format!("{}/api/v1/tokens", url.trim_end_matches('/'));
-    let body = serde_json::json!({"label": "pos-terminal"});
+    // Operator sync credential, explicit legacy opt-in (ADR-87 D9
+    // Stage A): scopeless minting now defaults to the dashboard
+    // preset, which cannot push images, publish topology, or sync
+    // memos on this unpaired fallback. The paired path above uses
+    // client credentials and binds the terminal preset server-side.
+    let body = serde_json::json!({"label": "pos-terminal", "full_access": true});
 
     let client = match hardened_http_client_builder(std::time::Duration::from_secs(15)).build() {
         Ok(c) => c,
