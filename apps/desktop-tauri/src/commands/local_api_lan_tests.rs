@@ -1118,3 +1118,102 @@ async fn a_new_port_restarts_and_persists_the_listener() {
     let _op = state.local_api_op.lock().await;
     stop_lan(&state, false).await;
 }
+
+/// A successful rotation while the listener is UP restarts it on the
+/// same bind and leaves no last_error: the normal remedy path, which
+/// no earlier case drove end-to-end (the failure twin is above).
+#[tokio::test]
+async fn a_successful_rotation_while_running_restarts_the_listener() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping successful-rotate arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let enabled = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    let pinned = enabled
+        .fingerprint
+        .clone()
+        .expect("identity minted at enable");
+
+    let status = rotate_identity_door(&state, "editor-token").await.unwrap();
+    assert!(status.running, "the listener must come back: {status:?}");
+    assert_ne!(
+        status.fingerprint,
+        Some(pinned),
+        "the rotation must mint a new pair"
+    );
+    assert!(status.last_error.is_none(), "{status:?}");
+    let _op = state.local_api_op.lock().await;
+    stop_lan(&state, false).await;
+}
+
+/// Rotation is the remedy for an enabled-but-down LAN (expired cert
+/// refused boot): the door attempts the start and, when it fails,
+/// records the reason and returns it — not a silent down state.
+#[tokio::test]
+async fn a_rotation_of_an_enabled_but_stopped_lan_that_cannot_start_reports_why() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping enabled-but-down arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    {
+        let _op = state.local_api_op.lock().await;
+        stop_lan(&state, false).await;
+    }
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "DELETE FROM settings WHERE key = 'local_api.secret';
+             CREATE TRIGGER block_secret_ins BEFORE INSERT ON settings
+             WHEN NEW.key = 'local_api.secret'
+             BEGIN SELECT RAISE(ABORT, 'secret write blocked for test'); END;",
+        )
+        .unwrap();
+    }
+
+    let err = rotate_identity_door(&state, "editor-token")
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("local_api.secret"), "{err}");
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running, "{status:?}");
+    let last = status.last_error.expect("the failure must be surfaced");
+    assert!(last.contains("local_api.secret"), "{last}");
+}
+
+/// A status read against an unreadable settings table is an ERROR,
+/// never a fabricated "disabled" answer: the caller must be able to
+/// tell a broken profile from a switched-off one.
+#[tokio::test]
+async fn status_against_an_unreadable_settings_table_errors() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings;").unwrap();
+    }
+    let err = status_door(&state, "editor-token").await.unwrap_err();
+    assert!(matches!(err, AppError::Internal(_)), "{err:?}");
+}
