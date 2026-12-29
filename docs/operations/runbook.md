@@ -1598,7 +1598,7 @@ undo path — and a crashed terminal's uncheckpointed commits come with it; a ca
 that is the live database itself, including a hard-link alias of it on Unix, is refused),
 snapshot the live database, drop the `-wal`/`-shm` sidecars, atomic rename, re-verify.
 A failure before the rename removes the staged candidate and leaves the live database
-unswapped; a rename/re-verify failure rolls back from the snapshot
+unswapped; a rename/re-verify failure rolls back from the snapshot. Rollback never copies over the live path in place: it copies the pre-restore snapshot byte-for-byte (unverified — it may legitimately hold the corrupt bytes that prompted the restore) to a hardened `.rollback-<uuid>` sibling, clears the live `-wal`/`-shm` failed-verify sidecars, and renames over the live path; when no live database existed it removes the half-swapped file and its sidecars. A staging or rename failure removes the temporary and the error names the snapshot as not put back.
 (`run_restore` at `crates/kasirmu-cli/src/commands/backup.rs:518`, with the CLI-4 rationale at `:501-509`). It prints the candidate's verdict reason
 and the pre-restore snapshot path (or that none was taken when the destination held no schema). §11 covers the boot-time request path and the rest of the
 recovery surface.
@@ -1820,7 +1820,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
 ### 11.5 The pre-restore snapshot and the lock
 
 - **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `crates/kasirmu-core/src/db/recovery.rs:56`,
-  path derived at `:661-667`. Taken after the candidate is staged, **before** the swap, and
+  path derived at `:680-682`. Taken after the candidate is staged, **before** the swap, and
   only when a live database existed, so it is the rollback source *and* the copy that survives a **successful**
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
@@ -1859,11 +1859,11 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
   WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:812-991`). Those are plain filesystem operations with
+  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:803-948`). Those are plain filesystem operations with
   **no retry and no wait**: a failure before the rename removes the staged candidate and
   leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
   read-only directory, a permissions problem — rolls the swap back from
-  `<db>.pre-restore.db` and returns an error (`:930-991`),
+  `<db>.pre-restore.db` and returns an error (`:914-948`, rollback helper `:960-993`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot.

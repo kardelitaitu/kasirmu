@@ -436,7 +436,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 ### `commands::inventory_counts` (10)
 
 - **`add_count_line_scoped`** [D+T] — Add a line to an editable count in the session's store.
-- **`complete_stock_count_scoped`** [D+T] — Complete a count and attribute generated adjustments to the session user.
+- **`complete_stock_count_scoped`** [D+T] — Complete a count and attribute generated adjustments to the session user. Completion refuses with `Validation` on `sku` when two counted lines name the same SKU (each counted line claims the product total, so applying duplicates would be arbitrary last-wins); the refusal rolls back and leaves the count open for the duplicate to be removed or merged. Uncounted duplicate lines do not block completion.
 - **`create_stock_count_scoped`** [D+T] — Create a stock count in the session's store and attribute it to the session user.
 - **`get_count_lines_scoped`** [D+T] — Fetch lines from a count in the session's store.
 - **`get_stock_count_scoped`** [D+T] — Fetch one stock count from the session's store.
@@ -685,7 +685,7 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 
 ### `commands::purchasing` (10)
 
-- **`create_purchase_order_scoped`** [D+T] — Scoped variant of `create_purchase_order` (ADR #7).
+- **`create_purchase_order_scoped`** [D+T] — Scoped variant of `create_purchase_order` (ADR #7). PO line SKUs are trimmed at creation before the catalog lookup, storage, and the returned line, so a padded spelling of a known SKU is stored canonically and receiving can resolve it; a blank or unknown trimmed SKU still refuses with `Validation` on `sku` and writes nothing.
 - **`create_supplier_scoped`** [D+T] — Scoped variant of `create_supplier` (ADR #7).
 - **`get_purchase_order_scoped`** [D+T] — Scoped variant of `get_purchase_order` (ADR #7).
 - **`get_supplier_scoped`** [D+T] — Scoped variant of `get_supplier` (ADR #7).
@@ -836,7 +836,7 @@ compiled cold-boot market profile.
 
 - **`add_stock_transfer_line_scoped`** [D+T] — Add a transfer line in the session-scoped store.
 - **`cancel_stock_transfer_scoped`** [D+T] — Cancel a transfer in the session-scoped store.
-- **`create_stock_transfer_scoped`** [D+T] — Create a stock transfer in the store resolved from the session token.
+- **`create_stock_transfer_scoped`** [D+T] — Create a stock transfer in the store resolved from the session token. Creation refuses with `Validation` on `destination_location` when source and destination resolve to the same location, including one end naming the canonical default location while the other defaults to it; only the legacy `None`/`None` pair may resolve to the canonical location on both sides.
 - **`get_stock_transfer_lines_scoped`** [D+T] — Get transfer lines from the session-scoped store.
 - **`get_stock_transfer_scoped`** [D+T] — Get a stock transfer from the session-scoped store.
 - **`list_in_transit_transfers_scoped`** [D+T] — List in-transit transfers with their line items in one batch request.
@@ -899,7 +899,7 @@ compiled cold-boot market profile.
 - **`pg_sync_status_scoped`** [D] — PG sync status (scoped — SYNC_MANAGE, like the start/stop pair).
 - **`pg_sync_stop_scoped`** [D] — PG sync stop (scoped).
 - **`request_sync_token_scoped`** [D+T] — Request a sync token (scoped). A blank or whitespace-only stored server URL reads unconfigured (`ok=false`, status `No server URL configured`), and a present but unusable stored URL (embedded credentials, query, fragment, non-http(s), or no host) answers `ok=false`, status `Configured sync server URL is not usable`; either way no token request is sent and no admin key or URL credential is presented. A usable URL is trimmed before the request.
-- **`sync_pull_scoped`** [D+T] — Sync pull (scoped — 4-phase with auth refresh + backup). A stored URL the enabled-target validator would refuse reads as not configured (zero counts, error `Sync is not configured or disabled`): no fetch, no credential presented, and no pre-pull backup is taken. The 401-retry re-read applies the same rule, so a URL turned unusable mid-flight is not retried under the fresh key. A snapshot pull never reactivates a locally trashed user: on conflict with a tombstoned row the pull forces `is_active` off while profile fields still sync, preserving the tombstone and the local PIN — a pull is not a restore door.
+- **`sync_pull_scoped`** [D+T] — Sync pull (scoped — 4-phase with auth refresh + backup). A stored URL the enabled-target validator would refuse reads as not configured (zero counts, error `Sync is not configured or disabled`): no fetch, no credential presented, and no pre-pull backup is taken. The 401-retry re-read applies the same rule, so a URL turned unusable mid-flight is not retried under the fresh key. A snapshot pull never reactivates a locally trashed user: on conflict with a tombstoned row the pull forces `is_active` off while profile fields still sync, preserving the tombstone and the local PIN — a pull is not a restore door. Snapshot validation refuses the whole snapshot before any row is applied when a present identity is blank, padded, or control-bearing — product `id`/`sku`/`category_id`/`store_id`, tax-rate `id`/`legal_entity_id`/`location_id`, user `id`/`username`/`role_id` — with `Internal` naming the field and value. Absent optional references remain legitimate (uncategorised product, global-catalog row, unscoped tax rate), and interior whitespace is kept as part of the spelling.
 - **`sync_run_scoped`** [D+T] — Sync run (scoped — 3-phase with auth refresh). A stored URL the enabled-target validator would refuse returns the not-configured outcome with the queue untouched and no credential presented; the 401-retry re-read applies the same rule.
 - **`test_sync_connection`** [D+T] — Test the cloud sync connection by pinging the configured server. A stored URL the enabled-target validator would refuse (e.g. embedded credentials, query, or fragment) is not probed: it answers `ok=false`, status `Configured sync server URL is not usable`, with no egress and no credential presented.
 - **`test_sync_connection_scoped`** [D+T] — Test sync connection (scoped). Same unusable-stored-URL refusal without egress as `test_sync_connection`.
