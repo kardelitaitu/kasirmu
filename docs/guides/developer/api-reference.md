@@ -1001,7 +1001,7 @@ compiled cold-boot market profile.
 
 Android in-app self-updater. **Tablet-only ([T]): the module lives in `apps/mobile-tauri/src/commands/updater.rs` and no desktop command exists for it** — the desktop keeps its own updater surface (the `@tauri-apps/plugin-updater` probe behind `useVersionStatus`).
 
-- **`check_app_update`** [T] — Query release manifest and check for available Android updates (SETTINGS_READ; a non-default custom manifest URL additionally requires SETTINGS_EDIT, as it names a new trust root for the APK URL and digest). Manifest bodies over 256 KiB are refused; an untrusted or malformed-digest exact-ABI asset is skipped in favour of a trusted universal build; updater requests honour no environment proxy.
+- **`check_app_update`** [T] — Query release manifest and check for available Android updates (SETTINGS_READ; a non-default custom manifest URL additionally requires SETTINGS_EDIT, as it names a new trust root for the APK URL and digest). Version comparison drops trailing zero components, so `0.0.42.0` is the same release as `0.0.42` — never offered as its own update nor read as a higher support floor. Manifest bodies over 256 KiB are refused; an untrusted or malformed-digest exact-ABI asset is skipped in favour of a trusted universal build; updater requests honour no environment proxy.
 - **`start_apk_download`** [T] — Download APK streaming with resume and SHA-256 verification (SETTINGS_EDIT). The download is hard-capped at 512 MiB even when the advertised size is unknown, a non-absolute cache directory is refused, and updater requests honour no environment proxy.
 - **`prepare_and_launch_update`** [T] — Create safety SQLite backup snapshot before installing update (SETTINGS_EDIT).
 
