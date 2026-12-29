@@ -25,28 +25,22 @@ pub fn compute_audit_entry_hash(
     created_at: &str,
 ) -> String {
     use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    let prev = previous_hash.unwrap_or("");
-    let tt = target_type.unwrap_or("");
-    let ti = target_id.unwrap_or("");
-    hasher.update(prev.as_bytes());
-    hasher.update(b"|");
-    hasher.update(id.as_bytes());
-    hasher.update(b"|");
-    hasher.update(user_id.as_bytes());
-    hasher.update(b"|");
-    hasher.update(action.as_bytes());
-    hasher.update(b"|");
-    hasher.update(tt.as_bytes());
-    hasher.update(b"|");
-    hasher.update(ti.as_bytes());
-    hasher.update(b"|");
-    hasher.update(details.as_bytes());
-    hasher.update(b"|");
-    hasher.update(outcome.as_bytes());
-    hasher.update(b"|");
-    hasher.update(created_at.as_bytes());
-    hex::encode(hasher.finalize())
+    // Hash the canonical payload itself rather than re-joining the
+    // fields here: the legacy SHA-256 chain and the keyed HMAC chain
+    // must cover exactly the same bytes, and a second hand-rolled join
+    // is a drift hazard the known-answer pins only sample.
+    let payload = audit_hash_payload(
+        previous_hash,
+        id,
+        user_id,
+        action,
+        target_type,
+        target_id,
+        details,
+        outcome,
+        created_at,
+    );
+    hex::encode(Sha256::digest(payload.as_bytes()))
 }
 
 /// Canonical audit hash payload, shared by the legacy SHA-256 chain and
