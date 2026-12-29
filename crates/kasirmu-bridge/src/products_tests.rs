@@ -2706,3 +2706,81 @@ async fn slice32b_adjust_stock_transaction_faults_roll_back_and_store_stays_usab
     );
     assert_eq!(s32b_stock_state(&bridge), (15, 1));
 }
+
+// ── live-roster gate: trashed-but-active holder ────────────────────
+
+/// Trashing sets `deleted_at` but leaves `is_active = 1`; the
+/// permission gate checks `is_active` only and `resolve_session`
+/// revalidation skips a token's first resolve. A trashed holder of
+/// `inventory:adjust` could therefore move stock on first use. The
+/// door must refuse directly, leave quantity and movements
+/// untouched, and admit the same holder once restored live; a
+/// deactivated holder refuses too.
+#[tokio::test]
+async fn adjust_stock_door_refuses_trashed_but_active_and_deactivated_holder() {
+    let bridge = TestBridge::new();
+    let adjust = bridge.token_granting(permissions::INVENTORY_ADJUST).await;
+    s32b_seed_adjustable(&bridge);
+    let ctx = bridge.ctx();
+    let valid = s32b_adjust_args("SKU-S32B", 5, "count");
+
+    // Trash the holder BEFORE the token is resolved: first resolve
+    // skips revalidation by design, so only a direct live read refuses.
+    {
+        let global = ctx.lock_global().await;
+        let trashed = global
+            .execute(
+                "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z' \
+                 WHERE id = 'user-pin-inventory:adjust' AND is_active = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(trashed, 1, "holder trashed, still active");
+    }
+    let err = adjust_stock_scoped(&ctx, &adjust, &valid)
+        .await
+        .expect_err("trashed-but-active holder must not adjust stock");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    assert_eq!(
+        s32b_stock_state(&bridge),
+        (10, 0),
+        "a refused adjustment left qty and movements untouched"
+    );
+
+    // Deactivated (restored from trash, is_active = 0) also refuses.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET deleted_at = NULL, is_active = 0 \
+                 WHERE id = 'user-pin-inventory:adjust'",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        adjust_stock_scoped(&ctx, &adjust, &valid).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert_eq!(s32b_stock_state(&bridge), (10, 0));
+
+    // Live control: the same holder, restored, adjusts.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET is_active = 1 WHERE id = 'user-pin-inventory:adjust'",
+                [],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        adjust_stock_scoped(&ctx, &adjust, &valid).await.unwrap(),
+        15,
+        "live holder adjusts"
+    );
+    assert_eq!(s32b_stock_state(&bridge), (15, 1));
+}
