@@ -638,3 +638,50 @@ fn placed_ticket_with_an_unreadable_resident_owner_is_refused() {
         .unwrap();
     assert_eq!(owner_type, "blob", "the resident line is not moved");
 }
+
+#[test]
+fn placed_ticket_with_a_non_pending_line_is_refused() {
+    // The producer publishes the placed event at creation, re-reading
+    // the rows it just minted, so every line is pending. A line
+    // claiming served/cancelled (or a blank/garbage status) under the
+    // pending header this arm builds would never be cooked: ingest
+    // stores the claimed status verbatim for a fresh line and the
+    // forward-only bump machine cannot move a terminal line back, so
+    // the queue promises a dish no bump can progress. Wire drift,
+    // refused whole like every other implausible placed ticket.
+    let mut served = line("l-served", 1);
+    served.item_status = "served".into();
+    assert!(order_from_placed(&placed(vec![line("l-1", 1), served])).is_none());
+    let mut blank = line("l-blank", 1);
+    blank.item_status = String::new();
+    assert!(order_from_placed(&placed(vec![blank])).is_none());
+    assert!(order_from_placed(&placed(vec![line("l-1", 1)])).is_some());
+}
+
+#[test]
+fn discovered_ticket_with_an_unknown_status_is_refused() {
+    // A snapshot carries rows a producer stored, so header and line
+    // statuses are always in the kitchen vocabulary. An unknown
+    // status is wire drift: ingest stores it verbatim and the queue
+    // only surfaces pending/preparing/ready, so the ticket would sit
+    // invisible while its lines stay resident and block a later
+    // legitimate carrier. Known mid-progress and terminal statuses
+    // stay plausible -- adopting progress is the snapshot's job.
+    let mut bogus_header = discovered(1);
+    bogus_header.status = "bogus".into();
+    assert!(!discovered_ticket_plausible(
+        &bogus_header,
+        &[line("l-1", 1)]
+    ));
+    let mut bogus_line = line("l-1", 1);
+    bogus_line.item_status = "bogus".into();
+    assert!(!discovered_ticket_plausible(&discovered(1), &[bogus_line]));
+    let mut preparing = discovered(1);
+    preparing.status = "preparing".into();
+    let mut preparing_line = line("l-1", 1);
+    preparing_line.item_status = "preparing".into();
+    assert!(discovered_ticket_plausible(&preparing, &[preparing_line]));
+    let mut served = discovered(1);
+    served.status = "served".into();
+    assert!(discovered_ticket_plausible(&served, &[line("l-1", 1)]));
+}
