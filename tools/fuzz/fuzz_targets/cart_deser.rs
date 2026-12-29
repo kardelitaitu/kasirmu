@@ -62,6 +62,26 @@
 //! trailing defaulted fields omissible), so raw fields are read by
 //! name from objects and by position from arrays.
 //!
+//! Refusal-side structural oracle (added 2026-12-30): the raw
+//! re-parse above collapses duplicate object keys (last wins) and
+//! reads sequence fields by position, so it cannot see two
+//! acceptance widenings — a duplicate known key at cart/line/money
+//! level (including an escaped spelling of the same key, and
+//! defaulted fields such as `course`) silently resolving last-wins
+//! instead of refusing, and a sequence form carrying extra trailing
+//! elements that are silently dropped. Both are refused today
+//! (derive `duplicate field`; trailing elements surface as trailing
+//! characters). The input is therefore also scanned as a
+//! duplicate-preserving raw tree (map entries in declaration order,
+//! keys already unescaped by the parser) and an accepted cart must
+//! carry each known key at most once per level and sequence lengths
+//! inside the schema range (cart 3..=6, line 5..=9, money exactly
+//! 2; trailing defaulted fields omissible). The scan is path-aware:
+//! duplicate unknown keys, and known names duplicated inside an
+//! unknown field's value, remain accepted exactly as production
+//! accepts them today — the oracle pins refusal of declared-schema
+//! ambiguity, not a stricter JSON dialect.
+//!
 //! Deliberately NOT asserted, because production does not claim
 //! them (flagged for the coordinator, not invented here): unknown
 //! fields are accepted and dropped at every level — there is no
@@ -298,13 +318,228 @@ fn assert_serialised_keys(cart: &Cart) {
     }
 }
 
+/// Duplicate-preserving raw JSON tree for the structural oracle:
+/// map entries keep declaration order and duplicates (keys arrive
+/// unescaped, so an escaped spelling of a known key is the same
+/// entry), sequences keep every element, scalars collapse — only
+/// schema shape is judged here, values belong to the fidelity
+/// oracle. `serde_json`'s recursion limit bounds the tree depth
+/// exactly as it bounds the typed parse.
+#[cfg(feature = "kasirmu-core-fuzz")]
+enum RawNode {
+    Map(Vec<(String, RawNode)>),
+    Seq(Vec<RawNode>),
+    Scalar,
+}
+
+#[cfg(feature = "kasirmu-core-fuzz")]
+impl<'de> serde::Deserialize<'de> for RawNode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RawVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RawVisitor {
+            type Value = RawNode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_map<A>(self, mut access: A) -> Result<RawNode, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = Vec::new();
+                while let Some((key, value)) = access.next_entry::<String, RawNode>()? {
+                    entries.push((key, value));
+                }
+                Ok(RawNode::Map(entries))
+            }
+
+            fn visit_seq<A>(self, mut access: A) -> Result<RawNode, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut items = Vec::new();
+                while let Some(value) = access.next_element::<RawNode>()? {
+                    items.push(value);
+                }
+                Ok(RawNode::Seq(items))
+            }
+
+            fn visit_bool<E>(self, _value: bool) -> Result<RawNode, E> {
+                Ok(RawNode::Scalar)
+            }
+
+            fn visit_i64<E>(self, _value: i64) -> Result<RawNode, E> {
+                Ok(RawNode::Scalar)
+            }
+
+            fn visit_u64<E>(self, _value: u64) -> Result<RawNode, E> {
+                Ok(RawNode::Scalar)
+            }
+
+            fn visit_f64<E>(self, _value: f64) -> Result<RawNode, E> {
+                Ok(RawNode::Scalar)
+            }
+
+            fn visit_str<E>(self, _value: &str) -> Result<RawNode, E> {
+                Ok(RawNode::Scalar)
+            }
+
+            fn visit_string<E>(self, _value: String) -> Result<RawNode, E> {
+                Ok(RawNode::Scalar)
+            }
+
+            fn visit_unit<E>(self) -> Result<RawNode, E> {
+                Ok(RawNode::Scalar)
+            }
+        }
+
+        deserializer.deserialize_any(RawVisitor)
+    }
+}
+
+/// Schema keys per level, in declaration order (the sequence-form
+/// positions the fidelity oracle reads by index).
+#[cfg(feature = "kasirmu-core-fuzz")]
+const CART_KEYS: [&str; 6] = [
+    "id",
+    "currency",
+    "lines",
+    "discount_percent",
+    "discount_label",
+    "fixed_discount_minor",
+];
+#[cfg(feature = "kasirmu-core-fuzz")]
+const LINE_KEYS: [&str; 9] = [
+    "id",
+    "sku",
+    "qty",
+    "unit_price",
+    "overridden_price",
+    "course",
+    "coursing_status",
+    "modifiers_json",
+    "note",
+];
+#[cfg(feature = "kasirmu-core-fuzz")]
+const MONEY_KEYS: [&str; 2] = ["minor_units", "currency"];
+
+/// An accepted level must declare each known key at most once:
+/// a duplicate known key is ambiguous money/identity input the
+/// derive refuses today, never a last-wins resolution. Duplicate
+/// unknown keys stay accepted (see module docs).
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_no_duplicate_known(entries: &[(String, RawNode)], known: &[&str], level: &str) {
+    for key in known {
+        assert!(
+            entries.iter().filter(|(name, _)| name == key).count() <= 1,
+            "accepted {level} carries duplicate known key {key:?}"
+        );
+    }
+}
+
+/// One raw child by name (object form) or position (sequence form),
+/// mirroring [`raw_field`] on the duplicate-preserving tree.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn raw_child<'a>(node: &'a RawNode, name: &str, index: usize) -> Option<&'a RawNode> {
+    match node {
+        RawNode::Map(entries) => entries
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value),
+        RawNode::Seq(items) => items.get(index),
+        RawNode::Scalar => None,
+    }
+}
+
+/// Money level: no duplicate known keys; sequence form is exactly
+/// `[minor_units, currency]` — an extra element is a declared
+/// value silently dropped, which production refuses today.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_money_structure(node: &RawNode) {
+    match node {
+        RawNode::Map(entries) => assert_no_duplicate_known(entries, &MONEY_KEYS, "money"),
+        RawNode::Seq(items) => assert_eq!(
+            items.len(),
+            MONEY_KEYS.len(),
+            "accepted money sequence carries extra elements"
+        ),
+        RawNode::Scalar => panic!("accepted money is not an object/array"),
+    }
+}
+
+/// Line level: no duplicate known keys; sequence form carries the
+/// five required fields plus omissible trailing defaulted fields,
+/// never a tenth element.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_line_structure(node: &RawNode) {
+    match node {
+        RawNode::Map(entries) => assert_no_duplicate_known(entries, &LINE_KEYS, "line"),
+        RawNode::Seq(items) => assert!(
+            (5..=LINE_KEYS.len()).contains(&items.len()),
+            "accepted line sequence length {} outside schema range",
+            items.len()
+        ),
+        RawNode::Scalar => panic!("accepted line is not an object/array"),
+    }
+    let unit_price = raw_child(node, "unit_price", 3).expect("accepted line missing unit_price");
+    check_money_structure(unit_price);
+    // An absent or `null` override is legitimate; a present one is
+    // held to the money shape.
+    if let Some(overridden @ (RawNode::Map(_) | RawNode::Seq(_))) =
+        raw_child(node, "overridden_price", 4)
+    {
+        check_money_structure(overridden);
+    }
+}
+
+/// Cart level: no duplicate known keys; sequence form carries the
+/// three required fields plus omissible trailing defaulted fields,
+/// never a seventh element. Only the declared `lines` are walked —
+/// unknown fields' values are not schema, however they spell.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_cart_structure(node: &RawNode) {
+    match node {
+        RawNode::Map(entries) => assert_no_duplicate_known(entries, &CART_KEYS, "cart"),
+        RawNode::Seq(items) => assert!(
+            (3..=CART_KEYS.len()).contains(&items.len()),
+            "accepted cart sequence length {} outside schema range",
+            items.len()
+        ),
+        RawNode::Scalar => panic!("accepted cart is not an object/array"),
+    }
+    match raw_child(node, "lines", 2) {
+        Some(RawNode::Seq(lines)) => {
+            for line in lines {
+                check_line_structure(line);
+            }
+        }
+        _ => panic!("accepted cart lines is not an array"),
+    }
+}
+
+/// Refusal-side structural oracle for an accepted cart (see module
+/// docs): duplicate known keys and extra sequence elements must
+/// stay refused, so their presence in an accepted cart is a crash.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_raw_structure(input: &str) {
+    let raw: RawNode =
+        serde_json::from_str(input).expect("accepted cart must re-parse as a raw JSON tree");
+    check_cart_structure(&raw);
+}
+
 /// Raw-vs-stored fidelity for an accepted cart (see module docs).
-/// Duplicate known keys never reach here — the derive refuses them
-/// (including escaped spellings of the same key) — while duplicate
-/// unknown keys collapse in the raw re-parse exactly as they are
-/// ignored by the typed parse, so no declared value can hide.
+/// Duplicate unknown keys collapse in the raw re-parse exactly as
+/// they are ignored by the typed parse, so no declared value can
+/// hide; duplicate known keys are policed separately by
+/// [`check_raw_structure`], whose scan preserves them.
 #[cfg(feature = "kasirmu-core-fuzz")]
 fn check_raw_fidelity(input: &str, cart: &Cart) {
+    check_raw_structure(input);
     let raw: serde_json::Value =
         serde_json::from_str(input).expect("accepted cart must re-parse as a raw JSON value");
 
