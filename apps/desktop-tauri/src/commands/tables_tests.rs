@@ -634,3 +634,45 @@ mod floor {
         }
     }
 }
+
+/// Both lease doors outlive an unusable tracker: the claim refuses with the
+/// reason instead of panicking, and the release still runs (it cannot resolve
+/// the table id, so it falls back to the cart id as the key) because clearing a
+/// lease is the safe direction.
+#[tokio::test]
+async fn both_lease_doors_survive_a_poisoned_tracker_lock() {
+    let (state, token) = state_with_owner();
+    let app = tauri::test::mock_builder()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            claim_table_lease_scoped,
+            release_table_lease_scoped
+        ])
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+    let state = app.state::<AppState>();
+    let tracker = state.inner().table_lease_tracker.clone();
+    std::thread::spawn(move || {
+        let _guard = tracker.write().unwrap();
+        panic!("poison the lease tracker on purpose");
+    })
+    .join()
+    .ok();
+
+    let err = claim_table_lease_scoped(
+        token.clone(),
+        "sale-9".into(),
+        Some("Table 9".into()),
+        state.clone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref message) if message.contains("poisoned")),
+        "a claim against an unusable tracker must name the poison, got {err:?}"
+    );
+
+    release_table_lease_scoped(token, "sale-9".into(), state.clone())
+        .await
+        .expect("releasing a lease must never fail because the tracker is unusable");
+}

@@ -592,3 +592,37 @@ fn with_suffix_appends_to_the_file_name_and_survives_a_parentless_path() {
         PathBuf::from("/.lock")
     );
 }
+
+/// Archiving is best effort: when the .done path cannot take the request (a
+/// directory sits there), the request is REMOVED instead, and the completed
+/// restore is still reported as a restore.
+#[test]
+fn an_unarchivable_request_is_removed_and_the_restore_still_counts() {
+    let dir = scratch("archive_fallback");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+
+    let request = request_path_for(&db);
+    let archive_target = with_suffix(&request, ".done");
+    std::fs::create_dir(&archive_target).expect("occupy the archive path with a directory");
+
+    match consume_pending_restore(&db) {
+        Outcome::Restored {
+            candidate: restored,
+            ..
+        } => assert_eq!(restored, candidate),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+    assert!(
+        !request.exists(),
+        "the fallback removes the request when it cannot be archived"
+    );
+    assert!(
+        archive_target.is_dir(),
+        "the directory that blocked the rename is untouched"
+    );
+}

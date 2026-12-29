@@ -967,3 +967,50 @@ async fn an_implausible_cached_ticket_is_re_read_not_reused() {
         );
     }
 }
+
+// ── The cache refresh's two unreadable-state arms ─────────────────────────
+
+/// A refresh whose queue read fails logs and returns, leaving the previous
+/// snapshot in place: a reconnecting KDS peer must never be served a
+/// half-built queue just because one read failed.
+#[tokio::test]
+async fn a_failed_queue_read_keeps_the_previous_snapshot() {
+    let (state, _temp_dir) = kds_state();
+    let app = kds_mock_app(state);
+    let state = app.state::<AppState>();
+    state.inner().kds_queue_cache.write().unwrap().generated_at = "sentinel-snapshot".into();
+    let ctx = state.inner().bridge_ctx();
+
+    refresh_kds_queue_cache(&ctx, "ghost-token", &state.inner().kds_queue_cache, None).await;
+
+    assert_eq!(
+        state.inner().kds_queue_cache.read().unwrap().generated_at,
+        "sentinel-snapshot",
+        "a failed read must leave the snapshot untouched, not clear it"
+    );
+}
+
+/// A poisoned snapshot lock is logged and swallowed, exactly like the publish:
+/// the transition that triggered the refresh has already committed.
+#[tokio::test]
+async fn a_poisoned_snapshot_lock_does_not_fail_the_refresh() {
+    let (state, _temp_dir) = kds_state();
+    let app = kds_mock_app(state);
+    let state = app.state::<AppState>();
+    let cache = state.inner().kds_queue_cache.clone();
+    std::thread::spawn(move || {
+        let _guard = cache.write().unwrap();
+        panic!("poison the snapshot lock on purpose");
+    })
+    .join()
+    .ok();
+    assert!(matches!(state.inner().kds_queue_cache.read(), Err(_)));
+
+    let ctx = state.inner().bridge_ctx();
+    refresh_kds_queue_cache(&ctx, KDS_TOKEN, &state.inner().kds_queue_cache, None).await;
+
+    assert!(
+        state.inner().kds_queue_cache.read().is_err(),
+        "the refresh must not silently clear the poison it cannot write through"
+    );
+}
