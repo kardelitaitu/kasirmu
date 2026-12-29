@@ -1107,15 +1107,15 @@ fn the_previous_branch_adds_nothing_outside_a_rotation() {
 
 /// Every family carries its OWN domain and its OWN legacy closure (hazard H5).
 ///
-/// Ten families, ten distinct domains, and rows 7–10 on `derive_static_key`
-/// while rows 1–6 use `derive_key(d, "static")`. Unifying the two closures — the
+/// Eleven families, eleven distinct domains, and rows 7–10 on `derive_static_key`
+/// while rows 1–6 and the webhook row use `derive_key(d, "static")`. Unifying the two closures — the
 /// "tidy" refactor — would silently change what existing ciphertext means for one
 /// group, so the difference is pinned rather than left to a comment.
 #[test]
 fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
     use AtRestFamily::{
         CloudExportAtRest, LanPsk, LocalApiSecret, PaymentGatewayAtRest, PgSyncPassword,
-        ProfileAtRest, RateApiKey, SmtpAtRest, SyncApiKey, SyncTerminalSecret,
+        ProfileAtRest, RateApiKey, SmtpAtRest, SyncApiKey, SyncTerminalSecret, WebhookSecret,
     };
 
     let families = [
@@ -1129,6 +1129,7 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
         ProfileAtRest,
         CloudExportAtRest,
         PaymentGatewayAtRest,
+        WebhookSecret,
     ];
     let mut seen = std::collections::HashSet::new();
     for family in families {
@@ -1147,7 +1148,7 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
             "the wrong legacy closure is attached to {family:?} (hazard H5)"
         );
     }
-    assert_eq!(seen.len(), 10, "all ten families must be distinct");
+    assert_eq!(seen.len(), 11, "all eleven families must be distinct");
 }
 
 /// A legacy plaintext row is re-encrypted for every family, and the result opens
@@ -1156,8 +1157,11 @@ fn every_at_rest_family_has_its_own_domain_and_legacy_closure() {
 /// The fixture differs for `LocalApiSecret` on purpose: that family accepts only its
 /// real pre-encryption shape (64 lowercase hex), because its legacy form is
 /// base64-shaped and the shared gate cannot tell it from ciphertext. So "a legacy
-/// row" is not one string across the ten families, and a test that used one would
-/// be asserting the wrong contract for the LocalApiSecret family.
+/// row" is not one string across the families, and a test that used one would
+/// be asserting the wrong contract for the LocalApiSecret family. `WebhookSecret`
+/// is in the census with the opposite expectation: it has no legacy plaintext
+/// form at all (ADR-89 secrets are sealed from birth), so a plaintext row is
+/// unreadable to a sweep, never converted.
 #[test]
 fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
     use AtRestFamily::*;
@@ -1173,7 +1177,17 @@ fn rewrap_converts_a_legacy_plaintext_row_into_ciphertext_for_every_family() {
         ProfileAtRest,
         CloudExportAtRest,
         PaymentGatewayAtRest,
+        WebhookSecret,
     ] {
+        if family == WebhookSecret {
+            let plaintext = format!("whsec_{}", "0123456789abcdef".repeat(4));
+            assert_eq!(
+                rewrap(family, &plaintext).unwrap(),
+                None,
+                "WebhookSecret must refuse a plaintext row, not convert it"
+            );
+            continue;
+        }
         let plaintext = match family {
             LocalApiSecret => "3f2a91c4e07b5d6812ab34cd56ef7890a1b2c3d4e5f60718293a4b5c6d7e8f90",
             _ => "kafe-lima-0725",
@@ -1475,6 +1489,83 @@ fn local_api_secret_legacy_shape_collides_with_the_shape_test() {
             .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
         "ciphertext must never look like lowercase hex"
     );
+}
+
+// ── ADR-89: the webhook signing-secret family ────────────────────────
+
+/// The webhook family round-trips its real plaintext shape (`whsec_` + 64
+/// hex) under envelope v2 and is not interchangeable with its siblings.
+#[test]
+fn webhook_secret_round_trips_and_is_not_interchangeable() {
+    let secret = format!("whsec_{}", "0123456789abcdef".repeat(4));
+    let ciphertext = encrypt_webhook_secret(&secret).expect("encrypt");
+
+    assert_ne!(ciphertext, secret, "the stored form must not be the secret");
+    assert!(
+        ciphertext.starts_with("kasirmu.v2."),
+        "writer must emit the v2 envelope, got {ciphertext}"
+    );
+    assert_eq!(
+        decrypt_webhook_secret(&ciphertext).expect("decrypt"),
+        secret
+    );
+    assert!(is_current_envelope(
+        AtRestFamily::WebhookSecret,
+        &ciphertext
+    ));
+    assert!(opens_under_current_key_only(
+        AtRestFamily::WebhookSecret,
+        &ciphertext
+    ));
+
+    // Domain separation, both directions.
+    assert!(decrypt_local_api_secret(&ciphertext).is_err());
+    assert!(decrypt_sync_api_key(&ciphertext).is_err());
+    assert!(decrypt_smtp_at_rest(&ciphertext).is_err());
+    let sibling = encrypt_local_api_secret(&secret).expect("encrypt sibling");
+    assert!(decrypt_webhook_secret(&sibling).is_err());
+}
+
+/// **The ADR-89 trap, pinned.** There is no legacy plaintext form: secrets
+/// are sealed from birth, so `accepts_legacy_plaintext` is explicitly false
+/// for this family. The plaintext shape (`whsec_` + 64 hex) LOOKS
+/// ciphertext-shaped, but it never passes the crate's shape test: 70
+/// characters is 2 mod 4, so canonical base64url-no-pad requires the final
+/// character's low four bits to be zero, and no hex character satisfies
+/// that. The shared gate (`!looks_like_ciphertext`) would therefore
+/// classify a stored plaintext secret as legacy plaintext — a passthrough
+/// reader would hand it back and a sweep would seal over it as if it were
+/// a pre-encryption row. Both must refuse plaintext instead, of the real
+/// shape and of no shape at all.
+#[test]
+fn webhook_secret_plaintext_is_refused_never_passed_through() {
+    let plaintext = format!("whsec_{}", "0123456789abcdef".repeat(4));
+    assert!(
+        !looks_like_ciphertext(&plaintext),
+        "THE TRAP: whsec_+64hex fails the shape test, so the shared legacy \
+         gate would accept it as legacy plaintext; the explicit false in \
+         accepts_legacy_plaintext is the only thing refusing it"
+    );
+    for value in [plaintext.as_str(), "not-a-secret", ""] {
+        assert!(
+            decrypt_webhook_secret(value).is_err(),
+            "plaintext {value:?} must be refused, never passed through"
+        );
+        assert_eq!(
+            rewrap(AtRestFamily::WebhookSecret, value).unwrap(),
+            None,
+            "a sweep must leave a plaintext webhook row untouched: {value:?}"
+        );
+        assert_eq!(
+            rewrap_resumable(AtRestFamily::WebhookSecret, value).unwrap(),
+            RewrapOutcome::Unreadable,
+            "plaintext is unreadable to this family, not legacy: {value:?}"
+        );
+        assert!(
+            !AtRestFamily::WebhookSecret.accepts_legacy_plaintext(value),
+            "accepts_legacy_plaintext is explicitly false: {value:?}"
+        );
+    }
 }
 
 // ── G5.1 envelope v2 ─────────────────────────────────────────────────
@@ -2184,11 +2275,11 @@ fn envelope_key_id_and_audit_mac_are_known_answers() {
 /// Mutation survivor (one family's domain constant edited): the domain
 /// strings are stored wire format. Encrypt/decrypt share the constant,
 /// so a typo round-trips cleanly while orphaning every existing row of
-/// that family; only the literal table catches it. All eleven families,
+/// that family; only the literal table catches it. All twelve families,
 /// including the licence family the distinctness test does not list.
 #[test]
 fn every_family_domain_is_the_stored_wire_format() {
-    let expected: [(AtRestFamily, &[u8]); 11] = [
+    let expected: [(AtRestFamily, &[u8]); 12] = [
         (AtRestFamily::SyncApiKey, b"oz-pos.sync-api-key.v1:"),
         (
             AtRestFamily::SyncTerminalSecret,
@@ -2212,6 +2303,7 @@ fn every_family_domain_is_the_stored_wire_format() {
             b"kasirmu.payment-gateway-at-rest.v1:",
         ),
         (AtRestFamily::LicenseApiKey, b"oz-pos.license-api-key.v1:"),
+        (AtRestFamily::WebhookSecret, b"oz-pos.webhook-secret.v1:"),
     ];
     for (family, domain) in expected {
         assert_eq!(

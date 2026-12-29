@@ -31,12 +31,12 @@
 //! so any boot reads every row whether it is still under the old key or already
 //! re-encrypted. Re-running `kasir rekey --confirm` resumes rather than restarting.
 //!
-//! # The sweep is TOTAL, over six row SHAPES
+//! # The sweep is TOTAL, over seven row SHAPES
 //!
 //! A row left under the old key is unreadable the moment the parked key is
 //! retired, and a partial sweep does not fail loudly — it strands rows. So the
 //! sweep covers every family that derives from the install key, read off the
-//! `portable_key` / `candidate_keys` call sites, and those families live in six
+//! `portable_key` / `candidate_keys` call sites, and those families live in seven
 //! different shapes:
 //!
 //! 1. **six plain `settings` rows**, whose whole `value` is the ciphertext —
@@ -56,9 +56,18 @@
 //!    through the licence reader's own candidate chain and re-sealed through the
 //!    CHECKED licence writer, and it is all-or-nothing: a licence row this sweep
 //!    cannot migrate aborts the rotation before the outgoing key is retired, because
-//!    that credential is what renewals and support authenticate with.
+//!    that credential is what renewals and support authenticate with;
+//! 7. **one whole COLUMN of a fourth table** —
+//!    `webhook_endpoints_local.secret_ciphertext`, the sealed `whsec_`
+//!    signing secret of each outbound-webhook endpoint (ADR-89 D4). The
+//!    registry is authoritative in the global DB and the table is created
+//!    in every database file, so the sweep walks it wherever it is present;
+//!    a store whose migrations predate the registry has no such table, and
+//!    that absence is zero rows, not an error. This family has no legacy
+//!    plaintext form, so a plaintext row is unreadable to the sweep, never
+//!    converted.
 //!
-//! (2) to (5) are why a "settings table only" sweep is not sufficient, and why
+//! (2) to (5) and (7) are why a "settings table only" sweep is not sufficient, and why
 //! this module walks one table after the other instead of one statement.
 //!
 //! Shapes (4) and (5) were MISSED until REKEY-SCOPE-01: the sweep walked three
@@ -113,6 +122,14 @@ pub(crate) const PAYMENT_GATEWAYS_TABLE: &str = "payment_gateways";
 /// The `payment_gateways` column that is sealed as a whole.
 pub(crate) const PAYMENT_GATEWAY_CONFIG_COLUMN: &str = "config_json";
 
+/// The ADR-89 webhook endpoint registry table. Authoritative only in the
+/// global DB, created in every database file; a store that predates the
+/// registry migration does not have it, and the walk skips its absence.
+pub(crate) const WEBHOOK_ENDPOINTS_TABLE: &str = "webhook_endpoints_local";
+
+/// The `webhook_endpoints_local` column holding the sealed signing secret.
+pub(crate) const WEBHOOK_SECRET_COLUMN: &str = "secret_ciphertext";
+
 /// The two `users` columns sealed by the profile at-rest family.
 ///
 /// `national_id_hash` is deliberately absent: it is a SHA-256 uniqueness proof,
@@ -130,15 +147,17 @@ pub(crate) const HELP_HEAD: &str = concat!(
     "only after the sweep has been verified inside its own transaction. Re-running with --confirm\n",
     "after an interruption RESUMES the rotation rather than starting a new one.\n",
     "\n",
-    "The sweep is TOTAL over the six shapes the install-key-derived families live in: the six\n",
+    "The sweep is TOTAL over the seven shapes the install-key-derived families live in: the six\n",
     "portable whole-row settings keys, the password FIELD inside settings.smtp_config's JSON blob,\n",
     "the users.national_id / users.monthly_take_home_minor columns, the credential FIELD inside\n",
-    "settings.cloud_export_config's JSON blob, the whole payment_gateways.config_json column, and\n",
+    "settings.cloud_export_config's JSON blob, the whole payment_gateways.config_json column,\n",
     "settings.license.api_key — whose post-M3c rows sit under the install key and whose pre-M3c\n",
-    "rows are migrated with the machine id they were sealed under. A settings-table-only sweep\n",
-    "would strand rows, and a stranded row does not fail loudly — it becomes unreadable the\n",
-    "moment the outgoing key is retired. A licence row that cannot be migrated ABORTS the\n",
-    "rotation instead of retiring a key that still decrypts live data."
+    "rows are migrated with the machine id they were sealed under — and the whole\n",
+    "webhook_endpoints_local.secret_ciphertext column (the sealed signing secret of each\n",
+    "outbound-webhook endpoint; a store without that table yet contributes zero rows). A\n",
+    "settings-table-only sweep would strand rows, and a stranded row does not fail loudly —\n",
+    "it becomes unreadable the moment the outgoing key is retired. A licence row that cannot be\n",
+    "migrated ABORTS the rotation instead of retiring a key that still decrypts live data."
 );
 
 /// What the command deliberately does not touch.
@@ -340,6 +359,12 @@ pub(crate) enum SweepTarget {
         /// The `payment_gateways.id` of the row.
         id: String,
     },
+    /// The whole `webhook_endpoints_local.secret_ciphertext` column of one
+    /// endpoint row (ADR-89 D4).
+    WebhookSecret {
+        /// The `webhook_endpoints_local.id` of the row.
+        id: String,
+    },
 }
 
 impl SweepTarget {
@@ -351,6 +376,7 @@ impl SweepTarget {
             Self::ProfileColumn { .. } => AtRestFamily::ProfileAtRest,
             Self::CloudExportCredentialField { .. } => AtRestFamily::CloudExportAtRest,
             Self::PaymentGatewayConfig { .. } => AtRestFamily::PaymentGatewayAtRest,
+            Self::WebhookSecret { .. } => AtRestFamily::WebhookSecret,
         }
     }
 
@@ -375,9 +401,8 @@ impl SweepTarget {
             // credential that does not exist.
             Self::SettingsValue { .. }
             | Self::ProfileColumn { .. }
-            | Self::PaymentGatewayConfig { .. } => {
-                (!stored.is_empty()).then_some(Cow::Borrowed(stored))
-            }
+            | Self::PaymentGatewayConfig { .. }
+            | Self::WebhookSecret { .. } => (!stored.is_empty()).then_some(Cow::Borrowed(stored)),
             Self::SmtpPasswordField { .. } => smtp_password_field(stored).map(Cow::Owned),
             Self::CloudExportCredentialField { .. } => {
                 cloud_export_credential_field(stored).map(Cow::Owned)
@@ -452,6 +477,8 @@ pub(crate) struct SweepTally {
     pub cloud_export_rows: usize,
     /// `payment_gateways` rows whose whole `config_json` is sealed.
     pub gateway_rows: usize,
+    /// `webhook_endpoints_local` rows whose whole `secret_ciphertext` is sealed.
+    pub webhook_rows: usize,
     /// Rows actually rewritten (always 0 in a report walk).
     pub rewritten: usize,
     /// Rows the rewrite could not read under any candidate key.
@@ -461,7 +488,7 @@ pub(crate) struct SweepTally {
 }
 
 impl SweepTally {
-    /// Every in-scope row, across all five shapes.
+    /// Every in-scope row, across all seven shapes.
     pub(crate) fn total_rows(&self) -> usize {
         self.settings_rows
             + self.license_rows
@@ -469,6 +496,7 @@ impl SweepTally {
             + self.profile_rows
             + self.cloud_export_rows
             + self.gateway_rows
+            + self.webhook_rows
     }
 
     /// Count one in-scope row, hand it to `visit`, and record the outcome.
@@ -500,12 +528,13 @@ impl SweepTally {
             SweepTarget::ProfileColumn { .. } => self.profile_rows += 1,
             SweepTarget::CloudExportCredentialField { .. } => self.cloud_export_rows += 1,
             SweepTarget::PaymentGatewayConfig { .. } => self.gateway_rows += 1,
+            SweepTarget::WebhookSecret { .. } => self.webhook_rows += 1,
         }
         apply_outcome(conn, target, visit(target, stored)?, self)
     }
 }
 
-/// Walk every install-key-derived row in the store, across the six shapes,
+/// Walk every install-key-derived row in the store, across the seven shapes,
 /// calling `visit` with each row's CURRENT stored form.
 ///
 /// The `settings` and `users` rows are read into memory before any write, because
@@ -605,6 +634,48 @@ pub(crate) fn walk_at_rest_rows(
         tally.record(conn, &target, config_json, &mut visit)?;
     }
 
+    // Shape (vii): the whole sealed secret column of every webhook endpoint
+    // row — when the registry table exists in this file at all. It is
+    // authoritative only in the global DB and created in every file, so a
+    // store predating the registry migration simply has no table; that
+    // absence is zero rows, never a failed rotation. A table that IS
+    // present but lacks the sealed column is a different matter: the query
+    // below fails loudly rather than stranding rows it cannot see.
+    let webhook_table_present: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![WEBHOOK_ENDPOINTS_TABLE],
+            |row| row.get(0),
+        )
+        .with_context(|| format!("looking for the {WEBHOOK_ENDPOINTS_TABLE} table"))?;
+    if webhook_table_present > 0 {
+        let endpoints: Vec<(String, Option<String>)> = {
+            let sql = format!("SELECT id, {WEBHOOK_SECRET_COLUMN} FROM {WEBHOOK_ENDPOINTS_TABLE}");
+            let mut stmt = conn
+                .prepare(&sql)
+                .with_context(|| format!("reading the {WEBHOOK_ENDPOINTS_TABLE} table"))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .with_context(|| format!("reading the {WEBHOOK_ENDPOINTS_TABLE} table"))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+                .with_context(|| format!("reading the {WEBHOOK_ENDPOINTS_TABLE} table"))?
+        };
+        for (id, secret_ciphertext) in &endpoints {
+            // NULL or empty carries nothing sealed, as with the profile
+            // columns: it cannot depend on the outgoing key.
+            let Some(stored) = secret_ciphertext
+                .as_deref()
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let target = SweepTarget::WebhookSecret { id: id.clone() };
+            tally.record(conn, &target, stored, &mut visit)?;
+        }
+    }
+
     Ok(tally)
 }
 
@@ -647,6 +718,15 @@ fn write_target(conn: &Connection, target: &SweepTarget, new_value: &str) -> Res
                 params![new_value, id],
             )
             .with_context(|| format!("rewriting the {PAYMENT_GATEWAYS_TABLE} row for {id}"))?,
+        SweepTarget::WebhookSecret { id } => conn
+            .execute(
+                &format!(
+                    "UPDATE {WEBHOOK_ENDPOINTS_TABLE} SET {WEBHOOK_SECRET_COLUMN} = ?1 \
+                     WHERE id = ?2"
+                ),
+                params![new_value, id],
+            )
+            .with_context(|| format!("rewriting the {WEBHOOK_ENDPOINTS_TABLE} row for {id}"))?,
         SweepTarget::ProfileColumn { user_id, column } => conn
             .execute(
                 // `column` comes from PROFILE_COLUMNS, a fixed `&'static str`
@@ -911,6 +991,11 @@ pub(crate) fn run_rekey_with_keyring(
         "{:>6}  {PAYMENT_GATEWAYS_TABLE} row(s) whose whole {PAYMENT_GATEWAY_CONFIG_COLUMN} is          sealed",
         scope.gateway_rows
     );
+    println!(
+        "{:>6}  {WEBHOOK_ENDPOINTS_TABLE} row(s) whose whole {WEBHOOK_SECRET_COLUMN} is sealed \
+         (zero when this store has no webhook registry table yet)",
+        scope.webhook_rows
+    );
     println!("{:>6}  TOTAL", scope.total_rows());
     println!();
     println!("{OUT_OF_SCOPE_NOTE}");
@@ -995,7 +1080,7 @@ fn finish_confirmed_rotation(
     println!(
         "  re-encrypted {} of {} in-scope row(s) ({} settings whole-value, {} licence \
          api_key, {} smtp password field, {} profile column, {} cloud export credential \
-         field, {} gateway config).",
+         field, {} gateway config, {} webhook secret).",
         outcome.swept.rewritten,
         outcome.swept.total_rows(),
         outcome.swept.settings_rows,
@@ -1003,7 +1088,8 @@ fn finish_confirmed_rotation(
         outcome.swept.smtp_rows,
         outcome.swept.profile_rows,
         outcome.swept.cloud_export_rows,
-        outcome.swept.gateway_rows
+        outcome.swept.gateway_rows,
+        outcome.swept.webhook_rows
     );
     if outcome.swept.unreadable > 0 {
         println!(

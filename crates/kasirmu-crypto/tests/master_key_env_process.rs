@@ -22,8 +22,8 @@ use kasirmu_crypto::{
     encrypt_lan_psk, encrypt_license_api_key, encrypt_local_api_secret,
     encrypt_payment_gateway_config, encrypt_pg_sync_password, encrypt_profile_field,
     encrypt_rate_api_key, encrypt_smtp_at_rest, encrypt_sync_api_key, encrypt_sync_terminal_secret,
-    master_key_derivation_active, master_key_from_env_checked, rewrap_license_api_key,
-    rewrap_resumable,
+    encrypt_webhook_secret, master_key_derivation_active, master_key_from_env_checked,
+    rewrap_license_api_key, rewrap_resumable,
 };
 
 const CHILD_ENV: &str = "KASIRMU_CRYPTO_ENV_CHILD";
@@ -134,7 +134,7 @@ fn master_key_env_child_entry() {
             // H1 uniformity: EVERY portable writer refuses a malformed
             // master key instead of sealing under the legacy derivation,
             // and the rotation doors refuse before reporting a clean sweep.
-            let writers: [(&str, Result<String, CryptoError>); 11] = [
+            let writers: [(&str, Result<String, CryptoError>); 12] = [
                 ("sync api key", encrypt_sync_api_key(PLAINTEXT)),
                 (
                     "sync terminal secret",
@@ -155,6 +155,7 @@ fn master_key_env_child_entry() {
                     encrypt_payment_gateway_config(PLAINTEXT),
                 ),
                 ("licence api key", encrypt_license_api_key(PLAINTEXT)),
+                ("webhook secret", encrypt_webhook_secret(PLAINTEXT)),
             ];
             for (family, result) in writers {
                 let err = result.expect_err(&format!(

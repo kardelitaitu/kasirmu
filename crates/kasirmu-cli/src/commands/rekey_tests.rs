@@ -36,10 +36,11 @@ use rusqlite::{Connection, params};
 use kasirmu_core::crypto::{
     AtRestFamily, decrypt_cloud_export_secret, decrypt_lan_psk, decrypt_license_api_key,
     decrypt_local_api_secret, decrypt_payment_gateway_config, decrypt_profile_field,
-    decrypt_sync_api_key, encrypt_api_key, encrypt_cloud_export_secret, encrypt_lan_psk,
-    encrypt_license_api_key, encrypt_local_api_secret, encrypt_payment_gateway_config,
-    encrypt_profile_field, encrypt_smtp_at_rest, encrypt_sync_api_key,
-    opens_under_current_key_only, rewrap_license_api_key, set_install_key,
+    decrypt_sync_api_key, decrypt_webhook_secret, encrypt_api_key, encrypt_cloud_export_secret,
+    encrypt_lan_psk, encrypt_license_api_key, encrypt_local_api_secret,
+    encrypt_payment_gateway_config, encrypt_profile_field, encrypt_smtp_at_rest,
+    encrypt_sync_api_key, encrypt_webhook_secret, opens_under_current_key_only,
+    rewrap_license_api_key, set_install_key,
 };
 use kasirmu_core::export::cloud_destination::CLOUD_EXPORT_SETTINGS_KEY;
 use kasirmu_core::settings::keys;
@@ -112,6 +113,66 @@ fn read_gateway_config(conn: &Connection, id: &str) -> String {
     .expect("read a gateway config")
 }
 
+/// Create the ADR-89 registry table in the shape the sweep walks, when the
+/// store does not have it yet. The migration that creates it in every
+/// database file lands with the registry lane; until then a store may not
+/// have it at all, which the walk must treat as zero rows rather than an
+/// error. When the real table is present this is a no-op and
+/// [`add_webhook_endpoint`] fills its NOT NULL columns.
+fn create_webhook_table(conn: &Connection) {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS webhook_endpoints_local \
+         (id TEXT PRIMARY KEY, secret_ciphertext TEXT)",
+    )
+    .expect("create the webhook registry table");
+}
+
+fn add_webhook_endpoint(conn: &Connection, id: &str, secret_ciphertext: Option<&str>) {
+    create_webhook_table(conn);
+    // The registry lane's table carries NOT NULL columns beyond the two the
+    // sweep walks (and forbids a NULL/empty secret outright); the minimal
+    // stand-in above does not. Fill whichever shape is actually present, so
+    // these cases pass on both sides of that migration landing.
+    let has_store_id: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('webhook_endpoints_local') \
+             WHERE name = 'store_id'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("inspect the webhook table shape");
+    if has_store_id > 0 {
+        let secret = secret_ciphertext
+            .filter(|value| !value.is_empty())
+            .expect("the real registry table forbids a NULL/empty secret");
+        conn.execute(
+            "INSERT INTO webhook_endpoints_local \
+             (id, store_id, name, url, destination_class, event_types, \
+              secret_ciphertext, secret_prefix, created_by) \
+             VALUES (?1, 'store-test', ?1, 'https://example.com/hook', \
+                     'public_https', '[\"sale.completed\"]', ?2, \
+                     'whsec_abcd12', 'user-test')",
+            params![id, secret],
+        )
+        .expect("insert a webhook endpoint row");
+    } else {
+        conn.execute(
+            "INSERT INTO webhook_endpoints_local (id, secret_ciphertext) VALUES (?1, ?2)",
+            params![id, secret_ciphertext],
+        )
+        .expect("insert a webhook endpoint row");
+    }
+}
+
+fn read_webhook_secret(conn: &Connection, id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT secret_ciphertext FROM webhook_endpoints_local WHERE id = ?1",
+        params![id],
+        |row| row.get(0),
+    )
+    .expect("read a webhook endpoint row")
+}
+
 /// A `cloud_export_config` blob with a BigQuery destination and the given value
 /// in the sealed service-account-key field.
 fn bigquery_export_blob(service_account_key: &str) -> String {
@@ -148,6 +209,7 @@ fn family_label(family: AtRestFamily) -> &'static str {
         AtRestFamily::CloudExportAtRest => "cloud_export_credential_field",
         AtRestFamily::PaymentGatewayAtRest => "payment_gateway_config",
         AtRestFamily::LicenseApiKey => "license_api_key",
+        AtRestFamily::WebhookSecret => "webhook_secret",
     }
 }
 
@@ -441,9 +503,9 @@ fn the_walk_finds_every_shape_and_leaves_unrelated_keys_alone() {
 
 /// The structural guard: every install-key-derived family is reached by the walk.
 ///
-/// `AtRestFamily` is the authoritative list of at-rest families, and all ten of
+/// `AtRestFamily` is the authoritative list of at-rest families, and all twelve of
 /// its variants derive from the install key, so a rotation that walks fewer than
-/// ten leaves rows under a key it is about to retire. That is REKEY-SCOPE-01:
+/// twelve leaves rows under a key it is about to retire. That is REKEY-SCOPE-01:
 /// `CloudExportAtRest` and `PaymentGatewayAtRest` were added to the enum, no walk
 /// shape was added for them, and every test still passed because none of them
 /// asked how many families exist.
@@ -477,6 +539,7 @@ fn every_at_rest_family_is_reached_by_the_walk() {
     set_setting(&conn, keys::LICENSE_API_KEY, "a-whole-row-licence-value");
     add_user(&conn, "u-1", Some("sealed-id"), None);
     add_gateway(&conn, "gw-1", "a-sealed-gateway-config");
+    add_webhook_endpoint(&conn, "wh-1", Some("a-sealed-webhook-secret"));
 
     let mut families: Vec<AtRestFamily> = Vec::new();
     walk_at_rest_rows(&conn, |target, _| {
@@ -505,10 +568,47 @@ fn every_at_rest_family_is_reached_by_the_walk() {
             "smtp_password_field",
             "sync_api_key",
             "sync_terminal_secret",
+            "webhook_secret",
         ],
         "a rotation must reach every install-key-derived family, or it retires \
          the outgoing key while rows still depend on it"
     );
+}
+
+/// ADR-89: the registry table may not exist yet in a store (its migration
+/// lands with the registry lane), and the registry is authoritative only in
+/// the global DB while the table exists in every file — either way an absent
+/// table is zero rows, never a failed rotation. A present table's sealed
+/// rows are walked; NULL/empty secrets carry nothing sealed.
+#[test]
+fn the_walk_skips_an_absent_webhook_table_and_counts_present_rows() {
+    let conn = fresh_db();
+    conn.execute_batch("DROP TABLE IF EXISTS webhook_endpoints_local")
+        .expect("drop the webhook table if a migration already creates it");
+    let tally = walk_at_rest_rows(&conn, |_, _| Ok(VisitOutcome::Skip))
+        .expect("an absent webhook table must not fail the walk");
+    assert_eq!(tally.webhook_rows, 0);
+    assert_eq!(tally.total_rows(), 0);
+
+    add_webhook_endpoint(&conn, "wh-1", Some("a-sealed-webhook-secret"));
+    add_webhook_endpoint(&conn, "wh-2", None);
+    add_webhook_endpoint(&conn, "wh-3", Some(""));
+    let mut seen: Vec<SweepTarget> = Vec::new();
+    let tally = walk_at_rest_rows(&conn, |target, _| {
+        seen.push(target.clone());
+        Ok(VisitOutcome::Skip)
+    })
+    .expect("the walk runs");
+    assert_eq!(tally.webhook_rows, 1, "only the sealed row is in scope");
+    assert_eq!(tally.total_rows(), 1);
+    assert_eq!(
+        seen,
+        vec![SweepTarget::WebhookSecret {
+            id: "wh-1".to_string()
+        }],
+        "the webhook row is addressed by endpoint id, never by value"
+    );
+    assert_eq!(seen[0].family(), AtRestFamily::WebhookSecret);
 }
 
 /// A `smtp_config` row with no password member is not in scope.
@@ -594,6 +694,10 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
         encrypt_api_key("machine-bound-licence-key", machine_id).expect("encrypt machine-bound");
     set_setting(&conn, "LICENSE.API_KEY", &machine_bound);
     set_setting(&conn, keys::MACHINE_ID, machine_id);
+    // 1c. An ADR-89 webhook endpoint secret, sealed pre-install.
+    let legacy_webhook =
+        encrypt_webhook_secret("whsec_legacy-webhook-secret").expect("encrypt pre-install");
+    add_webhook_endpoint(&conn, "wh-1", Some(&legacy_webhook));
 
     // 2. Install the key. This is what the boot path does, and it is what makes
     //    the rows above "pre-install".
@@ -619,8 +723,9 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
     assert_eq!(outcome.swept.profile_rows, 2);
     assert_eq!(outcome.swept.cloud_export_rows, 1);
     assert_eq!(outcome.swept.gateway_rows, 1);
+    assert_eq!(outcome.swept.webhook_rows, 1);
     assert_eq!(
-        outcome.swept.rewritten, 10,
+        outcome.swept.rewritten, 11,
         "every in-scope row is rewritten, including the one already under the \
          current key"
     );
@@ -712,6 +817,21 @@ fn the_sweep_re_encrypts_every_shape_under_the_installed_key() {
     assert_eq!(
         decrypt_payment_gateway_config(&gateway).expect("read back"),
         r#"{"server_key":"legacy-gw"}"#
+    );
+
+    // 6c2. And the webhook endpoint secret column (ADR-89).
+    let webhook = read_webhook_secret(&conn, "wh-1").expect("present");
+    assert_ne!(
+        webhook, legacy_webhook,
+        "a pre-install webhook secret must have been re-encrypted"
+    );
+    assert!(opens_under_current_key_only(
+        AtRestFamily::WebhookSecret,
+        &webhook
+    ));
+    assert_eq!(
+        decrypt_webhook_secret(&webhook).expect("read back"),
+        "whsec_legacy-webhook-secret"
     );
 
     // 6d. The licence api_key — the M3c follow-up. Both shapes moved under the

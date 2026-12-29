@@ -908,6 +908,14 @@ const CLOUD_EXPORT_AT_REST_DOMAIN: &[u8] = b"oz-pos.cloud-export-at-rest.v1:";
 /// Payment gateway credentials at-rest domain-separation prefix.
 const PAYMENT_GATEWAY_AT_REST_DOMAIN: &[u8] = b"kasirmu.payment-gateway-at-rest.v1:";
 
+/// Webhook signing-secret at-rest domain-separation prefix (ADR-89 D4).
+///
+/// Seals `webhook_endpoints_local.secret_ciphertext` — the `whsec_` signing
+/// secret shown exactly once at endpoint creation and stored only as
+/// ciphertext. Like [`LOCAL_API_SECRET_DOMAIN`] the family's legacy closure
+/// is `derive_key(domain, "static")`.
+const WEBHOOK_SECRET_DOMAIN: &[u8] = b"oz-pos.webhook-secret.v1:";
+
 // ── Licence api key (M3c: install/master family, machine-id legacy) ──
 
 /// Encrypt a licence api_key under the install/master at-rest key family (M3c).
@@ -1248,6 +1256,36 @@ pub fn decrypt_local_api_secret(encrypted_b64: &str) -> Result<String, CryptoErr
     )
 }
 
+/// Encrypt a webhook endpoint signing secret for at-rest storage
+/// (static key, portable; ADR-89 D4).
+///
+/// Modelled on [`encrypt_local_api_secret`]: the write goes through
+/// [`portable_key_checked`], so a malformed master key refuses it and a
+/// process requiring confidential writes refuses the legacy public-constant
+/// derivation — endpoint creation fails rather than sealing the secret
+/// under a key anyone with this source can recompute.
+pub fn encrypt_webhook_secret(plaintext: &str) -> Result<String, CryptoError> {
+    let key = portable_key_checked(WEBHOOK_SECRET_DOMAIN, |d| derive_key(d, "static"))?;
+    encrypt(plaintext, &key)
+}
+
+/// Decrypt a webhook signing secret previously encrypted with
+/// [`encrypt_webhook_secret`].
+///
+/// Fails closed with **no legacy plaintext passthrough**: this family has
+/// no plaintext era — secrets are sealed from birth (ADR-89 D4) — and the
+/// plaintext shape, `whsec_` plus 64 hex characters, fails
+/// [`looks_like_ciphertext`] (at 70 characters no hex final character
+/// satisfies canonical base64url-no-pad trailing bits), so a shape-gated
+/// passthrough would hand a stored plaintext straight back. A stored
+/// plaintext is corruption or a transplant, and it errors.
+pub fn decrypt_webhook_secret(ciphertext: &str) -> Result<String, CryptoError> {
+    decrypt_with_candidates(
+        ciphertext,
+        &candidate_keys(WEBHOOK_SECRET_DOMAIN, |d| derive_key(d, "static")),
+    )
+}
+
 /// Encrypt a user-profile sensitive field for at-rest storage (static key).
 pub fn encrypt_profile_field(plaintext: &str) -> Result<String, CryptoError> {
     let key = portable_key_checked(PROFILE_AT_REST_DOMAIN, derive_static_key)?;
@@ -1375,6 +1413,12 @@ pub enum AtRestFamily {
     /// [`encrypt_license_api_key`]; the machine-id derivation survives only as a
     /// read candidate (`API_KEY_DOMAIN`).
     LicenseApiKey,
+    /// `webhook_endpoints_local.secret_ciphertext` (ADR-89 D4): the sealed
+    /// `whsec_` signing secret of one outbound-webhook endpoint. The
+    /// registry is authoritative in the global DB and the table exists in
+    /// every database file, so a rotation sweep walks it wherever it is
+    /// present and skips a store that does not have it yet.
+    WebhookSecret,
 }
 
 /// The signature every install-key derivation closure in this crate shares: a
@@ -1390,7 +1434,7 @@ impl AtRestFamily {
     ///
     /// The two closures are **not** interchangeable (hazard H5): `SmtpAtRest`,
     /// `ProfileAtRest`, `CloudExportAtRest` and `PaymentGatewayAtRest` derive
-    /// through [`derive_static_key`], the other seven through
+    /// through [`derive_static_key`], the other eight through
     /// `derive_key(d, "static")`. Unifying them would change what existing
     /// ciphertext means.
     fn derivation(self) -> (&'static [u8], LegacyKeyFn) {
@@ -1406,20 +1450,30 @@ impl AtRestFamily {
             Self::CloudExportAtRest => (CLOUD_EXPORT_AT_REST_DOMAIN, derive_static_key),
             Self::PaymentGatewayAtRest => (PAYMENT_GATEWAY_AT_REST_DOMAIN, derive_static_key),
             Self::LicenseApiKey => (LICENSE_API_KEY_DOMAIN, |d| derive_key(d, "static")),
+            Self::WebhookSecret => (WEBHOOK_SECRET_DOMAIN, |d| derive_key(d, "static")),
         }
     }
 
     /// Whether a value that is NOT this crate's ciphertext is a legacy plaintext
     /// this family should re-encrypt during a rotation.
     ///
-    /// Every family but LocalApiSecret answers "anything not in our ciphertext format", which is
-    /// the same gate their own readers use. [`Self::LocalApiSecret`] cannot use that
-    /// gate and takes a **positive** test instead: its legacy plaintext is exactly
-    /// 64 lowercase hex characters, which IS valid base64 of 48 bytes and so passes
-    /// [`looks_like_ciphertext`]. See [`is_legacy_local_api_secret`].
+    /// Every family but LocalApiSecret and WebhookSecret answers "anything not in
+    /// our ciphertext format", which is the same gate their own readers use.
+    /// [`Self::LocalApiSecret`] cannot use that gate and takes a **positive** test
+    /// instead: its legacy plaintext is exactly 64 lowercase hex characters, which
+    /// IS valid base64 of 48 bytes and so passes [`looks_like_ciphertext`]. See
+    /// [`is_legacy_local_api_secret`].
+    ///
+    /// [`Self::WebhookSecret`] answers **false, explicitly** (ADR-89): the family
+    /// has no legacy plaintext form — secrets are sealed from birth — and its
+    /// plaintext shape (`whsec_` plus 64 hex) fails the shape test, so the shared
+    /// gate would misclassify a stored plaintext as a legacy row and seal over
+    /// it. A plaintext row is unreadable to a sweep, never converted into
+    /// confident ciphertext.
     fn accepts_legacy_plaintext(self, value: &str) -> bool {
         match self {
             Self::LocalApiSecret => is_legacy_local_api_secret(value),
+            Self::WebhookSecret => false,
             _ => !looks_like_ciphertext(value),
         }
     }
