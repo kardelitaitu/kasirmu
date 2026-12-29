@@ -125,8 +125,8 @@ fn enable_enforces_cap_disable_frees_it_and_active_enable_is_noop() {
     assert!(b.pause_reason.is_none());
 }
 
-#[test]
-fn update_rotate_delete_and_unknown_shapes() {
+#[tokio::test]
+async fn update_rotate_delete_and_unknown_shapes() {
     let global = conn();
     let created = create(&global, "store-1", Some(5)).unwrap();
     let id = created.endpoint.id.clone();
@@ -164,7 +164,19 @@ fn update_rotate_delete_and_unknown_shapes() {
         assert_eq!(err.to_string(), "webhook endpoint not found");
         let err = rotate_webhook_secret(&global, store, target, now()).unwrap_err();
         assert_eq!(err.to_string(), "webhook endpoint not found");
-        let err = ping_webhook(&global, store, target, &[3099]).unwrap_err();
+        let store_conn = conn();
+        let sender = std::sync::Arc::new(RecordingSender::default());
+        let err = ping_webhook(
+            &global,
+            &store_conn,
+            store,
+            target,
+            &sender,
+            &drain_cfg(),
+            now(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.to_string(), "webhook endpoint not found");
     }
 
@@ -176,29 +188,6 @@ fn update_rotate_delete_and_unknown_shapes() {
     assert!(delete_webhook(&global, "store-1", &id).unwrap());
     assert!(!delete_webhook(&global, "store-1", &id).unwrap());
     assert!(list_webhooks(&global, "store-1").unwrap().is_empty());
-}
-
-#[test]
-fn ping_validates_but_never_claims_delivery() {
-    let global = conn();
-    let created = create(&global, "store-1", Some(5)).unwrap();
-    let ping = ping_webhook(&global, "store-1", &created.endpoint.id, &[3099]).unwrap();
-    assert_eq!(ping.endpoint_id, created.endpoint.id);
-    assert!(ping.validated);
-    assert!(!ping.delivered);
-    assert_eq!(ping.reason, "delivery_engine_not_yet");
-    set_webhook_active(
-        &global,
-        "store-1",
-        &created.endpoint.id,
-        false,
-        None,
-        Some(5),
-        now(),
-    )
-    .unwrap();
-    let err = ping_webhook(&global, "store-1", &created.endpoint.id, &[3099]).unwrap_err();
-    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
 }
 
 #[test]
@@ -292,4 +281,372 @@ fn padded_store_spelling_cannot_bypass_the_cap_or_hide_endpoints() {
     let err = create(&global, " store-1 ", Some(1)).unwrap_err();
     assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
     assert_eq!(list_webhooks(&global, "store-1").unwrap().len(), 1);
+}
+
+// ── ADR-89 daemon/door slice: real ping, delivery log, requeue, tick ──
+
+use crate::webhooks::delivery::DrainConfig;
+use crate::webhooks::sender::{ReqwestSender, SendOutcome, SendRequest, Sender, SystemResolver};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+struct RecordingSender {
+    requests: Arc<Mutex<Vec<SendRequest>>>,
+}
+
+impl Sender for RecordingSender {
+    fn send<'a>(
+        &'a self,
+        req: SendRequest,
+    ) -> Pin<Box<dyn Future<Output = SendOutcome> + Send + 'a>> {
+        self.requests.lock().unwrap().push(req);
+        Box::pin(async { SendOutcome::Delivered { status: 200 } })
+    }
+}
+
+fn drain_cfg() -> DrainConfig {
+    DrainConfig {
+        own_ports: vec![3099, 3100],
+        ..DrainConfig::default()
+    }
+}
+
+fn seed_delivery(
+    store: &Connection,
+    id: &str,
+    endpoint_id: &str,
+    event_id: &str,
+    status: &str,
+    created_at: &str,
+) {
+    store
+        .execute(
+            "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body, created_at) \
+             VALUES (?1, 'sale.completed', ?2, NULL, 'store-1', ?3, '{\"id\":\"x\"}', ?3) \
+             ON CONFLICT(id) DO NOTHING",
+            rusqlite::params![event_id, format!("sale-{event_id}"), created_at],
+        )
+        .unwrap();
+    store
+        .execute(
+            "INSERT INTO webhook_deliveries \
+             (id, endpoint_id, event_id, status, attempts, next_attempt_at, lease_until, \
+              last_error, window_started_at, delivered_at, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, 2, '2026-12-30T13:00:00.000Z', NULL, \
+                     CASE WHEN ?4 = 'dead_letter' THEN 'http_500' ELSE NULL END, \
+                     ?5, NULL, ?5, ?5)",
+            rusqlite::params![id, endpoint_id, event_id, status, created_at],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn ping_delivers_to_loopback_receiver_and_audits_shape() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let captured = Arc::new(Mutex::new(String::new()));
+    let sink = Arc::clone(&captured);
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 8192];
+        let n = sock.read(&mut buf).await.unwrap();
+        *sink.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).into_owned();
+        sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let global = conn();
+    let store = conn();
+    let created = create_webhook(
+        &global,
+        "store-1",
+        "local hook",
+        &format!("http://127.0.0.1:{port}/hook?token=query-secret"),
+        "private",
+        vec!["ping".into()],
+        "user-owner",
+        &[3099, 3100],
+        Some(5),
+        now(),
+    )
+    .unwrap();
+    let sender = Arc::new(ReqwestSender::new(SystemResolver));
+    let ping = ping_webhook(
+        &global,
+        &store,
+        "store-1",
+        &created.endpoint.id,
+        &sender,
+        &drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ping.endpoint_id, created.endpoint.id);
+    assert!(ping.validated);
+    assert!(ping.delivered, "reason: {}", ping.reason);
+    assert_eq!(ping.reason, "");
+    let request = captured.lock().unwrap().clone();
+    assert!(request.contains("x-oz-event: ping"), "{request}");
+    assert!(!request.contains(&created.secret), "secret on wire raw");
+    // The ping delivery is in the log, delivered, terminal next-attempt.
+    let log = list_webhook_deliveries(&store, Some(&created.endpoint.id), None).unwrap();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].status, "delivered");
+    assert_eq!(log[0].event_type, "ping");
+    assert_eq!(log[0].next_attempt_at, None);
+}
+
+#[tokio::test]
+async fn ping_disabled_and_foreign_refuse_before_sending() {
+    let global = conn();
+    let store = conn();
+    let created = create(&global, "store-1", Some(5)).unwrap();
+    let sender = Arc::new(RecordingSender::default());
+    // Foreign store: not-found shape.
+    let err = ping_webhook(
+        &global,
+        &store,
+        "store-2",
+        &created.endpoint.id,
+        &sender,
+        &drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.to_string(), "webhook endpoint not found");
+    set_webhook_active(
+        &global,
+        "store-1",
+        &created.endpoint.id,
+        false,
+        None,
+        Some(5),
+        now(),
+    )
+    .unwrap();
+    let err = ping_webhook(
+        &global,
+        &store,
+        "store-1",
+        &created.endpoint.id,
+        &sender,
+        &drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+    assert!(sender.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn delivery_log_is_bounded_newest_first_and_carries_no_secret_or_query() {
+    let store = conn();
+    for i in 0..5 {
+        seed_delivery(
+            &store,
+            &format!("del-{i}"),
+            "ep-1",
+            &format!("evt-{i}"),
+            "pending",
+            &format!("2026-12-30T12:0{i}:00.000Z"),
+        );
+    }
+    seed_delivery(
+        &store,
+        "del-other",
+        "ep-2",
+        "evt-other",
+        "dead_letter",
+        "2026-12-30T12:09:00.000Z",
+    );
+    let log = list_webhook_deliveries(&store, Some("ep-1"), Some(3)).unwrap();
+    assert_eq!(
+        log.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+        ["del-4", "del-3", "del-2"]
+    );
+    assert_eq!(log[0].event_type, "sale.completed");
+    assert_eq!(log[0].entity_id, "sale-evt-4");
+    assert_eq!(log[0].attempts, 2);
+    assert!(log[0].next_attempt_at.is_some());
+    // Clamps: 0 -> 1, huge -> 200 (here: all rows), None -> default 50.
+    assert_eq!(
+        list_webhook_deliveries(&store, None, Some(0))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        list_webhook_deliveries(&store, None, Some(10_000))
+            .unwrap()
+            .len(),
+        6
+    );
+    assert_eq!(
+        list_webhook_deliveries(&store, None, None).unwrap().len(),
+        6
+    );
+    let json = serde_json::to_string(&log).unwrap();
+    assert!(!json.contains("whsec_"), "{json}");
+    assert!(!json.contains("token"), "{json}");
+    assert!(json.contains("\"endpointId\":\"ep-1\""), "{json}");
+    assert!(json.contains("\"nextAttemptAt\""), "{json}");
+    // Dead letter: terminal, stable-code error, no next attempt.
+    let dead = get_webhook_delivery(&store, "del-other").unwrap().unwrap();
+    assert_eq!(dead.last_error.as_deref(), Some("http_500"));
+    assert_eq!(dead.next_attempt_at, None);
+    assert!(get_webhook_delivery(&store, "nope").unwrap().is_none());
+}
+
+#[test]
+fn requeue_only_dead_letter_and_resets_window() {
+    let store = conn();
+    seed_delivery(
+        &store,
+        "del-dead",
+        "ep-1",
+        "evt-a",
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    );
+    seed_delivery(
+        &store,
+        "del-pending",
+        "ep-1",
+        "evt-b",
+        "pending",
+        "2026-12-30T12:00:00.000Z",
+    );
+    let err = requeue_webhook_delivery(&store, "del-pending", now()).unwrap_err();
+    assert!(matches!(err, WebhookDoorError::Invalid(_)), "{err:?}");
+    assert!(err.to_string().contains("dead_letter"), "{err}");
+    assert!(err.to_string().contains("pending"), "{err}");
+    let err = requeue_webhook_delivery(&store, "nope", now()).unwrap_err();
+    assert_eq!(err.to_string(), "webhook delivery not found");
+    let requeued = requeue_webhook_delivery(&store, "del-dead", now()).unwrap();
+    assert_eq!(requeued.status, "pending");
+    assert_eq!(requeued.attempts, 0);
+    assert_eq!(requeued.last_error, None);
+    assert!(requeued.next_attempt_at.is_some());
+    // Second requeue now refuses: no longer dead-lettered.
+    assert!(requeue_webhook_delivery(&store, "del-dead", now()).is_err());
+}
+
+#[tokio::test]
+async fn tick_cheap_skips_without_endpoints_and_drains_every_store() {
+    let global = conn();
+    let sender = Arc::new(RecordingSender::default());
+    assert!(!webhook_registry_has_endpoints(&global).unwrap());
+    let skipped = drain_webhook_tick(
+        &global,
+        vec![("store-1".into(), conn())],
+        &sender,
+        &drain_cfg(),
+        now(),
+    )
+    .await
+    .unwrap();
+    assert!(skipped.is_none(), "no endpoints: drain skipped entirely");
+
+    // Two stores, one endpoint each, one captured event each.
+    let mut stores = Vec::new();
+    for store_id in ["store-1", "store-2"] {
+        create(&global, store_id, Some(5)).unwrap();
+        let store = conn();
+        store
+            .execute(
+                "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+                 VALUES (?1, 'sale.completed', 'sale-1', NULL, ?2, ?3, '{\"id\":\"x\"}')",
+                rusqlite::params![
+                    format!("evt-{store_id}"),
+                    store_id,
+                    now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
+                ],
+            )
+            .unwrap();
+        stores.push((store_id.to_string(), store));
+    }
+    assert!(webhook_registry_has_endpoints(&global).unwrap());
+    let reports = drain_webhook_tick(&global, stores, &sender, &drain_cfg(), now())
+        .await
+        .unwrap()
+        .expect("endpoints exist: tick drains");
+    assert_eq!(reports.len(), 2);
+    for (store_id, report) in &reports {
+        let report = report.as_ref().unwrap();
+        assert_eq!(report.delivered, 1, "{store_id}");
+    }
+    assert_eq!(sender.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn tick_paused_materialises_but_never_sends() {
+    let global = conn();
+    create(&global, "store-1", Some(5)).unwrap();
+    let store = conn();
+    store
+        .execute(
+            "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, occurred_at, body) \
+             VALUES ('evt-1', 'sale.completed', 'sale-1', NULL, 'store-1', ?1, '{\"id\":\"x\"}')",
+            [now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()],
+        )
+        .unwrap();
+    let sender = Arc::new(RecordingSender::default());
+    let cfg = DrainConfig {
+        paused: true,
+        ..drain_cfg()
+    };
+    let reports = drain_webhook_tick(
+        &global,
+        vec![("store-1".into(), store)],
+        &sender,
+        &cfg,
+        now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let report = reports[0].1.as_ref().unwrap();
+    assert_eq!(report.materialised, 1);
+    assert_eq!(report.delivered, 0);
+    assert!(sender.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn paused_only_when_licence_lapsed_past_grace_into_read_only() {
+    use kasirmu_core::subscription::SubscriptionLifecycleState as S;
+    assert!(!delivery_paused(&S::Active));
+    assert!(
+        !delivery_paused(&S::Grace),
+        "delivery continues through grace"
+    );
+    assert!(
+        delivery_paused(&S::Expired),
+        "past grace = read-only = paused"
+    );
+    assert!(!delivery_paused(&S::Canceled));
+    assert!(!delivery_paused(&S::Paused));
+    assert!(!delivery_paused(&S::Revoked));
+    assert!(!delivery_paused(&S::Unavailable));
+}
+
+#[test]
+fn registered_store_ids_come_from_locations() {
+    let global = conn();
+    global
+        .execute_batch(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at) VALUES
+                ('store-b', 'B', '', '', 'USD', 'UTC', 0, 'x', 'x'),
+                ('store-a', 'A', '', '', 'USD', 'UTC', 1, 'x', 'x');",
+        )
+        .unwrap();
+    assert_eq!(
+        registered_store_ids(&global).unwrap(),
+        ["store-a", "store-b"]
+    );
 }

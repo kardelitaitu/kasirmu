@@ -1,9 +1,10 @@
-//! IPC door service layer for outbound webhook endpoints (ADR-89 D9).
+//! IPC door service layer for outbound webhook endpoints (ADR-89 D8/D9).
 //!
 //! Everything the desktop commands need that is not session or branch
 //! authorization: the wire DTOs, destination-class parsing, the
-//! per-store active-endpoint cap, the validation-only ping, and the
-//! audit-row writer for the bound store's `audit_log`. The desktop
+//! per-store active-endpoint cap, the real ping, the delivery log,
+//! dead-letter requeue, the daemon tick decision, and the audit-row
+//! writers for the bound store's `audit_log`. The desktop
 //! shell stays thin (session + `settings:read`/`settings:edit` +
 //! branch-scope gate, then one call here) because its commands tree
 //! is ceiling-bound; this module is where the logic can be tested
@@ -28,12 +29,16 @@
 //! a downgraded merchant can always park or remove an endpoint.
 
 use std::fmt;
+use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use kasirmu_core::subscription::SubscriptionLifecycleState;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 
-use crate::webhook_destination::{DestinationClass, validate_destination_shape};
+use crate::webhook_destination::DestinationClass;
+use crate::webhooks::delivery::{self, DeliveryError, DrainConfig, DrainReport};
+use crate::webhooks::sender::Sender;
 use crate::webhooks::{self, NewWebhook, UpdateWebhook, WebhookEndpoint, WebhookError};
 
 /// Audit action for endpoint creation in the bound store's `audit_log`.
@@ -48,8 +53,13 @@ pub const ACTION_WEBHOOK_DISABLE: &str = "local_api.webhook.disable";
 pub const ACTION_WEBHOOK_ROTATE: &str = "local_api.webhook.rotate";
 /// Audit action for endpoint deletion.
 pub const ACTION_WEBHOOK_DELETE: &str = "local_api.webhook.delete";
-/// Audit action for a validation-only ping.
+/// Audit action for a ping delivery attempt.
 pub const ACTION_WEBHOOK_PING: &str = "local_api.webhook.ping";
+/// Audit action for a manual dead-letter requeue.
+pub const ACTION_WEBHOOK_REQUEUE: &str = "local_api.webhook.requeue";
+
+/// The not-found message for a delivery id.
+pub const DELIVERY_NOT_FOUND: &str = "webhook delivery not found";
 
 /// The one not-found message: unknown id and another store's id are
 /// the same shape, so the door is not an existence oracle.
@@ -193,9 +203,8 @@ impl fmt::Debug for CreatedWebhookDto {
     }
 }
 
-/// The ping response. Validation only until the delivery engine
-/// lands: `delivered` is always `false` and `reason` says why, so
-/// no caller can mistake a shape check for a delivered ping.
+/// The ping response: a real `ping` event delivered through the
+/// same claim/send/record path as money events (D2/D7).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WebhookPingDto {
@@ -204,9 +213,11 @@ pub struct WebhookPingDto {
     /// The endpoint exists, is active, and its destination shape
     /// revalidated against its class and the own-listener ports.
     pub validated: bool,
-    /// Always `false` in this slice — nothing was sent.
+    /// The receiver answered 2xx.
     pub delivered: bool,
-    /// Stable machine reason for non-delivery.
+    /// Empty when delivered; a stable machine code otherwise
+    /// (`http_500`, `timeout`, `paused`, `endpoint_busy`, …) —
+    /// never a URL, host, or response content.
     pub reason: String,
 }
 
@@ -418,33 +429,284 @@ pub fn delete_webhook(
     Ok(webhooks::delete_on(global, &store_id, id)?)
 }
 
-/// Validation-only ping: the endpoint must exist in the store, be
-/// active, and its stored destination must still pass shape
-/// validation against its class and the desktop's own ports.
-/// Nothing is sent — `delivered` is `false` with a stable reason
-/// until the delivery engine slice lands.
-pub fn ping_webhook(
+/// Real ping: create a `ping` event for the endpoint and deliver
+/// it through the engine (D2/D7). The endpoint must exist in the
+/// store and be active; the destination is revalidated per send
+/// by the sender. `delivered` is true only on a 2xx; `reason` is
+/// empty then and a stable code otherwise. A licence-lapsed
+/// (`cfg.paused`) ping materialises and parks — it never sends.
+pub async fn ping_webhook<S: Sender + 'static>(
     global: &Connection,
+    store: &Connection,
     store_id: &str,
     id: &str,
-    own_ports: &[u16],
+    sender: &Arc<S>,
+    cfg: &DrainConfig,
+    now: DateTime<Utc>,
 ) -> Result<WebhookPingDto, WebhookDoorError> {
     let store_id = normalize_store_id(store_id)?;
-    let endpoint = webhooks::get_on(global, &store_id, id)?
-        .ok_or_else(|| WebhookDoorError::Invalid(NOT_FOUND.to_string()))?;
-    if !endpoint.active {
+    let outcome = delivery::ping_endpoint(global, store, &store_id, id, sender, cfg, now)
+        .await
+        .map_err(|e| match e {
+            DeliveryError::NotFound => WebhookDoorError::Invalid(NOT_FOUND.to_string()),
+            DeliveryError::Invalid(why) => WebhookDoorError::Invalid(why.to_string()),
+            other => WebhookDoorError::Internal(other.to_string()),
+        })?;
+    Ok(WebhookPingDto {
+        endpoint_id: id.to_string(),
+        validated: true,
+        delivered: outcome.delivered,
+        reason: if outcome.delivered {
+            String::new()
+        } else {
+            outcome.reason
+        },
+    })
+}
+
+/// Cancel every pending/delivering delivery for an endpoint in its
+/// bound store (D4 delete reach). Best-effort at the door: the
+/// drain sweep also cancels rows whose endpoint has vanished, so
+/// a failure here never resurrects a send.
+pub fn cancel_webhook_deliveries(
+    store: &Connection,
+    endpoint_id: &str,
+    now: DateTime<Utc>,
+) -> Result<usize, WebhookDoorError> {
+    delivery::cancel_endpoint_deliveries(store, endpoint_id, now)
+        .map_err(|e| WebhookDoorError::Internal(e.to_string()))
+}
+
+/// One delivery-ledger row on the IPC wire (camelCase, D8).
+/// Host-only by construction: no URL, no query, no secret — the
+/// ledger itself carries none of those (D4). `next_attempt_at` is
+/// `None` for terminal rows (delivered / dead_letter / cancelled),
+/// which will never be attempted again without a requeue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookDeliveryDto {
+    /// Delivery row id (per endpoint).
+    pub id: String,
+    /// The endpoint this delivery targets.
+    pub endpoint_id: String,
+    /// Stable event id (`evt_…`).
+    pub event_id: String,
+    /// Event type (`sale.completed` / `sale.voided` /
+    /// `refund.created` / `ping`).
+    pub event_type: String,
+    /// The entity the event is about (sale/refund/endpoint id).
+    pub entity_id: String,
+    /// `pending` / `delivering` / `delivered` / `dead_letter` /
+    /// `cancelled`.
+    pub status: String,
+    /// Attempts made (counted at claim).
+    pub attempts: i64,
+    /// When the next attempt is due; `None` when terminal.
+    pub next_attempt_at: Option<String>,
+    /// Stable failure code of the last attempt, if any.
+    pub last_error: Option<String>,
+    /// When fan-out materialised the row.
+    pub created_at: String,
+    /// Last state change.
+    pub updated_at: String,
+}
+
+const DELIVERY_COLUMNS: &str = "d.id, d.endpoint_id, d.event_id, e.type, e.entity_id, \
+     d.status, d.attempts, d.next_attempt_at, d.last_error, d.created_at, d.updated_at";
+
+fn delivery_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WebhookDeliveryDto> {
+    let status: String = row.get(5)?;
+    let next_attempt_at: String = row.get(7)?;
+    Ok(WebhookDeliveryDto {
+        id: row.get(0)?,
+        endpoint_id: row.get(1)?,
+        event_id: row.get(2)?,
+        event_type: row.get(3)?,
+        entity_id: row.get(4)?,
+        next_attempt_at: match status.as_str() {
+            "pending" | "delivering" => Some(next_attempt_at),
+            _ => None,
+        },
+        status,
+        attempts: row.get(6)?,
+        last_error: row.get(8)?,
+        created_at: row.get(9)?,
+        updated_at: row.get(10)?,
+    })
+}
+
+fn delivery_db_err(e: rusqlite::Error) -> WebhookDoorError {
+    WebhookDoorError::Internal(format!("webhook delivery ledger: {e}"))
+}
+
+/// The delivery log for one store DB, newest first, optionally
+/// narrowed to one endpoint. `limit` defaults to 50 and clamps to
+/// 1..=200 — a log read can never become an unbounded scan.
+pub fn list_webhook_deliveries(
+    store: &Connection,
+    endpoint_id: Option<&str>,
+    limit: Option<i64>,
+) -> Result<Vec<WebhookDeliveryDto>, WebhookDoorError> {
+    let limit = limit.unwrap_or(50).clamp(1, 200);
+    let mut stmt = store
+        .prepare(&format!(
+            "SELECT {DELIVERY_COLUMNS} FROM webhook_deliveries d \
+             JOIN webhook_events e ON e.id = d.event_id \
+             WHERE (?1 IS NULL OR d.endpoint_id = ?1) \
+             ORDER BY d.created_at DESC, d.rowid DESC LIMIT ?2"
+        ))
+        .map_err(delivery_db_err)?;
+    let rows = stmt
+        .query_map(rusqlite::params![endpoint_id, limit], delivery_from_row)
+        .map_err(delivery_db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(delivery_db_err)
+}
+
+/// One delivery by id in its store DB, or `None` when unknown.
+pub fn get_webhook_delivery(
+    store: &Connection,
+    delivery_id: &str,
+) -> Result<Option<WebhookDeliveryDto>, WebhookDoorError> {
+    store
+        .query_row(
+            &format!(
+                "SELECT {DELIVERY_COLUMNS} FROM webhook_deliveries d \
+                 JOIN webhook_events e ON e.id = d.event_id WHERE d.id = ?1"
+            ),
+            [delivery_id],
+            delivery_from_row,
+        )
+        .optional()
+        .map_err(delivery_db_err)
+}
+
+/// Manually requeue a dead letter (D7): attempts reset, fresh
+/// 7-day window, due immediately. Only `dead_letter` rows are
+/// requeueable — anything else is a named refusal naming the
+/// current status, and an unknown id is the not-found shape.
+/// Auditing the act is the caller's job ([`ACTION_WEBHOOK_REQUEUE`]).
+pub fn requeue_webhook_delivery(
+    store: &Connection,
+    delivery_id: &str,
+    now: DateTime<Utc>,
+) -> Result<WebhookDeliveryDto, WebhookDoorError> {
+    let current = get_webhook_delivery(store, delivery_id)?
+        .ok_or_else(|| WebhookDoorError::Invalid(DELIVERY_NOT_FOUND.to_string()))?;
+    if current.status != "dead_letter" {
+        return Err(WebhookDoorError::Invalid(format!(
+            "webhook delivery is not dead-lettered (status: {}); \
+             only dead_letter deliveries can be requeued",
+            current.status
+        )));
+    }
+    let requeued = delivery::requeue_delivery(store, delivery_id, now)
+        .map_err(|e| WebhookDoorError::Internal(e.to_string()))?;
+    if !requeued {
+        // Lost a race with the daemon/operator between read and write.
         return Err(WebhookDoorError::Invalid(
-            "webhook endpoint is disabled; enable it before pinging".to_string(),
+            "webhook delivery is not dead-lettered; only dead_letter deliveries can be requeued"
+                .to_string(),
         ));
     }
-    let class = parse_class(&endpoint.destination_class)?;
-    validate_destination_shape(&endpoint.url, class, own_ports).map_err(WebhookError::from)?;
-    Ok(WebhookPingDto {
-        endpoint_id: endpoint.id,
-        validated: true,
-        delivered: false,
-        reason: "delivery_engine_not_yet".to_string(),
-    })
+    get_webhook_delivery(store, delivery_id)?
+        .ok_or_else(|| WebhookDoorError::Internal(DELIVERY_NOT_FOUND.to_string()))
+}
+
+/// Whether the registry holds any endpoint at all — the daemon's
+/// cheap check. Deliberately not "any ACTIVE endpoint": a store
+/// whose endpoints are all disabled still needs fan-out to
+/// materialise `cancelled` rows for events captured while
+/// disabled, or re-enabling would backfill them (D4). With no
+/// endpoints anywhere there is nothing to materialise, claim, or
+/// sweep, and the tick skips opening any store DB.
+pub fn webhook_registry_has_endpoints(global: &Connection) -> Result<bool, WebhookDoorError> {
+    global
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM webhook_endpoints_local)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|v| v != 0)
+        .map_err(delivery_db_err)
+}
+
+/// Every registered store id (`locations`, primary first) — the
+/// daemon iterates all of them, never the global DB alone (D7).
+pub fn registered_store_ids(global: &Connection) -> Result<Vec<String>, WebhookDoorError> {
+    let mut stmt = global
+        .prepare("SELECT id FROM locations ORDER BY is_primary DESC, id ASC")
+        .map_err(delivery_db_err)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(delivery_db_err)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(delivery_db_err)
+}
+
+/// Licence pause seam (D9): delivery pauses only when the
+/// verified verdict has lapsed past grace into the read-only
+/// state (`Expired` — the same boundary at which the register
+/// stops selling, `pos_read_only`). Delivery continues through
+/// grace; canceled/paused/revoked/unavailable degrade entitlements
+/// but do not stop the register, so they do not pause delivery.
+#[must_use]
+pub fn delivery_paused(state: &SubscriptionLifecycleState) -> bool {
+    *state == SubscriptionLifecycleState::Expired
+}
+
+/// One daemon tick over already-opened store DBs: `None` when the
+/// cheap check skips the drain entirely (no endpoints registered
+/// anywhere), else one report per store — a poisoned store errors
+/// its own entry and never blocks the others (D7). Opening the
+/// store DBs (and logging the ones that refuse) is the shell's
+/// job; no caller lock is held across the network because both
+/// connections are the daemon's own.
+pub async fn drain_webhook_tick<S: Sender + 'static>(
+    global: &Connection,
+    stores: Vec<(String, Connection)>,
+    sender: &Arc<S>,
+    cfg: &DrainConfig,
+    now: DateTime<Utc>,
+) -> Result<Option<Vec<(String, Result<DrainReport, DeliveryError>)>>, WebhookDoorError> {
+    if !webhook_registry_has_endpoints(global)? {
+        return Ok(None);
+    }
+    Ok(Some(
+        delivery::drain_stores(global, stores, sender, cfg, now).await,
+    ))
+}
+
+/// Write the requeue audit row into the bound store's `audit_log`:
+/// endpoint host/class/events plus the delivery's identity —
+/// never the secret, the URL, or its query (D8).
+pub fn write_webhook_requeue_audit(
+    store: &Connection,
+    actor: &str,
+    endpoint: &WebhookEndpointDto,
+    delivery: &WebhookDeliveryDto,
+) -> Result<(), String> {
+    let details = serde_json::json!({
+        "endpoint_id": endpoint.id,
+        "store_id": endpoint.store_id,
+        "host": endpoint.host,
+        "destination_class": endpoint.destination_class,
+        "event_types": endpoint.event_types,
+        "delivery_id": delivery.id,
+        "event_id": delivery.event_id,
+        "event_type": delivery.event_type,
+    });
+    let entry = kasirmu_core::AuditEntry {
+        id: kasirmu_core::new_id(),
+        user_id: actor.to_string(),
+        action: ACTION_WEBHOOK_REQUEUE.to_string(),
+        target_type: Some("webhook_delivery".to_string()),
+        target_id: Some(delivery.id.clone()),
+        details: details.to_string(),
+        outcome: "success".to_string(),
+        created_at: Utc::now().to_rfc3339(),
+    };
+    kasirmu_core::db::Store::new(store)
+        .log_audit(&entry)
+        .map_err(|e| format!("writing {ACTION_WEBHOOK_REQUEUE} audit row: {e}"))
 }
 
 /// Write one webhook-lifecycle audit row into the bound store's

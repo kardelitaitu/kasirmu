@@ -224,6 +224,18 @@ pub fn open_api_store_connection(
     db_manager: &StoreDatabaseManager,
     store_id: &str,
 ) -> Result<(Arc<Mutex<Connection>>, PathBuf), String> {
+    let (conn, path) = open_store_connection(db_manager, store_id)?;
+    Ok((Arc::new(Mutex::new(conn)), path))
+}
+
+/// Owned-connection twin of [`open_api_store_connection`] for
+/// callers that drive a connection directly rather than sharing
+/// it (the ADR-89 webhook daemon drains each store on its own
+/// connection, so no shell lock is held across a network send).
+pub fn open_store_connection(
+    db_manager: &StoreDatabaseManager,
+    store_id: &str,
+) -> Result<(Connection, PathBuf), String> {
     db_manager
         .open_store(store_id)
         .map_err(|e| format!("preparing store db {store_id}: {e}"))?;
@@ -232,14 +244,27 @@ pub fn open_api_store_connection(
     let path = db_manager
         .checked_store_db_path(store_id)
         .map_err(|e| format!("preparing store db {store_id}: {e}"))?;
-    let conn = Connection::open(&path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+    let conn = open_wal_connection(&path)?;
+    Ok((conn, path))
+}
+
+/// A dedicated WAL connection to the GLOBAL database file — the
+/// webhook registry's home — for callers that must not hold the
+/// shell's `state.db` lock across network sends (ADR-89 daemon
+/// and ping door). Same pragmas as the store connections.
+pub fn open_global_connection(global_db_path: &std::path::Path) -> Result<Connection, String> {
+    open_wal_connection(global_db_path)
+}
+
+fn open_wal_connection(path: &std::path::Path) -> Result<Connection, String> {
+    let conn = Connection::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
     conn.pragma_update(None, "foreign_keys", "ON")
         .map_err(|e| format!("enabling FK on {}: {e}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")
         .map_err(|e| format!("enabling WAL on {}: {e}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| format!("setting busy_timeout on {}: {e}", path.display()))?;
-    Ok((Arc::new(Mutex::new(conn)), path))
+    Ok(conn)
 }
 
 /// The validated claims of a request's bearer token, or `None` when the
