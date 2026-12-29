@@ -344,7 +344,7 @@
    "path": "docs/decisions/2026-07-10-scoped-event-bus.md",
    "class": "claims",
    "title": "ADR #8: Scoped Real-Time Event Bus",
-   "lines": 165,
+   "lines": 167,
    "headings": [
     "ADR #8: Scoped Real-Time Event Bus",
     "Context",
@@ -360,7 +360,7 @@
     "Mitigations",
     "Related"
    ],
-   "keywords": "already apps architecture behavior bound broadcast cargo carry cashier client commands core coursefired crates desktop existing kasir kasirmu kds modules multi none order penjualan pos sale salecompleted server src still string tablet tauri terminal test toko",
+   "keywords": "already apps architecture behavior bound broadcast cashier client commands core coursefired crates desktop emit existing filter kasir kasirmu kds modules multi none order penjualan pos sale salecompleted server src still string tablet tauri terminal test toko",
    "audited": "2026-10-11"
   },
   {
