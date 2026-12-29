@@ -751,3 +751,169 @@ async fn a_refused_rotation_restores_the_listener_and_keeps_the_certificate() {
     );
     assert_eq!(status.fingerprint, Some(fingerprint), "certificate moved");
 }
+
+/// The served-change restart is a no-op while LAN is stopped: a
+/// store switch or secret rotation on an install that never enabled
+/// LAN must not conjure a listener.
+#[tokio::test]
+async fn restart_is_a_noop_when_lan_is_stopped() {
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    restart_lan_for_served_change(&state).await.unwrap();
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running, "{status:?}");
+    assert!(status.last_error.is_none(), "{status:?}");
+}
+
+/// With a listener up, the restart helper stops it and brings it
+/// back on the SAME bind/port (the served store changed, not the
+/// address): callers rely on clients finding it where it was.
+#[tokio::test]
+async fn restart_puts_the_listener_back_on_the_same_bind() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping restart arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let enabled = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    let before = enabled
+        .base_url
+        .clone()
+        .expect("enabled listener has a url");
+
+    {
+        let _op = state.local_api_op.lock().await;
+        restart_lan_for_served_change(&state).await.unwrap();
+    }
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(
+        status.running,
+        "the restart must leave a listener up: {status:?}"
+    );
+    assert_eq!(status.base_url, Some(before), "the bind/port moved");
+    assert_eq!(status.port, port);
+    assert!(status.last_error.is_none(), "{status:?}");
+    let _op = state.local_api_op.lock().await;
+    stop_lan(&state, false).await;
+}
+
+/// A restart that cannot re-open the signing secret leaves LAN DOWN
+/// and records why: never a listener silently serving the old store.
+#[tokio::test]
+async fn a_failed_restart_leaves_lan_down_and_records_the_reason() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping failed-restart arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::remove(&db, local_api::SETTINGS_SECRET).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER block_secret_ins BEFORE INSERT ON settings
+             WHEN NEW.key = 'local_api.secret'
+             BEGIN SELECT RAISE(ABORT, 'secret write blocked for test'); END;
+             CREATE TRIGGER block_secret_upd BEFORE UPDATE ON settings
+             WHEN NEW.key = 'local_api.secret'
+             BEGIN SELECT RAISE(ABORT, 'secret write blocked for test'); END;",
+        )
+        .unwrap();
+    }
+
+    let err = {
+        let _op = state.local_api_op.lock().await;
+        restart_lan_for_served_change(&state).await.unwrap_err()
+    };
+    assert!(err.to_string().contains("local_api.secret"), "{err}");
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(
+        !status.running,
+        "a failed restart must not leave the old listener: {status:?}"
+    );
+    let last = status.last_error.expect("the refusal must be surfaced");
+    assert!(last.contains("local_api.secret"), "{last}");
+}
+
+/// A start that fails for the NEW config, and then also fails when
+/// the old config is retried (a certificate that covers neither),
+/// leaves LAN stopped and records BOTH failures: the operator must
+/// see that nothing is serving, not a bare first error.
+#[tokio::test]
+async fn a_double_start_failure_stops_lan_and_records_both_errors() {
+    let Some((bind, port_a)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping double-failure arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind.clone()),
+        port_a,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+
+    // Mint an identity for a DIFFERENT private address: the stored
+    // certificate no longer covers this bind, so every start on it
+    // refuses with a SAN mismatch — the new config AND the rollback.
+    {
+        let db = state.db.lock().await;
+        local_api::tls_identity::rotate_identity(&db, "10.0.0.7".parse().unwrap()).unwrap();
+    }
+
+    let mut port_b = 0u16;
+    for _ in 0..8 {
+        let probe = std::net::TcpListener::bind((bind.as_str(), 0)).unwrap();
+        let p = probe.local_addr().unwrap().port();
+        drop(probe);
+        if p != port_a {
+            port_b = p;
+            break;
+        }
+    }
+    assert_ne!(port_b, port_a, "could not pick a second free port");
+
+    let err = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port_b,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("rollback also failed"), "{err}");
+    assert!(err.to_string().contains("LAN is stopped"), "{err}");
+
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.running, "nothing may be serving: {status:?}");
+    let last = status.last_error.expect("the refusal must be surfaced");
+    assert!(last.contains("rollback also failed"), "{last}");
+}
