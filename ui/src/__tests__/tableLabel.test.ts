@@ -96,6 +96,23 @@ describe('matchesTableBill', () => {
     expect(matchesTableBill({ label: 'Table 2 (Bapak Budi)' }, 'Table 20')).toBe(false);
   });
 
+  it('does not claim a table from a number elsewhere in the label', () => {
+    // Every producer puts the table first (heldCartLabel, the reservation
+    // label, a table-tagged customer_name), so a bare number later in the
+    // string is something else: a reservation time, a party note, a bill
+    // number, part of a customer name. Matching it anywhere attached that
+    // bill to the wrong table -- table 20 "held" table 1's 20:00
+    // reservation, and seating it would have consumed the other party's
+    // pre-order.
+    expect(matchesTableBill({ label: 'Table 1 · Res: Sarah Connor (20:00) [4p]' }, 'Table 20')).toBe(false);
+    expect(matchesTableBill({ label: 'Table 2 (1 guest)' }, 'Table 1')).toBe(false);
+    expect(matchesTableBill({ label: 'Bill #2' }, 'Table 2')).toBe(false);
+    expect(matchesTableBill({ label: 'Budi 2', customer_name: 'Budi 2' }, 'Table 2')).toBe(false);
+    // The table-first shapes the producers actually write still match.
+    expect(matchesTableBill({ label: 'Table 20 (Budi)' }, 'Table 20')).toBe(true);
+    expect(matchesTableBill({ label: '20 · Res: Budi (19:30) [6p]' }, 'Table 20')).toBe(true);
+  });
+
   it('matches customer_name if tab label is custom but customer is table-tagged', () => {
     expect(matchesTableBill({ label: 'Bill #101', customer_name: 'Table 2' }, 'Table 2')).toBe(true);
   });

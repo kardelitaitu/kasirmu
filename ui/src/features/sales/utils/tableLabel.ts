@@ -78,6 +78,12 @@ export function heldCartLabel(
  * Match an open bill / held cart to a table name.
  * Handles variations like 'Table 2 (Bapak Budi)', 'Table 2', 'Meja 2', or bare '2'.
  * Avoids false substring collisions (e.g. Table 20 matching Table 2).
+ *
+ * The table must come FIRST. Every producer writes it there -- heldCartLabel
+ * ('Table 2 (Budi)'), the reservation label ('Table 1 · Res: ... (20:00)'),
+ * a table-tagged customer_name ('Table 2') -- so a bare number later in the
+ * string is a reservation time, a party note or part of a customer name, not
+ * a table. Matching anywhere let table 20 claim table 1's 20:00 reservation.
  */
 export function matchesTableBill(
   bill: { label?: string; customer_name?: string | null } | null | undefined,
@@ -89,7 +95,10 @@ export function matchesTableBill(
   const escapedBare = bare.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const trimmedTable = tableName.trim();
   const escapedTable = trimmedTable.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pattern = new RegExp(`(^|\\b)(?:(?:table|meja)\\s+)?(?:${escapedBare}|${escapedTable})\\b`, 'i');
+  const pattern = new RegExp(
+    `^\\s*(?:(?:table|meja)[\\s:-]+)?(?:${escapedTable}|${escapedBare})(?!\\w)`,
+    'i',
+  );
 
   const bareLower = bare.toLowerCase();
   const tableLower = trimmedTable.toLowerCase();
