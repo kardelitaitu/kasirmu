@@ -1521,3 +1521,87 @@ fn delete_in_tx_applies_remote_delete_but_refuses_the_primary() {
     tx.rollback().unwrap();
     assert!(store.get_location_profile(&primary_id).unwrap().is_some());
 }
+
+#[test]
+fn non_boolean_is_primary_refuses_instead_of_projecting_primary() {
+    // Twin/parity: every primary gate reads `is_primary = 1`
+    // (get_primary_location, delete_location_profile_in_tx,
+    // primary_elsewhere), so a stored 2/-1 is NOT primary there.
+    // The projection must not disagree: `!= 0` reported it primary
+    // (list sorted it first, local delete refused it as the
+    // primary) and the sync upsert laundered it into a real
+    // primary. Boolean B added a CHECK, so planting bypasses it to
+    // prove the exact doors still refuse tampered/restored rows.
+    for corrupt in [2, -1] {
+        let store_db = migrations::fresh_db();
+        let (store, primary_id) = setup(&store_db);
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        store_db
+            .execute(
+                "INSERT INTO locations (id, name, is_primary) VALUES ('corrupt', 'Corrupt', ?1)",
+                [corrupt],
+            )
+            .unwrap();
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+            .unwrap();
+        // The = 1 gate twin: the seeded row is still THE primary.
+        assert_eq!(
+            store.get_primary_location().unwrap().unwrap().id,
+            primary_id
+        );
+        let err = store.list_locations().unwrap_err();
+        assert!(
+            matches!(err, CoreError::Db(_)) && err.to_string().contains("is_primary"),
+            "list must refuse stored {corrupt} by name, got {err:?}"
+        );
+        let err = store.get_location_profile("corrupt").unwrap_err();
+        assert!(
+            matches!(err, CoreError::Db(_)) && err.to_string().contains("is_primary"),
+            "get must refuse stored {corrupt} by name, got {err:?}"
+        );
+        // Not "cannot delete the primary": the corrupt row is not
+        // primary to any = 1 gate, so the refusal names the stored
+        // value itself.
+        let err = store.delete_location_profile("corrupt").unwrap_err();
+        assert!(
+            matches!(err, CoreError::Db(_)) && err.to_string().contains("is_primary"),
+            "delete must refuse stored {corrupt} by name, got {err:?}"
+        );
+        // Sync upsert must not launder the corrupt flag into a real
+        // primary (with no other primary, `existing != 0` wrote 1).
+        store_db
+            .execute(
+                "UPDATE locations SET is_primary = 0 WHERE id = 'default'",
+                [],
+            )
+            .unwrap();
+        let mut remote = sync_profile("corrupt", "Renamed");
+        remote.updated_at = "2027-01-01T00:00:00Z".into();
+        let tx = store_db.unchecked_transaction().unwrap();
+        let err = store
+            .upsert_location_profile_in_tx(&tx, &remote)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_primary",
+                    ..
+                }
+            ),
+            "upsert must refuse stored {corrupt}, got {err:?}"
+        );
+        tx.rollback().unwrap();
+        let stored: i64 = store_db
+            .query_row(
+                "SELECT is_primary FROM locations WHERE id = 'corrupt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, corrupt, "refusal must not rewrite the row");
+    }
+}

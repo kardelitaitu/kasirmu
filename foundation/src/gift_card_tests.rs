@@ -4,6 +4,8 @@
 
 use super::*;
 
+use proptest::prelude::*;
+
 fn card(status: &str, balance: i64, currency: &str) -> GiftCard {
     GiftCard {
         id: "card-1".into(),
@@ -354,4 +356,151 @@ fn list_query_search_matches_issued_to_and_clauses_conjoin() {
         "{}",
         full.sql
     );
+}
+
+#[test]
+fn redemption_due_negative_tendered_cannot_inflate_past_ceiling() {
+    // A negative tendered sum (corrupt/synced payment rows; every
+    // producer writes non-negative splits) must not raise the amount
+    // due above the sale ceiling: redeeming 15_000 of stored value
+    // against a 10_000 sale creates money.
+    let row = sale();
+    assert_eq!(
+        validate_redemption_due(10_000, &row, "s1", 0, 0, 0, -5_000).unwrap(),
+        10_000
+    );
+    assert!(validate_redemption_due(10_001, &row, "s1", 0, 0, 0, -5_000).is_err());
+    // Extreme stored values refuse instead of panicking on the
+    // subtraction (release builds keep overflow checks on).
+    let mut row = sale();
+    row.total_minor = i64::MIN;
+    assert!(validate_redemption_due(1, &row, "s1", 0, 0, 0, i64::MAX).is_err());
+    // A replay against a corrupt i64::MIN ledger delta refuses
+    // instead of panicking on its negation.
+    assert!(validate_replay_amount(i64::MIN, 1, "s1", "IDR").is_err());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Allocation conservation at the due door, over the full i64
+    /// domain of every stored input: an accepted redemption is a
+    /// positive amount no larger than a due that never exceeds the
+    /// sale ceiling (the smaller of stored total and line parts),
+    /// and every refusal is explained by that same oracle. A
+    /// negative tendered sum counts as nothing tendered, never as
+    /// headroom above the ceiling.
+    #[test]
+    fn redemption_due_never_exceeds_ceiling_or_panics(
+        total in any::<i64>(),
+        tip in any::<i64>(),
+        service in any::<i64>(),
+        line_rows in 0_i64..=3,
+        line_sum in any::<i64>(),
+        line_tax in any::<i64>(),
+        tendered in any::<i64>(),
+        amount in any::<i64>(),
+    ) {
+        let mut row = sale();
+        row.total_minor = total;
+        row.tip_minor = tip;
+        row.service_charge_minor = service;
+        let result =
+            validate_redemption_due(amount, &row, "s1", line_rows, line_sum, line_tax, tendered);
+
+        // Independent i128 oracle, mirroring the checked-add chain:
+        // any intermediate leaving i64 is a money-overflow refusal.
+        let mut parts = i128::from(line_sum);
+        let mut overflow = false;
+        for add in [line_tax, tip, service] {
+            parts += i128::from(add);
+            if parts > i128::from(i64::MAX) || parts < i128::from(i64::MIN) {
+                overflow = true;
+            }
+        }
+        if amount <= 0 {
+            prop_assert!(
+                matches!(
+                    result,
+                    Err(GiftCardRefusal::Validation { field: "amount_minor", .. })
+                ),
+                "non-positive amount refuses first: {result:?}"
+            );
+            return Ok(());
+        }
+        if line_rows > 0 && overflow {
+            prop_assert!(
+                matches!(result, Err(GiftCardRefusal::MoneyOverflow { .. })),
+                "line-parts overflow must refuse as money overflow: {result:?}"
+            );
+            return Ok(());
+        }
+        let ceiling = if line_rows > 0 {
+            i128::from(total).min(parts)
+        } else {
+            i128::from(total)
+        };
+        let due = ceiling - i128::from(tendered.max(0));
+        match result {
+            Ok(got) => {
+                prop_assert!(amount > 0, "accepted amount must be positive");
+                prop_assert!(due > 0, "accepted due must be positive");
+                prop_assert!(i128::from(amount) <= due, "amount within due");
+                prop_assert_eq!(i128::from(got), due, "due is ceiling minus tendered");
+                prop_assert!(due <= ceiling, "due never exceeds the ceiling");
+            }
+            Err(e) => {
+                prop_assert!(
+                    amount <= 0 || due <= 0 || i128::from(amount) > due,
+                    "refusal must be explained by the oracle: {e:?}"
+                );
+            }
+        }
+    }
+
+    /// Sequential allocation: redeeming in any pieces against one
+    /// card and one sale conserves both bounds — the parts redeemed
+    /// never sum past the card balance or the sale ceiling, and the
+    /// balance never goes negative.
+    #[test]
+    fn sequential_redemptions_conserve_balance_and_ceiling(
+        balance in 0_i64..=100_000,
+        ceiling in 0_i64..=100_000,
+        amounts in prop::collection::vec(1_i64..=60_000, 1..=8),
+    ) {
+        let mut row = sale();
+        row.total_minor = ceiling;
+        let mut remaining = balance;
+        let mut tendered: i64 = 0;
+        let mut redeemed: i64 = 0;
+        for amount in amounts {
+            let card = card("active", remaining, "IDR");
+            if validate_card_for_redemption(&card, amount, Some("IDR")).is_ok()
+                && validate_redemption_due(amount, &row, "s1", 0, 0, 0, tendered).is_ok()
+            {
+                remaining -= amount;
+                tendered += amount;
+                redeemed += amount;
+            }
+            prop_assert!(remaining >= 0, "balance never negative");
+            prop_assert!(tendered <= ceiling, "tendered never past the ceiling");
+            prop_assert_eq!(redeemed, tendered, "every redeemed unit is tendered once");
+            prop_assert!(
+                redeemed <= balance.min(ceiling),
+                "parts never exceed balance or ceiling"
+            );
+        }
+    }
+
+    /// Replay conservation over the full i64 domain: a replay is
+    /// honoured exactly when it repeats the original positive
+    /// redemption, and never panics negating the stored delta.
+    #[test]
+    fn replay_amount_matches_exactly_without_panic(
+        existing in any::<i64>(),
+        amount in any::<i64>(),
+    ) {
+        let ok = validate_replay_amount(existing, amount, "s1", "IDR").is_ok();
+        prop_assert_eq!(ok, amount > 0 && i128::from(existing) == -i128::from(amount));
+    }
 }

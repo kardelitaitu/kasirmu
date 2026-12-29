@@ -260,6 +260,12 @@ fn cosmetic_edit_to_any_migration_re_applies_cleanly() {
         // Same DB-03 class, same reason: a plain `DROP COLUMN pin`, with no
         // `IF EXISTS` form available. Forward-only.
         "20261015_gift_cards_drop_pin.sql",
+        // Boolean B slice 3 (2026-12-29): the generated 21-table CHECK
+        // rebuild creates boolean_repair_log without IF NOT EXISTS, so a
+        // drift re-apply fails closed instead of rebuilding from frozen
+        // DDL and silently dropping columns later migrations added.
+        // Forward-only by design; freeze the generated file.
+        "20261229_boolean_check_constraints.sql",
     ];
 
     // Built once: every iteration must compare the same bytes against the
@@ -455,6 +461,11 @@ fn every_migration_re_applies_against_the_final_schema() {
         "20261014_kds_drop_pairing_tokens.sql",
         // Same class again — see the prefix sweep's entry for this id.
         "20261015_gift_cards_drop_pin.sql",
+        // Boolean B slice 3 — see the prefix sweep's entry for this id.
+        // Against the final schema the same fail-closed shape holds:
+        // boolean_repair_log already exists, so the re-apply refuses
+        // rather than rebuilding 21 tables over later columns.
+        "20261229_boolean_check_constraints.sql",
     ];
 
     let mut not_reappliable: Vec<String> = Vec::new();
@@ -854,12 +865,16 @@ fn init_sql_creates_complete_schema_surface() {
     // guessed: the whole
     // registry was replayed through sqlite3 and sqlite_master counted.
     // 20261021_receivables.sql adds receivables and receivable_payments (+2).
+    // 20261229_boolean_check_constraints.sql adds boolean_repair_log (+1),
+    // the local evidence table for fail-closed boolean repairs; its 21
+    // rebuilds recreate the same named indexes, so the index and trigger
+    // pins below move by zero.
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'",
         ),
-        129,
+        130,
         "table surface drifted"
     );
     assert_eq!(
@@ -1470,14 +1485,16 @@ fn existing_db_with_legacy_rows_upgrades_idempotently() {
     // from 20261003, plus midtrans_transactions from 20261004, plus
     // kds_routing_rules from 20261005, plus entity_index_cursors,
     // entity_index_tombstones and receipt_number_counters from
-    // 20261006, plus provisioning from 20261007 — each recorded once,
+    // 20261006, plus provisioning from 20261007, plus receivables and
+    // receivable_payments from 20261021, plus boolean_repair_log from
+    // 20261229_boolean_check_constraints — each recorded once,
     // idempotently).
     assert_eq!(
         row_count(
             &conn,
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations'"
         ),
-        129,
+        130,
         "table surface must be unchanged after upgrade"
     );
 }
@@ -2653,9 +2670,29 @@ fn pg_init_declares_same_table_surface_as_sqlite() {
     /// `DEFAULT '--'` would truncate *before* a declaration and hide it,
     /// turning a real drift into a pass.
     fn table_count(sql: &str) -> usize {
-        strip_sql_comments(sql)
-            .matches("CREATE TABLE IF NOT EXISTS")
-            .count()
+        // Distinct declared table names, not declaration spellings:
+        // boolean_repair_log is created WITHOUT IF NOT EXISTS (one-shot,
+        // DB-03) in SQLite but WITH it in the PG twin, and the boolean
+        // rebuilds stage 21 `<table>_new` tables that are renamed over
+        // their originals. Counting the IF NOT EXISTS substring read
+        // that as PG 130 vs SQLite 129; counting every CREATE TABLE
+        // would count the staging tables. Names, deduplicated, with
+        // staging excluded, is the surface both sides must agree on.
+        let stripped = strip_sql_comments(sql);
+        let mut names = std::collections::BTreeSet::new();
+        for (at, _) in stripped.match_indices("CREATE TABLE ") {
+            let rest = &stripped[at + "CREATE TABLE ".len()..];
+            let rest = rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest);
+            let rest = rest.strip_prefix('"').unwrap_or(rest);
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !name.is_empty() && !name.ends_with("_new") {
+                names.insert(name);
+            }
+        }
+        names.len()
     }
     let sqlite_surface: String = ALL.iter().map(|m| m.sql).collect::<Vec<_>>().join("\n");
     assert_eq!(
@@ -5166,4 +5203,342 @@ fn pg_unique_indexes_follow_the_tenant_scoping_ruling() {
             "{name} stays GLOBAL by the same ruling (its table has no tenant column): {def}"
         );
     }
+}
+
+/// Boolean B slice 3: the 24 census pending-check columns across 21
+/// tables, frozen here as the migration's definition. The gate
+/// (verify-boolean-reads) grades the same census against the final DDL;
+/// this list drives the planted-corrupt upgrade proof below.
+const BOOLEAN_CHECK_COLUMNS: &[(&str, &str)] = &[
+    ("edc_terminals", "is_active"),
+    ("fiscal_schemes", "is_active"),
+    ("inventory_locations", "is_active"),
+    ("kds_devices", "is_active"),
+    ("kds_orders", "priority"),
+    ("kds_routing_rules", "is_active"),
+    ("local_payment_methods", "is_enabled"),
+    ("locations", "is_primary"),
+    ("modifiers", "is_default"),
+    ("payment_gateways", "is_active"),
+    ("product_bundles", "active"),
+    ("product_variants", "is_active"),
+    ("products", "is_active"),
+    ("products", "track_serial"),
+    ("promotions", "active"),
+    ("stock_thresholds", "enabled"),
+    ("tables", "active"),
+    ("tax_rates", "is_active"),
+    ("tax_rates", "is_default"),
+    ("tax_rates", "is_inclusive"),
+    ("terminal_feature_overrides", "enabled"),
+    ("terminals", "is_active"),
+    ("user_workspace_instances", "is_default"),
+    ("users", "is_active"),
+];
+
+/// Seed one row into `table`, supplying only what the schema demands:
+/// primary keys and NOT NULL columns without defaults get a dummy by
+/// type (the first value of a `CHECK (col IN ('a', ...))` list when one
+/// exists), `overrides` win, and foreign-key parents are seeded
+/// recursively so the planted database is FK-clean before the upgrade —
+/// a `foreign_key_check` after it then proves the rebuilds preserved
+/// inbound references, not that the fixture was dirty.
+fn seed_boolean_fixture_row(
+    conn: &rusqlite::Connection,
+    table: &str,
+    tag: &str,
+    overrides: &[(&str, rusqlite::types::Value)],
+    depth: usize,
+) {
+    use rusqlite::types::Value;
+    assert!(depth < 8, "FK seeding recursion too deep at {table}");
+    let ddl: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+            [table],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| panic!("fixture table {table} must exist"));
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+        .unwrap();
+    let cols: Vec<(String, String, i64, Option<String>, i64)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+
+    let mut values: Vec<(String, Value)> = Vec::new();
+    let mut effective: std::collections::HashMap<String, Value> =
+        std::collections::HashMap::default();
+    for (name, typ, notnull, dflt, pk) in &cols {
+        if let Some((_, v)) = overrides.iter().find(|(n, _)| n == name) {
+            values.push((name.clone(), v.clone()));
+            effective.insert(name.clone(), v.clone());
+            continue;
+        }
+        // Record literal defaults for FK-parent derivation (tenant_id).
+        if let Some(d) = dflt {
+            let d = d.trim();
+            if let Some(text) = d.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')) {
+                effective.insert(name.clone(), Value::Text(text.to_string()));
+            } else if let Ok(n) = d.parse::<i64>() {
+                effective.insert(name.clone(), Value::Integer(n));
+            }
+        }
+        if *pk == 0 && (*notnull == 0 || dflt.is_some()) && name != "id" {
+            continue;
+        }
+        let v = if typ.eq_ignore_ascii_case("INTEGER") {
+            Value::Integer(0)
+        } else if typ.eq_ignore_ascii_case("REAL") {
+            Value::Real(0.0)
+        } else if let Some(first) = ddl
+            .split(&format!("CHECK ({name} IN ('"))
+            .nth(1)
+            .and_then(|rest| rest.split('\'').next())
+        {
+            Value::Text(first.to_string())
+        } else {
+            Value::Text(format!("bool-{table}-{name}-{tag}"))
+        };
+        values.push((name.clone(), v.clone()));
+        effective.insert(name.clone(), v);
+    }
+
+    // Seed FK parents first, grouped by constraint id.
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA foreign_key_list(\"{table}\")"))
+        .unwrap();
+    let fks: Vec<(i64, String, String, Option<String>)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    drop(stmt); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let mut groups: std::collections::BTreeMap<i64, (String, Vec<(String, String)>)> =
+        std::collections::BTreeMap::default();
+    for (id, parent, from, to) in fks {
+        let to = to.unwrap_or_else(|| "id".to_string());
+        groups
+            .entry(id)
+            .or_insert_with(|| (parent, Vec::new()))
+            .1
+            .push((from, to));
+    }
+    for (_id, (parent, pairs)) in groups {
+        let mut parent_overrides: Vec<(&str, Value)> = Vec::new();
+        let mut owned: Vec<(String, Value)> = Vec::new();
+        let mut complete = true;
+        for (from, to) in &pairs {
+            match effective.get(from) {
+                Some(v) if *v != Value::Null => owned.push((to.clone(), v.clone())),
+                _ => complete = false,
+            }
+        }
+        if !complete {
+            continue;
+        }
+        let where_clause = owned
+            .iter()
+            .map(|(to, _)| format!("\"{to}\" = ?"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        let exists: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM \"{parent}\" WHERE {where_clause}"),
+                rusqlite::params_from_iter(owned.iter().map(|(_, v)| v)),
+                |r| r.get(0),
+            )
+            .unwrap();
+        if exists == 0 {
+            for (to, v) in &owned {
+                parent_overrides.push((to.as_str(), v.clone()));
+            }
+            seed_boolean_fixture_row(
+                conn,
+                &parent,
+                &format!("{tag}-fk-{table}-{parent}"),
+                &parent_overrides,
+                depth + 1,
+            );
+        }
+    }
+
+    let names = values
+        .iter()
+        .map(|(n, _)| format!("\"{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let marks = vec!["?"; values.len()].join(", ");
+    conn.execute(
+        &format!("INSERT INTO \"{table}\" ({names}) VALUES ({marks})"),
+        rusqlite::params_from_iter(values.iter().map(|(_, v)| v)),
+    )
+    .unwrap_or_else(|e| panic!("seeding {table} ({tag}) failed: {e}"));
+}
+
+/// Fresh install: every census column carries the CHECK, the repair log
+/// exists and is empty, and the CHECK refuses 2/-1 on write.
+#[test]
+fn boolean_check_migration_fresh_install_constrains_all_29_columns() {
+    let mut conn = fresh();
+    run(&mut conn).unwrap();
+    for (table, col) in BOOLEAN_CHECK_COLUMNS {
+        let ddl: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+                [table],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            ddl.contains(&format!("CHECK ({col} IN (0, 1))")),
+            "{table}.{col} must carry CHECK ({col} IN (0, 1)) in final DDL: {ddl}"
+        );
+    }
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM boolean_repair_log"),
+        0,
+        "a fresh install repairs nothing"
+    );
+    // The CHECK is the backstop: a corrupt write is refused by name of
+    // the constraint, not silently stored for the next projection read.
+    seed_boolean_fixture_row(&conn, "products", "fresh", &[], 0);
+    for bad in [2_i64, -1] {
+        let err = conn
+            .execute("UPDATE products SET is_active = ?1", [bad])
+            .expect_err("CHECK must refuse a boolean outside {0, 1}");
+        assert!(
+            err.to_string().contains("CHECK constraint failed"),
+            "refusal must name the CHECK, got: {err}"
+        );
+    }
+}
+
+/// Upgrade path (the strong form): plant 2/-1 in every pending column,
+/// apply the migration, and prove repair-to-0, the logged list, CHECK
+/// refusal afterwards, the partial-unique neighbours, and FK integrity.
+#[test]
+fn boolean_check_migration_repairs_planted_corrupt_rows_fail_closed() {
+    use rusqlite::types::Value;
+    assert_eq!(
+        ALL.last().map(|m| m.id),
+        Some("20261229_boolean_check_constraints.sql"),
+        "the boolean CHECK migration must stay at the registry tail for this prefix proof"
+    );
+    let mut conn = fresh();
+    platform_core::database::run(&mut conn, &ALL[..ALL.len() - 1]).unwrap();
+
+    // One corrupt row per (table, column), alternating 2 / -1. Tables
+    // with several pending columns get one row per column so each
+    // repair is attributable to exactly one planted value.
+    let mut planted: Vec<(&str, &str, i64)> = Vec::new();
+    for (i, (table, col)) in BOOLEAN_CHECK_COLUMNS.iter().enumerate() {
+        let bad = if i % 2 == 0 { 2 } else { -1 };
+        seed_boolean_fixture_row(
+            &conn,
+            table,
+            &format!("corrupt-{col}"),
+            &[(col, Value::Integer(bad))],
+            0,
+        );
+        planted.push((table, col, bad));
+    }
+    // Partial-unique neighbours: a legit primary location and a legit
+    // default tax rate already hold the `= 1` slot the corrupt rows
+    // (locations.is_primary = 2, tax_rates.is_default = -1, planted
+    // above) sit outside. Repair to 0 must not disturb them.
+    seed_boolean_fixture_row(
+        &conn,
+        "locations",
+        "legit-primary",
+        &[("is_primary", Value::Integer(1))],
+        0,
+    );
+    seed_boolean_fixture_row(
+        &conn,
+        "tax_rates",
+        "legit-default",
+        &[("is_default", Value::Integer(1))],
+        0,
+    );
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+        0,
+        "fixture must be FK-clean before the upgrade"
+    );
+
+    platform_core::database::run(&mut conn, ALL).unwrap();
+
+    // Every planted value repaired to 0 and logged exactly once.
+    for (table, col, bad) in &planted {
+        assert_eq!(
+            row_count(
+                &conn,
+                &format!("SELECT COUNT(*) FROM \"{table}\" WHERE \"{col}\" NOT IN (0, 1)")
+            ),
+            0,
+            "{table}.{col} still holds a value outside {{0, 1}} after repair"
+        );
+        let logged: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM boolean_repair_log \
+                 WHERE table_name = ?1 AND column_name = ?2 AND old_value = ?3",
+                rusqlite::params![table, col, bad],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            logged, 1,
+            "{table}.{col} repair of {bad} must be logged once"
+        );
+    }
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM boolean_repair_log"),
+        planted.len() as i64,
+        "the repair log holds exactly the planted repairs, no more"
+    );
+    // The legit `= 1` rows survive untouched.
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM locations WHERE is_primary = 1"),
+        1,
+        "the legit primary location must survive the repair"
+    );
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM tax_rates WHERE is_default = 1"),
+        1,
+        "the legit default tax rate must survive the repair"
+    );
+    // Afterwards the CHECK refuses corrupt writes on every column.
+    for (table, col) in BOOLEAN_CHECK_COLUMNS {
+        for bad in [2_i64, -1] {
+            assert!(
+                conn.execute(&format!("UPDATE \"{table}\" SET \"{col}\" = ?1"), [bad],)
+                    .is_err(),
+                "{table}.{col} must refuse UPDATE to {bad} after the migration"
+            );
+        }
+    }
+    assert_eq!(
+        row_count(&conn, "SELECT COUNT(*) FROM pragma_foreign_key_check"),
+        0,
+        "rebuilds must preserve inbound foreign keys"
+    );
 }

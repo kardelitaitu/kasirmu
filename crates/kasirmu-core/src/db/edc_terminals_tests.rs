@@ -685,6 +685,10 @@ fn non_boolean_is_active_refuses_on_projection_doors() {
     let conn = fresh();
     let store = Store::new(&conn);
     let created = store.create_edc_terminal(&input()).expect("create");
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE edc_terminals SET is_active = ?1 WHERE id = ?2",
@@ -717,4 +721,6 @@ fn non_boolean_is_active_refuses_on_projection_doors() {
             .unwrap();
         assert_eq!(stored, bad, "refusal must not rewrite the row");
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
 }

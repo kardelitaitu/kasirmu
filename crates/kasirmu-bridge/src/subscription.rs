@@ -389,8 +389,16 @@ fn grace_until_for(
     }
     let sub = loaded?;
     let expiry = chrono::DateTime::parse_from_rfc3339(sub.expires_at.as_ref()?).ok()?;
-    let deadline = expiry + chrono::Duration::days(tier.offline_grace_days());
-    Some(deadline.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    // Saturating, mirroring `foundation::timezone::saturating_add_days`
+    // (LICENCE-GRACE-ADD-OVERFLOW-01), while keeping the stored
+    // offset spelling for every representable deadline.
+    Some(
+        match expiry.checked_add_signed(chrono::Duration::days(tier.offline_grace_days())) {
+            Some(deadline) => deadline.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            None => chrono::DateTime::<chrono::Utc>::MAX_UTC
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        },
+    )
 }
 
 /// Resolve why `feature` is (un)available for `session`, from the same

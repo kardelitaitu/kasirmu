@@ -1,41 +1,41 @@
 {
-  "description": "Boolean B census baseline (2026-12-29): every boolean-shaped column in the final migrated SQLite schema + PG twin, and every production boolean-projection read site (!= 0 / rusqlite bool-get) outside the exact helper. Shrink-only: scripts/verify/verify-boolean-reads.py fails on a new column/site, a stale entry, a dropped CHECK, or a pending-check column whose CHECK landed without flipping its class. Census at creation: 32 columns (5 check, 24 pending-check, 3 exempt-ordering), 35 read sites, 85 fail-closed = 1 SQL reads and 14 exact_bool calls censused not gated, no TEXT or nullable boolean columns.",
+  "description": "Boolean B census baseline (2026-12-29): every boolean-shaped column in the final migrated SQLite schema + PG twin, and every production boolean-projection read site (!= 0 / rusqlite bool-get) outside the exact helper. Shrink-only: scripts/verify/verify-boolean-reads.py fails on a new column/site, a stale entry, a dropped CHECK, or a pending-check column whose CHECK landed without flipping its class. Census at creation: 32 columns (5 check, 24 pending-check, 3 exempt-ordering), 35 read sites, 85 fail-closed = 1 SQL reads and 14 exact_bool calls censused not gated, no TEXT or nullable boolean columns. Slice 3 (2026-12-29) landed the CHECK migration: 29 check, 0 pending-check, 3 exempt-ordering; corrupt rows repaired fail-closed to 0 with a logged list (boolean_repair_log / PG RAISE NOTICE + named constraints). Slice 4 re-bank (2026-12-29): every stored-boolean projection converted to the foundation::boolean exact seam (17 baseline entries deleted); remaining read sites are computed EXISTS/expression/PRAGMA reads only. Exact refusal arms kept as defense in depth for tampered/restored material and sync/import/PG doors. Slice 5 (2026-12-29): the remaining 12 computed EXISTS/expression/PRAGMA sites converted to the exact seam (PG EXISTS cast to int first), reads baseline empty; any new boolean-projection read now fails the gate outright. MERGE RESOLUTION 2026-12-29 (origin/main f381be19f into HEAD c2ab38ec4): keep the stricter local census -- 29 check, 0 pending-check, 3 exempt-ordering, reads empty -- over origin/main 5 check / 24 pending-check / 25 read sites; origin/main single deletion (modules/terminal/src/repository.rs is_active neq0) is subsumed by the empty reads baseline. Verified clean on the merged tree.",
   "columns": [
     {
       "table": "edc_terminals",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "fiscal_schemes",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "inventory_locations",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "kds_devices",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "kds_orders",
       "column": "priority",
-      "class": "pending-check",
-      "reason": "boolean priority flag (KdsOrder.priority: bool), no CHECK yet; owed by Boolean B migration slice"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "kds_routing_rules",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "kds_routing_rules",
@@ -46,20 +46,20 @@
     {
       "table": "local_payment_methods",
       "column": "is_enabled",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "locations",
       "column": "is_primary",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "modifiers",
       "column": "is_default",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "offline_queue",
@@ -76,44 +76,44 @@
     {
       "table": "payment_gateways",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "product_bundles",
       "column": "active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "product_variants",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "products",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "products",
       "column": "track_serial",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "promotions",
       "column": "active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "stock_thresholds",
       "column": "enabled",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "sync_remote_failures",
@@ -124,38 +124,38 @@
     {
       "table": "tables",
       "column": "active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "tax_rates",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "tax_rates",
       "column": "is_default",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "tax_rates",
       "column": "is_inclusive",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "terminal_feature_overrides",
       "column": "enabled",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "terminals",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "topology_revisions",
@@ -166,14 +166,14 @@
     {
       "table": "user_workspace_instances",
       "column": "is_default",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "users",
       "column": "is_active",
-      "class": "pending-check",
-      "reason": "boolean INTEGER NOT NULL, no CHECK yet; owed by Boolean B migration slice (repair corrupt to 0, logged)"
+      "class": "check",
+      "reason": "CHECK (col IN (0, 1)) in final SQLite DDL and PG twin (Boolean B slice 3, 20261229_boolean_check_constraints.sql; corrupt rows repaired fail-closed to 0, logged in boolean_repair_log)"
     },
     {
       "table": "webhook_endpoints",
@@ -194,161 +194,5 @@
       "reason": "CHECK (col IN (0, 1)) already in final SQLite DDL and PG twin"
     }
   ],
-  "reads": [
-    {
-      "path": "apps/cloud-server/src/outbound_webhooks.rs",
-      "kind": "neq0",
-      "detail": "active",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/sqlite.rs",
-      "kind": "bool-get",
-      "detail": "is_active",
-      "count": 2,
-      "reason": "rusqlite bool conversion (i != 0) on stored column; exact read or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/sqlite.rs",
-      "kind": "bool-get",
-      "detail": "is_default",
-      "reason": "rusqlite bool conversion (i != 0) on stored column; exact read or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/sqlite.rs",
-      "kind": "bool-get",
-      "detail": "is_inclusive",
-      "reason": "rusqlite bool conversion (i != 0) on stored column; exact read or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "apps/cloud-server/src/sync_store/sqlite.rs",
-      "kind": "bool-get",
-      "detail": "track_serial",
-      "reason": "rusqlite bool conversion (i != 0) on stored column; exact read or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "apps/cloud-server/src/webhooks.rs",
-      "kind": "bool-get",
-      "detail": "0",
-      "count": 2,
-      "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-api/src/routes/topology.rs",
-      "kind": "neq0",
-      "detail": "pinned",
-      "reason": "pinned has CHECK IN (0,1); projection safe once CHECK verified, exact helper still preferred"
-    },
-    {
-      "path": "crates/kasirmu-bridge/src/auth.rs",
-      "kind": "bool-get",
-      "detail": "0",
-      "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-bridge/src/ctx.rs",
-      "kind": "bool-get",
-      "detail": "0",
-      "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-bridge/src/desktop_link_guard.rs",
-      "kind": "bool-get",
-      "detail": "1",
-      "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-bridge/src/desktop_link_guard.rs",
-      "kind": "bool-get",
-      "detail": "2",
-      "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-bridge/src/topology/commands/crud.rs",
-      "kind": "bool-get",
-      "detail": "0",
-      "count": 2,
-      "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-cli/src/seed_demo.rs",
-      "kind": "neq0",
-      "detail": "was_enabled",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/kds.rs",
-      "kind": "neq0",
-      "detail": "priority",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/locations.rs",
-      "kind": "neq0",
-      "detail": "is_primary",
-      "count": 2,
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/offline/remote.rs",
-      "kind": "neq0",
-      "detail": "dead_lettered",
-      "reason": "dead_lettered has CHECK IN (0,1); projection safe once CHECK verified, exact helper still preferred"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/product_bundles.rs",
-      "kind": "neq0",
-      "detail": "active",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/promotions.rs",
-      "kind": "neq0",
-      "detail": "active",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/shifts.rs",
-      "kind": "bool-get",
-      "detail": "0",
-      "reason": "computed EXISTS/expression read (SQLite/PG yields 0/1 by construction), not a stored boolean column"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/tables.rs",
-      "kind": "neq0",
-      "detail": "active",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/terminal_overrides.rs",
-      "kind": "neq0",
-      "detail": "enabled",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "crates/kasirmu-core/src/db/workspaces_instances.rs",
-      "kind": "neq0",
-      "detail": "is_default",
-      "count": 2,
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "modules/topology/src/revisions.rs",
-      "kind": "neq0",
-      "detail": "neq0",
-      "reason": "stored-boolean projection; exact refusal or CHECK migration owed, shrink-only"
-    },
-    {
-      "path": "modules/topology/src/revisions.rs",
-      "kind": "neq0",
-      "detail": "pinned",
-      "reason": "pinned has CHECK IN (0,1); projection safe once CHECK verified, exact helper still preferred"
-    },
-    {
-      "path": "modules/topology/src/revisions.rs",
-      "kind": "neq0",
-      "detail": "restorable",
-      "reason": "computed (diagram IS NOT NULL) expression, 0/1 by construction"
-    }
-  ]
+  "reads": []
 }

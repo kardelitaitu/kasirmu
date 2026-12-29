@@ -1,0 +1,8 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+
+[permissions]
+allow_network = false
+allow_filesystem = false
+allow_http = false

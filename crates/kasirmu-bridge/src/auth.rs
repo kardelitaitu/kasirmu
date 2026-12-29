@@ -1567,7 +1567,7 @@ fn account_is_live(ctx: &BridgeCtx<'_>, user_id: &str) -> bool {
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
             rusqlite::params![user_id],
-            |row| row.get::<_, bool>(0),
+            |row| crate::ctx::exact_bool_row("account_is_live", row, 0),
         )
         .unwrap_or(true);
     if !live {

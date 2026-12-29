@@ -1,0 +1,130 @@
+//! Tests for the LAN client's dial decision (`lan_dial.rs`).
+//!
+//! The decision these pin is fail-closed: a key that exists but cannot be
+//! read must refuse the pass, never fall back to the cleartext dial an
+//! absent key legitimately gets — and the refusal must stay loud exactly
+//! once per unreadable streak, including when the server is configured
+//! after the key already went unreadable.
+
+use super::*;
+
+fn decide(
+    server_addr: Option<&str>,
+    psk: LanPskState,
+    unreadable_psk_logged: bool,
+) -> LanDialDecision {
+    decide_lan_dial(
+        server_addr.map(str::to_string),
+        psk,
+        Some("tablet-1".to_string()),
+        Some("ab".repeat(32)),
+        unreadable_psk_logged,
+    )
+}
+
+/// A readable key dials with the key verbatim — surrounding space is
+/// significant and must match the server's bytes — and carries the tablet's
+/// identity and snapshot requests the daemon has always sent.
+#[test]
+fn a_set_key_dials_verbatim_with_identity_and_snapshots() {
+    let decision = decide(
+        Some("192.168.1.50:9180"),
+        LanPskState::Set(" key with spaces ".to_string()),
+        true,
+    );
+    let config = decision.config.expect("a set key dials");
+    assert_eq!(config.server_addr, "192.168.1.50:9180");
+    assert_eq!(config.psk.as_deref(), Some(" key with spaces "));
+    assert_eq!(config.device_id.as_deref(), Some("tablet-1"));
+    assert_eq!(
+        config.noise_static_secret_hex.as_deref(),
+        Some("ab".repeat(32).as_str())
+    );
+    assert!(config.station_ids.is_empty());
+    assert!(config.want_queue);
+    assert!(config.want_tables);
+    assert!(!decision.log_unreadable_psk);
+    // A readable key ends the streak: the next unreadable key logs again.
+    assert!(!decision.unreadable_psk_logged);
+}
+
+/// An absent key is a legitimately unauthenticated store LAN: it dials with
+/// no key rather than refusing, which is exactly what separates `Unset`
+/// from `Unreadable`.
+#[test]
+fn an_unset_key_dials_unauthenticated() {
+    let decision = decide(Some("192.168.1.50:9180"), LanPskState::Unset, false);
+    let config = decision.config.expect("an unset key still dials");
+    assert_eq!(config.psk, None);
+    assert!(!decision.log_unreadable_psk);
+    assert!(!decision.unreadable_psk_logged);
+}
+
+/// The fail-closed core: a key that exists but cannot be read refuses the
+/// pass instead of downgrading to the cleartext dial above, and the first
+/// refused pass of the streak is loud.
+#[test]
+fn an_unreadable_key_refuses_the_pass_and_logs_once() {
+    let decision = decide(Some("192.168.1.50:9180"), LanPskState::Unreadable, false);
+    assert!(decision.config.is_none(), "never dial cleartext off a key");
+    assert!(decision.log_unreadable_psk);
+    assert!(decision.unreadable_psk_logged);
+}
+
+/// Later passes of the same streak keep refusing but stay quiet: the daemon
+/// retries on the base cadence, and an error line per pass for the life of
+/// the process is how a real alert gets muted.
+#[test]
+fn an_unreadable_streak_keeps_refusing_quietly() {
+    let decision = decide(Some("192.168.1.50:9180"), LanPskState::Unreadable, true);
+    assert!(decision.config.is_none());
+    assert!(!decision.log_unreadable_psk);
+    assert!(decision.unreadable_psk_logged);
+}
+
+/// No configured server is not a refusal, whatever the key state — and it
+/// must not spend the log-once flag. Judging the key first logged (and
+/// muted) the refusal on a pass with no peer, so configuring a server later
+/// in the same unreadable streak was refused silently.
+#[test]
+fn no_server_with_an_unreadable_key_spends_no_log() {
+    let decision = decide(None, LanPskState::Unreadable, false);
+    assert!(decision.config.is_none());
+    assert!(!decision.log_unreadable_psk);
+    assert!(
+        !decision.unreadable_psk_logged,
+        "the first real refusal must still be loud"
+    );
+
+    // The streak the flag was saved for: server appears, key still bad.
+    let next = decide(
+        Some("192.168.1.50:9180"),
+        LanPskState::Unreadable,
+        decision.unreadable_psk_logged,
+    );
+    assert!(next.config.is_none());
+    assert!(next.log_unreadable_psk);
+}
+
+/// Removing the server mid-streak does not re-arm the log: it is the same
+/// unreadable key, already reported, and re-adding the server is not a new
+/// incident.
+#[test]
+fn no_server_mid_streak_keeps_the_flag() {
+    let decision = decide(None, LanPskState::Unreadable, true);
+    assert!(decision.config.is_none());
+    assert!(!decision.log_unreadable_psk);
+    assert!(decision.unreadable_psk_logged);
+}
+
+/// No server with a readable (or absent) key ends the streak, so a key that
+/// goes unreadable afterwards is a new incident and logs again.
+#[test]
+fn no_server_with_a_readable_key_ends_the_streak() {
+    for psk in [LanPskState::Unset, LanPskState::Set("k".to_string())] {
+        let decision = decide(None, psk, true);
+        assert!(decision.config.is_none());
+        assert!(!decision.log_unreadable_psk);
+        assert!(!decision.unreadable_psk_logged);
+    }
+}

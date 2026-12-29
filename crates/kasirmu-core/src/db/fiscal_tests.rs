@@ -812,8 +812,8 @@ fn a_claim_for_a_second_document_kind_does_not_return_the_first_kind_number() {
 }
 
 /// A stored fiscal-scheme `is_active` outside {0, 1} must refuse on the
-/// list door, never read as active: the column has no schema CHECK, so
-/// a legacy/imported 2 / -1 row used to project as `is_active: true`
+/// list door, never read as active: CHECKed since 20261229, and a
+/// tampered/restored 2 / -1 row used to project as `is_active: true`
 /// through `list_fiscal_schemes`' `!= 0`, and consumers filter by
 /// `is_active` per their own contract.
 #[test]
@@ -821,6 +821,12 @@ fn non_boolean_fiscal_scheme_is_active_refuses_on_list_door() {
     let store_db = migrations::fresh_db();
     let store = store(&store_db);
     seed_entity(&store, "ent-1");
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         seed_scheme(
             &store,
@@ -842,6 +848,10 @@ fn non_boolean_fiscal_scheme_is_active_refuses_on_list_door() {
             )
             .unwrap();
     }
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     // Exact booleans still project, both ways.
     seed_scheme(&store, "scheme-on", "ent-1", "code-on", 1);
     seed_scheme(&store, "scheme-off", "ent-1", "code-off", 0);

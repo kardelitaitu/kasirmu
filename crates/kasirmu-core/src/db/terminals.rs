@@ -671,7 +671,7 @@ fn projected_terminal(result: DbResult<(Terminal, i64)>) -> Result<Option<Termin
 /// Stored rows project exact identities only: mint doors refuse
 /// blank/padded/control id/`device_id`, so such a row is legacy
 /// material whose projection (secret included) must refuse, as
-/// must a stored `is_active` outside {0, 1} (no schema CHECK;
+/// must a stored `is_active` outside {0, 1} (CHECKed since 20261229;
 /// `= 1` eligibility gates treat such a row as inactive).
 fn exact_stored_terminal((terminal, is_active): (Terminal, i64)) -> Result<Terminal, CoreError> {
     refuse_inexact_terminal_identity("id", &terminal.id)?;

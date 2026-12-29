@@ -416,4 +416,59 @@ mod doors {
             "nothing was issued, nothing is stored"
         );
     }
+    #[tokio::test]
+    async fn a_claimed_poll_without_tenant_or_terminal_is_not_a_pairing() {
+        // The server publishes "claimed" only with the tenant and the
+        // terminal payload attached ("claiming" polls as pending), so a
+        // claimed reply missing either half is malformed. Returning it
+        // as Ok would let the wizard toast success and activate with
+        // tenant "" and no stored credential -- a pairing that never
+        // happened. Both halves are refused, and nothing is stored.
+        let _guard = env_lock().await;
+        let (origin, server) = multi_shot_server(vec![
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","email":"owner@kasir.mu","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"tenant-99","email":"owner@kasir.mu"}"#.to_string(),
+            ),
+        ]);
+        // SAFETY: the process-wide env_lock guard above is held for the
+        // whole case, and every case in this module that reads or mutates
+        // OZ_LICENSE_SERVER_URL takes that lock, so no other case accesses
+        // the variable while it is set; it is removed before the guard
+        // is released.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let tenantless = poll_device_pairing("token-xyz".into(), state.clone()).await;
+        let terminalless = poll_device_pairing("token-xyz".into(), state.clone()).await;
+        let _ = server.join().expect("server thread");
+        // SAFETY: the env_lock guard is still held here (it is released
+        // only when the case returns), so removing the variable cannot
+        // race another case in this module reading or mutating it.
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+
+        for (label, reply) in [("tenantless", tenantless), ("terminalless", terminalless)] {
+            let err = reply.expect_err(label);
+            assert!(
+                matches!(&err, AppError::Internal(msg) if msg.contains("claimed")),
+                "{label}: {err:?}"
+            );
+        }
+        let stored: i64 = state
+            .db
+            .lock()
+            .await
+            .query_row(
+                "SELECT COUNT(*) FROM settings WHERE key = 'sync_terminal_id'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count stored credential");
+        assert_eq!(stored, 0, "a malformed claim stores no credential");
+    }
 }

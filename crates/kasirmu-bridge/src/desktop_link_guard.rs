@@ -73,8 +73,8 @@ pub async fn store_earned_credential(
                 |r| {
                     Ok((
                         r.get::<_, Option<String>>(0)?,
-                        r.get::<_, bool>(1)?,
-                        r.get::<_, bool>(2)?,
+                        crate::ctx::exact_bool_row("populated", r, 1)?,
+                        crate::ctx::exact_bool_row("has_credential", r, 2)?,
                     ))
                 },
             )

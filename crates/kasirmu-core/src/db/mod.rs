@@ -660,18 +660,32 @@ pub(crate) fn row_currency(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::C
     })
 }
 
-/// Exact booleans only: no schema CHECK on `is_active`, so a stored value
-/// outside {0, 1} is legacy/imported/mirrored material — refuse it here
-/// instead of reporting a 2 / -1 row as active and sellable.
+/// Exact booleans only: the 20261229 CHECK refuses a stored value
+/// outside {0, 1} at write, so one reaching a projection is
+/// tampered/restored material — refuse it here (defense in depth,
+/// Boolean B slice 4) instead of reporting a 2 / -1 row as active.
 pub(crate) fn exact_bool(field: &'static str, value: i64) -> Result<bool, CoreError> {
-    let message = format!("0 or 1, got {value}");
-    matches!(value, 0 | 1)
-        .then_some(value == 1)
-        .ok_or(CoreError::Validation { field, message })
+    foundation::boolean::exact(field, value).map_err(|e| CoreError::Validation {
+        field,
+        message: format!("0 or 1, got {}", e.value),
+    })
+}
+
+/// [`exact_bool`] for `query_map` row mappers, whose error channel is
+/// rusqlite's: the refusal still names the column.
+pub(crate) fn exact_bool_row(field: &'static str, value: i64) -> rusqlite::Result<bool> {
+    foundation::boolean::exact(field, value).map_err(|e| {
+        let err = std::io::Error::new(std::io::ErrorKind::InvalidData, e);
+        rusqlite::Error::ToSqlConversionFailure(err.into())
+    })
 }
 
 pub(crate) fn exact_stored_is_active<T>((value, is_active): (T, i64)) -> Result<T, CoreError> {
     exact_bool("is_active", is_active).map(|_| value)
+}
+
+pub(crate) fn exact_stored_active<T>((value, active): (T, i64)) -> Result<T, CoreError> {
+    exact_bool("active", active).map(|_| value)
 }
 
 /// Both product booleans exact, like checkout's `track_serial` lookups.

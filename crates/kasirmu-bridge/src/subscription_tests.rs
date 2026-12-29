@@ -1813,6 +1813,28 @@ fn grace_until_for_only_names_a_parseable_grace_deadline() {
     );
 }
 
+/// LICENCE-GRACE-ADD-OVERFLOW-01 twin: the verdict's grace-until
+/// diagnostic computes the same deadline; the largest spellable expiry
+/// (9999-12-31) must yield its year-10000 deadline, not panic.
+#[test]
+fn grace_until_for_at_max_spellable_expiry_never_panics() {
+    let conn = fresh_db();
+    let mut sub = TenantSubscription::load(&conn, "default")
+        .unwrap()
+        .expect("the seeded row exists");
+    sub.expires_at = Some("9999-12-31T00:00:00Z".into());
+    let deadline = grace_until_for(
+        Some(&sub),
+        &SubscriptionTier::Enterprise,
+        &SubscriptionLifecycleState::Grace,
+    )
+    .expect("grace with a max-spellable expiry still names a deadline");
+    assert_eq!(
+        deadline, "+10000-02-29T00:00:00Z",
+        "the largest spellable expiry plus 60 grace days lands in year 10000, never panics or wraps"
+    );
+}
+
 #[test]
 fn push_dim_row_decision_table() {
     // The one over/at/none decision every per-location dimension

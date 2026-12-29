@@ -141,7 +141,7 @@ The per-line money bound is cumulative, not per refund: `refund_line_claim_ceili
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4482` — `refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
-- `platform/sync/src/queue_tests.rs:5696` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
+- `platform/sync/src/queue_tests.rs:5738` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
 
 **Scope note.** `platform/sync` re-derives all three bounds when replaying a refund whose sale and sale line are present locally (`apply_refund_with_sale_in_tx`, `platform/sync/src/queue/appliers_refund.rs`), using the same shared `refund_line_claim_ceiling` helper, so a split-refund sequence is refused at the same split on every terminal. A refund whose sale line is absent locally is not verifiable per-line and remains bounded by the cumulative header money cap alone.
 
@@ -160,6 +160,7 @@ is promised.
 - `platform/sync/tests/convergence_replay.rs` — `replaying_every_item_a_second_time_changes_nothing`
 - `platform/sync/src/conflict_proptests.rs` — `sale_resolution_is_symmetric_in_outcome_rank` and `version_resolution_is_symmetric_in_outcome_version` (property: swapping the arguments cannot change the surviving rank)
 - `platform/sync/src/conflict_proptests.rs` — `a_more_advanced_status_always_wins_over_a_less_advanced_one` (a completed sale is never reverted by a stale `active` copy)
+- `platform/sync/src/crdt/version_vector_proptests.rs` — zero counters are absent from the representation: deserialisation normalises explicit `{"a":0}` entries away and `record(terminal, 0)` is a no-op, so causally identical vectors are equal, serialise identically, and present the same terminal-key set to the cloud LWW tie-break; a no-event entry cannot flip the winner
 - `platform/sync/src/crdt/lamport_tests.rs:50` — `tie_break_is_deterministic_across_argument_order`, and `:62` — `ordering_is_transitive_over_a_scrambled_set` (the two order-independence properties; no test named "commutativity" exists)
 
 **Two ways this is NOT stronger than it reads**, stated so nobody over-trusts it:

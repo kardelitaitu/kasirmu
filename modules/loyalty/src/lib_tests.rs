@@ -165,3 +165,20 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+#[test]
+fn loyalty_module_namespace_grants_are_exactly_the_giftcards_read() {
+    // Mutation pin: emptying or retargeting namespace_grants() passed
+    // every lifecycle test, yet the grant declaration is what the
+    // kernel checks the cross-vertical gift-card read against. It must
+    // name exactly the one foreign namespace the repository reads, and
+    // every grant must be a declared dependency.
+    let module = LoyaltyModule::new();
+    assert_eq!(module.namespace_grants(), &["giftcards"]);
+    for grant in module.namespace_grants() {
+        assert!(
+            module.dependencies().contains(grant),
+            "grant {grant} must be a declared dependency"
+        );
+    }
+}

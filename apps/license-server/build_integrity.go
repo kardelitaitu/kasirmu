@@ -86,7 +86,10 @@ func normaliseBuildFingerprint(raw string) string {
 //  2. An EMPTY pinned set is `unknown`, NOT `mismatch`. A channel nobody has
 //     pinned has made no claim, and treating that as a mismatch would refuse
 //     renewal for every tenant on it — the exact false-positive §Q4 chose a
-//     human queue to absorb.
+//     human queue to absorb. A set whose entries are ALL unusable (a JSON
+//     null read back as "", a legacy or hand-edited row) is the same state:
+//     it has made no usable claim, so it too is `unknown` — a corrupt field
+//     must not manufacture a `mismatch` against every reporting device.
 //  3. A match against the set is `valid`.
 //  4. Otherwise `mismatch`.
 func classifyBuildFingerprint(reported string, accepted []string) string {
@@ -94,13 +97,19 @@ func classifyBuildFingerprint(reported string, accepted []string) string {
 	if report == "" {
 		return buildVerdictUnknown
 	}
-	if len(accepted) == 0 {
-		return buildVerdictUnknown
-	}
+	usable := false
 	for _, pin := range accepted {
-		if normaliseBuildFingerprint(pin) == report {
+		normalised := normaliseBuildFingerprint(pin)
+		if normalised == "" {
+			continue
+		}
+		usable = true
+		if normalised == report {
 			return buildVerdictValid
 		}
+	}
+	if !usable {
+		return buildVerdictUnknown
 	}
 	return buildVerdictMismatch
 }

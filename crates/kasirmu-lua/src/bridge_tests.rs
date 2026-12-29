@@ -933,3 +933,74 @@ fn fire_snapshot_single_huge_callback_error_is_truncated() {
     assert!(msg.contains("[truncated]"));
     assert!(msg.len() < 5_000, "got {} bytes", msg.len());
 }
+
+// ── Mutation-hunt pins (Coding Agent #3, 2026-12-29) ────────────────
+
+/// The clone depth cap is exact on both arms: nesting whose
+/// deepest node sits at depth 8 copies, depth 9 refuses — for a
+/// deep table in value position and in key position alike. The
+/// older cap test only probed far past the boundary (12 wraps),
+/// so an off-by-one tightening or a key arm that forgot to count
+/// depth both survived it.
+#[test]
+fn mutation_pin_clone_depth_cap_is_exact_for_values_and_keys() {
+    let lua = make_lua();
+    let wrapped = |wraps: usize| -> Value {
+        lua.load(format!(
+            "local t = {{ leaf = 1 }} for _ = 1, {wraps} do t = {{ child = t }} end return t"
+        ))
+        .eval::<Value>()
+        .unwrap()
+    };
+
+    // Value arm: 7 wraps put the leaf at depth 8 (admitted),
+    // 8 wraps at depth 9 (refused).
+    assert!(clone_value(&lua, &wrapped(7)).is_ok());
+    assert!(clone_value(&lua, &wrapped(8)).is_err());
+
+    // Key arm: the deep table is a key of the root, one level
+    // deeper than the same table as the root value, so 6 wraps
+    // (leaf at depth 8) copy and 7 wraps (depth 9) refuse.
+    for (wraps, admitted) in [(6usize, true), (7, false)] {
+        let root = lua.create_table().unwrap();
+        root.set(wrapped(wraps), 1i64).unwrap();
+        assert_eq!(
+            clone_value(&lua, &Value::Table(root)).is_ok(),
+            admitted,
+            "key nesting with {wraps} wraps admitted must be {admitted}"
+        );
+    }
+}
+
+/// Retained-error truncation is exact: an error of exactly the
+/// byte cap is retained whole, one byte more is truncated and
+/// marked. The older truncation test only probed far past the
+/// cap, so a `>=` tightening survived it.
+#[test]
+fn mutation_pin_callback_error_truncation_is_exact_at_the_cap() {
+    let lua = make_lua();
+
+    let snapshot = vec![Err("x".repeat(4096))];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        !msg.contains("[truncated]"),
+        "an error exactly at the cap must be retained whole"
+    );
+    assert!(
+        msg.contains(&"x".repeat(4096)),
+        "full error must be retained"
+    );
+
+    let snapshot = vec![Err("x".repeat(4097))];
+    let err = LuaEventBridge::fire_snapshot(&lua, "evt", snapshot, Value::Nil).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("[truncated]"),
+        "one byte over the cap must truncate and mark it"
+    );
+    assert!(
+        !msg.contains(&"x".repeat(4097)),
+        "the over-cap error must not be retained whole"
+    );
+}

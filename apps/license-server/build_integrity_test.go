@@ -45,6 +45,27 @@ func TestClassifyBuildFingerprint_EmptyPinSetIsUnknownNotMismatch(t *testing.T) 
 	}
 }
 
+func TestClassifyBuildFingerprint_UnusablePinSetIsUnknownNotMismatch(t *testing.T) {
+	// A stored set whose entries are ALL unusable (a JSON null read back as "",
+	// a legacy or hand-edited row) has made no usable claim, exactly like the
+	// empty set above. Judging it `mismatch` would manufacture tamper evidence
+	// against every reporting device and refuse their renewals — the corrupt-
+	// field lockout the empty-set rule exists to prevent.
+	for _, accepted := range [][]string{{""}, {"not-a-fingerprint"}, {"", "abc", strings.Repeat("z", 64)}} {
+		if got := classifyBuildFingerprint(pinned, accepted); got != buildVerdictUnknown {
+			t.Errorf("report against unusable pin set %q = %q, want %q", accepted, got, buildVerdictUnknown)
+		}
+	}
+	// One usable pin in the set still judges: garbage alongside a real pin
+	// must not neutralise the control.
+	if got := classifyBuildFingerprint(unrelated, []string{"", pinned}); got != buildVerdictMismatch {
+		t.Errorf("re-signed report against mixed pin set = %q, want %q", got, buildVerdictMismatch)
+	}
+	if got := classifyBuildFingerprint(pinned, []string{"", pinned}); got != buildVerdictValid {
+		t.Errorf("matching report against mixed pin set = %q, want %q", got, buildVerdictValid)
+	}
+}
+
 func TestClassifyBuildFingerprint_MatchIsValid(t *testing.T) {
 	if got := classifyBuildFingerprint(pinned, []string{pinned}); got != buildVerdictValid {
 		t.Errorf("matching report = %q, want %q", got, buildVerdictValid)

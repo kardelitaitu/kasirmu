@@ -95,6 +95,7 @@ pub mod audit;
 pub mod audit_dto;
 pub mod audit_security;
 pub mod barcode;
+pub mod boolean;
 pub mod build_fingerprint;
 pub mod cart;
 pub mod config_validator;

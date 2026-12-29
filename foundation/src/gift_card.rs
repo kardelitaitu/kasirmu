@@ -253,12 +253,22 @@ pub fn validate_replay_amount(
     sale_id: &str,
     card_currency: &str,
 ) -> Result<(), GiftCardRefusal> {
-    if -existing_amount_minor != amount_minor {
+    validate_redeem_amount(amount_minor)?;
+    // `checked_neg`, never `-existing_amount_minor`: a corrupt
+    // `i64::MIN` ledger delta has no negation, and the plain form
+    // panics under the release profile's overflow checks (and wraps
+    // in dev). Such a delta matches no positive amount, so it
+    // refuses; the display saturates at `i64::MAX` for the same
+    // reason.
+    if existing_amount_minor.checked_neg() != Some(amount_minor) {
         return Err(GiftCardRefusal::validation(
             "amount_minor",
             format!(
                 "gift card already redeemed {} for sale {}; a second redemption of {} is not possible on the same sale",
-                format_minor(-existing_amount_minor, parse_currency_or_usd(card_currency)),
+                format_minor(
+                    existing_amount_minor.checked_neg().unwrap_or(i64::MAX),
+                    parse_currency_or_usd(card_currency)
+                ),
                 sale_id,
                 format_minor(amount_minor, parse_currency_or_usd(card_currency))
             ),
@@ -372,6 +382,7 @@ pub fn validate_redemption_due(
     line_tax: i64,
     already_tendered: i64,
 ) -> Result<i64, GiftCardRefusal> {
+    validate_redeem_amount(amount_minor)?;
     let mut ceiling = sale.total_minor;
     if line_rows > 0 {
         let parts = line_sum
@@ -385,8 +396,15 @@ pub fn validate_redemption_due(
             })?;
         ceiling = ceiling.min(parts);
     }
-    let due = ceiling - already_tendered;
-    if due <= 0 {
+    // A negative tendered sum (corrupt or synced payment rows; every
+    // producer writes non-negative splits) counts as nothing
+    // tendered, never as headroom above the ceiling — the plain
+    // subtraction let a -5_000 tendered sum raise the due on a
+    // 10_000 sale to 15_000 of stored value. `checked_sub` for the
+    // same reason: an extreme ceiling/tendered pair refuses as
+    // nothing due instead of panicking under overflow checks.
+    let due = ceiling.checked_sub(already_tendered.max(0));
+    let Some(due) = due.filter(|due| *due > 0) else {
         return Err(GiftCardRefusal::validation(
             "sale_id",
             format!(
@@ -394,7 +412,7 @@ pub fn validate_redemption_due(
                 sale.total_minor, already_tendered
             ),
         ));
-    }
+    };
     if amount_minor > due {
         return Err(GiftCardRefusal::validation(
             "amount_minor",

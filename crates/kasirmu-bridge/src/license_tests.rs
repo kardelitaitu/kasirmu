@@ -498,6 +498,26 @@ fn grace_deadline_fails_closed_on_unknown_tiers() {
     assert_eq!(grace_deadline_for("mystery-tier", expiry), want);
 }
 
+/// LICENCE-GRACE-ADD-OVERFLOW-01 twin: the license-status verdict
+/// computes the same deadline, so a max-adjacent expiry must saturate
+/// at chrono's maximum instead of panicking the status check.
+#[test]
+fn grace_deadline_saturates_at_chrono_max_instead_of_panicking() {
+    // Directly at chrono's maximum: the string doors cannot spell
+    // this (RFC3339 parsing caps the year at 9999, +offset into
+    // 10000), but this pub fn takes a DateTime, so its arithmetic
+    // must not panic for any representable input.
+    // 30 days short of the maximum, inside Enterprise's 60-day
+    // window: saturation must land ON the maximum, not fall back
+    // to the expiry itself.
+    let expiry = DateTime::<Utc>::MAX_UTC - chrono::Duration::days(30);
+    assert_eq!(
+        grace_deadline_for("enterprise", expiry),
+        DateTime::<Utc>::MAX_UTC,
+        "an unrepresentable grace deadline saturates, never panics or wraps"
+    );
+}
+
 /// THE DECIDING TEST FOR THE CLEARTEXT-COPY FIX: after a subscription is
 /// persisted the way both license lanes do it, `tenant_subscription.api_key`
 /// must still hold its empty default and must not equal the plaintext key,
@@ -596,14 +616,14 @@ fn subscription_store_leaves_the_cleartext_column_empty_and_the_sealed_row_intac
 // kasirmu-license/src/crl.rs verify_license_signature accepts it under
 // #[cfg(debug_assertions)] ONLY. So every payload-seeded case forks for that
 // reason alone: debug verifies and falls through to the date logic; release
-// rejects at license.rs:899 and returns InvalidSignature before a single date
+// rejects at license.rs:904 and returns InvalidSignature before a single date
 // is read. Consequence, recorded rather than papered over: the release arm of
-// the expired-past-grace branch (license.rs:990-1002, is_active: false +
+// the expired-past-grace branch (license.rs:995-1008, is_active: false +
 // Expired) is UNREACHABLE from any test in this crate — it needs an RSA
 // signature made with the license server's private key, and
 // license_verification embeds only the public half.
 
-/// Seed the two settings lanes get_license_status reads (license.rs:895-896).
+/// Seed the two settings lanes get_license_status reads (license.rs:900-901).
 fn seed_license_settings(conn: &rusqlite::Connection, payload: &str, signature: &str) {
     Settings::set(conn, "license.payload", payload).expect("seed license.payload");
     Settings::set(conn, "license.signature", signature).expect("seed license.signature");
@@ -646,7 +666,7 @@ fn active_payload_json() -> String {
 
 #[tokio::test]
 async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missing_in_release() {
-    // HAZARD 2 of 2 — license.rs:918. No license.payload and no
+    // HAZARD 2 of 2 — license.rs:1012. No license.payload and no
     // license.signature row: debug answers "Valid, free tier, go ahead",
     // release answers "Missing, please activate". A fresh migrated DB is
     // exactly that state (no migration seeds these two settings rows), so this
@@ -697,7 +717,7 @@ async fn get_license_status_without_a_stored_payload_is_free_in_debug_and_missin
 
 #[tokio::test]
 async fn get_license_status_past_grace_reports_active_in_debug_only() {
-    // HAZARD 1 of 2 — license.rs:929. A license that expired AND whose grace
+    // HAZARD 1 of 2 — license.rs:967. A license that expired AND whose grace
     // window has closed must be INACTIVE. In debug it is not: that cfg arm
     // returns is_active: true / Valid with the payload attached. Asserted AS
     // SHIPPED, not as correct — this is the pin that fails loudly if anyone

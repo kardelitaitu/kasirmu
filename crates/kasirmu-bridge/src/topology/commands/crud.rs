@@ -204,7 +204,7 @@ pub(super) fn apply_workspace_crud(
                                 AND type_key IN ('store-pos', 'restaurant-pos') \
                          FROM workspace_instances WHERE id = ?1",
                         rusqlite::params![id],
-                        |row| row.get::<_, bool>(0),
+                        |row| crate::ctx::exact_bool_row("archived_active_pos", row, 0),
                     )
                     .unwrap_or(false)
             })
@@ -237,7 +237,7 @@ pub(super) fn apply_workspace_crud(
                                 AND type_key = 'kds' \
                          FROM workspace_instances WHERE id = ?1",
                         rusqlite::params![id],
-                        |row| row.get::<_, bool>(0),
+                        |row| crate::ctx::exact_bool_row("archived_active_kds", row, 0),
                     )
                     .unwrap_or(false)
             })
@@ -272,7 +272,7 @@ pub(super) fn apply_workspace_crud(
             .query_row(
                 "SELECT COUNT(*) > 0 FROM workspace_instances WHERE id = ?1",
                 rusqlite::params![creation.id],
-                |row| row.get(0),
+                |row| crate::ctx::exact_bool_row("workspace_instance_exists", row, 0),
             )
             .unwrap_or(false);
         if exists {

@@ -1445,8 +1445,8 @@ fn ensure_terminal_addressable_refuses_inexact_tenant_bound_and_foreign_row() {
 
 /// A stored `is_active` outside {0, 1} must refuse on every core
 /// projection door, never read as active: writers land
-/// `i64::from(bool)` and the schema has no CHECK, so a 2 / -1 row
-/// is legacy/mirrored material. Reading any nonzero as active
+/// `i64::from(bool)` and the 20261229 CHECK refuses such a row at
+/// write, so a 2 / -1 row is tampered/restored material. Reading any nonzero as active
 /// presents — secret included — a terminal the exact-match
 /// eligibility gate (`terminals.is_active = 1`, stock-transfer
 /// destination) treats as inactive, so the doors disagree about
@@ -1455,6 +1455,10 @@ fn ensure_terminal_addressable_refuses_inexact_tenant_bound_and_foreign_row() {
 #[test]
 fn terminal_projections_refuse_stored_non_boolean_is_active() {
     let conn = fresh();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for (id, is_active) in [("t-two", 2_i64), ("t-negative", -1_i64)] {
         conn.execute(
             "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', ?3)",
@@ -1462,6 +1466,8 @@ fn terminal_projections_refuse_stored_non_boolean_is_active() {
         )
         .unwrap();
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     let store = store(&conn);
     let validation = |err: CoreError| {
         assert!(

@@ -236,18 +236,20 @@ fn bundle_with_items(bundle: &ProductBundle, items: &[BundleItem]) -> BundleWith
 
 // ── Row mappers ──────────────────────────────────────────────────────────
 
-fn row_to_bundle(row: &rusqlite::Row) -> rusqlite::Result<ProductBundle> {
-    Ok(ProductBundle {
+fn row_to_bundle(row: &rusqlite::Row) -> rusqlite::Result<(ProductBundle, i64)> {
+    let active: i64 = row.get("active")?;
+    let bundle = ProductBundle {
         id: row.get("id")?,
         bundle_sku: row.get("bundle_sku")?,
         name: row.get("name")?,
         description: row.get("description")?,
         bundle_price_minor: row.get("bundle_price_minor")?,
         currency: row.get("currency")?,
-        active: row.get::<_, i64>("active")? != 0,
+        active: active == 1,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
-    })
+    };
+    Ok((bundle, active))
 }
 
 fn row_to_bundle_item(row: &rusqlite::Row) -> rusqlite::Result<BundleItem> {
@@ -270,7 +272,7 @@ impl Store<'_> {
                 "SELECT {BUNDLE_COLUMNS} FROM product_bundles ORDER BY name"
             ))?;
             let rows = stmt.query_map([], row_to_bundle)?;
-            rows.map(|r| Ok(r?))
+            rows.map(|r| super::exact_stored_active(r?))
                 .collect::<Result<Vec<_>, CoreError>>()?
         };
 
@@ -295,7 +297,7 @@ impl Store<'_> {
             "SELECT {BUNDLE_COLUMNS} FROM product_bundles WHERE {column} = ?1"
         ))?;
         let bundle = match stmt.query_row(params![value], row_to_bundle) {
-            Ok(b) => b,
+            Ok(b) => super::exact_stored_active(b)?,
             Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
             Err(e) => return Err(e.into()),
         };

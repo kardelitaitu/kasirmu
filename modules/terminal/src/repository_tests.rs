@@ -223,8 +223,9 @@ fn get_terminal_refuses_stored_inexact_device_id() {
 }
 
 /// A stored `is_active` outside {0, 1} must refuse, never read as
-/// active: every writer lands `i64::from(bool)` and the schema has
-/// no CHECK, so a 2 / -1 row is legacy/mirrored material. Reading
+/// active: every writer lands `i64::from(bool)` and the 20261229
+/// CHECK refuses such a row at write, so a 2 / -1 row is
+/// tampered/restored material. Reading
 /// any nonzero as active presents a terminal the exact-match
 /// eligibility gates (`is_active = 1`, e.g. stock-transfer
 /// destination) treat as inactive as live — secret included — so
@@ -232,6 +233,10 @@ fn get_terminal_refuses_stored_inexact_device_id() {
 #[test]
 fn get_terminal_refuses_stored_non_boolean_is_active() {
     let conn = fresh();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for (id, is_active) in [("t-two", 2_i64), ("t-negative", -1_i64)] {
         conn.execute(
             "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, 'POS', ?2, 'shared-secret', ?3)",
@@ -248,4 +253,6 @@ fn get_terminal_refuses_stored_non_boolean_is_active() {
             "{id}: expected Validation on is_active, got {err:?}"
         );
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
 }

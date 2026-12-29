@@ -525,7 +525,8 @@ impl Store<'_> {
             if !stamp_is_newer(&profile.updated_at, &existing_updated) {
                 return Ok(false);
             }
-            let is_primary = existing_primary != 0 || (profile.is_primary && !primary_elsewhere);
+            let is_primary = super::exact_bool("is_primary", i64::from(existing_primary))?
+                || (profile.is_primary && !primary_elsewhere);
             tx.execute(
                 "UPDATE locations SET name = ?1, address = ?2, tax_id = ?3,
                  currency = ?4, timezone = ?5, is_primary = ?6, updated_at = ?7
@@ -620,7 +621,7 @@ impl Store<'_> {
             tax_id: row.get("tax_id")?,
             currency: row.get("currency")?,
             timezone: row.get("timezone")?,
-            is_primary: is_primary_int != 0,
+            is_primary: super::exact_bool_row("is_primary", i64::from(is_primary_int))?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })

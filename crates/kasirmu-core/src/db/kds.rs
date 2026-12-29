@@ -66,7 +66,7 @@ impl Store<'_> {
             kitchen_zone: row.get("kitchen_zone")?,
             notes: row.get("notes")?,
             table_number: row.get("table_number")?,
-            priority: row.get::<_, i64>("priority")? != 0,
+            priority: crate::db::exact_bool_row("priority", row.get("priority")?)?,
         })
     }
 

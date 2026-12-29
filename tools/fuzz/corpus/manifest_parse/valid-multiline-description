@@ -1,0 +1,7 @@
+[plugin]
+name = "a"
+version = "1.0.0"
+description = """
+[plugin]
+name = \"evil\"
+"""

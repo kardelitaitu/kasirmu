@@ -1557,7 +1557,13 @@ fn open_shift_refuses_inexact_user_and_terminal_identities() {
 fn open_shift_with_non_boolean_is_active_rejected() {
     let conn = fresh();
     seed_user(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact gate still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     conn.execute("UPDATE users SET is_active = 2 WHERE id = 'user-1'", [])
+        .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
     let err = store(&conn).open_shift("user-1", None, 100).unwrap_err();
     assert!(

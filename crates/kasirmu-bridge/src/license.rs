@@ -870,7 +870,12 @@ pub async fn test_auth_connection() -> Result<AuthPingResult, BridgeError> {
 /// capabilities path) even for stale payloads. Unknown tier keys parse
 /// as Free (7 days) — fail-closed, never over-credit.
 pub fn grace_deadline_for(tier_key: &str, expires_at: DateTime<Utc>) -> DateTime<Utc> {
-    expires_at + chrono::Duration::days(SubscriptionTier::from_db(tier_key).offline_grace_days())
+    // Saturating shared arithmetic (LICENCE-GRACE-ADD-OVERFLOW-01):
+    // a max-adjacent expiry must not panic the status verdict.
+    foundation::timezone::saturating_add_days(
+        expires_at,
+        SubscriptionTier::from_db(tier_key).offline_grace_days(),
+    )
 }
 
 /// Analyzes the local license state and returns a comprehensive status response.

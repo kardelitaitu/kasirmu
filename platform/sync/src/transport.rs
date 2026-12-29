@@ -78,6 +78,13 @@ fn default_snapshot_version() -> u32 {
     LEGACY_SNAPSHOT_SCHEMA_VERSION
 }
 
+// Boolean B: a peer sending a number (2/-1) for a boolean column
+// refuses by field name, never as an unnamed CHECK error at write.
+foundation::exact_bool_deserializer!(de_track_serial, "track_serial");
+foundation::exact_bool_deserializer!(de_is_active, "is_active");
+foundation::exact_bool_deserializer!(de_is_default, "is_default");
+foundation::exact_bool_deserializer!(de_is_inclusive, "is_inclusive");
+
 /// A product row in a server snapshot (typed, RUST-04).
 ///
 /// Required fields (id, sku, name, price_minor, currency) fail
@@ -117,6 +124,7 @@ pub struct SnapshotProduct {
     /// (`20260813_init.sql:450`), always emitted by both snapshot
     /// producers, and the import overwrites the stored flag, so a
     /// defaulted `false` would silently drop serial tracking.
+    #[serde(deserialize_with = "de_track_serial")]
     pub track_serial: bool,
     /// Store scoping for the soft-scoping layer (migration 069/117).
     ///
@@ -146,6 +154,7 @@ pub struct SnapshotProduct {
     /// (`20260813_init.sql:457`), always emitted by both producers,
     /// and defaulting to `true` would resurrect a retired product as
     /// sellable on import, which overwrites the stored flag.
+    #[serde(deserialize_with = "de_is_active")]
     pub is_active: bool,
 }
 
@@ -196,8 +205,10 @@ pub struct SnapshotTaxRate {
     /// dead-letters it for an operator instead. (`groundwork` — the same
     /// `#[serde(default)]`-on-a-required-field shape as the `qty` defect fixed in
     /// `f2530fbd4`.)
+    #[serde(deserialize_with = "de_is_default")]
     pub is_default: bool,
     /// Whether tax is included in the displayed price. Required — see `is_default`.
+    #[serde(deserialize_with = "de_is_inclusive")]
     pub is_inclusive: bool,
     /// ISO-8601 creation timestamp.
     #[serde(default)]
@@ -262,6 +273,7 @@ pub struct SnapshotUser {
     /// column (`20260813_init.sql:978`), always emitted by both
     /// producers, and defaulting to `false` would lock an active
     /// operator out on import, which overwrites the stored flag.
+    #[serde(deserialize_with = "de_is_active")]
     pub is_active: bool,
     /// ISO-8601 creation timestamp.
     #[serde(default)]

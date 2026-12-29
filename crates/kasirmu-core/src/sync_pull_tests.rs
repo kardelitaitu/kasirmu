@@ -759,3 +759,55 @@ fn upsert_users_never_reactivates_a_trashed_local_user() {
         .unwrap();
     assert_eq!(bob_active, 1, "a live snapshot user still lands active");
 }
+
+#[test]
+fn snapshot_boolean_number_refuses_by_field_name() {
+    // Boolean B twin of the platform-sync transport proof: a peer
+    // sending 2/-1 for a boolean column refuses naming the field,
+    // never reaching the schema CHECK as an unnamed constraint error.
+    for (label, json, field) in [
+        (
+            "product is_active 2",
+            r#"{"sku":"SKU-1","name":"Widget","price_minor":100,
+                "currency":"IDR","track_serial":true,"is_active":2}"#,
+            "is_active",
+        ),
+        (
+            "product track_serial -1",
+            r#"{"sku":"SKU-1","name":"Widget","price_minor":100,
+                "currency":"IDR","track_serial":-1,"is_active":true}"#,
+            "track_serial",
+        ),
+        (
+            "tax is_default 2",
+            r#"{"id":"t-1","name":"VAT","rate_bps":1100,
+                "is_default":2,"is_inclusive":false}"#,
+            "is_default",
+        ),
+        (
+            "tax is_inclusive -1",
+            r#"{"id":"t-1","name":"VAT","rate_bps":1100,
+                "is_default":true,"is_inclusive":-1}"#,
+            "is_inclusive",
+        ),
+        (
+            "user is_active -1",
+            r#"{"username":"alice","display_name":"Alice",
+                "role_id":"role-staff","is_active":-1}"#,
+            "is_active",
+        ),
+    ] {
+        let err = match label {
+            l if l.starts_with("product") => {
+                serde_json::from_str::<SnapshotProduct>(json).unwrap_err()
+            }
+            l if l.starts_with("tax") => serde_json::from_str::<SnapshotTaxRate>(json).unwrap_err(),
+            _ => serde_json::from_str::<SnapshotUser>(json).unwrap_err(),
+        }
+        .to_string();
+        assert!(
+            err.contains(&format!("{field}: expected boolean")),
+            "{label} must refuse naming {field}, got: {err}"
+        );
+    }
+}

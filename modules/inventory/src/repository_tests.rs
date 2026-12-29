@@ -332,9 +332,12 @@ fn get_product_refuses_unreadable_stored_values_instead_of_defaulting() {
     let conn = fresh();
     seed_product(&conn, "p-corrupt", "CORRUPT-1", "Widget", 1500, "USD");
     // Forging corruption is the point: FK enforcement would refuse
-    // the BLOB supplier id at write time, which is not the read
-    // path under test.
+    // the BLOB supplier id at write time, and the Boolean B CHECK
+    // would refuse the text track_serial, neither of which is the
+    // read path under test.
     conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     let repo = InventoryRepository::new(&conn);
     assert!(repo.get_product("p-corrupt").unwrap().is_some());
 
@@ -483,7 +486,8 @@ fn get_product_maps_every_column_to_its_own_field() {
     assert_eq!(p.image_hash.as_deref(), Some("deadbeef"));
 }
 
-/// Stored `track_serial` outside {0, 1} (no schema CHECK) must refuse,
+/// Stored `track_serial` outside {0, 1} (the 20261229 CHECK refuses
+/// such a row at write, so this is tampered/restored material) must refuse,
 /// never project as serial-tracking via `!= 0`: core checkout lookups
 /// already refuse it, so this mapper disagreeing would enable serial
 /// behaviour the checkout door rejects as corrupt.
@@ -492,6 +496,10 @@ fn non_boolean_track_serial_refuses_on_get_product() {
     let conn = fresh();
     seed_product(&conn, "p-serial", "SKU-SERIAL", "Widget", 1500, "USD");
     let repo = InventoryRepository::new(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE products SET track_serial = ?1 WHERE id = 'p-serial'",
@@ -504,6 +512,8 @@ fn non_boolean_track_serial_refuses_on_get_product() {
             "stored track_serial={bad} must refuse, got {err:?}"
         );
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     for (stored, tracking) in [(1_i64, true), (0, false)] {
         conn.execute(
             "UPDATE products SET track_serial = ?1 WHERE id = 'p-serial'",
@@ -517,7 +527,8 @@ fn non_boolean_track_serial_refuses_on_get_product() {
     }
 }
 
-/// Stored `is_active` outside {0, 1} (no schema CHECK) must refuse,
+/// Stored `is_active` outside {0, 1} (the 20261229 CHECK refuses
+/// such a row at write, so this is tampered/restored material) must refuse,
 /// never project as active/sellable via `!= 0`: core product
 /// projections already refuse it (exact_bool), so this mapper
 /// disagreeing would report sellable a row core rejects as corrupt.
@@ -526,6 +537,10 @@ fn non_boolean_is_active_refuses_on_get_product() {
     let conn = fresh();
     seed_product(&conn, "p-active", "SKU-ACTIVE", "Widget", 1500, "USD");
     let repo = InventoryRepository::new(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE products SET is_active = ?1 WHERE id = 'p-active'",
@@ -538,6 +553,8 @@ fn non_boolean_is_active_refuses_on_get_product() {
             "stored is_active={bad} must refuse, got {err:?}"
         );
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     for (stored, active) in [(1_i64, true), (0, false)] {
         conn.execute(
             "UPDATE products SET is_active = ?1 WHERE id = 'p-active'",

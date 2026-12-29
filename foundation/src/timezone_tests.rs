@@ -120,3 +120,23 @@ fn an_absurd_or_double_signed_utc_offset_is_none_not_a_panic_or_a_flip() {
         Some(-12 * 3600)
     );
 }
+
+#[test]
+fn saturating_add_days_saturates_at_chrono_bounds_instead_of_panicking() {
+    let ordinary = Utc.with_ymd_and_hms(2026, 12, 29, 0, 0, 0).unwrap();
+    assert_eq!(
+        saturating_add_days(ordinary, 14),
+        Utc.with_ymd_and_hms(2027, 1, 12, 0, 0, 0).unwrap(),
+        "ordinary arithmetic is unchanged"
+    );
+    assert_eq!(
+        saturating_add_days(DateTime::<Utc>::MAX_UTC - chrono::Duration::days(30), 60),
+        DateTime::<Utc>::MAX_UTC,
+        "a deadline past the maximum saturates on it, never panics or wraps"
+    );
+    assert_eq!(
+        saturating_add_days(DateTime::<Utc>::MIN_UTC + chrono::Duration::days(30), -60),
+        DateTime::<Utc>::MIN_UTC,
+        "negative overflow saturates at the minimum symmetrically"
+    );
+}

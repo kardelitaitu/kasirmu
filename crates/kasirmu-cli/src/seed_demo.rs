@@ -218,7 +218,7 @@ pub fn run_seed_demo(conn: &Connection, args: &SeedDemoArgs) -> Result<()> {
     let was_enabled: i64 = conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
     let _foreign_keys_restore = ForeignKeysRestore {
         conn,
-        was_enabled: was_enabled != 0,
+        was_enabled: foundation::boolean::exact("foreign_keys", was_enabled)?,
     };
 
     // Disable FK checks during bulk seeding for performance and to avoid

@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 216,
+   "lines": 217,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -2607,7 +2607,7 @@
    "path": "docs/decisions/2026-12-26-adr85-lan-trust-model.md",
    "class": "claims",
    "title": "ADR-85: LAN trust model",
-   "lines": 110,
+   "lines": 112,
    "headings": [
     "ADR-85: LAN trust model",
     "1. Context",
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "asserted auto bound boundary broadcast cannot claim crates credential derivation device events handshake holder identity key loopback material noise passphrase peer pencabutan plain psk refused revocation ruling sealed settings shop still terminal v1 v2"
+   "keywords": "asserted auto bound boundary broadcast cannot claim crates credential derivation device handshake holder identity key loopback material never noise passphrase peer pencabutan plain psk refused revocation ruling sealed settings shop still terminal v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2764,7 +2764,7 @@
    "path": "docs/guides/developer/admin-guide.md",
    "class": "claims",
    "title": "Admin Guide — kasir.mu",
-   "lines": 131,
+   "lines": 133,
    "headings": [
     "Admin Guide — kasir.mu",
     "Installation",
@@ -2779,7 +2779,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "api auditor auth automatically cadangan cash cashier check core day dmg end error feature features inventory karyawan latency open opname owner pengguna pin pos preset product produk report sales server settings sinkronisasi src staff stock stok store tenant toko tsx types v0 v1 wizard",
+   "keywords": "again auditor auth automatically cadangan cart cash cashier check close core day dmg end error feature features inventory karyawan latency nothing open opname owner pengguna pin pos preset report sales server settings sinkronisasi src staff stock stok store tab tenant toko v0 v1",
    "audited": "2026-10-19"
   },
   {
@@ -2860,7 +2860,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create deactivated delete desktop device dinamis directly door every gift holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live lokasi loyalitas missing name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create deactivated delete desktop device dinamis directly door every holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live lokasi loyalitas missing name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota rate read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set sinkronisasi specta status still stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -3443,7 +3443,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 958,
+   "lines": 960,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -3545,7 +3545,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "activation add admin adoption adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
+   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected field grace gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
@@ -4123,16 +4123,17 @@
    "path": "docs/operations/lan-noise-pinning.md",
    "class": "claims",
    "title": "LAN peer pinning (noise-psk-v2)",
-   "lines": 76,
+   "lines": 80,
    "headings": [
     "LAN peer pinning (noise-psk-v2)",
     "The setting",
     "States",
     "How to pin",
+    "Tablet dial refusal on an unreadable key",
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted any apply array byte closed crates desktop device empty enrolment handshake hex identity json kasirmu key list logs loopback open passphrase pending pinned public read refused salt server src static v1 value",
+   "keywords": "accepted any apply array byte closed crates desktop device empty enrolment exists handshake hex identity json kasirmu list logs loopback open passphrase pending pinned public read refused salt server src static v1 value",
    "audited": "2026-12-26"
   },
   {
@@ -4205,7 +4206,7 @@
    "path": "docs/operations/runbook.md",
    "class": "claims",
    "title": "Operations Runbook — kasir.mu (unified Northflank deployment)",
-   "lines": 1998,
+   "lines": 1999,
    "headings": [
     "Operations Runbook — kasir.mu (unified Northflank deployment)",
     "1. Monitoring Surfaces",
@@ -4257,7 +4258,7 @@
     "9.5 Prevention (so this cannot recur silently)",
     "10. Desktop SQLite — pre-upgrade pre-flight (C11b)",
     "10.1 The snapshot the app takes for you",
-    "10.2 Why the snapshot exists: four migrations that cannot be re-run",
+    "10.2 Why the snapshot exists: migrations that cannot be re-run",
     "10.3 Pre-flight (run before every upgrade)",
     "10.4 After the upgrade",
     "11. Restore and Safe Mode (C8 S7)",
@@ -4272,7 +4273,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back bak because branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false function gate github grep holds host image init itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer matches means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform probe production push rather read records recovery refuses registered release reports restart resume role scripts section server session set settings shell since single sinkronisasi smtp split sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back bak because below branch bridge build cabang cadangan call candidate carry cashier client cloud code column commands compose copy core count crates database day default dev dispatch docker drops edit either email empty envelope exactly false full function gate github grep holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer matches means measured mobile must name names needs non none note nothing open origin outlet paddle password path pause pembayaran permission platform probe production push rather read records recovery refuses registered release reports restart resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store table tables tauri tests three toko total trigger true unset until v0 v1 v2 value verify volume web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4410,7 +4411,7 @@
    "path": "docs/plans/_active/plan-boolean-check-migration.md",
    "class": "in-flight",
    "title": "Boolean B: CHECK migration slice design",
-   "lines": 119,
+   "lines": 139,
    "headings": [
     "Boolean B: CHECK migration slice design",
     "Census facts the design rests on",
@@ -4421,7 +4422,7 @@
     "Slice 4: re-bank",
     "Risks"
    ],
-   "keywords": "column exact final foreign gate generator indexes keys log name pending priority rebuild rows sinkronisasi table tables",
+   "keywords": "bool column constraint entries exact foreign gate generator indexes log pending rebuild refusals rows sinkronisasi table tables",
    "token": "plan"
   },
   {

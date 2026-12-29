@@ -106,7 +106,7 @@ impl Store<'_> {
             status: row.get(8)?,
             active_sale_id: row.get(9)?,
             section: row.get(10)?,
-            active: active_int != 0,
+            active: super::exact_bool_row("active", active_int)?,
             sort_order: row.get(12)?,
             created_at: row.get(13)?,
             updated_at: row.get(14)?,

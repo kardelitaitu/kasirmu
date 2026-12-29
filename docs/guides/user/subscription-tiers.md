@@ -390,6 +390,8 @@ runtime types are `retail-pos`, `resto-pos`, `kds`, and `warehouse`; the old
 | Offline grace period | 7 days | 14 days | 14 days | 30 days | 60 days (contract overrides available) |
 | Enterprise services (dedicated hosting, ERP adaptors, account manager) | ✗ | ✗ | ✗ | ✗ | ✓ |
 
+Grace deadlines saturate at the maximum representable instant instead of overflowing: a licence expiring near the chrono maximum keeps a far-future grace deadline rather than panicking the status verdict, and the stored-offset spelling is preserved for every representable deadline.
+
 > Support is one queue for Free through Premium: messages are answered in the
 > order they arrive, usually within one business day, and no plan jumps the
 > queue. No plan includes a faster support lane until one is staffed as a real

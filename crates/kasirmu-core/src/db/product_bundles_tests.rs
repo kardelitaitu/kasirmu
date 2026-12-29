@@ -740,3 +740,38 @@ fn a_duplicate_bundle_sku_is_a_conflict_not_a_missing_product() {
         Err(other) => panic!("expected NotFound product, got {other:?}"),
     }
 }
+
+/// Stored non-boolean `active` must refuse, not project a
+/// bundle at its bundle price as active/sellable.
+#[test]
+fn non_boolean_stored_active_refused_on_bundle_reads() {
+    let store_db = migrations::fresh_db();
+    let store = fresh_store(&store_db);
+    let bundle = make_bundle("Gift Box");
+    store
+        .create_bundle(&bundle, &[make_item(&bundle.id, "ITEM-A", 1)])
+        .unwrap();
+    for bad in [2, -1] {
+        // Boolean B CHECK now refuses planting a corrupt row; bypass it
+        // to prove the exact gate still refuses a tampered/restored one.
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        store_db
+            .execute("UPDATE product_bundles SET active = ?1", [bad])
+            .unwrap();
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+            .unwrap();
+        for err in [
+            store.list_bundles().unwrap_err(),
+            store.get_bundle(&bundle.id).unwrap_err(),
+            store.get_bundle_by_sku(&bundle.bundle_sku).unwrap_err(),
+        ] {
+            assert!(
+                matches!(err, CoreError::Validation { field, .. } if field == "active"),
+                "stored active={bad} must be a field-named Validation, got {err:?}"
+            );
+        }
+    }
+}

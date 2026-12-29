@@ -25,6 +25,13 @@ use crate::error::CoreError;
 // tab — they want the server to be the new source of truth, and the
 // local cache to match.
 
+// Boolean B: a peer sending a number (2/-1) for a boolean column
+// refuses by field name, never as an unnamed CHECK error at write.
+foundation::exact_bool_deserializer!(de_track_serial, "track_serial");
+foundation::exact_bool_deserializer!(de_is_active, "is_active");
+foundation::exact_bool_deserializer!(de_is_default, "is_default");
+foundation::exact_bool_deserializer!(de_is_inclusive, "is_inclusive");
+
 /// Highest snapshot schema version this build understands.
 ///
 /// Mirrors `platform_sync::transport::SNAPSHOT_SCHEMA_VERSION`; bump both together.
@@ -94,6 +101,7 @@ pub(crate) struct SnapshotProduct {
     /// (`20260813_init.sql:450`), always emitted by both snapshot
     /// producers, and the upsert overwrites the stored flag, so a
     /// defaulted `false` would silently drop serial tracking.
+    #[serde(deserialize_with = "de_track_serial")]
     track_serial: bool,
     /// Store scoping for the soft-scoping layer (migration 069/117).
     ///
@@ -123,6 +131,7 @@ pub(crate) struct SnapshotProduct {
     /// (`20260813_init.sql:457`), always emitted by both producers, and
     /// defaulting to `true` would resurrect a retired product as sellable
     /// on import, which overwrites the stored flag.
+    #[serde(deserialize_with = "de_is_active")]
     is_active: bool,
 }
 
@@ -147,8 +156,10 @@ pub(crate) struct SnapshotTaxRate {
     /// does not reach them — no server version could omit them. Defaulting to
     /// `false` is a MONEY bug rather than an absence: `is_inclusive = false` means
     /// "tax added on top", and the upsert overwrites the stored value with it.
+    #[serde(deserialize_with = "de_is_default")]
     is_default: bool,
     /// Whether tax is included in the displayed price. Required — see `is_default`.
+    #[serde(deserialize_with = "de_is_inclusive")]
     is_inclusive: bool,
     /// ISO-8601 creation timestamp.
     created_at: Option<String>,
@@ -228,6 +239,7 @@ pub(crate) struct SnapshotUser {
     /// (`20260813_init.sql:978`), always emitted by both producers, and
     /// defaulting to `true` would re-enable a disabled operator on
     /// import, which overwrites the stored flag.
+    #[serde(deserialize_with = "de_is_active")]
     pub(crate) is_active: bool,
     /// ISO-8601 creation timestamp.
     pub(crate) created_at: Option<String>,
@@ -315,57 +327,6 @@ pub async fn fetch_snapshot_from_server(_config: &SyncConfig) -> Result<Snapshot
 fn snapshot_barcode(raw: Option<&str>) -> Option<String> {
     raw.and_then(|barcode| foundation::Barcode::new(barcode).ok())
         .map(|barcode| barcode.as_str().to_owned())
-}
-
-/// Whether a snapshot tax rate's validity window can be honoured.
-///
-/// Mirrors the authoring rule (`TaxRateWindow::validate` in
-/// `crate::db::tax`) and the twin applier's
-/// `snapshot_tax_rate_window_is_applicable`
-/// (`platform/sync/src/lib.rs`): a present bound must be a real
-/// business date `YYYY-MM-DD`, and the exclusive end must fall after
-/// the start. The resolver treats an unparseable window as "does not
-/// cover", so importing one over a good local row would silently
-/// disable that rate; the import arm therefore skips the row
-/// (warned), the same convention as scope/ceiling/rounding refusals.
-/// The shape check mirrors `parse_effective_date`, which is not
-/// exported outside `crate::db::tax` in a non-test build.
-fn snapshot_tax_rate_window_is_applicable(rate: &SnapshotTaxRate) -> bool {
-    fn parse(value: &str) -> Option<chrono::NaiveDate> {
-        let b = value.as_bytes();
-        let shape_ok = b.len() == 10
-            && b[..4].iter().all(u8::is_ascii_digit)
-            && b[4] == b'-'
-            && b[5..7].iter().all(u8::is_ascii_digit)
-            && b[7] == b'-'
-            && b[8..].iter().all(u8::is_ascii_digit);
-        if !shape_ok {
-            return None;
-        }
-        chrono::NaiveDate::from_ymd_opt(
-            value.get(0..4)?.parse().ok()?,
-            value.get(5..7)?.parse().ok()?,
-            value.get(8..10)?.parse().ok()?,
-        )
-    }
-    let from = match &rate.effective_from {
-        None => None,
-        Some(v) => match parse(v) {
-            Some(d) => Some(d),
-            None => return false,
-        },
-    };
-    let to = match &rate.effective_to {
-        None => None,
-        Some(v) => match parse(v) {
-            Some(d) => Some(d),
-            None => return false,
-        },
-    };
-    match (from, to) {
-        (Some(from), Some(to)) => from < to,
-        _ => true,
-    }
 }
 
 /// Refuse a snapshot carrying garbage or duplicate rows, before the
@@ -687,7 +648,10 @@ fn upsert_tax_rates(
         // "does not cover", so writing it over a good local row
         // would silently disable the rate. Skip and warn; the
         // local copy, if any, keeps its window.
-        if !snapshot_tax_rate_window_is_applicable(r) {
+        if !foundation::tax::snapshot_tax_window_is_applicable(
+            r.effective_from.as_deref(),
+            r.effective_to.as_deref(),
+        ) {
             skipped_window.push((
                 r.id.clone(),
                 r.effective_from.clone(),

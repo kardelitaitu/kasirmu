@@ -61,7 +61,7 @@ For kitchen staff:
    urgent at 900 s). These are **defaults**: both thresholds are configurable per board
    from the KDS settings panel, so a kitchen that has changed them will not match the
    numbers above.
-- If the board restarts offline, it restores the last synced tickets only while that snapshot is provably fresh: synced within the last 24 hours, and not stamped more than 5 minutes in the future. A snapshot with an unreadable or far-future sync time is discarded rather than shown as current — that usually means the device clock was wrong when it was saved; fix the date/time and let the board sync again. Small clock differences (under 5 minutes) are tolerated.
+- If the board restarts offline, it restores the last synced tickets only while that snapshot is provably fresh: synced within the last 24 hours, and not stamped more than 5 minutes in the future. A snapshot whose sync stamp is present but blank, not a string, unreadable, or far-future is discarded rather than shown as current — that usually means the device clock was wrong when it was saved; fix the date/time and let the board sync again. Small clock differences (under 5 minutes) are tolerated. Only a snapshot with no sync stamp at all (legacy state from before the stamp existed) still restores.
 
 ## Tables and reservations
 

@@ -20,6 +20,19 @@ use rusqlite::{Connection, params};
 use super::MULTIROW_CHUNK;
 use super::materialize::{LocationMaterialize, parse_location_item};
 
+/// Exact boolean from a stored SQLite integer, the `pg_bool` twin:
+/// rusqlite's bool conversion is `i != 0`, so a corrupt 2/-1 would
+/// snapshot as true while `= 1` gates treat the row inactive. The
+/// 20261229 CHECK refuses such rows at write; this refusal is defense
+/// in depth for tampered/restored material, naming the column.
+fn sqlite_bool(row: &rusqlite::Row<'_>, column: &'static str) -> rusqlite::Result<bool> {
+    foundation::boolean::exact(column, row.get(column)?).map_err(|e| {
+        rusqlite::Error::ToSqlConversionFailure(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
+        )
+    })
+}
+
 // ── Multi-row push fast path ────────────────────────────────────────────
 
 /// SQLite multi-row fast path for
@@ -383,11 +396,11 @@ pub(super) fn sqlite_snapshot_products(
         );
         m.insert(
             "track_serial".into(),
-            serde_json::json!(row.get::<_, bool>("track_serial")?),
+            serde_json::json!(sqlite_bool(row, "track_serial")?),
         );
         m.insert(
             "is_active".into(),
-            serde_json::json!(row.get::<_, bool>("is_active")?),
+            serde_json::json!(sqlite_bool(row, "is_active")?),
         );
         // Timestamps — always present.
         m.insert(
@@ -452,8 +465,8 @@ pub(super) fn sqlite_snapshot_tax_rates(
             "id": row.get::<_, String>("id")?,
             "name": row.get::<_, String>("name")?,
             "rate_bps": row.get::<_, i64>("rate_bps")?,
-            "is_default": row.get::<_, bool>("is_default")?,
-            "is_inclusive": row.get::<_, bool>("is_inclusive")?,
+            "is_default": sqlite_bool(row, "is_default")?,
+            "is_inclusive": sqlite_bool(row, "is_inclusive")?,
             "created_at": row.get::<_, Option<String>>("created_at")?,
             "updated_at": row.get::<_, Option<String>>("updated_at")?,
             "legal_entity_id": row.get::<_, Option<String>>("legal_entity_id")?,
@@ -490,7 +503,7 @@ pub(super) fn sqlite_snapshot_users(
             "username": row.get::<_, String>("username")?,
             "display_name": row.get::<_, String>("display_name")?,
             "role_id": row.get::<_, String>("role_id")?,
-            "is_active": row.get::<_, bool>("is_active")?,
+            "is_active": sqlite_bool(row, "is_active")?,
             "created_at": row.get::<_, Option<String>>("created_at")?,
             "updated_at": row.get::<_, Option<String>>("updated_at")?
         }))

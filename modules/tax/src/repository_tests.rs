@@ -201,8 +201,9 @@ fn get_and_list_project_every_column_unswapped() {
     );
 }
 
-/// Stored `is_default`/`is_inclusive` outside {0, 1} (no schema
-/// CHECK) must refuse, never project as true via `!= 0`:
+/// Stored `is_default`/`is_inclusive` outside {0, 1} (the 20261229
+/// CHECK refuses such a row at write, so this is tampered/restored
+/// material) must refuse, never project as true via `!= 0`:
 /// `is_inclusive` decides whether tax is extracted from or added
 /// to the price, and `is_default` disagrees with the SQL
 /// `is_default = 1` selectors elsewhere, so a corrupt 2/-1 would
@@ -212,6 +213,10 @@ fn non_boolean_tax_flags_refuse_on_get_and_list() {
     let conn = fresh();
     seed_tax_rate(&conn, "t-1", "VAT", 1100, false, true);
     let repo = TaxRepository::new(&conn);
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for field in ["is_default", "is_inclusive"] {
         for bad in [2_i64, -1] {
             conn.execute(
@@ -234,6 +239,8 @@ fn non_boolean_tax_flags_refuse_on_get_and_list() {
             );
         }
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     conn.execute(
         "UPDATE tax_rates SET is_default = 1, is_inclusive = 0 WHERE id = 't-1'",
         [],

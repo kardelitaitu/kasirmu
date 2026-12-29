@@ -1,0 +1,6 @@
+[plugin]
+name = "my-plugin"
+version = "1.0.0"
+
+[capabilities]
+scripts = ["s0.lua","s1.lua","s2.lua","s3.lua","s4.lua","s5.lua","s6.lua","s7.lua","s8.lua","s9.lua","s10.lua","s11.lua","s12.lua","s13.lua","s14.lua","s15.lua","s16.lua","s17.lua","s18.lua","s19.lua","s20.lua","s21.lua","s22.lua","s23.lua","s24.lua","s25.lua","s26.lua","s27.lua","s28.lua","s29.lua","s30.lua","s31.lua","s32.lua","s33.lua","s34.lua","s35.lua","s36.lua","s37.lua","s38.lua","s39.lua","s40.lua","s41.lua","s42.lua","s43.lua","s44.lua","s45.lua","s46.lua","s47.lua","s48.lua","s49.lua","s50.lua","s51.lua","s52.lua","s53.lua","s54.lua","s55.lua","s56.lua","s57.lua","s58.lua","s59.lua","s60.lua","s61.lua","s62.lua","s63.lua","s64.lua"]

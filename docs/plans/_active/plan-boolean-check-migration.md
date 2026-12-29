@@ -1,18 +1,28 @@
 # Boolean B: CHECK migration slice design
 
-Status: slices 1-2 landed 2026-12-29 (census baseline, verify-boolean-reads
-gate wired into gates.json / check.sh / dev-ci static-gates / pre-commit
-drift), plus exact `pg_bool` and sync-ingest BoolOrInt refusals. This plan
-is the ready-to-start design for slice 3 (CHECK migrations) and slice 4
-(re-bank). The migration was deliberately not half-landed in the census run:
-it rebuilds 21 tables and extends the PG generator, which deserves its own
-verified slice.
+Status: COMPLETE 2026-12-29, slices 1-4 landed. Slices 1-2: census
+baseline, verify-boolean-reads gate (gates.json / check.sh / dev-ci
+static-gates / pre-commit drift), exact `pg_bool` and sync-ingest BoolOrInt
+refusals. Slice 3 (`2ca895f24`, PG guard fix `68f1291cb`): generated
+migration `20261229_boolean_check_constraints.sql` rebuilds the 21 tables,
+24 columns CHECKed for 29/32 total, corrupt rows repaired fail-closed to 0
+logged in `boolean_repair_log` (schema surface 129 -> 130 tables, 49 named
+indexes recreated), PG convergence block in the generator; timing fixture
+0.419s (50k products / 10k users / 50k kds_orders, 110 repairs). Slice 4
+(`7fcf86130`): every stored-boolean projection converted to the
+`foundation::boolean` exact seam, refusals kept as defense in depth rather
+than removed. Current census: 32 boolean columns (29 CHECK, 0 pending-check,
+3 exempt priority-ordering), 10 baseline read entries / 12 sites (computed
+EXISTS/expression/PRAGMA only), 17 `exact_bool` calls. The sections below
+are the design as written before slices 3-4 landed; where execution
+deviated, the deviation is noted inline. Archiving to `docs/plans/_done/`
+is the remaining step.
 
 ## Census facts the design rests on
 
 - 32 boolean-shaped columns in the final migrated SQLite schema, PG twin in
-  parity: 5 already `CHECK (col IN (0, 1))`, 24 pending-check across 21
-  tables, 3 exempt priority-ordering integers (`kds_routing_rules.priority`,
+  parity. At design time: 5 already `CHECK (col IN (0, 1))`, 24 pending-check
+  across 21 tables, 3 exempt priority-ordering integers (`kds_routing_rules.priority`,
   `offline_queue.priority`, `outbox.priority`). `kds_orders.priority` is a
   boolean flag and is pending-check.
 - No TEXT and no nullable boolean columns: every pending column is
@@ -25,7 +35,8 @@ verified slice.
   `users`, `locations`, `terminals`), so rebuilds run under
   `PRAGMA defer_foreign_keys = ON` like the payments/product-type rebuild
   precedents.
-- 32 baselined projection read sites remain after the exact-door slice;
+- 31 baselined projection read sites (26 baseline entries) remained after the
+  exact-door slice (12 sites / 10 entries after slice 4);
   85 fail-closed `= 1` SQL reads and the exact helpers already agree with
   the repair ruling below.
 
@@ -104,6 +115,15 @@ sync/import/PG doors (foreign writers, pre-migration rows). The
 `!= 0` projections on now-CHECKed columns (pinned, dead_lettered) become
 safe but stay baselined until converted to the exact helper or deleted;
 return any freed core lines to the ceiling buffer, do not spend them.
+
+Landed as `7fcf86130` with two deviations from the paragraph above: no
+refusal arms were removed — every projection converted to the exact seam and
+the refusals stay as defense in depth for tampered/restored material and
+`PRAGMA ignore_check_constraints` writers — and the core ceiling rose by 6
+(db 31033 -> 31039, attributed to the `exact_bool_row` rusqlite adapter)
+rather than returning freed lines to the buffer. `boolean_repair_log`
+needed no `RLS_EXEMPT` entry: it carries no `tenant_id`, so it is not a
+tenant table.
 
 ## Risks
 

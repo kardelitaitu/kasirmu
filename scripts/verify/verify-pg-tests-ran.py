@@ -203,7 +203,16 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # -- the arms sit in crates/kasirmu-api, a tree the census already walks --
 # so this is population size, not scope, the silent channel still measures
 # 0, and the floor stays put.
-ARM_BASELINE = 179  # measured 2026-12-29 -- see the census history above
+# +2 measured 2026-12-29 (PR #182): per-file census at the 179 pin
+# vs HEAD attributes the whole delta to one file --
+# apps/cloud-server/tests/pg_init_reconciliation.rs 5 -> 7, the two
+# boolean CHECK cases added by 68f1291cb8 (the migrated-schema and
+# fresh-schema PG proofs), each with the loud eprintln! skip arm this
+# census counts. The file count holds at 33 and membership is unchanged
+# -- the arms sit in apps/cloud-server, a tree the census already walks
+# -- so this is population size, not scope, the silent channel still
+# measures 0, and the floor stays put.
+ARM_BASELINE = 181  # measured 2026-12-29 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.

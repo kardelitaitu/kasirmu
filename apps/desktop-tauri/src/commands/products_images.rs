@@ -50,6 +50,11 @@ use crate::state::AppState;
 
 pub use kasirmu_bridge::products_images::ProductImageDto;
 
+// A failed `app_cache_dir()` resolution degrades to `None`: refuse pre-ingest.
+fn require_media_root(root: Option<PathBuf>) -> Result<PathBuf, AppError> {
+    root.ok_or_else(|| AppError::Internal("resolving app cache dir: media root unavailable".into()))
+}
+
 // ── Command: set image ─────────────────────────────────────────────────
 
 /// Assign the image at `source_path` to `product_id` at `slot` (1..=5).
@@ -74,12 +79,7 @@ pub async fn products_set_image_scoped(
     app_handle: tauri::AppHandle,
 ) -> Result<String, AppError> {
     let ctx = state.bridge_ctx();
-    let image_root = ctx.media_cache_dir.clone().ok_or_else(|| {
-        // `bridge_ctx()` degrades a failed `app_cache_dir()` resolution to
-        // `None` (logging the underlying error there); surface the same
-        // error text the original pipeline reported.
-        AppError::Internal("resolving app cache dir: media root unavailable".into())
-    })?;
+    let image_root = require_media_root(ctx.media_cache_dir.clone())?;
     kasirmu_bridge::products_images::set_image_scoped(
         &ctx,
         &session_token,

@@ -74,8 +74,8 @@ impl<'a> TerminalRepository<'a> {
     ///
     /// A stored `is_active` outside {0, 1} refuses the lookup
     /// outright: every writer lands `i64::from(bool)` and the
-    /// schema carries no CHECK, so such a row is legacy/mirrored
-    /// material, and reading any nonzero as active would present
+    /// 20261229 CHECK refuses such a row at write, so one here is
+    /// tampered/restored material, and reading any nonzero as active would present
     /// — secret included — a terminal the exact-match eligibility
     /// gates (`is_active = 1`) treat as inactive.
     pub fn get_terminal(&self, id: &str) -> Result<Option<Terminal>, TerminalError> {
@@ -91,7 +91,9 @@ impl<'a> TerminalRepository<'a> {
                     name: row.get(1)?,
                     device_id: row.get(2)?,
                     terminal_secret: present_verbatim(row.get::<_, Option<String>>(3)?),
-                    is_active: is_active == 1,
+                    // Exact projection below, once the row is in hand:
+                    // a corrupt flag refuses the lookup, secret included.
+                    is_active: false,
                     last_seen_at: row.get(5)?,
                     metadata: row.get(6)?,
                     created_at: row.get(7)?,
@@ -105,12 +107,13 @@ impl<'a> TerminalRepository<'a> {
         };
         validate_identity_exact("device_id", &terminal.device_id)
             .map_err(terminal_identity_error)?;
-        if !matches!(is_active, 0 | 1) {
-            return Err(TerminalError::validation(
+        let mut terminal = terminal;
+        terminal.is_active = foundation::boolean::exact("is_active", is_active).map_err(|_| {
+            TerminalError::validation(
                 "is_active",
                 format!("terminal is_active must be 0 or 1, got {is_active}"),
-            ));
-        }
+            )
+        })?;
         Ok(Some(terminal))
     }
 }

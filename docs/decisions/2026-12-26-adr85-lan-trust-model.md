@@ -71,6 +71,8 @@ release another terminal's table lease or broadcast deltas under another termina
 id - but it can connect afresh and assert that id first. Initial impersonation inside
 the shop boundary is accepted residual risk, not a solved problem.
 
+On the desktop, replicated lease transitions are announced to the UI (`tables:lock-acquired` / `tables:lock-released`) only when the lease tracker accepts them: a refused acquire never shows the refused terminal as holder, and a non-holder release never clears the holder's conflict warning on screen. Refused transitions are warn-logged and announce nothing.
+
 **D4 - What a PSK holder can and cannot do.** Can: join the shop channel, receive
 broadcasts, push uplink events under its asserted identity, participate in leases and
 KDS flow. Cannot: read other tenants' data (the channel is one shop), reach security

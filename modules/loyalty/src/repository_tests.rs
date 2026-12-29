@@ -318,3 +318,128 @@ fn stored_negative_value_never_projects() {
     assert_eq!(card.initial_balance_minor, 0);
     assert_eq!(card.current_balance_minor, 0);
 }
+
+// ── Mutation pins: full projection, exact identity, error propagation ──
+//
+// A mutation sweep found survivors the roundtrips above could not see:
+// swapping updated_at/created_at (account) or issued_to/issue_date (gift
+// card) passed because no test asserted those fields with distinct
+// values; dropping trim() from the blank guards passed because the
+// stored blank row was keyed by '' while the whitespace probes matched
+// no row anyway; and trimming the lookup parameter passed because no
+// probe presented a padded real identity.
+
+#[test]
+fn account_projection_maps_every_column_to_its_own_field() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-proj", "Projection");
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points, tier_id, updated_at, created_at)
+         VALUES ('acct-proj', 'cust-proj', 111, 2222, NULL, '2026-02-02T00:00:00Z', '2025-01-01T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+    let acct = repo.get_account_by_customer("cust-proj").unwrap().unwrap();
+    assert_eq!(acct.id, "acct-proj");
+    assert_eq!(acct.customer_id, "cust-proj");
+    assert_eq!(acct.points, 111);
+    assert_eq!(acct.lifetime_points, 2222);
+    assert_eq!(acct.tier_id, None);
+    assert_eq!(acct.updated_at, "2026-02-02T00:00:00Z");
+    assert_eq!(acct.created_at, "2025-01-01T00:00:00Z");
+}
+
+#[test]
+fn gift_card_projection_maps_every_column_to_its_own_field() {
+    let conn = fresh();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, created_by, updated_at)
+         VALUES ('gc-proj', 'GC-PROJ', 9000, 4000, 'IDR', 'frozen', 'Projection Holder', '2025-03-03', '2027-04-04', NULL, '2026-05-05T00:00:00Z')",
+        [],
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+    let card = repo.get_gift_card_by_number("GC-PROJ").unwrap().unwrap();
+    assert_eq!(card.id, "gc-proj");
+    assert_eq!(card.card_number, "GC-PROJ");
+    assert_eq!(card.initial_balance_minor, 9000);
+    assert_eq!(card.current_balance_minor, 4000);
+    assert_eq!(card.currency, "IDR");
+    assert_eq!(card.status, "frozen");
+    assert_eq!(card.issued_to, "Projection Holder");
+    assert_eq!(card.issue_date, "2025-03-03");
+    assert_eq!(card.expiry_date.as_deref(), Some("2027-04-04"));
+    assert_eq!(card.created_by, None);
+    assert_eq!(card.updated_at, "2026-05-05T00:00:00Z");
+}
+
+// The blank guard must refuse whitespace identities even when a stored
+// row is itself keyed by whitespace (sync/import corruption): for a gift
+// card the number is the bearer credential, so resolving a whitespace
+// number would project a spendable balance to a caller who presented
+// effectively nothing.
+#[test]
+fn whitespace_keyed_rows_never_resolve() {
+    let conn = fresh();
+    seed_customer(&conn, "   ", "Whitespace");
+    seed_loyalty_account(&conn, "acct-ws", "   ", 888, 888);
+    seed_gift_card(&conn, "gc-ws", "   ", 60_000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(repo.get_account_by_customer("   ").unwrap().is_none());
+    assert!(repo.get_gift_card_by_number("   ").unwrap().is_none());
+}
+
+// Lookup is by exact identity: a padded presentation of a real customer
+// id or card number is a different identity and must not resolve, so a
+// caller cannot reach an account or a bearer balance through a
+// whitespace-wrapped credential the issuer never issued.
+#[test]
+fn padded_identity_never_resolves_the_real_row() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-exact", "Exact");
+    seed_loyalty_account(&conn, "acct-exact", "cust-exact", 500, 2000);
+    seed_gift_card(&conn, "gc-exact", "GC-EXACT", 50_000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    for probe in [" cust-exact", "cust-exact ", " cust-exact "] {
+        assert!(
+            repo.get_account_by_customer(probe).unwrap().is_none(),
+            "padded probe {probe:?} must not resolve the account"
+        );
+    }
+    for probe in [" GC-EXACT", "GC-EXACT ", " GC-EXACT "] {
+        assert!(
+            repo.get_gift_card_by_number(probe).unwrap().is_none(),
+            "padded probe {probe:?} must not resolve the card"
+        );
+    }
+}
+
+// A stored value that cannot be read as its column type is corruption
+// the caller must see as an error, never as "no account/card" — a
+// swallowed error would present a real balance as absent.
+#[test]
+fn unreadable_stored_value_propagates_as_error() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-corrupt", "Corrupt");
+    conn.execute(
+        "INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points) VALUES ('acct-corrupt', 'cust-corrupt', 'not-a-number', 10)",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-corrupt', 'GC-CORRUPT', 1000, 'not-a-number', 'IDR', 'active', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+    assert!(matches!(
+        repo.get_account_by_customer("cust-corrupt"),
+        Err(LoyaltyError::Db(_))
+    ));
+    assert!(matches!(
+        repo.get_gift_card_by_number("GC-CORRUPT"),
+        Err(LoyaltyError::Db(_))
+    ));
+}

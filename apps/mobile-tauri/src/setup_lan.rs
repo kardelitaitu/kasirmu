@@ -11,8 +11,59 @@ use crate::lan_backoff::{LAN_BACKOFF_BASE, reconnect_delay};
 use crate::lan_identity::load_or_create_noise_static;
 use crate::state::AppState;
 use foundation::identity::{crdt_batch_belongs_to_store, trimmed_identity};
-use platform_core::settings::LanPskState;
 use tauri::{Emitter, Manager};
+
+/// What a raw (untagged) LAN line asks the tablet UI to do.
+///
+/// The desktop forwarder serialises CourseFired / SaleCompleted
+/// verbatim, and neither payload carries its event name, so the old
+/// substring dispatch on the event-name string never
+/// fired for a genuine event -- and fired spuriously for any payload
+/// merely mentioning the string (a product name, a note). Classify by
+/// an explicit tag when a producer sends one, otherwise by the
+/// payload shape each producer actually emits; anything else,
+/// including malformed JSON, is Other and emits nothing.
+enum RawLanEvent {
+    CourseFired(serde_json::Value),
+    SaleCompleted,
+    Other,
+}
+
+fn classify_raw_lan_event(raw: &str) -> RawLanEvent {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return RawLanEvent::Other;
+    };
+    let Some(obj) = value.as_object() else {
+        return RawLanEvent::Other;
+    };
+    match obj
+        .get("type")
+        .or_else(|| obj.get("event"))
+        .and_then(|v| v.as_str())
+    {
+        Some("order.course_fired") => return RawLanEvent::CourseFired(value),
+        Some("sale.completed") => return RawLanEvent::SaleCompleted,
+        _ => {}
+    }
+    let non_blank = |key: &str| {
+        obj.get(key)
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    if !non_blank("sale_id") {
+        return RawLanEvent::Other;
+    }
+    if non_blank("course_id") && obj.get("items").is_some_and(|v| v.is_array()) {
+        return RawLanEvent::CourseFired(value);
+    }
+    if obj.get("line_items").is_some_and(|v| v.is_array())
+        && obj.get("total_minor").is_some_and(|v| v.is_number())
+        && non_blank("currency")
+    {
+        return RawLanEvent::SaleCompleted;
+    }
+    RawLanEvent::Other
+}
 
 pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_handle = app.handle().clone();
@@ -99,40 +150,26 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                 // the responder, so no pairing step provisions it.
                 let noise_static_secret_hex = load_or_create_noise_static(&db);
                 drop(db);
-                match psk {
-                    // MOBILE-LAN-PSK-CLEARTEXT-01: refuse the pass. Dialling
-                    // with `psk: None` would carry KDS, table and CRDT traffic
-                    // in cleartext off a credential that exists but cannot be
-                    // read — the desktop's bind guard answers the same failure
-                    // by refusing an external bind, and both sides must be loud.
-                    LanPskState::Unreadable => {
-                        if !unreadable_psk_logged {
-                            tracing::error!(
-                                "lan_client: the stored LAN pre-shared key exists but cannot be \
-                                 decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
-                                 so retrying would silently downgrade this keyed store LAN to an \
-                                 unauthenticated one. Re-enter or clear lan_server.psk."
-                            );
-                            unreadable_psk_logged = true;
-                        }
-                        None
-                    }
-                    psk => {
-                        unreadable_psk_logged = false;
-                        server_addr.map(|addr| kasirmu_lan::LanClientConfig {
-                            server_addr: addr,
-                            psk: match psk {
-                                LanPskState::Set(v) => Some(v),
-                                _ => None,
-                            },
-                            noise_static_secret_hex: noise_static_secret_hex.clone(),
-                            device_id: terminal_id,
-                            station_ids: vec![],
-                            want_queue: true,
-                            want_tables: true,
-                        })
-                    }
+                // The dial decision (fail-closed on an unreadable key,
+                // log-once per streak) lives in `lan_dial`, where it is
+                // testable; this loop only reads settings and logs.
+                let decision = crate::lan_dial::decide_lan_dial(
+                    server_addr,
+                    psk,
+                    terminal_id,
+                    noise_static_secret_hex,
+                    unreadable_psk_logged,
+                );
+                unreadable_psk_logged = decision.unreadable_psk_logged;
+                if decision.log_unreadable_psk {
+                    tracing::error!(
+                        "lan_client: the stored LAN pre-shared key exists but cannot be \
+                         decrypted — refusing to dial. A None PSK connects in CLEARTEXT, \
+                         so retrying would silently downgrade this keyed store LAN to an \
+                         unauthenticated one. Re-enter or clear lan_server.psk."
+                    );
                 }
+                decision.config
             } else {
                 None
             };
@@ -293,16 +330,16 @@ pub(crate) fn configure(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
                                 serde_json::to_value(&delta).unwrap_or_default(),
                             );
                         }
-                        kasirmu_lan::LanEvent::RawJson(raw) => {
-                            if raw.contains("order.course_fired") {
-                                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-                                    let _ = lan_app_handle.emit("kds:course-fired", &val);
-                                }
-                                crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
-                            } else if raw.contains("sale.completed") {
+                        kasirmu_lan::LanEvent::RawJson(raw) => match classify_raw_lan_event(&raw) {
+                            RawLanEvent::CourseFired(val) => {
+                                let _ = lan_app_handle.emit("kds:course-fired", &val);
                                 crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
                             }
-                        }
+                            RawLanEvent::SaleCompleted => {
+                                crate::ipc_specta::emit_kds_orders_changed(&lan_app_handle);
+                            }
+                            RawLanEvent::Other => {}
+                        },
                         kasirmu_lan::LanEvent::Discovery(discovery) => {
                             if let Some(queue) = discovery.active_queue {
                                 if let Some(state) = lan_app_handle.try_state::<AppState>() {

@@ -564,3 +564,219 @@ async fn pg_init_converges_legacy_boolean_flags_and_timestamptz_columns() {
     drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     drop_throwaway(&db_name).await;
 }
+
+/// Boolean B slice 3: a pre-existing PG database whose boolean columns
+/// carry no CHECK (the generation before 20261229) converges at init:
+/// corrupt rows repair fail-closed to 0 (logged via RAISE NOTICE in the
+/// generated block), the named constraint lands, and a second init is a
+/// no-op rather than a duplicate constraint.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_init_converges_boolean_check_constraints_and_repairs_corrupt_rows() {
+    let Some((client, db_name)) = empty_throwaway_db().await else {
+        eprintln!(
+            "SKIP: PostgreSQL unreachable — set OZ_TEST_PG_URL to run the boolean CHECK case"
+        );
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    // Pre-existing tables in the declared BIGINT generation but WITHOUT
+    // the boolean CHECKs, holding corrupt 2/-1 rows beside legit 1s.
+    client
+        .batch_execute(
+            "CREATE TABLE products (
+                 id TEXT PRIMARY KEY, sku TEXT NOT NULL, name TEXT NOT NULL,
+                 is_active BIGINT NOT NULL DEFAULT 1,
+                 track_serial BIGINT NOT NULL DEFAULT 0
+             );
+             INSERT INTO products (id, sku, name, is_active, track_serial) VALUES
+                 ('prod-corrupt', 'SKU-C', 'Corrupt', 2, -1),
+                 ('prod-legit', 'SKU-L', 'Legit', 1, 1);
+             CREATE TABLE locations (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL,
+                 is_primary BIGINT NOT NULL DEFAULT 0
+             );
+             INSERT INTO locations (id, name, is_primary) VALUES
+                 ('loc-corrupt', 'Corrupt', 2),
+                 ('loc-primary', 'Primary', 1);
+             CREATE TABLE tax_rates (
+                 id TEXT PRIMARY KEY, name TEXT NOT NULL, rate_bps BIGINT NOT NULL,
+                 is_default BIGINT NOT NULL DEFAULT 0,
+                 is_inclusive BIGINT NOT NULL DEFAULT 0,
+                 is_active BIGINT NOT NULL DEFAULT 1
+             );
+             INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, is_active) VALUES
+                 ('tax-corrupt', 'Corrupt', 500, -1, 2, 7),
+                 ('tax-default', 'Default', 500, 1, 0, 1);",
+        )
+        .await
+        .expect("seed pre-Boolean-B tables with corrupt boolean rows");
+
+    client
+        .batch_execute(kasirmu_core::migrations::PG_INIT)
+        .await
+        .expect("PG_INIT must converge boolean CHECKs on a pre-existing database");
+
+    // Corrupt rows repaired fail-closed to 0; legit 1s untouched.
+    let repaired: (i64, i64, i64, i64, i64, i64) = {
+        let row = client
+            .query_one(
+                "SELECT (SELECT is_active FROM products WHERE id = 'prod-corrupt'),
+                        (SELECT track_serial FROM products WHERE id = 'prod-corrupt'),
+                        (SELECT is_primary FROM locations WHERE id = 'loc-corrupt'),
+                        (SELECT is_default FROM tax_rates WHERE id = 'tax-corrupt'),
+                        (SELECT is_inclusive FROM tax_rates WHERE id = 'tax-corrupt'),
+                        (SELECT is_active FROM tax_rates WHERE id = 'tax-corrupt')",
+                &[],
+            )
+            .await
+            .expect("read repaired rows");
+        (
+            row.get(0),
+            row.get(1),
+            row.get(2),
+            row.get(3),
+            row.get(4),
+            row.get(5),
+        )
+    };
+    assert_eq!(repaired, (0, 0, 0, 0, 0, 0), "corrupt booleans repair to 0");
+    let legit: (i64, i64, i64) = {
+        let row = client
+            .query_one(
+                "SELECT (SELECT is_active FROM products WHERE id = 'prod-legit'),
+                        (SELECT is_primary FROM locations WHERE id = 'loc-primary'),
+                        (SELECT is_default FROM tax_rates WHERE id = 'tax-default')",
+                &[],
+            )
+            .await
+            .expect("read legit rows");
+        (row.get(0), row.get(1), row.get(2))
+    };
+    assert_eq!(legit, (1, 1, 1), "legit boolean 1s survive convergence");
+
+    // Named constraints landed exactly once per converged column.
+    let constraints: Vec<String> = client
+        .query(
+            "SELECT conname FROM pg_constraint
+              WHERE conname LIKE 'chk_%_boolean' ORDER BY conname",
+            &[],
+        )
+        .await
+        .expect("constraint query")
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    for expected in [
+        "chk_locations_is_primary_boolean",
+        "chk_products_is_active_boolean",
+        "chk_products_track_serial_boolean",
+        "chk_tax_rates_is_active_boolean",
+        "chk_tax_rates_is_default_boolean",
+        "chk_tax_rates_is_inclusive_boolean",
+    ] {
+        assert_eq!(
+            constraints.iter().filter(|c| *c == expected).count(),
+            1,
+            "{expected} must exist exactly once, got {constraints:?}"
+        );
+    }
+
+    // The CHECK now refuses corrupt writes, naming the constraint.
+    let err = client
+        .execute(
+            "UPDATE products SET is_active = 2 WHERE id = 'prod-legit'",
+            &[],
+        )
+        .await
+        .expect_err("CHECK must refuse is_active = 2 after convergence");
+    assert!(
+        err.to_string().contains("chk_products_is_active_boolean")
+            || format!("{err:?}").contains("chk_products_is_active_boolean"),
+        "refusal must name the constraint, got: {err}"
+    );
+
+    // The repair-log twin exists in PG (empty: PG repairs log via NOTICE).
+    let log_rows: i64 = client
+        .query_one("SELECT COUNT(*) FROM boolean_repair_log", &[])
+        .await
+        .expect("boolean_repair_log must exist in the PG twin")
+        .get(0);
+    assert_eq!(log_rows, 0);
+
+    // Idempotent: second init adds no duplicate constraint.
+    client
+        .batch_execute(kasirmu_core::migrations::PG_INIT)
+        .await
+        .expect("PG_INIT must be idempotent on the converged database");
+    let after: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM pg_constraint WHERE conname = 'chk_products_is_active_boolean'",
+            &[],
+        )
+        .await
+        .expect("constraint recount")
+        .get(0);
+    assert_eq!(after, 1, "second init must not duplicate the constraint");
+
+    eprintln!(
+        "PROVEN: PG boolean CHECK convergence repairs corrupt rows to 0, lands named constraints once, refuses 2, idempotent"
+    );
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway(&db_name).await;
+}
+
+/// Boolean B slice 3, fresh side: CREATE TABLE declares the CHECK
+/// unnamed, so the convergence guard must recognise that equivalent on
+/// the second boot instead of adding a duplicate named constraint.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_init_fresh_boolean_checks_do_not_duplicate_on_second_boot() {
+    let Some((client, db_name)) = empty_throwaway_db().await else {
+        eprintln!(
+            "SKIP: PostgreSQL unreachable — set OZ_TEST_PG_URL to run the fresh boolean CHECK case"
+        );
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    for boot in 1..=2 {
+        client
+            .batch_execute(kasirmu_core::migrations::PG_INIT)
+            .await
+            .unwrap_or_else(|e| panic!("PG_INIT boot {boot} on a fresh database: {e}"));
+    }
+    let named: i64 = client
+        .query_one(
+            "SELECT COUNT(*) FROM pg_constraint WHERE conname LIKE 'chk_%_boolean'",
+            &[],
+        )
+        .await
+        .expect("named constraint count")
+        .get(0);
+    assert_eq!(
+        named, 0,
+        "fresh databases carry the unnamed CREATE TABLE CHECK; convergence must not add named duplicates"
+    );
+    let err = client
+        .execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, is_active) VALUES ('p-bad', 'SKU-BAD', 'Bad', 100, 'IDR', 2)",
+            &[],
+        )
+        .await
+        .expect_err("fresh CHECK must refuse is_active = 2");
+    assert_eq!(
+        err.as_db_error().map(|e| e.code().code()),
+        Some("23514"),
+        "refusal must be check_violation (23514), got: {err:?}"
+    );
+
+    eprintln!("PROVEN: fresh PG boolean CHECKs survive second boot without named duplicates");
+    drop(client); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop_throwaway(&db_name).await;
+}

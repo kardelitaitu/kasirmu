@@ -809,9 +809,9 @@ impl TenantSubscription {
             return false;
         }
 
-        let grace_deadline = expiry + chrono::Duration::days(self.tier.offline_grace_days());
-
-        now <= grace_deadline
+        // Saturating: a max-adjacent expiry must not panic the verdict
+        // (LICENCE-GRACE-ADD-OVERFLOW-01).
+        now <= foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days())
     }
 
     /// A defensive default for tenants without a subscription row — Free
@@ -1137,7 +1137,8 @@ impl TenantSubscription {
         if now <= expiry {
             return SubscriptionLifecycleState::Active;
         }
-        if now <= expiry + chrono::Duration::days(self.tier.offline_grace_days()) {
+        if now <= foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days())
+        {
             return SubscriptionLifecycleState::Grace;
         }
         SubscriptionLifecycleState::Expired

@@ -118,8 +118,31 @@ fuzz_target!(|data: &[u8]| {
         // The seam's small limits are part of its contract: an Ok
         // result must respect them, and the header verdict must be
         // derived from the version, never claimed by the file.
+        // Every collection the seam caps, not just the two required
+        // ones: sales/customers/users/settings crossing the cap on an
+        // Ok result is the same bug as products crossing it, and the
+        // shared sale-lines budget is part of the same contract.
         assert!(payload.products.len() <= 4096, "row cap crossed on Ok");
         assert!(payload.categories.len() <= 4096, "row cap crossed on Ok");
+        for (collection, rows) in [
+            ("sales", &payload.sales),
+            ("customers", &payload.customers),
+            ("users", &payload.users),
+            ("settings", &payload.settings),
+        ] {
+            assert!(
+                rows.as_ref().map_or(0, Vec::len) <= 4096,
+                "{collection} row cap crossed on Ok"
+            );
+        }
+        let sale_lines: usize = payload
+            .sales
+            .iter()
+            .flatten()
+            .filter_map(|sale| sale.get("lines").and_then(|lines| lines.as_array()))
+            .map(Vec::len)
+            .sum();
+        assert!(sale_lines <= 4096, "sale-lines budget crossed on Ok");
         assert_eq!(
             header.header_authenticated,
             header.version >= 2,

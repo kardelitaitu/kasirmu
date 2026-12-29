@@ -80,6 +80,19 @@ use serde_json::Value;
 /// still reaches the arm's deserialiser and is reported as the malformed
 /// item it is.
 ///
+/// A side that is itself a `crdt_delta` envelope (an old row from
+/// before the conflict depth guard, or a peer that wrapped a merge
+/// twice) FLATTENS recursively, exactly as the conflict walk flattens
+/// it on re-merge: pushed verbatim, a nested hybrid side deserialised
+/// as just its own `{sku, delta}` and its inner deltas were silently
+/// dropped while the delivery receipted, and a plain nested side
+/// quarantined whole, losing its valid siblings too (measured
+/// 2026-12-29). Recursion depth is bounded by the JSON parser's own
+/// nesting limit, as in the conflict walk. Flattening also makes the
+/// ADR-78 effect key name the same union whether it arrives nested or
+/// flattened, so a replay in the other shape dedupes instead of
+/// double-applying.
+///
 /// A present but non-array `extra` REFUSES the whole envelope: the only
 /// producer (`resolve_stock_crdt`) writes `extra` as an array of surplus
 /// deltas, so any other shape is payload drift. Reading it as "no surplus"
@@ -89,25 +102,48 @@ use serde_json::Value;
 /// quarantines visibly instead of losing a stock movement.
 pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> {
     let is_envelope = payload.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta");
-    let mut out: Vec<Value> = Vec::new();
     if !is_envelope {
-        out.push(payload.clone());
-        return Ok(out);
+        return Ok(vec![payload.clone()]);
     }
+    let mut out: Vec<Value> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut push = |side: &Value, out: &mut Vec<Value>| {
-        // A null side carries nothing to apply; skipping it keeps a null from
-        // aborting the whole envelope (the arm's deserialiser would reject it).
-        if side.is_null() {
-            return;
-        }
-        if seen.insert(side.to_string()) {
-            out.push(side.clone());
-        }
-    };
+    collect_envelope_deltas(payload, &mut seen, &mut out)?;
+    Ok(out)
+}
+
+/// Push one envelope side onto `out`, flattening it first if it is
+/// itself an envelope (see `envelope_deltas`). Null sides carry
+/// nothing and are skipped at every level; exact duplicates collapse
+/// across levels, keeping first occurrence.
+fn push_envelope_side(
+    side: &Value,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), CoreError> {
+    if side.is_null() {
+        return Ok(());
+    }
+    if side.get("merge_type").and_then(|m| m.as_str()) == Some("crdt_delta") {
+        return collect_envelope_deltas(side, seen, out);
+    }
+    if seen.insert(side.to_string()) {
+        out.push(side.clone());
+    }
+    Ok(())
+}
+
+/// The slot walk for one envelope level: `local`, `remote`, each
+/// `extra` entry, legacy `local_extra` / `remote_extra`, then any
+/// residual top-level fields as one side. A non-array `extra` at any
+/// level refuses the whole envelope before any side lands.
+fn collect_envelope_deltas(
+    payload: &Value,
+    seen: &mut std::collections::HashSet<String>,
+    out: &mut Vec<Value>,
+) -> Result<(), CoreError> {
     for key in ["local", "remote"] {
         if let Some(side) = payload.get(key) {
-            push(side, &mut out);
+            push_envelope_side(side, seen, out)?;
         }
     }
     if let Some(extra) = payload.get("extra") {
@@ -119,7 +155,7 @@ pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> 
             });
         };
         for extra in extras {
-            push(extra, &mut out);
+            push_envelope_side(extra, seen, out)?;
         }
     }
     // Legacy keys, kept for rows written before `extra` existed. The
@@ -128,7 +164,7 @@ pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> 
     // delivery, losing the movement (measured 2026-12-29).
     for key in ["local_extra", "remote_extra"] {
         if let Some(side) = payload.get(key) {
-            push(side, &mut out);
+            push_envelope_side(side, seen, out)?;
         }
     }
     // Any other top-level field is preserved as one residual side
@@ -154,10 +190,10 @@ pub(super) fn envelope_deltas(payload: &Value) -> Result<Vec<Value>, CoreError> 
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         if !residual.is_empty() {
-            push(&Value::Object(residual), &mut out);
+            push_envelope_side(&Value::Object(residual), seen, out)?;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Canonical JSON for hashing: object keys sorted recursively, so key

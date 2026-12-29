@@ -463,6 +463,50 @@ impl ReportEmailBuilder {
             sections.push_str(r"</tbody></table>");
         }
 
+        // Weekly Revenue
+        if !bundle.weekly_revenue.is_empty() {
+            sections.push_str(r#"<h3 style="margin-top:24px;color:#1a1a2e;">Weekly Revenue</h3>"#);
+            sections.push_str(
+                r#"<table style="width:100%;border-collapse:collapse;margin-bottom:16px;">"#,
+            );
+            sections.push_str(r#"<thead><tr style="background:#f0f4f8;">"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:left;border-bottom:2px solid #d1d5db;font-size:13px;">Week Starting</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:right;border-bottom:2px solid #d1d5db;font-size:13px;">Total</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:right;border-bottom:2px solid #d1d5db;font-size:13px;">Sales</th>"#);
+            sections.push_str(r"</tr></thead><tbody>");
+            for row in &bundle.weekly_revenue {
+                sections.push_str(&format!(
+                    r#"<tr><td style="padding:6px 12px;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;font-variant-numeric:tabular-nums;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td></tr>"#,
+                    html_escape(&row.week_start),
+                    format_amount(row.total_minor, &row.currency),
+                    row.sale_count,
+                ));
+            }
+            sections.push_str(r"</tbody></table>");
+        }
+
+        // Monthly Revenue
+        if !bundle.monthly_revenue.is_empty() {
+            sections.push_str(r#"<h3 style="margin-top:24px;color:#1a1a2e;">Monthly Revenue</h3>"#);
+            sections.push_str(
+                r#"<table style="width:100%;border-collapse:collapse;margin-bottom:16px;">"#,
+            );
+            sections.push_str(r#"<thead><tr style="background:#f0f4f8;">"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:left;border-bottom:2px solid #d1d5db;font-size:13px;">Month</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:right;border-bottom:2px solid #d1d5db;font-size:13px;">Total</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:right;border-bottom:2px solid #d1d5db;font-size:13px;">Sales</th>"#);
+            sections.push_str(r"</tr></thead><tbody>");
+            for row in &bundle.monthly_revenue {
+                sections.push_str(&format!(
+                    r#"<tr><td style="padding:6px 12px;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;font-variant-numeric:tabular-nums;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #e5e7eb;font-size:13px;">{}</td></tr>"#,
+                    html_escape(&row.month),
+                    format_amount(row.total_minor, &row.currency),
+                    row.sale_count,
+                ));
+            }
+            sections.push_str(r"</tbody></table>");
+        }
+
         // Top Products
         if !bundle.top_products.is_empty() {
             sections.push_str(r#"<h3 style="margin-top:24px;color:#1a1a2e;">Top Products</h3>"#);
@@ -539,6 +583,37 @@ impl ReportEmailBuilder {
             sections.push_str(r"</tbody></table>");
         }
 
+        // Active Stock Alerts — the second section governed by the
+        // low_stock_alerts checkbox (filter_analytics_bundle clears both);
+        // without this block a checked section never reached the recipient.
+        if !bundle.active_stock_alerts.is_empty() {
+            sections.push_str(
+                r#"<h3 style="margin-top:24px;color:#991b1b;">⚠️ Active Stock Alerts</h3>"#,
+            );
+            sections.push_str(
+                r#"<table style="width:100%;border-collapse:collapse;margin-bottom:16px;">"#,
+            );
+            sections.push_str(r#"<thead><tr style="background:#fef2f2;">"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:left;border-bottom:2px solid #fecaca;font-size:13px;">Product</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:right;border-bottom:2px solid #fecaca;font-size:13px;">Stock</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:right;border-bottom:2px solid #fecaca;font-size:13px;">Threshold</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:left;border-bottom:2px solid #fecaca;font-size:13px;">Status</th>"#);
+            sections.push_str(r#"<th style="padding:8px 12px;text-align:left;border-bottom:2px solid #fecaca;font-size:13px;">Triggered</th>"#);
+            sections.push_str(r"</tr></thead><tbody>");
+            for row in &bundle.active_stock_alerts {
+                sections.push_str(&format!(
+                    r#"<tr><td style="padding:6px 12px;border-bottom:1px solid #fecaca;font-size:13px;">{} — {}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #fecaca;font-size:13px;font-weight:600;">{}</td><td style="padding:6px 12px;text-align:right;border-bottom:1px solid #fecaca;font-size:13px;">{}</td><td style="padding:6px 12px;border-bottom:1px solid #fecaca;font-size:13px;">{}</td><td style="padding:6px 12px;border-bottom:1px solid #fecaca;font-size:13px;">{}</td></tr>"#,
+                    html_escape(&row.product_sku),
+                    html_escape(&row.product_name),
+                    row.current_qty,
+                    row.threshold,
+                    html_escape(&row.status),
+                    html_escape(&row.triggered_at),
+                ));
+            }
+            sections.push_str(r"</tbody></table>");
+        }
+
         // Hourly Heatmap (compact summary)
         if !bundle.hourly_heatmap.is_empty() {
             sections.push_str(r#"<h3 style="margin-top:24px;color:#1a1a2e;">Hourly Activity</h3>"#);
@@ -609,6 +684,42 @@ Generated by kasir.mu v{}
             }
         }
 
+        // Weekly Revenue
+        if !bundle.weekly_revenue.is_empty() {
+            text.push_str("\nWEEKLY REVENUE\n");
+            text.push_str("--------------\n");
+            text.push_str(&format!(
+                "{:<14} {:>12} {:>6}\n",
+                "Period", "Amount", "Sales"
+            ));
+            for row in &bundle.weekly_revenue {
+                text.push_str(&format!(
+                    "{:<14} {:>12} {:>6}\n",
+                    row.week_start,
+                    format_amount(row.total_minor, &row.currency),
+                    row.sale_count,
+                ));
+            }
+        }
+
+        // Monthly Revenue
+        if !bundle.monthly_revenue.is_empty() {
+            text.push_str("\nMONTHLY REVENUE\n");
+            text.push_str("--------------\n");
+            text.push_str(&format!(
+                "{:<14} {:>12} {:>6}\n",
+                "Period", "Amount", "Sales"
+            ));
+            for row in &bundle.monthly_revenue {
+                text.push_str(&format!(
+                    "{:<14} {:>12} {:>6}\n",
+                    row.month,
+                    format_amount(row.total_minor, &row.currency),
+                    row.sale_count,
+                ));
+            }
+        }
+
         // Top Products
         if !bundle.top_products.is_empty() {
             text.push_str("\nTOP PRODUCTS\n");
@@ -669,6 +780,24 @@ Generated by kasir.mu v{}
                 text.push_str(&format!(
                     "  {} — {}: {} in stock (threshold: {})\n",
                     row.sku, row.name, row.current_qty, row.threshold,
+                ));
+            }
+        }
+
+        // Active Stock Alerts (see render_html: second section under the
+        // low_stock_alerts checkbox)
+        if !bundle.active_stock_alerts.is_empty() {
+            text.push_str("\n⚠️ ACTIVE STOCK ALERTS\n");
+            text.push_str("----------------------\n");
+            for row in &bundle.active_stock_alerts {
+                text.push_str(&format!(
+                    "  {} — {}: {} in stock (threshold: {}, status: {}, triggered: {})\n",
+                    row.product_sku,
+                    row.product_name,
+                    row.current_qty,
+                    row.threshold,
+                    row.status,
+                    row.triggered_at,
                 ));
             }
         }

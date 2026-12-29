@@ -659,6 +659,22 @@ pub const ALL: &[Migration] = &[
         id: "20261228_topology_read_grant.sql",
         sql: include_str!("../migrations/20261228_topology_read_grant.sql"),
     },
+    // Boolean B slice 3 (2026-12-29): CHECK (col IN (0, 1)) on the 24
+    // census pending-check boolean columns across 21 tables, generated
+    // by scripts/db/generate-boolean-check-migration.py from the final
+    // migrated schema (rebuild + 49 named indexes verbatim). Corrupt
+    // rows outside {0, 1} repair fail-closed to 0, logged in the new
+    // boolean_repair_log table (the schema surface pin moves by exactly
+    // that one table; no index or trigger). One-shot DB-03: the repair
+    // log is created without IF NOT EXISTS, so a drift re-apply fails
+    // closed instead of rebuilding from frozen DDL over later columns.
+    // The PG twin regenerates from final SQLite state, and the PG
+    // generator's boolean-CHECK convergence block repairs + constrains
+    // pre-existing PG databases. Appended at the registry tail.
+    Migration {
+        id: "20261229_boolean_check_constraints.sql",
+        sql: include_str!("../migrations/20261229_boolean_check_constraints.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

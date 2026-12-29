@@ -201,6 +201,195 @@ BEGIN
         EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'payments_new', 'payments');
     END IF;
 
+    -- 'edc_terminals_new' -> 'edc_terminals'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'edc_terminals_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'edc_terminals')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'edc_terminals_new', 'edc_terminals');
+    END IF;
+
+    -- 'fiscal_schemes_new' -> 'fiscal_schemes'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'fiscal_schemes_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'fiscal_schemes')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'fiscal_schemes_new', 'fiscal_schemes');
+    END IF;
+
+    -- 'inventory_locations_new' -> 'inventory_locations'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'inventory_locations_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'inventory_locations')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'inventory_locations_new', 'inventory_locations');
+    END IF;
+
+    -- 'kds_devices_new' -> 'kds_devices'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'kds_devices_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'kds_devices')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'kds_devices_new', 'kds_devices');
+    END IF;
+
+    -- 'kds_orders_new' -> 'kds_orders'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'kds_orders_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'kds_orders')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'kds_orders_new', 'kds_orders');
+    END IF;
+
+    -- 'kds_routing_rules_new' -> 'kds_routing_rules'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'kds_routing_rules_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'kds_routing_rules')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'kds_routing_rules_new', 'kds_routing_rules');
+    END IF;
+
+    -- 'local_payment_methods_new' -> 'local_payment_methods'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'local_payment_methods_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'local_payment_methods')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'local_payment_methods_new', 'local_payment_methods');
+    END IF;
+
+    -- 'locations_new' -> 'locations'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'locations_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'locations')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'locations_new', 'locations');
+    END IF;
+
+    -- 'modifiers_new' -> 'modifiers'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'modifiers_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'modifiers')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'modifiers_new', 'modifiers');
+    END IF;
+
+    -- 'payment_gateways_new' -> 'payment_gateways'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'payment_gateways_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'payment_gateways')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'payment_gateways_new', 'payment_gateways');
+    END IF;
+
+    -- 'product_bundles_new' -> 'product_bundles'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'product_bundles_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'product_bundles')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'product_bundles_new', 'product_bundles');
+    END IF;
+
+    -- 'product_variants_new' -> 'product_variants'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'product_variants_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'product_variants')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'product_variants_new', 'product_variants');
+    END IF;
+
+    -- 'products_new' -> 'products'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'products_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'products')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'products_new', 'products');
+    END IF;
+
+    -- 'promotions_new' -> 'promotions'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'promotions_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'promotions')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'promotions_new', 'promotions');
+    END IF;
+
+    -- 'stock_thresholds_new' -> 'stock_thresholds'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'stock_thresholds_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'stock_thresholds')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'stock_thresholds_new', 'stock_thresholds');
+    END IF;
+
+    -- 'tables_new' -> 'tables'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'tables_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'tables')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'tables_new', 'tables');
+    END IF;
+
+    -- 'tax_rates_new' -> 'tax_rates'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'tax_rates_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'tax_rates')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'tax_rates_new', 'tax_rates');
+    END IF;
+
+    -- 'terminal_feature_overrides_new' -> 'terminal_feature_overrides'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'terminal_feature_overrides_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'terminal_feature_overrides')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'terminal_feature_overrides_new', 'terminal_feature_overrides');
+    END IF;
+
+    -- 'terminals_new' -> 'terminals'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'terminals_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'terminals')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'terminals_new', 'terminals');
+    END IF;
+
+    -- 'user_workspace_instances_new' -> 'user_workspace_instances'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'user_workspace_instances_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'user_workspace_instances')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'user_workspace_instances_new', 'user_workspace_instances');
+    END IF;
+
+    -- 'users_new' -> 'users'   (20261229_boolean_check_constraints.sql)
+    IF EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'users_new')
+       AND NOT EXISTS (SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'users')
+    THEN
+        EXECUTE format('ALTER TABLE public.%I RENAME TO %I', 'users_new', 'users');
+    END IF;
+
     -- 'user_location_access'.'store_id' -> 'location_id'   (20260906_rename_store_to_location.sql)
     IF EXISTS (SELECT 1 FROM information_schema.columns
                 WHERE table_schema = 'public' AND table_name = 'user_location_access'
@@ -288,7 +477,9 @@ $oz_evolve$;
 --     already existing. On a fresh database it is a no-op and the
 --     CREATE TABLE statements below create everything.
 --   * It restores COLUMNS, TYPES and NOT NULL, never FOREIGN KEY /
---     PRIMARY KEY / UNIQUE / CHECK. Those can be unsatisfiable on legacy
+--     PRIMARY KEY / UNIQUE (boolean CHECKs converge in their own block
+--     below, after this one has made the columns BIGINT). Those can be
+--     unsatisfiable on legacy
 --     rows, and a failure here aborts the whole migration (batch_execute
 --     is one implicit transaction) — i.e. it would re-create the very
 --     outage this block exists to end. A migrated database therefore
@@ -346,13 +537,6 @@ BEGIN
             ('hardware_profiles', 'profile_json', 'TEXT', NULL::text, true),
             ('hardware_profiles', 'schema_version', 'BIGINT', '1', true),
             ('hardware_profiles', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('inventory_locations', 'id', 'TEXT', NULL::text, true),
-            ('inventory_locations', 'name', 'TEXT', NULL::text, true),
-            ('inventory_locations', 'type', 'TEXT', '''store''', true),
-            ('inventory_locations', 'description', 'TEXT', '''''', true),
-            ('inventory_locations', 'is_active', 'BIGINT', '1', true),
-            ('inventory_locations', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('inventory_locations', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('login_attempts', 'id', 'TEXT', NULL::text, true),
             ('login_attempts', 'username', 'TEXT', NULL::text, true),
             ('login_attempts', 'attempted_at', 'BIGINT', NULL::text, true),
@@ -394,22 +578,6 @@ BEGIN
             ('product_activity', 'event_type', 'TEXT', NULL::text, true),
             ('product_activity', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('product_activity', 'tenant_id', 'TEXT', '''default''', true),
-            ('promotions', 'id', 'TEXT', NULL::text, true),
-            ('promotions', 'name', 'TEXT', NULL::text, true),
-            ('promotions', 'description', 'TEXT', '''''', true),
-            ('promotions', 'promo_type', 'TEXT', NULL::text, true),
-            ('promotions', 'value_minor', 'BIGINT', '0', true),
-            ('promotions', 'min_qty', 'BIGINT', NULL::text, false),
-            ('promotions', 'trigger_sku', 'TEXT', NULL::text, false),
-            ('promotions', 'reward_sku', 'TEXT', NULL::text, false),
-            ('promotions', 'reward_qty', 'BIGINT', '1', false),
-            ('promotions', 'starts_at', 'TEXT', NULL::text, false),
-            ('promotions', 'ends_at', 'TEXT', NULL::text, false),
-            ('promotions', 'min_order_minor', 'BIGINT', '0', false),
-            ('promotions', 'category_id', 'TEXT', NULL::text, false),
-            ('promotions', 'active', 'BIGINT', '1', true),
-            ('promotions', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('promotions', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('roles', 'id', 'TEXT', NULL::text, true),
             ('roles', 'name', 'TEXT', NULL::text, true),
             ('roles', 'description', 'TEXT', '''''', true),
@@ -525,24 +693,6 @@ BEGIN
             ('media_assets', 'original_name', 'TEXT', NULL::text, false),
             ('media_assets', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('media_assets', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('edc_terminals', 'id', 'TEXT', NULL::text, true),
-            ('edc_terminals', 'tenant_id', 'TEXT', '''default''', true),
-            ('edc_terminals', 'name', 'TEXT', NULL::text, true),
-            ('edc_terminals', 'connection_type', 'TEXT', NULL::text, true),
-            ('edc_terminals', 'transport', 'TEXT', NULL::text, true),
-            ('edc_terminals', 'address', 'TEXT', NULL::text, true),
-            ('edc_terminals', 'vendor', 'TEXT', NULL::text, false),
-            ('edc_terminals', 'model', 'TEXT', NULL::text, false),
-            ('edc_terminals', 'is_active', 'BIGINT', '1', true),
-            ('edc_terminals', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('edc_terminals', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('payment_gateways', 'id', 'TEXT', NULL::text, true),
-            ('payment_gateways', 'tenant_id', 'TEXT', '''default''', true),
-            ('payment_gateways', 'name', 'TEXT', NULL::text, true),
-            ('payment_gateways', 'is_active', 'BIGINT', '1', true),
-            ('payment_gateways', 'config_json', 'TEXT', '''{}''', true),
-            ('payment_gateways', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('payment_gateways', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('payment_settlements', 'id', 'TEXT', NULL::text, true),
             ('payment_settlements', 'tenant_id', 'TEXT', '''default''', true),
             ('payment_settlements', 'gateway', 'TEXT', NULL::text, true),
@@ -643,16 +793,6 @@ BEGIN
             ('over_quota_markers', 'current', 'BIGINT', NULL::text, true),
             ('over_quota_markers', 'marked_at', 'TEXT', NULL::text, true),
             ('over_quota_markers', 'tenant_id', 'TEXT', '''default''', true),
-            ('local_payment_methods', 'id', 'TEXT', NULL::text, true),
-            ('local_payment_methods', 'tenant_id', 'TEXT', '''default''', true),
-            ('local_payment_methods', 'scope_type', 'TEXT', NULL::text, true),
-            ('local_payment_methods', 'scope_id', 'TEXT', NULL::text, true),
-            ('local_payment_methods', 'rail_code', 'TEXT', NULL::text, true),
-            ('local_payment_methods', 'label', 'TEXT', NULL::text, true),
-            ('local_payment_methods', 'is_enabled', 'BIGINT', '1', true),
-            ('local_payment_methods', 'parameters', 'TEXT', '''{}''', true),
-            ('local_payment_methods', 'created_at', 'TEXT', NULL::text, true),
-            ('local_payment_methods', 'updated_at', 'TEXT', NULL::text, true),
             ('receipt_formats', 'id', 'TEXT', NULL::text, true),
             ('receipt_formats', 'tenant_id', 'TEXT', '''default''', true),
             ('receipt_formats', 'scope_type', 'TEXT', NULL::text, true),
@@ -729,6 +869,63 @@ BEGIN
             ('shifts', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('shifts', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('shifts', 'total_payouts_minor', 'BIGINT', '0', true),
+            ('boolean_repair_log', 'id', 'BIGINT', NULL::text, true),
+            ('boolean_repair_log', 'table_name', 'TEXT', NULL::text, true),
+            ('boolean_repair_log', 'column_name', 'TEXT', NULL::text, true),
+            ('boolean_repair_log', 'row_id', 'TEXT', NULL::text, true),
+            ('boolean_repair_log', 'old_value', 'BIGINT', NULL::text, true),
+            ('boolean_repair_log', 'repaired_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('edc_terminals', 'id', 'TEXT', NULL::text, true),
+            ('edc_terminals', 'tenant_id', 'TEXT', '''default''', true),
+            ('edc_terminals', 'name', 'TEXT', NULL::text, true),
+            ('edc_terminals', 'connection_type', 'TEXT', NULL::text, true),
+            ('edc_terminals', 'transport', 'TEXT', NULL::text, true),
+            ('edc_terminals', 'address', 'TEXT', NULL::text, true),
+            ('edc_terminals', 'vendor', 'TEXT', NULL::text, false),
+            ('edc_terminals', 'model', 'TEXT', NULL::text, false),
+            ('edc_terminals', 'is_active', 'BIGINT', '1', true),
+            ('edc_terminals', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('edc_terminals', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('inventory_locations', 'id', 'TEXT', NULL::text, true),
+            ('inventory_locations', 'name', 'TEXT', NULL::text, true),
+            ('inventory_locations', 'type', 'TEXT', '''store''', true),
+            ('inventory_locations', 'description', 'TEXT', '''''', true),
+            ('inventory_locations', 'is_active', 'BIGINT', '1', true),
+            ('inventory_locations', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('inventory_locations', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('local_payment_methods', 'id', 'TEXT', NULL::text, true),
+            ('local_payment_methods', 'tenant_id', 'TEXT', '''default''', true),
+            ('local_payment_methods', 'scope_type', 'TEXT', NULL::text, true),
+            ('local_payment_methods', 'scope_id', 'TEXT', NULL::text, true),
+            ('local_payment_methods', 'rail_code', 'TEXT', NULL::text, true),
+            ('local_payment_methods', 'label', 'TEXT', NULL::text, true),
+            ('local_payment_methods', 'is_enabled', 'BIGINT', '1', true),
+            ('local_payment_methods', 'parameters', 'TEXT', '''{}''', true),
+            ('local_payment_methods', 'created_at', 'TEXT', NULL::text, true),
+            ('local_payment_methods', 'updated_at', 'TEXT', NULL::text, true),
+            ('payment_gateways', 'id', 'TEXT', NULL::text, true),
+            ('payment_gateways', 'tenant_id', 'TEXT', '''default''', true),
+            ('payment_gateways', 'name', 'TEXT', NULL::text, true),
+            ('payment_gateways', 'is_active', 'BIGINT', '1', true),
+            ('payment_gateways', 'config_json', 'TEXT', '''{}''', true),
+            ('payment_gateways', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('payment_gateways', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('promotions', 'id', 'TEXT', NULL::text, true),
+            ('promotions', 'name', 'TEXT', NULL::text, true),
+            ('promotions', 'description', 'TEXT', '''''', true),
+            ('promotions', 'promo_type', 'TEXT', NULL::text, true),
+            ('promotions', 'value_minor', 'BIGINT', '0', true),
+            ('promotions', 'min_qty', 'BIGINT', NULL::text, false),
+            ('promotions', 'trigger_sku', 'TEXT', NULL::text, false),
+            ('promotions', 'reward_sku', 'TEXT', NULL::text, false),
+            ('promotions', 'reward_qty', 'BIGINT', '1', false),
+            ('promotions', 'starts_at', 'TEXT', NULL::text, false),
+            ('promotions', 'ends_at', 'TEXT', NULL::text, false),
+            ('promotions', 'min_order_minor', 'BIGINT', '0', false),
+            ('promotions', 'category_id', 'TEXT', NULL::text, false),
+            ('promotions', 'active', 'BIGINT', '1', true),
+            ('promotions', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('promotions', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('exchange_rates', 'id', 'TEXT', NULL::text, true),
             ('exchange_rates', 'from_currency', 'TEXT', NULL::text, true),
             ('exchange_rates', 'to_currency', 'TEXT', NULL::text, true),
@@ -736,22 +933,6 @@ BEGIN
             ('exchange_rates', 'effective_date', 'TEXT', NULL::text, true),
             ('exchange_rates', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('exchange_rates', 'rate_millionths', 'BIGINT', '0', true),
-            ('active_carts', 'id', 'TEXT', NULL::text, true),
-            ('active_carts', 'cart_data', 'TEXT', NULL::text, true),
-            ('active_carts', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('active_carts', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('active_carts', 'deduction_location_id', 'TEXT', NULL::text, false),
-            ('active_carts', 'location_override_at', 'TEXT', NULL::text, false),
-            ('held_carts', 'id', 'TEXT', NULL::text, true),
-            ('held_carts', 'label', 'TEXT', NULL::text, true),
-            ('held_carts', 'cart_data', 'TEXT', NULL::text, true),
-            ('held_carts', 'item_count', 'BIGINT', '0', true),
-            ('held_carts', 'total_minor', 'BIGINT', '0', true),
-            ('held_carts', 'currency', 'TEXT', '''USD''', true),
-            ('held_carts', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('held_carts', 'bill_type', 'TEXT', '''hold''', true),
-            ('held_carts', 'customer_name', 'TEXT', NULL::text, false),
-            ('held_carts', 'deduction_location_id', 'TEXT', NULL::text, false),
             ('modifiers', 'id', 'TEXT', NULL::text, true),
             ('modifiers', 'group_id', 'TEXT', NULL::text, true),
             ('modifiers', 'name', 'TEXT', NULL::text, true),
@@ -831,6 +1012,26 @@ BEGIN
             ('media_thumbnails', 'height', 'BIGINT', NULL::text, true),
             ('media_thumbnails', 'size_bytes', 'BIGINT', '0', true),
             ('media_thumbnails', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('document_number_sequences', 'id', 'TEXT', NULL::text, true),
+            ('document_number_sequences', 'tenant_id', 'TEXT', '''default''', true),
+            ('document_number_sequences', 'legal_entity_id', 'TEXT', NULL::text, true),
+            ('document_number_sequences', 'document_kind', 'TEXT', NULL::text, true),
+            ('document_number_sequences', 'prefix', 'TEXT', '''''', true),
+            ('document_number_sequences', 'current_value', 'BIGINT', '0', true),
+            ('document_number_sequences', 'reset_period', 'TEXT', '''never''', true),
+            ('document_number_sequences', 'period_key', 'TEXT', '''''', true),
+            ('document_number_sequences', 'padding', 'BIGINT', '0', true),
+            ('document_number_sequences', 'created_at', 'TEXT', NULL::text, true),
+            ('document_number_sequences', 'updated_at', 'TEXT', NULL::text, true),
+            ('fiscal_schemes', 'id', 'TEXT', NULL::text, true),
+            ('fiscal_schemes', 'tenant_id', 'TEXT', '''default''', true),
+            ('fiscal_schemes', 'legal_entity_id', 'TEXT', NULL::text, true),
+            ('fiscal_schemes', 'scheme_code', 'TEXT', NULL::text, true),
+            ('fiscal_schemes', 'name', 'TEXT', NULL::text, true),
+            ('fiscal_schemes', 'parameters', 'TEXT', '''{}''', true),
+            ('fiscal_schemes', 'is_active', 'BIGINT', '1', true),
+            ('fiscal_schemes', 'created_at', 'TEXT', NULL::text, true),
+            ('fiscal_schemes', 'updated_at', 'TEXT', NULL::text, true),
             ('locations', 'id', 'TEXT', NULL::text, true),
             ('locations', 'name', 'TEXT', NULL::text, true),
             ('locations', 'address', 'TEXT', '''''', false),
@@ -845,26 +1046,6 @@ BEGIN
             ('locations', 'locale', 'TEXT', '''''', true),
             ('locations', 'ticket_prefix', 'TEXT', '''''', true),
             ('locations', 'index_id', 'BIGINT', NULL::text, false),
-            ('fiscal_schemes', 'id', 'TEXT', NULL::text, true),
-            ('fiscal_schemes', 'tenant_id', 'TEXT', '''default''', true),
-            ('fiscal_schemes', 'legal_entity_id', 'TEXT', NULL::text, true),
-            ('fiscal_schemes', 'scheme_code', 'TEXT', NULL::text, true),
-            ('fiscal_schemes', 'name', 'TEXT', NULL::text, true),
-            ('fiscal_schemes', 'parameters', 'TEXT', '''{}''', true),
-            ('fiscal_schemes', 'is_active', 'BIGINT', '1', true),
-            ('fiscal_schemes', 'created_at', 'TEXT', NULL::text, true),
-            ('fiscal_schemes', 'updated_at', 'TEXT', NULL::text, true),
-            ('document_number_sequences', 'id', 'TEXT', NULL::text, true),
-            ('document_number_sequences', 'tenant_id', 'TEXT', '''default''', true),
-            ('document_number_sequences', 'legal_entity_id', 'TEXT', NULL::text, true),
-            ('document_number_sequences', 'document_kind', 'TEXT', NULL::text, true),
-            ('document_number_sequences', 'prefix', 'TEXT', '''''', true),
-            ('document_number_sequences', 'current_value', 'BIGINT', '0', true),
-            ('document_number_sequences', 'reset_period', 'TEXT', '''never''', true),
-            ('document_number_sequences', 'period_key', 'TEXT', '''''', true),
-            ('document_number_sequences', 'padding', 'BIGINT', '0', true),
-            ('document_number_sequences', 'created_at', 'TEXT', NULL::text, true),
-            ('document_number_sequences', 'updated_at', 'TEXT', NULL::text, true),
             ('memo_revisions', 'id', 'TEXT', NULL::text, true),
             ('memo_revisions', 'memo_id', 'TEXT', NULL::text, true),
             ('memo_revisions', 'revision', 'BIGINT', NULL::text, true),
@@ -878,6 +1059,22 @@ BEGIN
             ('cash_payouts', 'amount_minor', 'BIGINT', NULL::text, true),
             ('cash_payouts', 'reason', 'TEXT', '''''', true),
             ('cash_payouts', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('active_carts', 'id', 'TEXT', NULL::text, true),
+            ('active_carts', 'cart_data', 'TEXT', NULL::text, true),
+            ('active_carts', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('active_carts', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('active_carts', 'deduction_location_id', 'TEXT', NULL::text, false),
+            ('active_carts', 'location_override_at', 'TEXT', NULL::text, false),
+            ('held_carts', 'id', 'TEXT', NULL::text, true),
+            ('held_carts', 'label', 'TEXT', NULL::text, true),
+            ('held_carts', 'cart_data', 'TEXT', NULL::text, true),
+            ('held_carts', 'item_count', 'BIGINT', '0', true),
+            ('held_carts', 'total_minor', 'BIGINT', '0', true),
+            ('held_carts', 'currency', 'TEXT', '''USD''', true),
+            ('held_carts', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('held_carts', 'bill_type', 'TEXT', '''hold''', true),
+            ('held_carts', 'customer_name', 'TEXT', NULL::text, false),
+            ('held_carts', 'deduction_location_id', 'TEXT', NULL::text, false),
             ('assignments', 'user_id', 'TEXT', NULL::text, true),
             ('assignments', 'role_id', 'TEXT', NULL::text, true),
             ('assignments', 'scope_mode', 'TEXT', '''global''', true),
@@ -931,20 +1128,6 @@ BEGIN
             ('customers', 'store_id', 'TEXT', NULL::text, false),
             ('customers', 'credit_limit_minor', 'BIGINT', NULL::text, false),
             ('customers', 'erased_at', 'TEXT', NULL::text, false),
-            ('terminals', 'id', 'TEXT', NULL::text, true),
-            ('terminals', 'name', 'TEXT', NULL::text, true),
-            ('terminals', 'device_id', 'TEXT', NULL::text, true),
-            ('terminals', 'terminal_secret', 'TEXT', NULL::text, false),
-            ('terminals', 'is_active', 'BIGINT', '1', true),
-            ('terminals', 'last_seen_at', 'TEXT', NULL::text, false),
-            ('terminals', 'metadata', 'TEXT', NULL::text, false),
-            ('terminals', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('terminals', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('terminals', 'bound_location_id', 'TEXT', NULL::text, false),
-            ('terminals', 'bound_instance_id', 'TEXT', NULL::text, false),
-            ('terminals', 'binding_signature', 'TEXT', NULL::text, false),
-            ('terminals', 'tenant_id', 'TEXT', '''default''', true),
-            ('terminals', 'index_id', 'BIGINT', NULL::text, false),
             ('user_location_access', 'user_id', 'TEXT', NULL::text, true),
             ('user_location_access', 'location_id', 'TEXT', NULL::text, true),
             ('user_location_access', 'access_level', 'TEXT', '''operator''', true),
@@ -965,20 +1148,6 @@ BEGIN
             ('memo_locations', 'memo_id', 'TEXT', NULL::text, true),
             ('memo_locations', 'location_id', 'TEXT', NULL::text, true),
             ('memo_locations', 'tenant_id', 'TEXT', '''default''', true),
-            ('tax_rates', 'id', 'TEXT', NULL::text, true),
-            ('tax_rates', 'name', 'TEXT', NULL::text, true),
-            ('tax_rates', 'rate_bps', 'BIGINT', NULL::text, true),
-            ('tax_rates', 'is_default', 'BIGINT', '0', true),
-            ('tax_rates', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('tax_rates', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('tax_rates', 'is_inclusive', 'BIGINT', '0', true),
-            ('tax_rates', 'tenant_id', 'TEXT', '''default''', true),
-            ('tax_rates', 'is_active', 'BIGINT', '1', true),
-            ('tax_rates', 'legal_entity_id', 'TEXT', NULL::text, false),
-            ('tax_rates', 'location_id', 'TEXT', NULL::text, false),
-            ('tax_rates', 'effective_from', 'TEXT', NULL::text, false),
-            ('tax_rates', 'effective_to', 'TEXT', NULL::text, false),
-            ('tax_rates', 'rounding_mode', 'TEXT', '''''', true),
             ('provisioning', 'terminal_id', 'TEXT', NULL::text, true),
             ('provisioning', 'tenant_id', 'TEXT', NULL::text, false),
             ('provisioning', 'location_id', 'TEXT', NULL::text, false),
@@ -1012,6 +1181,34 @@ BEGIN
             ('products', 'default_supplier_id', 'TEXT', NULL::text, false),
             ('products', 'popularity_score', 'DOUBLE PRECISION', '0', true),
             ('products', 'image_hash', 'TEXT', NULL::text, false),
+            ('tax_rates', 'id', 'TEXT', NULL::text, true),
+            ('tax_rates', 'name', 'TEXT', NULL::text, true),
+            ('tax_rates', 'rate_bps', 'BIGINT', NULL::text, true),
+            ('tax_rates', 'is_default', 'BIGINT', '0', true),
+            ('tax_rates', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('tax_rates', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('tax_rates', 'is_inclusive', 'BIGINT', '0', true),
+            ('tax_rates', 'tenant_id', 'TEXT', '''default''', true),
+            ('tax_rates', 'is_active', 'BIGINT', '1', true),
+            ('tax_rates', 'legal_entity_id', 'TEXT', NULL::text, false),
+            ('tax_rates', 'location_id', 'TEXT', NULL::text, false),
+            ('tax_rates', 'effective_from', 'TEXT', NULL::text, false),
+            ('tax_rates', 'effective_to', 'TEXT', NULL::text, false),
+            ('tax_rates', 'rounding_mode', 'TEXT', '''''', true),
+            ('terminals', 'id', 'TEXT', NULL::text, true),
+            ('terminals', 'name', 'TEXT', NULL::text, true),
+            ('terminals', 'device_id', 'TEXT', NULL::text, true),
+            ('terminals', 'terminal_secret', 'TEXT', NULL::text, false),
+            ('terminals', 'is_active', 'BIGINT', '1', true),
+            ('terminals', 'last_seen_at', 'TEXT', NULL::text, false),
+            ('terminals', 'metadata', 'TEXT', NULL::text, false),
+            ('terminals', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('terminals', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('terminals', 'bound_location_id', 'TEXT', NULL::text, false),
+            ('terminals', 'bound_instance_id', 'TEXT', NULL::text, false),
+            ('terminals', 'binding_signature', 'TEXT', NULL::text, false),
+            ('terminals', 'tenant_id', 'TEXT', '''default''', true),
+            ('terminals', 'index_id', 'BIGINT', NULL::text, false),
             ('assignment_branches', 'assignment_user_id', 'TEXT', NULL::text, true),
             ('assignment_branches', 'branch_id', 'TEXT', NULL::text, true),
             ('assignment_workspaces', 'assignment_user_id', 'TEXT', NULL::text, true),
@@ -1082,6 +1279,74 @@ BEGIN
             ('sales', 'faktur_pajak_nsfp', 'TEXT', NULL::text, false),
             ('sales', 'faktur_pajak_kode_transaksi', 'TEXT', '''01''', true),
             ('sales', 'faktur_pajak_status', 'TEXT', '''00''', true),
+            ('workspace_inventory_locations', 'id', 'TEXT', NULL::text, true),
+            ('workspace_inventory_locations', 'instance_id', 'TEXT', NULL::text, true),
+            ('workspace_inventory_locations', 'location_id', 'TEXT', NULL::text, true),
+            ('workspace_inventory_locations', 'is_primary', 'BIGINT', '0', true),
+            ('workspace_inventory_locations', 'allow_negative_stock', 'BIGINT', '0', true),
+            ('workspace_inventory_locations', 'sort_order', 'BIGINT', '0', true),
+            ('user_workspace_instances', 'user_id', 'TEXT', NULL::text, true),
+            ('user_workspace_instances', 'instance_id', 'TEXT', NULL::text, true),
+            ('user_workspace_instances', 'is_default', 'BIGINT', '0', true),
+            ('user_workspace_instances', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('inventory', 'product_id', 'TEXT', NULL::text, true),
+            ('inventory', 'qty', 'BIGINT', '0', true),
+            ('inventory', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('inventory', 'location_id', 'TEXT', '''01926b3a-0000-7000-8000-000000000001''', true),
+            ('product_modifier_groups', 'product_id', 'TEXT', NULL::text, true),
+            ('product_modifier_groups', 'group_id', 'TEXT', NULL::text, true),
+            ('product_recipes', 'id', 'TEXT', NULL::text, true),
+            ('product_recipes', 'parent_product_id', 'TEXT', NULL::text, true),
+            ('product_recipes', 'ingredient_product_id', 'TEXT', NULL::text, true),
+            ('product_recipes', 'quantity_required', 'BIGINT', NULL::text, true),
+            ('product_recipes', 'unit', 'TEXT', '''pcs''', true),
+            ('product_recipes', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_recipes', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('stock_summary', 'item_id', 'TEXT', NULL::text, true),
+            ('stock_summary', 'location_id', 'TEXT', '''01926b3a-0000-7000-8000-000000000001''', true),
+            ('stock_summary', 'qty', 'BIGINT', '0', true),
+            ('stock_summary', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_images', 'product_id', 'TEXT', NULL::text, true),
+            ('product_images', 'slot', 'BIGINT', NULL::text, true),
+            ('product_images', 'hash', 'TEXT', NULL::text, true),
+            ('product_images', 'position', 'BIGINT', '0', true),
+            ('product_images', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_bundles', 'id', 'TEXT', NULL::text, true),
+            ('product_bundles', 'bundle_sku', 'TEXT', NULL::text, true),
+            ('product_bundles', 'name', 'TEXT', NULL::text, true),
+            ('product_bundles', 'description', 'TEXT', '''''', true),
+            ('product_bundles', 'bundle_price_minor', 'BIGINT', NULL::text, false),
+            ('product_bundles', 'currency', 'TEXT', '''USD''', true),
+            ('product_bundles', 'active', 'BIGINT', '1', true),
+            ('product_bundles', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_bundles', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_bundles', 'tenant_id', 'TEXT', '''default''', true),
+            ('product_variants', 'id', 'TEXT', NULL::text, true),
+            ('product_variants', 'parent_sku', 'TEXT', NULL::text, true),
+            ('product_variants', 'name', 'TEXT', NULL::text, true),
+            ('product_variants', 'sku', 'TEXT', NULL::text, true),
+            ('product_variants', 'price_minor', 'BIGINT', NULL::text, false),
+            ('product_variants', 'currency', 'TEXT', NULL::text, false),
+            ('product_variants', 'barcode', 'TEXT', NULL::text, false),
+            ('product_variants', 'sort_order', 'BIGINT', '0', true),
+            ('product_variants', 'is_active', 'BIGINT', '1', true),
+            ('product_variants', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_variants', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_variants', 'tenant_id', 'TEXT', '''default''', true),
+            ('stock_thresholds', 'id', 'TEXT', NULL::text, true),
+            ('stock_thresholds', 'product_id', 'TEXT', NULL::text, true),
+            ('stock_thresholds', 'location_id', 'TEXT', NULL::text, false),
+            ('stock_thresholds', 'threshold', 'BIGINT', NULL::text, true),
+            ('stock_thresholds', 'enabled', 'BIGINT', '1', true),
+            ('stock_thresholds', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('stock_thresholds', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('category_taxes', 'category_id', 'TEXT', NULL::text, true),
+            ('category_taxes', 'tax_rate_id', 'TEXT', NULL::text, true),
+            ('category_taxes', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_taxes', 'product_sku', 'TEXT', NULL::text, true),
+            ('product_taxes', 'tax_rate_id', 'TEXT', NULL::text, true),
+            ('product_taxes', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('product_taxes', 'tenant_id', 'TEXT', '''default''', true),
             ('inventory_shifts', 'id', 'TEXT', NULL::text, true),
             ('inventory_shifts', 'user_id', 'TEXT', NULL::text, true),
             ('inventory_shifts', 'location_id', 'TEXT', NULL::text, true),
@@ -1108,24 +1373,10 @@ BEGIN
             ('stock_transfers', 'sent_at', 'TEXT', NULL::text, false),
             ('stock_transfers', 'received_at', 'TEXT', NULL::text, false),
             ('stock_transfers', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('terminal_feature_overrides', 'terminal_id', 'TEXT', NULL::text, true),
-            ('terminal_feature_overrides', 'feature', 'TEXT', NULL::text, true),
-            ('terminal_feature_overrides', 'enabled', 'BIGINT', '1', true),
-            ('terminal_feature_overrides', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('terminal_feature_overrides', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('terminal_profiles', 'terminal_id', 'TEXT', NULL::text, true),
             ('terminal_profiles', 'profile_type', 'TEXT', '''unrestricted''', true),
             ('terminal_profiles', 'locked_screen', 'TEXT', NULL::text, false),
             ('terminal_profiles', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('kds_devices', 'id', 'TEXT', NULL::text, true),
-            ('kds_devices', 'name', 'TEXT', NULL::text, true),
-            ('kds_devices', 'restaurant_pos_id', 'TEXT', NULL::text, true),
-            ('kds_devices', 'station_ids', 'TEXT', '''[]''', true),
-            ('kds_devices', 'is_active', 'BIGINT', '1', true),
-            ('kds_devices', 'last_seen_at', 'TEXT', NULL::text, false),
-            ('kds_devices', 'connection_status', 'TEXT', '''disconnected''', true),
-            ('kds_devices', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('kds_devices', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('memo_recipients', 'id', 'TEXT', NULL::text, true),
             ('memo_recipients', 'memo_id', 'TEXT', NULL::text, true),
             ('memo_recipients', 'terminal_id', 'TEXT', NULL::text, true),
@@ -1135,6 +1386,15 @@ BEGIN
             ('memo_recipients', 'acknowledged_at', 'TEXT', NULL::text, false),
             ('memo_recipients', 'acknowledged_by', 'TEXT', NULL::text, false),
             ('memo_recipients', 'tenant_id', 'TEXT', '''default''', true),
+            ('kds_devices', 'id', 'TEXT', NULL::text, true),
+            ('kds_devices', 'name', 'TEXT', NULL::text, true),
+            ('kds_devices', 'restaurant_pos_id', 'TEXT', NULL::text, true),
+            ('kds_devices', 'station_ids', 'TEXT', '''[]''', true),
+            ('kds_devices', 'is_active', 'BIGINT', '1', true),
+            ('kds_devices', 'last_seen_at', 'TEXT', NULL::text, false),
+            ('kds_devices', 'connection_status', 'TEXT', '''disconnected''', true),
+            ('kds_devices', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('kds_devices', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('kds_routing_rules', 'id', 'TEXT', NULL::text, true),
             ('kds_routing_rules', 'restaurant_pos_id', 'TEXT', NULL::text, true),
             ('kds_routing_rules', 'priority', 'BIGINT', NULL::text, true),
@@ -1144,74 +1404,11 @@ BEGIN
             ('kds_routing_rules', 'is_active', 'BIGINT', '1', true),
             ('kds_routing_rules', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('kds_routing_rules', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('user_workspace_instances', 'user_id', 'TEXT', NULL::text, true),
-            ('user_workspace_instances', 'instance_id', 'TEXT', NULL::text, true),
-            ('user_workspace_instances', 'is_default', 'BIGINT', '0', true),
-            ('user_workspace_instances', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('workspace_inventory_locations', 'id', 'TEXT', NULL::text, true),
-            ('workspace_inventory_locations', 'instance_id', 'TEXT', NULL::text, true),
-            ('workspace_inventory_locations', 'location_id', 'TEXT', NULL::text, true),
-            ('workspace_inventory_locations', 'is_primary', 'BIGINT', '0', true),
-            ('workspace_inventory_locations', 'allow_negative_stock', 'BIGINT', '0', true),
-            ('workspace_inventory_locations', 'sort_order', 'BIGINT', '0', true),
-            ('category_taxes', 'category_id', 'TEXT', NULL::text, true),
-            ('category_taxes', 'tax_rate_id', 'TEXT', NULL::text, true),
-            ('category_taxes', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('inventory', 'product_id', 'TEXT', NULL::text, true),
-            ('inventory', 'qty', 'BIGINT', '0', true),
-            ('inventory', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('inventory', 'location_id', 'TEXT', '''01926b3a-0000-7000-8000-000000000001''', true),
-            ('product_modifier_groups', 'product_id', 'TEXT', NULL::text, true),
-            ('product_modifier_groups', 'group_id', 'TEXT', NULL::text, true),
-            ('product_recipes', 'id', 'TEXT', NULL::text, true),
-            ('product_recipes', 'parent_product_id', 'TEXT', NULL::text, true),
-            ('product_recipes', 'ingredient_product_id', 'TEXT', NULL::text, true),
-            ('product_recipes', 'quantity_required', 'BIGINT', NULL::text, true),
-            ('product_recipes', 'unit', 'TEXT', '''pcs''', true),
-            ('product_recipes', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('product_recipes', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('stock_summary', 'item_id', 'TEXT', NULL::text, true),
-            ('stock_summary', 'location_id', 'TEXT', '''01926b3a-0000-7000-8000-000000000001''', true),
-            ('stock_summary', 'qty', 'BIGINT', '0', true),
-            ('stock_summary', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('stock_thresholds', 'id', 'TEXT', NULL::text, true),
-            ('stock_thresholds', 'product_id', 'TEXT', NULL::text, true),
-            ('stock_thresholds', 'location_id', 'TEXT', NULL::text, false),
-            ('stock_thresholds', 'threshold', 'BIGINT', NULL::text, true),
-            ('stock_thresholds', 'enabled', 'BIGINT', '1', true),
-            ('stock_thresholds', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('stock_thresholds', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('product_variants', 'id', 'TEXT', NULL::text, true),
-            ('product_variants', 'parent_sku', 'TEXT', NULL::text, true),
-            ('product_variants', 'name', 'TEXT', NULL::text, true),
-            ('product_variants', 'sku', 'TEXT', NULL::text, true),
-            ('product_variants', 'price_minor', 'BIGINT', NULL::text, false),
-            ('product_variants', 'currency', 'TEXT', NULL::text, false),
-            ('product_variants', 'barcode', 'TEXT', NULL::text, false),
-            ('product_variants', 'sort_order', 'BIGINT', '0', true),
-            ('product_variants', 'is_active', 'BIGINT', '1', true),
-            ('product_variants', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('product_variants', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('product_variants', 'tenant_id', 'TEXT', '''default''', true),
-            ('product_taxes', 'product_sku', 'TEXT', NULL::text, true),
-            ('product_taxes', 'tax_rate_id', 'TEXT', NULL::text, true),
-            ('product_taxes', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('product_taxes', 'tenant_id', 'TEXT', '''default''', true),
-            ('product_bundles', 'id', 'TEXT', NULL::text, true),
-            ('product_bundles', 'bundle_sku', 'TEXT', NULL::text, true),
-            ('product_bundles', 'name', 'TEXT', NULL::text, true),
-            ('product_bundles', 'description', 'TEXT', '''''', true),
-            ('product_bundles', 'bundle_price_minor', 'BIGINT', NULL::text, false),
-            ('product_bundles', 'currency', 'TEXT', '''USD''', true),
-            ('product_bundles', 'active', 'BIGINT', '1', true),
-            ('product_bundles', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('product_bundles', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('product_bundles', 'tenant_id', 'TEXT', '''default''', true),
-            ('product_images', 'product_id', 'TEXT', NULL::text, true),
-            ('product_images', 'slot', 'BIGINT', NULL::text, true),
-            ('product_images', 'hash', 'TEXT', NULL::text, true),
-            ('product_images', 'position', 'BIGINT', '0', true),
-            ('product_images', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('terminal_feature_overrides', 'terminal_id', 'TEXT', NULL::text, true),
+            ('terminal_feature_overrides', 'feature', 'TEXT', NULL::text, true),
+            ('terminal_feature_overrides', 'enabled', 'BIGINT', '1', true),
+            ('terminal_feature_overrides', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('terminal_feature_overrides', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('payable_payments', 'id', 'TEXT', NULL::text, true),
             ('payable_payments', 'tenant_id', 'TEXT', NULL::text, true),
             ('payable_payments', 'payable_id', 'TEXT', NULL::text, true),
@@ -1229,27 +1426,6 @@ BEGIN
             ('gift_card_transactions', 'balance_after_minor', 'BIGINT', NULL::text, true),
             ('gift_card_transactions', 'notes', 'TEXT', '''''', true),
             ('gift_card_transactions', 'created_at', 'TEXT', NULL::text, true),
-            ('kds_orders', 'id', 'TEXT', NULL::text, true),
-            ('kds_orders', 'sale_id', 'TEXT', NULL::text, true),
-            ('kds_orders', 'status', 'TEXT', '''pending''', true),
-            ('kds_orders', 'items_summary', 'TEXT', '''''', true),
-            ('kds_orders', 'item_count', 'BIGINT', '0', true),
-            ('kds_orders', 'display_number', 'BIGINT', NULL::text, false),
-            ('kds_orders', 'received_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('kds_orders', 'started_at', 'TEXT', NULL::text, false),
-            ('kds_orders', 'ready_at', 'TEXT', NULL::text, false),
-            ('kds_orders', 'served_at', 'TEXT', NULL::text, false),
-            ('kds_orders', 'prep_time_seconds', 'BIGINT', '0', false),
-            ('kds_orders', 'notes', 'TEXT', '''''', true),
-            ('kds_orders', 'store_id', 'TEXT', NULL::text, false),
-            ('kds_orders', 'kitchen_zone', 'TEXT', NULL::text, false),
-            ('kds_orders', 'table_number', 'TEXT', NULL::text, false),
-            ('kds_orders', 'priority', 'BIGINT', '0', true),
-            ('kds_orders', 'target_instance_id', 'TEXT', NULL::text, false),
-            ('kds_orders', 'restaurant_pos_id', 'TEXT', NULL::text, false),
-            ('kds_orders', 'acked_by_device', 'TEXT', NULL::text, false),
-            ('kds_orders', 'acked_at', 'TEXT', NULL::text, false),
-            ('kds_orders', 'ticket_prefix', 'TEXT', '''''', true),
             ('loyalty_transactions', 'id', 'TEXT', NULL::text, true),
             ('loyalty_transactions', 'account_id', 'TEXT', NULL::text, true),
             ('loyalty_transactions', 'sale_id', 'TEXT', NULL::text, false),
@@ -1296,21 +1472,6 @@ BEGIN
             ('sale_lines', 'product_id', 'TEXT', NULL::text, false),
             ('sale_lines', 'product_name', 'TEXT', NULL::text, false),
             ('sale_lines', 'category_id', 'TEXT', NULL::text, false),
-            ('tables', 'id', 'TEXT', NULL::text, true),
-            ('tables', 'name', 'TEXT', NULL::text, true),
-            ('tables', 'capacity', 'BIGINT', '4', true),
-            ('tables', 'pos_x', 'DOUBLE PRECISION', '0', true),
-            ('tables', 'pos_y', 'DOUBLE PRECISION', '0', true),
-            ('tables', 'shape', 'TEXT', '''circle''', true),
-            ('tables', 'width', 'DOUBLE PRECISION', '10', true),
-            ('tables', 'height', 'DOUBLE PRECISION', '10', true),
-            ('tables', 'status', 'TEXT', '''available''', true),
-            ('tables', 'active_sale_id', 'TEXT', NULL::text, false),
-            ('tables', 'section', 'TEXT', '''''', true),
-            ('tables', 'active', 'BIGINT', '1', true),
-            ('tables', 'sort_order', 'BIGINT', '0', true),
-            ('tables', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('tables', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('receivables', 'id', 'TEXT', NULL::text, true),
             ('receivables', 'tenant_id', 'TEXT', NULL::text, true),
             ('receivables', 'customer_id', 'TEXT', NULL::text, true),
@@ -1339,6 +1500,59 @@ BEGIN
             ('payments', 'settled_at', 'TEXT', NULL::text, false),
             ('payments', 'settled_by', 'TEXT', NULL::text, false),
             ('payments', 'idempotency_key', 'TEXT', NULL::text, false),
+            ('kds_orders', 'id', 'TEXT', NULL::text, true),
+            ('kds_orders', 'sale_id', 'TEXT', NULL::text, true),
+            ('kds_orders', 'status', 'TEXT', '''pending''', true),
+            ('kds_orders', 'items_summary', 'TEXT', '''''', true),
+            ('kds_orders', 'item_count', 'BIGINT', '0', true),
+            ('kds_orders', 'display_number', 'BIGINT', NULL::text, false),
+            ('kds_orders', 'received_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('kds_orders', 'started_at', 'TEXT', NULL::text, false),
+            ('kds_orders', 'ready_at', 'TEXT', NULL::text, false),
+            ('kds_orders', 'served_at', 'TEXT', NULL::text, false),
+            ('kds_orders', 'prep_time_seconds', 'BIGINT', '0', false),
+            ('kds_orders', 'notes', 'TEXT', '''''', true),
+            ('kds_orders', 'store_id', 'TEXT', NULL::text, false),
+            ('kds_orders', 'kitchen_zone', 'TEXT', NULL::text, false),
+            ('kds_orders', 'table_number', 'TEXT', NULL::text, false),
+            ('kds_orders', 'priority', 'BIGINT', '0', true),
+            ('kds_orders', 'target_instance_id', 'TEXT', NULL::text, false),
+            ('kds_orders', 'restaurant_pos_id', 'TEXT', NULL::text, false),
+            ('kds_orders', 'acked_by_device', 'TEXT', NULL::text, false),
+            ('kds_orders', 'acked_at', 'TEXT', NULL::text, false),
+            ('kds_orders', 'ticket_prefix', 'TEXT', '''''', true),
+            ('tables', 'id', 'TEXT', NULL::text, true),
+            ('tables', 'name', 'TEXT', NULL::text, true),
+            ('tables', 'capacity', 'BIGINT', '4', true),
+            ('tables', 'pos_x', 'DOUBLE PRECISION', '0', true),
+            ('tables', 'pos_y', 'DOUBLE PRECISION', '0', true),
+            ('tables', 'shape', 'TEXT', '''circle''', true),
+            ('tables', 'width', 'DOUBLE PRECISION', '10', true),
+            ('tables', 'height', 'DOUBLE PRECISION', '10', true),
+            ('tables', 'status', 'TEXT', '''available''', true),
+            ('tables', 'active_sale_id', 'TEXT', NULL::text, false),
+            ('tables', 'section', 'TEXT', '''''', true),
+            ('tables', 'active', 'BIGINT', '1', true),
+            ('tables', 'sort_order', 'BIGINT', '0', true),
+            ('tables', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('tables', 'updated_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('bundle_items', 'id', 'TEXT', NULL::text, true),
+            ('bundle_items', 'bundle_id', 'TEXT', NULL::text, true),
+            ('bundle_items', 'sku', 'TEXT', NULL::text, true),
+            ('bundle_items', 'qty', 'BIGINT', '1', true),
+            ('bundle_items', 'unit_price_minor', 'BIGINT', NULL::text, false),
+            ('bundle_items', 'tenant_id', 'TEXT', '''default''', true),
+            ('stock_alert_events', 'id', 'TEXT', NULL::text, true),
+            ('stock_alert_events', 'threshold_id', 'TEXT', NULL::text, true),
+            ('stock_alert_events', 'product_id', 'TEXT', NULL::text, true),
+            ('stock_alert_events', 'location_id', 'TEXT', NULL::text, false),
+            ('stock_alert_events', 'current_qty', 'BIGINT', NULL::text, true),
+            ('stock_alert_events', 'threshold', 'BIGINT', NULL::text, true),
+            ('stock_alert_events', 'status', 'TEXT', '''active''', true),
+            ('stock_alert_events', 'triggered_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('stock_alert_events', 'acknowledged_at', 'TEXT', NULL::text, false),
+            ('stock_alert_events', 'acknowledged_by', 'TEXT', NULL::text, false),
+            ('stock_alert_events', 'resolved_at', 'TEXT', NULL::text, false),
             ('inventory_transactions', 'id', 'TEXT', NULL::text, true),
             ('inventory_transactions', 'type', 'TEXT', NULL::text, true),
             ('inventory_transactions', 'location_id', 'TEXT', NULL::text, true),
@@ -1354,41 +1568,6 @@ BEGIN
             ('stock_transfer_lines', 'product_name', 'TEXT', '''''', true),
             ('stock_transfer_lines', 'qty', 'BIGINT', NULL::text, true),
             ('stock_transfer_lines', 'received_qty', 'BIGINT', '0', true),
-            ('stock_alert_events', 'id', 'TEXT', NULL::text, true),
-            ('stock_alert_events', 'threshold_id', 'TEXT', NULL::text, true),
-            ('stock_alert_events', 'product_id', 'TEXT', NULL::text, true),
-            ('stock_alert_events', 'location_id', 'TEXT', NULL::text, false),
-            ('stock_alert_events', 'current_qty', 'BIGINT', NULL::text, true),
-            ('stock_alert_events', 'threshold', 'BIGINT', NULL::text, true),
-            ('stock_alert_events', 'status', 'TEXT', '''active''', true),
-            ('stock_alert_events', 'triggered_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('stock_alert_events', 'acknowledged_at', 'TEXT', NULL::text, false),
-            ('stock_alert_events', 'acknowledged_by', 'TEXT', NULL::text, false),
-            ('stock_alert_events', 'resolved_at', 'TEXT', NULL::text, false),
-            ('bundle_items', 'id', 'TEXT', NULL::text, true),
-            ('bundle_items', 'bundle_id', 'TEXT', NULL::text, true),
-            ('bundle_items', 'sku', 'TEXT', NULL::text, true),
-            ('bundle_items', 'qty', 'BIGINT', '1', true),
-            ('bundle_items', 'unit_price_minor', 'BIGINT', NULL::text, false),
-            ('bundle_items', 'tenant_id', 'TEXT', '''default''', true),
-            ('kds_line_items', 'id', 'TEXT', NULL::text, true),
-            ('kds_line_items', 'kds_order_id', 'TEXT', NULL::text, true),
-            ('kds_line_items', 'sku', 'TEXT', NULL::text, true),
-            ('kds_line_items', 'display_name', 'TEXT', NULL::text, true),
-            ('kds_line_items', 'qty', 'BIGINT', NULL::text, true),
-            ('kds_line_items', 'course', 'TEXT', NULL::text, false),
-            ('kds_line_items', 'modifiers_json', 'TEXT', NULL::text, false),
-            ('kds_line_items', 'line_position', 'BIGINT', '0', true),
-            ('kds_line_items', 'item_status', 'TEXT', '''pending''', true),
-            ('kds_line_items', 'started_at', 'TEXT', NULL::text, false),
-            ('kds_line_items', 'ready_at', 'TEXT', NULL::text, false),
-            ('kds_line_items', 'served_at', 'TEXT', NULL::text, false),
-            ('kds_line_items', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('kds_line_items', 'restaurant_pos_id', 'TEXT', NULL::text, false),
-            ('kds_order_targets', 'kds_order_id', 'TEXT', NULL::text, true),
-            ('kds_order_targets', 'target_instance_id', 'TEXT', NULL::text, true),
-            ('kds_order_targets', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
-            ('kds_order_targets', 'restaurant_pos_id', 'TEXT', NULL::text, false),
             ('refund_lines', 'id', 'TEXT', NULL::text, true),
             ('refund_lines', 'refund_id', 'TEXT', NULL::text, true),
             ('refund_lines', 'sale_line_id', 'TEXT', NULL::text, true),
@@ -1407,6 +1586,24 @@ BEGIN
             ('receivable_payments', 'paid_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
             ('receivable_payments', 'recorded_by', 'TEXT', NULL::text, false),
             ('receivable_payments', 'note', 'TEXT', '''''', true),
+            ('kds_line_items', 'id', 'TEXT', NULL::text, true),
+            ('kds_line_items', 'kds_order_id', 'TEXT', NULL::text, true),
+            ('kds_line_items', 'sku', 'TEXT', NULL::text, true),
+            ('kds_line_items', 'display_name', 'TEXT', NULL::text, true),
+            ('kds_line_items', 'qty', 'BIGINT', NULL::text, true),
+            ('kds_line_items', 'course', 'TEXT', NULL::text, false),
+            ('kds_line_items', 'modifiers_json', 'TEXT', NULL::text, false),
+            ('kds_line_items', 'line_position', 'BIGINT', '0', true),
+            ('kds_line_items', 'item_status', 'TEXT', '''pending''', true),
+            ('kds_line_items', 'started_at', 'TEXT', NULL::text, false),
+            ('kds_line_items', 'ready_at', 'TEXT', NULL::text, false),
+            ('kds_line_items', 'served_at', 'TEXT', NULL::text, false),
+            ('kds_line_items', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('kds_line_items', 'restaurant_pos_id', 'TEXT', NULL::text, false),
+            ('kds_order_targets', 'kds_order_id', 'TEXT', NULL::text, true),
+            ('kds_order_targets', 'target_instance_id', 'TEXT', NULL::text, true),
+            ('kds_order_targets', 'created_at', 'TEXT', 'to_char(now() AT TIME ZONE ''UTC'', ''YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'')', true),
+            ('kds_order_targets', 'restaurant_pos_id', 'TEXT', NULL::text, false),
             ('inventory_transaction_lines', 'id', 'TEXT', NULL::text, true),
             ('inventory_transaction_lines', 'transaction_id', 'TEXT', NULL::text, true),
             ('inventory_transaction_lines', 'sku', 'TEXT', NULL::text, true),
@@ -1548,6 +1745,1060 @@ BEGIN
 END
 $oz_reconcile$;
 
+-- ── Boolean CHECK convergence for pre-existing databases ───────────
+-- CREATE TABLE IF NOT EXISTS is inert for constraints: a database
+-- created before Boolean B keeps boolean columns without their
+-- CHECK (col IN (0, 1)) forever. Per column, when the table
+-- exists and no equivalent CHECK does: log each corrupt row
+-- (RAISE NOTICE), repair it fail-closed to 0, add the named
+-- constraint chk_<table>_<column>_boolean. Fresh databases skip
+-- every block (tables absent) and get the CHECK from CREATE
+-- TABLE; converged databases skip the repair scan.
+
+-- edc_terminals.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.edc_terminals') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'edc_terminals'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'edc_terminals'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.edc_terminals WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: edc_terminals.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.edc_terminals SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.edc_terminals
+            ADD CONSTRAINT chk_edc_terminals_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- fiscal_schemes.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.fiscal_schemes') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'fiscal_schemes'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'fiscal_schemes'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.fiscal_schemes WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: fiscal_schemes.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.fiscal_schemes SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.fiscal_schemes
+            ADD CONSTRAINT chk_fiscal_schemes_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- inventory_locations.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.inventory_locations') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'inventory_locations'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'inventory_locations'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.inventory_locations WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: inventory_locations.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.inventory_locations SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.inventory_locations
+            ADD CONSTRAINT chk_inventory_locations_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- kds_devices.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.kds_devices') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'kds_devices'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'kds_devices'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.kds_devices WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: kds_devices.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.kds_devices SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.kds_devices
+            ADD CONSTRAINT chk_kds_devices_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- kds_orders.priority
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.kds_orders') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'kds_orders'
+                      AND column_name = 'priority')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'priority'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'kds_orders'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, priority AS old_value
+                   FROM public.kds_orders WHERE priority NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: kds_orders.priority row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.kds_orders SET priority = 0 WHERE priority NOT IN (0, 1);
+        ALTER TABLE public.kds_orders
+            ADD CONSTRAINT chk_kds_orders_priority_boolean CHECK (priority IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- kds_routing_rules.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.kds_routing_rules') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'kds_routing_rules'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'kds_routing_rules'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.kds_routing_rules WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: kds_routing_rules.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.kds_routing_rules SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.kds_routing_rules
+            ADD CONSTRAINT chk_kds_routing_rules_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- local_payment_methods.is_enabled
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.local_payment_methods') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'local_payment_methods'
+                      AND column_name = 'is_enabled')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_enabled'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'local_payment_methods'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_enabled AS old_value
+                   FROM public.local_payment_methods WHERE is_enabled NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: local_payment_methods.is_enabled row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.local_payment_methods SET is_enabled = 0 WHERE is_enabled NOT IN (0, 1);
+        ALTER TABLE public.local_payment_methods
+            ADD CONSTRAINT chk_local_payment_methods_is_enabled_boolean CHECK (is_enabled IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- locations.is_primary
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.locations') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'locations'
+                      AND column_name = 'is_primary')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_primary'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'locations'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_primary AS old_value
+                   FROM public.locations WHERE is_primary NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: locations.is_primary row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.locations SET is_primary = 0 WHERE is_primary NOT IN (0, 1);
+        ALTER TABLE public.locations
+            ADD CONSTRAINT chk_locations_is_primary_boolean CHECK (is_primary IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- modifiers.is_default
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.modifiers') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'modifiers'
+                      AND column_name = 'is_default')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_default'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'modifiers'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_default AS old_value
+                   FROM public.modifiers WHERE is_default NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: modifiers.is_default row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.modifiers SET is_default = 0 WHERE is_default NOT IN (0, 1);
+        ALTER TABLE public.modifiers
+            ADD CONSTRAINT chk_modifiers_is_default_boolean CHECK (is_default IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- payment_gateways.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.payment_gateways') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'payment_gateways'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'payment_gateways'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.payment_gateways WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: payment_gateways.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.payment_gateways SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.payment_gateways
+            ADD CONSTRAINT chk_payment_gateways_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- product_bundles.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.product_bundles') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'product_bundles'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'product_bundles'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.product_bundles WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: product_bundles.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.product_bundles SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.product_bundles
+            ADD CONSTRAINT chk_product_bundles_active_boolean CHECK (active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- product_variants.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.product_variants') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'product_variants'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'product_variants'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.product_variants WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: product_variants.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.product_variants SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.product_variants
+            ADD CONSTRAINT chk_product_variants_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- products.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.products') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'products'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'products'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.products WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: products.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.products SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.products
+            ADD CONSTRAINT chk_products_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- products.track_serial
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.products') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'products'
+                      AND column_name = 'track_serial')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'track_serial'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'products'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, track_serial AS old_value
+                   FROM public.products WHERE track_serial NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: products.track_serial row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.products SET track_serial = 0 WHERE track_serial NOT IN (0, 1);
+        ALTER TABLE public.products
+            ADD CONSTRAINT chk_products_track_serial_boolean CHECK (track_serial IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- promotions.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.promotions') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'promotions'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'promotions'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.promotions WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: promotions.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.promotions SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.promotions
+            ADD CONSTRAINT chk_promotions_active_boolean CHECK (active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- stock_thresholds.enabled
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.stock_thresholds') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'stock_thresholds'
+                      AND column_name = 'enabled')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'enabled'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'stock_thresholds'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, enabled AS old_value
+                   FROM public.stock_thresholds WHERE enabled NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: stock_thresholds.enabled row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.stock_thresholds SET enabled = 0 WHERE enabled NOT IN (0, 1);
+        ALTER TABLE public.stock_thresholds
+            ADD CONSTRAINT chk_stock_thresholds_enabled_boolean CHECK (enabled IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- sync_remote_failures.dead_lettered
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.sync_remote_failures') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'sync_remote_failures'
+                      AND column_name = 'dead_lettered')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'dead_lettered'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'sync_remote_failures'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST("item_id" AS TEXT) AS row_id, dead_lettered AS old_value
+                   FROM public.sync_remote_failures WHERE dead_lettered NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: sync_remote_failures.dead_lettered row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.sync_remote_failures SET dead_lettered = 0 WHERE dead_lettered NOT IN (0, 1);
+        ALTER TABLE public.sync_remote_failures
+            ADD CONSTRAINT chk_sync_remote_failures_dead_lettered_boolean CHECK (dead_lettered IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- tables.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.tables') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'tables'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'tables'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.tables WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: tables.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.tables SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.tables
+            ADD CONSTRAINT chk_tables_active_boolean CHECK (active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- tax_rates.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.tax_rates') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'tax_rates'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'tax_rates'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.tax_rates WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: tax_rates.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.tax_rates SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.tax_rates
+            ADD CONSTRAINT chk_tax_rates_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- tax_rates.is_default
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.tax_rates') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'tax_rates'
+                      AND column_name = 'is_default')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_default'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'tax_rates'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_default AS old_value
+                   FROM public.tax_rates WHERE is_default NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: tax_rates.is_default row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.tax_rates SET is_default = 0 WHERE is_default NOT IN (0, 1);
+        ALTER TABLE public.tax_rates
+            ADD CONSTRAINT chk_tax_rates_is_default_boolean CHECK (is_default IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- tax_rates.is_inclusive
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.tax_rates') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'tax_rates'
+                      AND column_name = 'is_inclusive')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_inclusive'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'tax_rates'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_inclusive AS old_value
+                   FROM public.tax_rates WHERE is_inclusive NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: tax_rates.is_inclusive row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.tax_rates SET is_inclusive = 0 WHERE is_inclusive NOT IN (0, 1);
+        ALTER TABLE public.tax_rates
+            ADD CONSTRAINT chk_tax_rates_is_inclusive_boolean CHECK (is_inclusive IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- terminal_feature_overrides.enabled
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.terminal_feature_overrides') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'terminal_feature_overrides'
+                      AND column_name = 'enabled')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'enabled'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'terminal_feature_overrides'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST("terminal_id" AS TEXT) || ':' || CAST("feature" AS TEXT) AS row_id, enabled AS old_value
+                   FROM public.terminal_feature_overrides WHERE enabled NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: terminal_feature_overrides.enabled row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.terminal_feature_overrides SET enabled = 0 WHERE enabled NOT IN (0, 1);
+        ALTER TABLE public.terminal_feature_overrides
+            ADD CONSTRAINT chk_terminal_feature_overrides_enabled_boolean CHECK (enabled IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- terminals.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.terminals') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'terminals'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'terminals'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.terminals WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: terminals.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.terminals SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.terminals
+            ADD CONSTRAINT chk_terminals_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- topology_revisions.pinned
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.topology_revisions') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'topology_revisions'
+                      AND column_name = 'pinned')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'pinned'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'topology_revisions'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, pinned AS old_value
+                   FROM public.topology_revisions WHERE pinned NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: topology_revisions.pinned row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.topology_revisions SET pinned = 0 WHERE pinned NOT IN (0, 1);
+        ALTER TABLE public.topology_revisions
+            ADD CONSTRAINT chk_topology_revisions_pinned_boolean CHECK (pinned IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- user_workspace_instances.is_default
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.user_workspace_instances') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'user_workspace_instances'
+                      AND column_name = 'is_default')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_default'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'user_workspace_instances'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST("user_id" AS TEXT) || ':' || CAST("instance_id" AS TEXT) AS row_id, is_default AS old_value
+                   FROM public.user_workspace_instances WHERE is_default NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: user_workspace_instances.is_default row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.user_workspace_instances SET is_default = 0 WHERE is_default NOT IN (0, 1);
+        ALTER TABLE public.user_workspace_instances
+            ADD CONSTRAINT chk_user_workspace_instances_is_default_boolean CHECK (is_default IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- users.is_active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.users') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'users'
+                      AND column_name = 'is_active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'users'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_active AS old_value
+                   FROM public.users WHERE is_active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: users.is_active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.users SET is_active = 0 WHERE is_active NOT IN (0, 1);
+        ALTER TABLE public.users
+            ADD CONSTRAINT chk_users_is_active_boolean CHECK (is_active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- webhook_endpoints.active
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.webhook_endpoints') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'webhook_endpoints'
+                      AND column_name = 'active')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'active'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'webhook_endpoints'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, active AS old_value
+                   FROM public.webhook_endpoints WHERE active NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: webhook_endpoints.active row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.webhook_endpoints SET active = 0 WHERE active NOT IN (0, 1);
+        ALTER TABLE public.webhook_endpoints
+            ADD CONSTRAINT chk_webhook_endpoints_active_boolean CHECK (active IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- workspace_inventory_locations.allow_negative_stock
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.workspace_inventory_locations') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'workspace_inventory_locations'
+                      AND column_name = 'allow_negative_stock')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'allow_negative_stock'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'workspace_inventory_locations'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, allow_negative_stock AS old_value
+                   FROM public.workspace_inventory_locations WHERE allow_negative_stock NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: workspace_inventory_locations.allow_negative_stock row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.workspace_inventory_locations SET allow_negative_stock = 0 WHERE allow_negative_stock NOT IN (0, 1);
+        ALTER TABLE public.workspace_inventory_locations
+            ADD CONSTRAINT chk_workspace_inventory_locations_allow_negative_stock_boolean CHECK (allow_negative_stock IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
+-- workspace_inventory_locations.is_primary
+DO $oz_bool_chk$
+DECLARE
+    r RECORD;
+BEGIN
+    IF to_regclass('public.workspace_inventory_locations') IS NOT NULL
+       AND EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_schema = 'public'
+                      AND table_name = 'workspace_inventory_locations'
+                      AND column_name = 'is_primary')
+       AND NOT EXISTS (
+            SELECT 1 FROM pg_constraint con
+              JOIN pg_class tbl ON tbl.oid = con.conrelid
+              JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+              JOIN pg_attribute a ON a.attrelid = tbl.oid
+                                 AND a.attname = 'is_primary'
+             WHERE ns.nspname = 'public'
+               AND tbl.relname = 'workspace_inventory_locations'
+               AND con.contype = 'c'
+               AND con.conkey = ARRAY[a.attnum]
+               AND pg_get_constraintdef(con.oid) ~
+                   '(IN \(0, 1\)|= ANY \(ARRAY\[\(?0\)?(::bigint)?, \(?1\)?(::bigint)?\]\))')
+    THEN
+        FOR r IN SELECT CAST(id AS TEXT) AS row_id, is_primary AS old_value
+                   FROM public.workspace_inventory_locations WHERE is_primary NOT IN (0, 1)
+        LOOP
+            RAISE NOTICE 'boolean repair: workspace_inventory_locations.is_primary row % old value % -> 0',
+                r.row_id, r.old_value;
+        END LOOP;
+        UPDATE public.workspace_inventory_locations SET is_primary = 0 WHERE is_primary NOT IN (0, 1);
+        ALTER TABLE public.workspace_inventory_locations
+            ADD CONSTRAINT chk_workspace_inventory_locations_is_primary_boolean CHECK (is_primary IN (0, 1));
+    END IF;
+END
+$oz_bool_chk$;
+
 -- ── Pre-index reconciliations (see RECONCILIATIONS) ────────────────────
 -- DML the SQLite chain performs BEFORE a DDL statement that would
 -- otherwise fail on the un-repaired rows. Hand-written, declared and
@@ -1624,20 +2875,6 @@ CREATE TABLE IF NOT EXISTS hardware_profiles (
     updated_at     TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
 
-CREATE TABLE IF NOT EXISTS inventory_locations (
-    id          TEXT PRIMARY KEY,                            -- UUID v7
-    name        TEXT NOT NULL,                               -- 'Store Inventory', 'Warehouse A'
-    type        TEXT NOT NULL DEFAULT 'store'
-                CHECK (type IN ('store', 'warehouse', 'transit', 'damaged', 'virtual')),
-    description TEXT NOT NULL DEFAULT '',
-    is_active   BIGINT NOT NULL DEFAULT 1,
-    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_locations_name_unique
-    ON inventory_locations(name) WHERE is_active = 1;
-
 CREATE TABLE IF NOT EXISTS login_attempts (
     id          TEXT PRIMARY KEY,
     username    TEXT NOT NULL,
@@ -1689,37 +2926,6 @@ CREATE TABLE IF NOT EXISTS product_activity (
     event_type TEXT NOT NULL CHECK (event_type IN ('search', 'edit')),
     created_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 , tenant_id TEXT NOT NULL DEFAULT 'default');
-
-CREATE TABLE IF NOT EXISTS promotions (
-    id          TEXT PRIMARY KEY,
-    name        TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    -- 'percentage', 'fixed_amount', 'buy_x_get_y'
-    promo_type  TEXT NOT NULL,
-    -- For percentage: value is the percent (e.g., 10 = 10% off)
-    -- For fixed_amount: value is in minor units
-    -- For buy_x_get_y: value is the discount % on the free item
-    value_minor BIGINT NOT NULL DEFAULT 0,
-    -- Buy-X-get-Y: minimum quantity the customer must buy
-    min_qty     BIGINT,
-    -- Buy-X-get-Y: product SKU that must be purchased
-    trigger_sku TEXT,
-    -- Buy-X-get-Y: product SKU that gets the discount (empty = same as trigger)
-    reward_sku  TEXT,
-    -- Buy-X-get-Y: how many reward items the customer gets
-    reward_qty  BIGINT DEFAULT 1,
-    -- Time-limited: optional start/end
-    starts_at   TEXT,
-    ends_at     TEXT,
-    -- Minimum order total in minor units for the promotion to apply
-    min_order_minor BIGINT DEFAULT 0,
-    -- Which product category this applies to (empty = all products)
-    category_id TEXT,
-    -- Whether this promotion is currently active
-    active      BIGINT NOT NULL DEFAULT 1,
-    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-);
 
 CREATE TABLE IF NOT EXISTS roles (
     id          TEXT PRIMARY KEY,
@@ -1897,32 +3103,6 @@ CREATE TABLE IF NOT EXISTS media_assets (
     updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
 
-CREATE TABLE IF NOT EXISTS edc_terminals (
-    id              TEXT PRIMARY KEY,      -- UUID v7
-    tenant_id       TEXT NOT NULL DEFAULT 'default',  -- RLS tenant scope
-    name            TEXT NOT NULL,         -- "Front counter EDC"
-    connection_type TEXT NOT NULL          -- 'wired' | 'wireless'
-                    CHECK (connection_type IN ('wired', 'wireless')),
-    transport       TEXT NOT NULL,         -- 'serial' | 'usb' | 'bluetooth' | 'tcp'
-    address         TEXT NOT NULL,         -- device path / MAC / host:port
-    vendor          TEXT,                  -- e.g. 'ingenico' | 'verifone' | 'pax'
-    model           TEXT,
-    is_active       BIGINT NOT NULL DEFAULT 1,
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-);
-
-CREATE TABLE IF NOT EXISTS payment_gateways (
-    id           TEXT PRIMARY KEY,          -- UUID v7
-    tenant_id    TEXT NOT NULL DEFAULT 'default',  -- RLS tenant scope
-    name         TEXT NOT NULL,             -- 'stripe' | 'square' | 'midtrans' | 'paddle'
-    is_active    BIGINT NOT NULL DEFAULT 1,
-    config_json  TEXT NOT NULL DEFAULT '{}', -- gateway-specific keys (api key, sandbox flag, …)
-    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    UNIQUE (tenant_id, name)
-);
-
 CREATE TABLE IF NOT EXISTS payment_settlements (
     id           TEXT PRIMARY KEY,          -- UUID v7
     tenant_id    TEXT NOT NULL DEFAULT 'default',  -- RLS tenant scope
@@ -2093,20 +3273,6 @@ CREATE TABLE IF NOT EXISTS over_quota_markers (
     tenant_id     TEXT    NOT NULL DEFAULT 'default'
 );
 
-CREATE TABLE IF NOT EXISTS local_payment_methods (
-    id          TEXT PRIMARY KEY,
-    tenant_id   TEXT NOT NULL DEFAULT 'default',
-    scope_type  TEXT NOT NULL CHECK (scope_type IN ('legal_entity', 'location')),
-    scope_id    TEXT NOT NULL,
-    rail_code   TEXT NOT NULL,
-    label       TEXT NOT NULL,
-    is_enabled  BIGINT NOT NULL DEFAULT 1,
-    parameters  TEXT NOT NULL DEFAULT '{}',
-    created_at  TEXT NOT NULL,
-    updated_at  TEXT NOT NULL,
-    UNIQUE (scope_type, scope_id, rail_code)
-);
-
 CREATE TABLE IF NOT EXISTS receipt_formats (
     id             TEXT PRIMARY KEY,
     tenant_id      TEXT NOT NULL DEFAULT 'default',
@@ -2233,6 +3399,100 @@ CREATE TABLE IF NOT EXISTS "shifts" (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_shifts_open_per_user ON shifts(user_id) WHERE status = 'open';
 
+CREATE TABLE IF NOT EXISTS boolean_repair_log (
+    id          BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    table_name  TEXT NOT NULL,
+    column_name TEXT NOT NULL,
+    row_id      TEXT NOT NULL,
+    old_value   BIGINT NOT NULL,
+    repaired_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
+
+CREATE TABLE IF NOT EXISTS "edc_terminals" (
+    id              TEXT PRIMARY KEY,      -- UUID v7
+    tenant_id       TEXT NOT NULL DEFAULT 'default',  -- RLS tenant scope
+    name            TEXT NOT NULL,         -- "Front counter EDC"
+    connection_type TEXT NOT NULL          -- 'wired' | 'wireless'
+                    CHECK (connection_type IN ('wired', 'wireless')),
+    transport       TEXT NOT NULL,         -- 'serial' | 'usb' | 'bluetooth' | 'tcp'
+    address         TEXT NOT NULL,         -- device path / MAC / host:port
+    vendor          TEXT,                  -- e.g. 'ingenico' | 'verifone' | 'pax'
+    model           TEXT,
+    is_active       BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
+
+CREATE TABLE IF NOT EXISTS "inventory_locations" (
+    id          TEXT PRIMARY KEY,                            -- UUID v7
+    name        TEXT NOT NULL,                               -- 'Store Inventory', 'Warehouse A'
+    type        TEXT NOT NULL DEFAULT 'store'
+                CHECK (type IN ('store', 'warehouse', 'transit', 'damaged', 'virtual')),
+    description TEXT NOT NULL DEFAULT '',
+    is_active   BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_locations_name_unique
+    ON inventory_locations(name) WHERE is_active = 1;
+
+CREATE TABLE IF NOT EXISTS "local_payment_methods" (
+    id          TEXT PRIMARY KEY,
+    tenant_id   TEXT NOT NULL DEFAULT 'default',
+    scope_type  TEXT NOT NULL CHECK (scope_type IN ('legal_entity', 'location')),
+    scope_id    TEXT NOT NULL,
+    rail_code   TEXT NOT NULL,
+    label       TEXT NOT NULL,
+    is_enabled  BIGINT NOT NULL DEFAULT 1 CHECK (is_enabled IN (0, 1)),
+    parameters  TEXT NOT NULL DEFAULT '{}',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (scope_type, scope_id, rail_code)
+);
+
+CREATE TABLE IF NOT EXISTS "payment_gateways" (
+    id           TEXT PRIMARY KEY,          -- UUID v7
+    tenant_id    TEXT NOT NULL DEFAULT 'default',  -- RLS tenant scope
+    name         TEXT NOT NULL,             -- 'stripe' | 'square' | 'midtrans' | 'paddle'
+    is_active    BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    config_json  TEXT NOT NULL DEFAULT '{}', -- gateway-specific keys (api key, sandbox flag, …)
+    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    UNIQUE (tenant_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS "promotions" (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    -- 'percentage', 'fixed_amount', 'buy_x_get_y'
+    promo_type  TEXT NOT NULL,
+    -- For percentage: value is the percent (e.g., 10 = 10% off)
+    -- For fixed_amount: value is in minor units
+    -- For buy_x_get_y: value is the discount % on the free item
+    value_minor BIGINT NOT NULL DEFAULT 0,
+    -- Buy-X-get-Y: minimum quantity the customer must buy
+    min_qty     BIGINT,
+    -- Buy-X-get-Y: product SKU that must be purchased
+    trigger_sku TEXT,
+    -- Buy-X-get-Y: product SKU that gets the discount (empty = same as trigger)
+    reward_sku  TEXT,
+    -- Buy-X-get-Y: how many reward items the customer gets
+    reward_qty  BIGINT DEFAULT 1,
+    -- Time-limited: optional start/end
+    starts_at   TEXT,
+    ends_at     TEXT,
+    -- Minimum order total in minor units for the promotion to apply
+    min_order_minor BIGINT DEFAULT 0,
+    -- Which product category this applies to (empty = all products)
+    category_id TEXT,
+    -- Whether this promotion is currently active
+    active      BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
+
 CREATE TABLE IF NOT EXISTS exchange_rates (
     id              TEXT PRIMARY KEY,
     from_currency   TEXT NOT NULL REFERENCES currencies(code),
@@ -2243,32 +3503,13 @@ CREATE TABLE IF NOT EXISTS exchange_rates (
     UNIQUE (from_currency, to_currency, effective_date)
 );
 
-CREATE TABLE IF NOT EXISTS active_carts (
-    id              TEXT PRIMARY KEY NOT NULL,
-    cart_data       TEXT NOT NULL,
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-, deduction_location_id TEXT
-    REFERENCES inventory_locations(id) ON DELETE RESTRICT, location_override_at TEXT);
-
-CREATE TABLE IF NOT EXISTS held_carts (
-    id              TEXT PRIMARY KEY,
-    label           TEXT NOT NULL,
-    cart_data       TEXT NOT NULL,
-    item_count      BIGINT NOT NULL DEFAULT 0,
-    total_minor     BIGINT NOT NULL DEFAULT 0,
-    currency        TEXT NOT NULL DEFAULT 'USD',
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-, bill_type TEXT NOT NULL DEFAULT 'hold', customer_name TEXT, deduction_location_id TEXT
-    REFERENCES inventory_locations(id) ON DELETE RESTRICT);
-
-CREATE TABLE IF NOT EXISTS modifiers (
+CREATE TABLE IF NOT EXISTS "modifiers" (
     id             TEXT PRIMARY KEY,
     group_id       TEXT NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE,
     name           TEXT NOT NULL,
     price_minor    BIGINT NOT NULL DEFAULT 0 CHECK (price_minor >= 0),
     sort_order     BIGINT NOT NULL DEFAULT 0,
-    is_default     BIGINT NOT NULL DEFAULT 0,
+    is_default     BIGINT NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
     created_at     TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     updated_at     TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
@@ -2279,7 +3520,7 @@ CREATE TABLE IF NOT EXISTS "users" (
     pin_hash    TEXT NOT NULL,
     display_name TEXT NOT NULL,
     role_id     TEXT NOT NULL REFERENCES roles(id),
-    is_active   BIGINT NOT NULL DEFAULT 1,
+    is_active   BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -2381,41 +3622,6 @@ CREATE TABLE IF NOT EXISTS media_thumbnails (
     FOREIGN KEY (asset_id) REFERENCES media_assets(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS "locations" (
-    id          TEXT PRIMARY KEY,                                   -- "default" or UUID for additional stores
-    name        TEXT NOT NULL,
-    address     TEXT DEFAULT '',
-    tax_id      TEXT DEFAULT '',
-    currency    TEXT NOT NULL DEFAULT 'USD',
-    timezone    TEXT NOT NULL DEFAULT 'UTC',
-    is_primary  BIGINT NOT NULL DEFAULT 0,                        -- exactly one store is the primary
-    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-, tenant_id TEXT NOT NULL DEFAULT 'default', legal_entity_id TEXT
-    REFERENCES legal_entities(id) ON DELETE RESTRICT, locale TEXT NOT NULL DEFAULT '', ticket_prefix TEXT NOT NULL DEFAULT '', index_id BIGINT);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_primary
-    ON locations(is_primary) WHERE is_primary = 1;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_tenant_index_id
-    ON locations (tenant_id, index_id) WHERE index_id IS NOT NULL;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_tenant_ticket_prefix
-    ON locations (tenant_id, ticket_prefix)
-    WHERE ticket_prefix <> '';
-
-CREATE TABLE IF NOT EXISTS fiscal_schemes (
-    id              TEXT PRIMARY KEY,
-    tenant_id       TEXT NOT NULL DEFAULT 'default',
-    legal_entity_id TEXT NOT NULL REFERENCES legal_entities(id),
-    scheme_code     TEXT NOT NULL,
-    name            TEXT NOT NULL,
-    parameters      TEXT NOT NULL DEFAULT '{}',
-    is_active       BIGINT NOT NULL DEFAULT 1,
-    created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS "document_number_sequences" (
     id              TEXT PRIMARY KEY,
     tenant_id       TEXT NOT NULL DEFAULT 'default',
@@ -2430,6 +3636,41 @@ CREATE TABLE IF NOT EXISTS "document_number_sequences" (
     updated_at      TEXT NOT NULL,
     UNIQUE (legal_entity_id, document_kind)
 );
+
+CREATE TABLE IF NOT EXISTS "fiscal_schemes" (
+    id              TEXT PRIMARY KEY,
+    tenant_id       TEXT NOT NULL DEFAULT 'default',
+    legal_entity_id TEXT NOT NULL REFERENCES legal_entities(id),
+    scheme_code     TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    parameters      TEXT NOT NULL DEFAULT '{}',
+    is_active       BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "locations" (
+    id          TEXT PRIMARY KEY,                                   -- "default" or UUID for additional stores
+    name        TEXT NOT NULL,
+    address     TEXT DEFAULT '',
+    tax_id      TEXT DEFAULT '',
+    currency    TEXT NOT NULL DEFAULT 'USD',
+    timezone    TEXT NOT NULL DEFAULT 'UTC',
+    is_primary  BIGINT NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),                        -- exactly one store is the primary
+    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+, tenant_id TEXT NOT NULL DEFAULT 'default', legal_entity_id TEXT
+    REFERENCES legal_entities(id) ON DELETE RESTRICT, locale TEXT NOT NULL DEFAULT '', ticket_prefix TEXT NOT NULL DEFAULT '', index_id BIGINT);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_primary
+    ON locations(is_primary) WHERE is_primary = 1;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_tenant_index_id
+    ON locations (tenant_id, index_id) WHERE index_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_locations_tenant_ticket_prefix
+    ON locations (tenant_id, ticket_prefix)
+    WHERE ticket_prefix <> '';
 
 CREATE TABLE IF NOT EXISTS memo_revisions (
     id            TEXT PRIMARY KEY,
@@ -2449,6 +3690,25 @@ CREATE TABLE IF NOT EXISTS cash_payouts (
     reason      TEXT NOT NULL DEFAULT '',
     created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
+
+CREATE TABLE IF NOT EXISTS active_carts (
+    id              TEXT PRIMARY KEY NOT NULL,
+    cart_data       TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+, deduction_location_id TEXT
+    REFERENCES inventory_locations(id) ON DELETE RESTRICT, location_override_at TEXT);
+
+CREATE TABLE IF NOT EXISTS held_carts (
+    id              TEXT PRIMARY KEY,
+    label           TEXT NOT NULL,
+    cart_data       TEXT NOT NULL,
+    item_count      BIGINT NOT NULL DEFAULT 0,
+    total_minor     BIGINT NOT NULL DEFAULT 0,
+    currency        TEXT NOT NULL DEFAULT 'USD',
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+, bill_type TEXT NOT NULL DEFAULT 'hold', customer_name TEXT, deduction_location_id TEXT
+    REFERENCES inventory_locations(id) ON DELETE RESTRICT);
 
 CREATE TABLE IF NOT EXISTS assignments (
     user_id         TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -2520,21 +3780,6 @@ CREATE TABLE IF NOT EXISTS "customers" (
     store_id        TEXT REFERENCES "locations"(id) ON DELETE SET NULL ON UPDATE CASCADE
 , credit_limit_minor BIGINT, erased_at TEXT);
 
-CREATE TABLE IF NOT EXISTS terminals (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL,
-    device_id       TEXT NOT NULL UNIQUE,
-    terminal_secret TEXT,                   -- optional shared secret for sync auth
-    is_active       BIGINT NOT NULL DEFAULT 1,
-    last_seen_at    TEXT,
-    metadata        TEXT,                   -- JSON blob for extra info
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-, bound_location_id TEXT REFERENCES "locations"(id), bound_instance_id TEXT, binding_signature TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', index_id BIGINT);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_terminals_tenant_index_id
-    ON terminals (tenant_id, index_id) WHERE index_id IS NOT NULL;
-
 CREATE TABLE IF NOT EXISTS "user_location_access" (
     user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     location_id     TEXT NOT NULL REFERENCES "locations"(id)
@@ -2569,43 +3814,6 @@ CREATE TABLE IF NOT EXISTS memo_locations (
     tenant_id    TEXT NOT NULL DEFAULT 'default',
     PRIMARY KEY (memo_id, location_id)
 );
-
-CREATE TABLE IF NOT EXISTS "tax_rates" (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL,
-    rate_bps        BIGINT NOT NULL CHECK (rate_bps >= 0),
-    is_default      BIGINT NOT NULL DEFAULT 0,
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    is_inclusive    BIGINT NOT NULL DEFAULT 0,
-    tenant_id       TEXT NOT NULL DEFAULT 'default',
-    is_active       BIGINT NOT NULL DEFAULT 1,
-    legal_entity_id TEXT REFERENCES legal_entities(id) ON DELETE RESTRICT,
-    location_id     TEXT REFERENCES locations(id) ON DELETE RESTRICT,
-    effective_from  TEXT,
-    effective_to    TEXT, rounding_mode TEXT NOT NULL DEFAULT ''
-    CHECK (rounding_mode IN ('', 'half_up', 'truncate')),
-    -- One scope, never both: see the header. NULL means "not scoped at this
-    -- tier", so (NULL, NULL) is the tenant-global row and stays legal.
-    CHECK (legal_entity_id IS NULL OR location_id IS NULL)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tax_rates_default_entity
-    ON tax_rates(tenant_id, legal_entity_id)
-    WHERE is_default = 1
-      AND legal_entity_id IS NOT NULL
-      AND location_id IS NULL;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tax_rates_default_location
-    ON tax_rates(tenant_id, location_id)
-    WHERE is_default = 1
-      AND location_id IS NOT NULL;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tax_rates_default_tenant_global
-    ON tax_rates(tenant_id)
-    WHERE is_default = 1
-      AND legal_entity_id IS NULL
-      AND location_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS provisioning (
     -- Matches terminals.device_id (20260813_init.sql:929, UNIQUE), NOT the
@@ -2653,7 +3861,7 @@ CREATE TABLE IF NOT EXISTS "products" (
     category_id         TEXT REFERENCES categories(id),
     barcode             TEXT,
     price_updated_at    TEXT DEFAULT '',
-    track_serial        BIGINT NOT NULL DEFAULT 0,
+    track_serial        BIGINT NOT NULL DEFAULT 0 CHECK (track_serial IN (0, 1)),
     product_type        TEXT NOT NULL DEFAULT 'retail' CHECK (product_type IN ('retail', 'restaurant', 'service')),
     cost_minor          BIGINT NOT NULL DEFAULT 0,
     version             BIGINT NOT NULL DEFAULT 1,
@@ -2664,7 +3872,7 @@ CREATE TABLE IF NOT EXISTS "products" (
     rack_location       TEXT,
     notes               TEXT,
     unit                TEXT,
-    is_active           BIGINT NOT NULL DEFAULT 1,
+    is_active           BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     default_supplier_id TEXT REFERENCES suppliers(id),
     popularity_score    DOUBLE PRECISION NOT NULL DEFAULT 0,
     image_hash          TEXT
@@ -2673,6 +3881,58 @@ CREATE TABLE IF NOT EXISTS "products" (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_products_tenant_sku ON products(tenant_id, sku);
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_products_barcode ON products(barcode);
+
+CREATE TABLE IF NOT EXISTS "tax_rates" (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    rate_bps        BIGINT NOT NULL CHECK (rate_bps >= 0),
+    is_default      BIGINT NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    is_inclusive    BIGINT NOT NULL DEFAULT 0 CHECK (is_inclusive IN (0, 1)),
+    tenant_id       TEXT NOT NULL DEFAULT 'default',
+    is_active       BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    legal_entity_id TEXT REFERENCES legal_entities(id) ON DELETE RESTRICT,
+    location_id     TEXT REFERENCES locations(id) ON DELETE RESTRICT,
+    effective_from  TEXT,
+    effective_to    TEXT, rounding_mode TEXT NOT NULL DEFAULT ''
+    CHECK (rounding_mode IN ('', 'half_up', 'truncate')),
+    -- One scope, never both: see the header. NULL means "not scoped at this
+    -- tier", so (NULL, NULL) is the tenant-global row and stays legal.
+    CHECK (legal_entity_id IS NULL OR location_id IS NULL)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tax_rates_default_entity
+    ON tax_rates(tenant_id, legal_entity_id)
+    WHERE is_default = 1
+      AND legal_entity_id IS NOT NULL
+      AND location_id IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tax_rates_default_location
+    ON tax_rates(tenant_id, location_id)
+    WHERE is_default = 1
+      AND location_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tax_rates_default_tenant_global
+    ON tax_rates(tenant_id)
+    WHERE is_default = 1
+      AND legal_entity_id IS NULL
+      AND location_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS "terminals" (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    device_id       TEXT NOT NULL UNIQUE,
+    terminal_secret TEXT,                   -- optional shared secret for sync auth
+    is_active       BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    last_seen_at    TEXT,
+    metadata        TEXT,                   -- JSON blob for extra info
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+, bound_location_id TEXT REFERENCES "locations"(id), bound_instance_id TEXT, binding_signature TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', index_id BIGINT);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_terminals_tenant_index_id
+    ON terminals (tenant_id, index_id) WHERE index_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS assignment_branches (
     assignment_user_id TEXT NOT NULL REFERENCES assignments(user_id) ON DELETE CASCADE,
@@ -2761,6 +4021,135 @@ CREATE TABLE IF NOT EXISTS "sales" (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sales_display_code
     ON sales (tenant_id, display_code) WHERE display_code IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS workspace_inventory_locations (
+    id                   TEXT PRIMARY KEY,
+    instance_id          TEXT NOT NULL REFERENCES workspace_instances(id) ON DELETE CASCADE,
+    location_id          TEXT NOT NULL REFERENCES inventory_locations(id) ON DELETE RESTRICT,
+    is_primary           BIGINT NOT NULL DEFAULT 0
+                         CHECK (is_primary IN (0, 1)),
+    allow_negative_stock BIGINT NOT NULL DEFAULT 0
+                         CHECK (allow_negative_stock IN (0, 1)),
+    sort_order           BIGINT NOT NULL DEFAULT 0,
+    UNIQUE(instance_id, location_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_inv_locations_one_primary_per_instance
+    ON workspace_inventory_locations(instance_id) WHERE is_primary = 1;
+
+CREATE TABLE IF NOT EXISTS "user_workspace_instances" (
+    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    instance_id  TEXT NOT NULL REFERENCES "workspace_instances"(id) ON DELETE CASCADE,
+    is_default   BIGINT NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),
+    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    UNIQUE(user_id, instance_id)
+);
+
+CREATE TABLE IF NOT EXISTS inventory (
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    qty        BIGINT NOT NULL DEFAULT 0 CHECK (qty >= 0),
+    updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), location_id TEXT
+    NOT NULL DEFAULT '01926b3a-0000-7000-8000-000000000001'
+    REFERENCES inventory_locations(id) ON DELETE RESTRICT,
+    PRIMARY KEY (product_id)
+);
+
+CREATE TABLE IF NOT EXISTS product_modifier_groups (
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    group_id   TEXT NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE,
+    PRIMARY KEY (product_id, group_id)
+);
+
+CREATE TABLE IF NOT EXISTS product_recipes (
+    id                    TEXT PRIMARY KEY,
+    parent_product_id     TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    ingredient_product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    quantity_required     BIGINT NOT NULL CHECK (quantity_required > 0),
+    unit                  TEXT NOT NULL DEFAULT 'pcs',
+    created_at            TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at            TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    UNIQUE (parent_product_id, ingredient_product_id)
+);
+
+CREATE TABLE IF NOT EXISTS stock_summary (
+    item_id     TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    location_id TEXT NOT NULL DEFAULT '01926b3a-0000-7000-8000-000000000001'
+                REFERENCES inventory_locations(id) ON DELETE RESTRICT,
+    qty         BIGINT NOT NULL DEFAULT 0,
+    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    PRIMARY KEY (item_id, location_id)
+);
+
+CREATE TABLE IF NOT EXISTS product_images (
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    slot       BIGINT NOT NULL CHECK (slot BETWEEN 1 AND 5),
+    hash       TEXT NOT NULL,
+    position   BIGINT NOT NULL DEFAULT 0,   -- display order of alternatives
+    updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    PRIMARY KEY (product_id, slot)
+);
+
+CREATE TABLE IF NOT EXISTS "product_bundles" (
+    id          TEXT PRIMARY KEY,
+    bundle_sku  TEXT NOT NULL UNIQUE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    bundle_price_minor BIGINT,
+    currency    TEXT NOT NULL DEFAULT 'USD',
+    active      BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    FOREIGN KEY (tenant_id, bundle_sku) REFERENCES products(tenant_id, sku)
+);
+
+CREATE TABLE IF NOT EXISTS "product_variants" (
+    id              TEXT PRIMARY KEY,
+    parent_sku      TEXT NOT NULL,
+    name            TEXT NOT NULL,
+    sku             TEXT NOT NULL UNIQUE,
+    price_minor     BIGINT,
+    currency        TEXT,
+    barcode         TEXT,
+    sort_order      BIGINT NOT NULL DEFAULT 0,
+    is_active       BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    FOREIGN KEY (tenant_id, parent_sku) REFERENCES products(tenant_id, sku) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_product_variants_barcode ON product_variants(barcode);
+
+CREATE TABLE IF NOT EXISTS "stock_thresholds" (
+    id          TEXT PRIMARY KEY,                              -- UUID v7
+    product_id  TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    location_id TEXT REFERENCES inventory_locations(id) ON DELETE CASCADE,
+    threshold   BIGINT NOT NULL CHECK (threshold >= 0),
+    enabled     BIGINT NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    UNIQUE(product_id, location_id)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_thresholds_global
+    ON stock_thresholds(product_id) WHERE location_id IS NULL;
+
+CREATE TABLE IF NOT EXISTS category_taxes (
+    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    tax_rate_id TEXT NOT NULL REFERENCES tax_rates(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    PRIMARY KEY (category_id, tax_rate_id)
+);
+
+CREATE TABLE IF NOT EXISTS "product_taxes" (
+    product_sku  TEXT NOT NULL,
+    tax_rate_id  TEXT NOT NULL REFERENCES tax_rates(id) ON DELETE CASCADE,
+    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    PRIMARY KEY (product_sku, tax_rate_id),
+    FOREIGN KEY (tenant_id, product_sku) REFERENCES products(tenant_id, sku) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS inventory_shifts (
     id          TEXT PRIMARY KEY,                              -- UUID v7
     user_id     TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
@@ -2807,35 +4196,12 @@ CREATE TABLE IF NOT EXISTS "stock_transfers" (
     updated_at             TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
 
-CREATE TABLE IF NOT EXISTS terminal_feature_overrides (
-    terminal_id TEXT NOT NULL REFERENCES terminals(id) ON DELETE CASCADE,
-    feature     TEXT NOT NULL,
-    enabled     BIGINT NOT NULL DEFAULT 1,
-    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    PRIMARY KEY (terminal_id, feature)
-);
-
 CREATE TABLE IF NOT EXISTS terminal_profiles (
     terminal_id TEXT PRIMARY KEY REFERENCES terminals(id) ON DELETE CASCADE,
     profile_type TEXT NOT NULL DEFAULT 'unrestricted'
         CHECK (profile_type IN ('counter_pos', 'kds_kiosk', 'customer_display', 'unrestricted')),
     locked_screen TEXT,
     updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-);
-
-CREATE TABLE IF NOT EXISTS kds_devices (
-    id                  TEXT PRIMARY KEY,          -- UUID v7
-    name                TEXT NOT NULL,             -- "Kitchen Display A"
-    restaurant_pos_id   TEXT NOT NULL,             -- FK to the owning Restaurant POS terminal
-    station_ids         TEXT NOT NULL DEFAULT '[]', -- JSON array of topology station IDs
-    is_active           BIGINT NOT NULL DEFAULT 1,
-    last_seen_at        TEXT,                      -- nullable; NULL when never connected
-    connection_status   TEXT NOT NULL DEFAULT 'disconnected'
-                        CHECK (connection_status IN ('connected', 'disconnected', 'stale')),
-    created_at          TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at          TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    FOREIGN KEY (restaurant_pos_id) REFERENCES terminals(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS "memo_recipients" (
@@ -2852,7 +4218,21 @@ CREATE TABLE IF NOT EXISTS "memo_recipients" (
     UNIQUE (memo_id, terminal_id)
 );
 
-CREATE TABLE IF NOT EXISTS kds_routing_rules (
+CREATE TABLE IF NOT EXISTS "kds_devices" (
+    id                  TEXT PRIMARY KEY,          -- UUID v7
+    name                TEXT NOT NULL,             -- "Kitchen Display A"
+    restaurant_pos_id   TEXT NOT NULL,             -- FK to the owning Restaurant POS terminal
+    station_ids         TEXT NOT NULL DEFAULT '[]', -- JSON array of topology station IDs
+    is_active           BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    last_seen_at        TEXT,                      -- nullable; NULL when never connected
+    connection_status   TEXT NOT NULL DEFAULT 'disconnected'
+                        CHECK (connection_status IN ('connected', 'disconnected', 'stale')),
+    created_at          TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at          TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    FOREIGN KEY (restaurant_pos_id) REFERENCES terminals(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS "kds_routing_rules" (
     id                 TEXT PRIMARY KEY,          -- UUID v7
     restaurant_pos_id  TEXT NOT NULL,             -- FK to the owning Restaurant POS terminal
     priority           BIGINT NOT NULL,          -- lower number = higher priority; ranks rules per line
@@ -2860,139 +4240,19 @@ CREATE TABLE IF NOT EXISTS kds_routing_rules (
                        CHECK (matcher_kind IN ('sku', 'category', 'tag')),
     matcher_value      TEXT NOT NULL,             -- SKU string or category id, per matcher_kind
     target_station     TEXT NOT NULL,             -- topology station the matched line routes to
-    is_active          BIGINT NOT NULL DEFAULT 1,
+    is_active          BIGINT NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     created_at         TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     updated_at         TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     FOREIGN KEY (restaurant_pos_id) REFERENCES terminals(id) ON DELETE CASCADE
 );
 
-CREATE TABLE IF NOT EXISTS "user_workspace_instances" (
-    user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    instance_id  TEXT NOT NULL REFERENCES "workspace_instances"(id) ON DELETE CASCADE,
-    is_default   BIGINT NOT NULL DEFAULT 0,
-    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    UNIQUE(user_id, instance_id)
-);
-
-CREATE TABLE IF NOT EXISTS workspace_inventory_locations (
-    id                   TEXT PRIMARY KEY,
-    instance_id          TEXT NOT NULL REFERENCES workspace_instances(id) ON DELETE CASCADE,
-    location_id          TEXT NOT NULL REFERENCES inventory_locations(id) ON DELETE RESTRICT,
-    is_primary           BIGINT NOT NULL DEFAULT 0
-                         CHECK (is_primary IN (0, 1)),
-    allow_negative_stock BIGINT NOT NULL DEFAULT 0
-                         CHECK (allow_negative_stock IN (0, 1)),
-    sort_order           BIGINT NOT NULL DEFAULT 0,
-    UNIQUE(instance_id, location_id)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_ws_inv_locations_one_primary_per_instance
-    ON workspace_inventory_locations(instance_id) WHERE is_primary = 1;
-
-CREATE TABLE IF NOT EXISTS category_taxes (
-    category_id TEXT NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
-    tax_rate_id TEXT NOT NULL REFERENCES tax_rates(id) ON DELETE CASCADE,
-    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    PRIMARY KEY (category_id, tax_rate_id)
-);
-
-CREATE TABLE IF NOT EXISTS inventory (
-    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    qty        BIGINT NOT NULL DEFAULT 0 CHECK (qty >= 0),
-    updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), location_id TEXT
-    NOT NULL DEFAULT '01926b3a-0000-7000-8000-000000000001'
-    REFERENCES inventory_locations(id) ON DELETE RESTRICT,
-    PRIMARY KEY (product_id)
-);
-
-CREATE TABLE IF NOT EXISTS product_modifier_groups (
-    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    group_id   TEXT NOT NULL REFERENCES modifier_groups(id) ON DELETE CASCADE,
-    PRIMARY KEY (product_id, group_id)
-);
-
-CREATE TABLE IF NOT EXISTS product_recipes (
-    id                    TEXT PRIMARY KEY,
-    parent_product_id     TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    ingredient_product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    quantity_required     BIGINT NOT NULL CHECK (quantity_required > 0),
-    unit                  TEXT NOT NULL DEFAULT 'pcs',
-    created_at            TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at            TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    UNIQUE (parent_product_id, ingredient_product_id)
-);
-
-CREATE TABLE IF NOT EXISTS stock_summary (
-    item_id     TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    location_id TEXT NOT NULL DEFAULT '01926b3a-0000-7000-8000-000000000001'
-                REFERENCES inventory_locations(id) ON DELETE RESTRICT,
-    qty         BIGINT NOT NULL DEFAULT 0,
-    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    PRIMARY KEY (item_id, location_id)
-);
-
-CREATE TABLE IF NOT EXISTS stock_thresholds (
-    id          TEXT PRIMARY KEY,                              -- UUID v7
-    product_id  TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    location_id TEXT REFERENCES inventory_locations(id) ON DELETE CASCADE,
-    threshold   BIGINT NOT NULL CHECK (threshold >= 0),
-    enabled     BIGINT NOT NULL DEFAULT 1,
+CREATE TABLE IF NOT EXISTS "terminal_feature_overrides" (
+    terminal_id TEXT NOT NULL REFERENCES terminals(id) ON DELETE CASCADE,
+    feature     TEXT NOT NULL,
+    enabled     BIGINT NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
     created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
     updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    UNIQUE(product_id, location_id)
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_thresholds_global
-    ON stock_thresholds(product_id) WHERE location_id IS NULL;
-
-CREATE TABLE IF NOT EXISTS "product_variants" (
-    id              TEXT PRIMARY KEY,
-    parent_sku      TEXT NOT NULL,
-    name            TEXT NOT NULL,
-    sku             TEXT NOT NULL UNIQUE,
-    price_minor     BIGINT,
-    currency        TEXT,
-    barcode         TEXT,
-    sort_order      BIGINT NOT NULL DEFAULT 0,
-    is_active       BIGINT NOT NULL DEFAULT 1,
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    tenant_id TEXT NOT NULL DEFAULT 'default',
-    FOREIGN KEY (tenant_id, parent_sku) REFERENCES products(tenant_id, sku) ON DELETE CASCADE
-);
-
-CREATE UNIQUE INDEX IF NOT EXISTS uq_product_variants_barcode ON product_variants(barcode);
-
-CREATE TABLE IF NOT EXISTS "product_taxes" (
-    product_sku  TEXT NOT NULL,
-    tax_rate_id  TEXT NOT NULL REFERENCES tax_rates(id) ON DELETE CASCADE,
-    created_at   TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    tenant_id TEXT NOT NULL DEFAULT 'default',
-    PRIMARY KEY (product_sku, tax_rate_id),
-    FOREIGN KEY (tenant_id, product_sku) REFERENCES products(tenant_id, sku) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS "product_bundles" (
-    id          TEXT PRIMARY KEY,
-    bundle_sku  TEXT NOT NULL UNIQUE,
-    name        TEXT NOT NULL,
-    description TEXT NOT NULL DEFAULT '',
-    bundle_price_minor BIGINT,
-    currency    TEXT NOT NULL DEFAULT 'USD',
-    active      BIGINT NOT NULL DEFAULT 1,
-    created_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at  TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    tenant_id TEXT NOT NULL DEFAULT 'default',
-    FOREIGN KEY (tenant_id, bundle_sku) REFERENCES products(tenant_id, sku)
-);
-
-CREATE TABLE IF NOT EXISTS product_images (
-    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    slot       BIGINT NOT NULL CHECK (slot BETWEEN 1 AND 5),
-    hash       TEXT NOT NULL,
-    position   BIGINT NOT NULL DEFAULT 0,   -- display order of alternatives
-    updated_at TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    PRIMARY KEY (product_id, slot)
+    PRIMARY KEY (terminal_id, feature)
 );
 
 CREATE TABLE IF NOT EXISTS payable_payments (
@@ -3021,29 +4281,6 @@ CREATE TABLE IF NOT EXISTS gift_card_transactions (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_gift_card_redeem_sale
     ON gift_card_transactions(gift_card_id, sale_id)
     WHERE txn_type = 'redeem' AND sale_id IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS "kds_orders" (
-    id              TEXT PRIMARY KEY,
-    -- One order per sale AND kitchen zone: a sale with items in multiple
-    -- zones fans out into one ticket per zone (multi-KDS routing), so the
-    -- uniqueness key is the (sale, zone) pair, not the sale alone.
-    sale_id         TEXT NOT NULL REFERENCES sales(id),
-    -- Valid states: pending (received, not started), preparing,
-    -- ready (cooked, awaiting pickup), served (delivered),
-    -- cancelled (voided by kitchen or POS).
-    status          TEXT NOT NULL DEFAULT 'pending'
-                    CHECK (status IN ('pending', 'preparing', 'ready', 'served', 'cancelled')),
-    items_summary   TEXT NOT NULL DEFAULT '',
-    item_count      BIGINT NOT NULL DEFAULT 0,
-    display_number  BIGINT,
-    received_at     TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    started_at      TEXT,
-    ready_at        TEXT,
-    served_at       TEXT,
-    prep_time_seconds BIGINT DEFAULT 0,
-    notes           TEXT NOT NULL DEFAULT ''
-, store_id TEXT, kitchen_zone TEXT, table_number TEXT, priority BIGINT NOT NULL DEFAULT 0, target_instance_id TEXT, restaurant_pos_id TEXT, acked_by_device TEXT, acked_at TEXT, ticket_prefix TEXT NOT NULL DEFAULT '',
-    UNIQUE (sale_id, kitchen_zone));
 
 CREATE TABLE IF NOT EXISTS loyalty_transactions (
     id          TEXT PRIMARY KEY,
@@ -3109,24 +4346,6 @@ CREATE TABLE IF NOT EXISTS "sale_lines" (
     UNIQUE (sale_id, line_position)
 );
 
-CREATE TABLE IF NOT EXISTS tables (
-    id              TEXT PRIMARY KEY,
-    name            TEXT NOT NULL,
-    capacity        BIGINT NOT NULL DEFAULT 4,
-    pos_x           DOUBLE PRECISION NOT NULL DEFAULT 0,
-    pos_y           DOUBLE PRECISION NOT NULL DEFAULT 0,
-    shape           TEXT NOT NULL DEFAULT 'circle',
-    width           DOUBLE PRECISION NOT NULL DEFAULT 10,
-    height          DOUBLE PRECISION NOT NULL DEFAULT 10,
-    status          TEXT NOT NULL DEFAULT 'available',
-    active_sale_id  TEXT REFERENCES sales(id),
-    section         TEXT NOT NULL DEFAULT '',
-    active          BIGINT NOT NULL DEFAULT 1,
-    sort_order      BIGINT NOT NULL DEFAULT 0,
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-);
-
 CREATE TABLE IF NOT EXISTS receivables (
     id              TEXT PRIMARY KEY,
     tenant_id       TEXT NOT NULL,
@@ -3178,6 +4397,72 @@ CREATE TABLE IF NOT EXISTS "payments" (
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_idempotency_key ON payments(idempotency_key);
 
+CREATE TABLE IF NOT EXISTS "kds_orders" (
+    id              TEXT PRIMARY KEY,
+    -- One order per sale AND kitchen zone: a sale with items in multiple
+    -- zones fans out into one ticket per zone (multi-KDS routing), so the
+    -- uniqueness key is the (sale, zone) pair, not the sale alone.
+    sale_id         TEXT NOT NULL REFERENCES sales(id),
+    -- Valid states: pending (received, not started), preparing,
+    -- ready (cooked, awaiting pickup), served (delivered),
+    -- cancelled (voided by kitchen or POS).
+    status          TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'preparing', 'ready', 'served', 'cancelled')),
+    items_summary   TEXT NOT NULL DEFAULT '',
+    item_count      BIGINT NOT NULL DEFAULT 0,
+    display_number  BIGINT,
+    received_at     TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    started_at      TEXT,
+    ready_at        TEXT,
+    served_at       TEXT,
+    prep_time_seconds BIGINT DEFAULT 0,
+    notes           TEXT NOT NULL DEFAULT ''
+, store_id TEXT, kitchen_zone TEXT, table_number TEXT, priority BIGINT NOT NULL DEFAULT 0 CHECK (priority IN (0, 1)), target_instance_id TEXT, restaurant_pos_id TEXT, acked_by_device TEXT, acked_at TEXT, ticket_prefix TEXT NOT NULL DEFAULT '',
+    UNIQUE (sale_id, kitchen_zone));
+
+CREATE TABLE IF NOT EXISTS "tables" (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    capacity        BIGINT NOT NULL DEFAULT 4,
+    pos_x           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    pos_y           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    shape           TEXT NOT NULL DEFAULT 'circle',
+    width           DOUBLE PRECISION NOT NULL DEFAULT 10,
+    height          DOUBLE PRECISION NOT NULL DEFAULT 10,
+    status          TEXT NOT NULL DEFAULT 'available',
+    active_sale_id  TEXT REFERENCES sales(id),
+    section         TEXT NOT NULL DEFAULT '',
+    active          BIGINT NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    sort_order      BIGINT NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    updated_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
+);
+
+CREATE TABLE IF NOT EXISTS "bundle_items" (
+    id          TEXT PRIMARY KEY,
+    bundle_id   TEXT NOT NULL REFERENCES product_bundles(id),
+    sku         TEXT NOT NULL,
+    qty         BIGINT NOT NULL DEFAULT 1,
+    unit_price_minor BIGINT,
+    tenant_id TEXT NOT NULL DEFAULT 'default',
+    FOREIGN KEY (tenant_id, sku) REFERENCES products(tenant_id, sku)
+);
+
+CREATE TABLE IF NOT EXISTS stock_alert_events (
+    id              TEXT PRIMARY KEY,
+    threshold_id    TEXT NOT NULL REFERENCES stock_thresholds(id) ON DELETE CASCADE,
+    product_id      TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    location_id     TEXT REFERENCES inventory_locations(id) ON DELETE CASCADE,
+    current_qty     BIGINT NOT NULL,                         -- qty at trigger time
+    threshold       BIGINT NOT NULL,                         -- threshold value that was breached
+    status          TEXT NOT NULL DEFAULT 'active'
+                    CHECK (status IN ('active', 'acknowledged', 'resolved')),
+    triggered_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    acknowledged_at TEXT,
+    acknowledged_by TEXT REFERENCES users(id),
+    resolved_at     TEXT
+);
+
 CREATE TABLE IF NOT EXISTS inventory_transactions (
     id                TEXT PRIMARY KEY,                              -- UUID v7
     type              TEXT NOT NULL CHECK (type IN (
@@ -3212,29 +4497,28 @@ CREATE TABLE IF NOT EXISTS stock_transfer_lines (
     received_qty BIGINT NOT NULL DEFAULT 0 CHECK (received_qty >= 0)
 );
 
-CREATE TABLE IF NOT EXISTS stock_alert_events (
+CREATE TABLE IF NOT EXISTS refund_lines (
     id              TEXT PRIMARY KEY,
-    threshold_id    TEXT NOT NULL REFERENCES stock_thresholds(id) ON DELETE CASCADE,
-    product_id      TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
-    location_id     TEXT REFERENCES inventory_locations(id) ON DELETE CASCADE,
-    current_qty     BIGINT NOT NULL,                         -- qty at trigger time
-    threshold       BIGINT NOT NULL,                         -- threshold value that was breached
-    status          TEXT NOT NULL DEFAULT 'active'
-                    CHECK (status IN ('active', 'acknowledged', 'resolved')),
-    triggered_at    TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    acknowledged_at TEXT,
-    acknowledged_by TEXT REFERENCES users(id),
-    resolved_at     TEXT
+    refund_id       TEXT NOT NULL REFERENCES refunds(id) ON DELETE CASCADE,
+    sale_line_id    TEXT NOT NULL,          -- FK to sale_lines.id (logical ref, no CASCADE)
+    sku             TEXT NOT NULL,
+    qty             BIGINT NOT NULL CHECK (qty > 0),
+    unit_minor      BIGINT NOT NULL CHECK (unit_minor >= 0),
+    line_minor      BIGINT NOT NULL CHECK (line_minor >= 0),
+    currency        TEXT NOT NULL,
+    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 );
 
-CREATE TABLE IF NOT EXISTS "bundle_items" (
-    id          TEXT PRIMARY KEY,
-    bundle_id   TEXT NOT NULL REFERENCES product_bundles(id),
-    sku         TEXT NOT NULL,
-    qty         BIGINT NOT NULL DEFAULT 1,
-    unit_price_minor BIGINT,
-    tenant_id TEXT NOT NULL DEFAULT 'default',
-    FOREIGN KEY (tenant_id, sku) REFERENCES products(tenant_id, sku)
+CREATE TABLE IF NOT EXISTS receivable_payments (
+    id              TEXT PRIMARY KEY,
+    tenant_id       TEXT NOT NULL,
+    receivable_id   TEXT NOT NULL REFERENCES receivables(id) ON DELETE CASCADE,
+    amount_minor    BIGINT NOT NULL CHECK (amount_minor > 0),
+    currency        TEXT NOT NULL DEFAULT 'IDR',
+    method          TEXT NOT NULL DEFAULT 'cash',
+    paid_at         TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    recorded_by     TEXT,
+    note            TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS kds_line_items (
@@ -3259,30 +4543,6 @@ CREATE TABLE IF NOT EXISTS kds_order_targets (
     target_instance_id TEXT NOT NULL,
     created_at       TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')), restaurant_pos_id TEXT,
     PRIMARY KEY (kds_order_id, target_instance_id)
-);
-
-CREATE TABLE IF NOT EXISTS refund_lines (
-    id              TEXT PRIMARY KEY,
-    refund_id       TEXT NOT NULL REFERENCES refunds(id) ON DELETE CASCADE,
-    sale_line_id    TEXT NOT NULL,          -- FK to sale_lines.id (logical ref, no CASCADE)
-    sku             TEXT NOT NULL,
-    qty             BIGINT NOT NULL CHECK (qty > 0),
-    unit_minor      BIGINT NOT NULL CHECK (unit_minor >= 0),
-    line_minor      BIGINT NOT NULL CHECK (line_minor >= 0),
-    currency        TEXT NOT NULL,
-    created_at      TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-);
-
-CREATE TABLE IF NOT EXISTS receivable_payments (
-    id              TEXT PRIMARY KEY,
-    tenant_id       TEXT NOT NULL,
-    receivable_id   TEXT NOT NULL REFERENCES receivables(id) ON DELETE CASCADE,
-    amount_minor    BIGINT NOT NULL CHECK (amount_minor > 0),
-    currency        TEXT NOT NULL DEFAULT 'IDR',
-    method          TEXT NOT NULL DEFAULT 'cash',
-    paid_at         TEXT NOT NULL DEFAULT (to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    recorded_by     TEXT,
-    note            TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS inventory_transaction_lines (
@@ -3884,11 +5144,6 @@ INSERT INTO currencies (code, numeric_code, name, minor_exponent, symbol, create
     ('IDR', '360', 'Indonesian Rupiah', 0, 'Rp', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 ON CONFLICT DO NOTHING;
 
-INSERT INTO inventory_locations (id, name, type, description, is_active, created_at, updated_at) VALUES
-    ('01926b3a-0000-7000-8000-000000000001', 'Default Inventory', 'store', 'Canonical default location for legacy single-location deployments and migration backfills.', 1, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
-    ('01926b3a-0000-7000-8000-000000000002', 'In Transit', 'transit', 'System-managed pseudo-location for in-flight stock between source and destination during a transfer.', 1, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
-ON CONFLICT DO NOTHING;
-
 INSERT INTO loyalty_tiers (id, name, min_points, points_per_unit, colour, sort_order, created_at, earn_multiplier_millionths) VALUES
     ('tier-bronze', 'Bronze', 0, 10, '#cd7f32', 1, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 1000000),
     ('tier-silver', 'Silver', 100, 10, '#c0c0c0', 2, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), 1250000),
@@ -3912,6 +5167,11 @@ INSERT INTO workspaces (id, key, name, description, icon) VALUES
     ('ws-admin', 'admin', 'Admin', 'System settings, staff management, reports, audit logs, and configuration', 'admin'),
     ('ws-kds', 'kds', 'Kitchen Display', 'Order queue display for the kitchen — tap tickets to advance their status', 'kds'),
     ('ws-retail-pos', 'retail-pos', 'Retail POS', 'Cashier terminal for retail checkout', 'store')
+ON CONFLICT DO NOTHING;
+
+INSERT INTO inventory_locations (id, name, type, description, is_active, created_at, updated_at) VALUES
+    ('01926b3a-0000-7000-8000-000000000001', 'Default Inventory', 'store', 'Canonical default location for legacy single-location deployments and migration backfills.', 1, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')),
+    ('01926b3a-0000-7000-8000-000000000002', 'In Transit', 'transit', 'System-managed pseudo-location for in-flight stock between source and destination during a transfer.', 1, to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'), to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))
 ON CONFLICT DO NOTHING;
 
 INSERT INTO workspace_type_screens (id, type_key, screen_key, sort_order) VALUES

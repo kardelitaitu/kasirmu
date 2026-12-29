@@ -54,6 +54,23 @@ fn non_empty(value: String) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
+/// Exact boolean from a row integer (stored `pinned`, computed
+/// `restorable`): refuse outside {0, 1} naming the field, on the
+/// rusqlite channel the row mappers already use — the pin door maps
+/// it to `TopologyError::Db` like every other row fault
+/// (Boolean B slices 4-5).
+fn exact_bool_row(
+    field: &'static str,
+    r: &rusqlite::Row<'_>,
+    idx: usize,
+) -> rusqlite::Result<bool> {
+    foundation::boolean::exact(field, r.get(idx)?).map_err(|e| {
+        rusqlite::Error::ToSqlConversionFailure(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
+        )
+    })
+}
+
 /// Map one `topology_revisions` row to its summary, in the SELECT
 /// column order both listings share. One mapper, so the unscoped and
 /// tenant/org-scoped histories cannot drift in shape or in which
@@ -66,14 +83,14 @@ fn summary_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TopologyRevisionS
         change_note: r.get(1)?,
         published_at: r.get(2)?,
         published_by: r.get(3)?,
-        pinned: r.get::<_, i64>(4)? != 0,
+        pinned: exact_bool_row("pinned", r, 4)?,
         node_count: r.get(5)?,
         wire_count: r.get(6)?,
         workspace_creations: r.get(7)?,
         workspace_updates: r.get(8)?,
         workspace_archives: r.get(9)?,
         contract_schema_version: r.get(10)?,
-        restorable: r.get::<_, i64>(11)? != 0,
+        restorable: exact_bool_row("restorable", r, 11)?,
         org_id: r.get(12)?,
         actor: r.get(13)?,
         key_id: non_empty(key_id),
@@ -344,7 +361,7 @@ pub fn set_topology_revision_pinned(
         "SELECT (diagram IS NOT NULL) FROM topology_revisions
          WHERE branch_id = ?1 AND revision = ?2",
         params![branch_id, revision],
-        |r| r.get::<_, i64>(0).map(|v| v != 0),
+        |r| exact_bool_row("restorable", r, 0),
     )?;
 
     // Predict what the PRODUCTION sweep will do, so this must use the

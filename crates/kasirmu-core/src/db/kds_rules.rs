@@ -154,8 +154,8 @@ impl Store<'_> {
     }
 }
 
-/// Exact booleans only: no schema CHECK, so `is_active` outside
-/// {0, 1} is legacy/mirrored material the matcher must not apply
+/// Exact booleans only: CHECKed since 20261229, so `is_active` outside
+/// {0, 1} is tampered/restored material the matcher must not apply
 /// as a live rule.
 fn exact_stored_rule((rule, value): (KdsRoutingRule, i64)) -> Result<KdsRoutingRule, CoreError> {
     matches!(value, 0 | 1)

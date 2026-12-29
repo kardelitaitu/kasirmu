@@ -235,8 +235,8 @@ struct KdsDeviceRow {
     updated_at: String,
 }
 
-/// Exact booleans only: no schema CHECK, so `is_active` outside
-/// {0, 1} is legacy/mirrored material routing must not receive as a
+/// Exact booleans only: CHECKed since 20261229, so `is_active` outside
+/// {0, 1} is tampered/restored material routing must not receive as a
 /// live device.
 fn exact_is_active(value: i64) -> Result<bool, CoreError> {
     matches!(value, 0 | 1)

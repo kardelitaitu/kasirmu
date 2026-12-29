@@ -349,13 +349,17 @@ fn list_refuses_inexact_restaurant_pos_id_but_keeps_interior_space() {
 /// Stored `is_active` outside {0, 1} must refuse on both projection
 /// doors, never read as active: routing filters on the projected
 /// bool, so a 2 / -1 legacy/mirrored row would receive kitchen
-/// tickets as a live device (no schema CHECK guards the column).
+/// tickets as a live device (CHECKed since 20261229; planted past it).
 #[test]
 fn kds_non_boolean_is_active_refuses_on_projection_doors() {
     let conn = fresh();
     seed_pos(&conn);
     let s = store(&conn);
     let device = s.register_kds_device(input("Grill", vec![])).unwrap();
+    // Boolean B CHECK now refuses planting a corrupt row; bypass it
+    // to prove the exact door still refuses a tampered/restored one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     for bad in [2_i64, -1] {
         conn.execute(
             "UPDATE kds_devices SET is_active = ?1 WHERE id = ?2",
@@ -381,6 +385,8 @@ fn kds_non_boolean_is_active_refuses_on_projection_doors() {
             .unwrap();
         assert_eq!(stored, bad, "refusal must not rewrite the row");
     }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
     for (stored, active) in [(0_i64, false), (1, true)] {
         conn.execute(
             "UPDATE kds_devices SET is_active = ?1 WHERE id = ?2",

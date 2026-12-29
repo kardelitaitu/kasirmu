@@ -121,7 +121,7 @@ impl Store<'_> {
              ORDER BY name",
         )?;
         let rows = stmt.query_map([], row_to_promotion)?;
-        rows.map(|r| Ok(r?)).collect()
+        rows.map(|r| super::exact_stored_active(r?)).collect()
     }
 
     /// Look up a single promotion by id.
@@ -136,7 +136,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![id], row_to_promotion);
         match result {
-            Ok(p) => Ok(Some(p)),
+            Ok(p) => Ok(Some(super::exact_stored_active(p)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -276,7 +276,7 @@ impl Store<'_> {
              ORDER BY name",
         )?;
         let rows = stmt.query_map([], row_to_promotion)?;
-        rows.map(|r| Ok(r?)).collect()
+        rows.map(|r| super::exact_stored_active(r?)).collect()
     }
 
     /// Record a promotion application against a sale.
@@ -612,8 +612,9 @@ pub(crate) fn persist_checkout_applications(
     Ok(())
 }
 
-fn row_to_promotion(row: &rusqlite::Row) -> rusqlite::Result<Promotion> {
-    Ok(Promotion {
+fn row_to_promotion(row: &rusqlite::Row) -> rusqlite::Result<(Promotion, i64)> {
+    let active: i64 = row.get("active")?;
+    let promo = Promotion {
         id: row.get("id")?,
         name: row.get("name")?,
         description: row.get("description")?,
@@ -627,10 +628,11 @@ fn row_to_promotion(row: &rusqlite::Row) -> rusqlite::Result<Promotion> {
         ends_at: row.get("ends_at")?,
         min_order_minor: row.get("min_order_minor")?,
         category_id: row.get("category_id")?,
-        active: row.get::<_, i64>("active")? != 0,
+        active: active == 1,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
-    })
+    };
+    Ok((promo, active))
 }
 
 fn row_to_promotion_application(row: &rusqlite::Row) -> rusqlite::Result<PromotionApplication> {

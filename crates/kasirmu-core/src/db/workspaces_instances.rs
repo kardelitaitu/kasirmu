@@ -12,8 +12,8 @@
 use foundation::identity::classify_identity;
 use rusqlite::params;
 
-use crate::error::CoreError;
 use crate::subscription::TenantSubscription;
+use crate::{db::exact_bool_row, error::CoreError};
 
 use super::Store;
 use super::*;
@@ -190,7 +190,7 @@ impl Store<'_> {
             icon: row.get(7)?,
             layout_mode: row.get(8)?,
             colour: row.get(9)?,
-            is_default: row.get::<_, i32>(10)? != 0,
+            is_default: exact_bool_row("is_default", i64::from(row.get::<_, i32>(10)?))?,
         })
     }
 
@@ -298,7 +298,7 @@ impl Store<'_> {
                 icon: row.get(7)?,
                 layout_mode: row.get(8)?,
                 colour: row.get(9)?,
-                is_default: row.get::<_, i32>(10)? != 0,
+                is_default: exact_bool_row("is_default", i64::from(row.get::<_, i32>(10)?))?,
             })
         })
         .map_err(CoreError::from)

@@ -43,7 +43,7 @@ pub struct TaxRateDependencyCounts {
 pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 
 /// Project one `tax_rates` row exactly: rusqlite bool conversion is
-/// `i != 0`, so a stored 2/-1 (no schema CHECK) would read as true —
+/// `i != 0`, so a stored 2/-1 (CHECKed since 20261229) would read true —
 /// `is_inclusive` decides whether tax is extracted from or added to
 /// the price, so refuse non-booleans instead of repricing sales.
 /// Shared by list/get/default and the scoped resolver so the doors

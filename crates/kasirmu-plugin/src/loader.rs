@@ -8,7 +8,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use crate::error::PluginError;
-use crate::manifest::PluginManifest;
+use crate::manifest::{PluginManifest, open_without_blocking};
 use crate::package::sanitise_entry_name;
 
 /// Maximum allowable script file size (1 MiB) to guard against runaway allocations.
@@ -225,7 +225,10 @@ fn read_script_once(canonical: &Path, script: &str) -> Result<Vec<u8>, PluginErr
             .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?
     };
 
-    let file = std::fs::File::open(canonical)
+    // Non-blocking open: a FIFO swapped in after canonicalisation
+    // must reach the regular-file refusal below, not hang `open`
+    // waiting for a writer (see `open_without_blocking`).
+    let file = open_without_blocking(canonical)
         .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?;
     let meta = file
         .metadata()

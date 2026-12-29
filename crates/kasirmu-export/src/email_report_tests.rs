@@ -1,6 +1,7 @@
 use super::*;
 use crate::rows::{
-    CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, TopProductRow,
+    CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, StockAlertEvent,
+    TopProductRow,
 };
 use crate::test_support::FakeSettings;
 use crate::{AnalyticsBundle, ExportMetadata, SettingsStore};
@@ -1036,6 +1037,65 @@ fn report_email_low_stock_alerts_text() {
     assert!(email.text_body.contains("threshold: 10"));
 }
 
+// ── Active Stock Alerts section ──────────────────────────────────────────────
+//
+// The low_stock_alerts checkbox governs two bundle sections (see
+// filter_analytics_bundle in email_sender.rs): low_stock_alerts and
+// active_stock_alerts. The builder must render both, or a checked section
+// silently never reaches the recipient.
+
+fn active_alert_bundle() -> AnalyticsBundle {
+    let mut bundle = minimal_bundle();
+    bundle.active_stock_alerts = vec![StockAlertEvent {
+        id: "alert-1".into(),
+        threshold_id: "thr-1".into(),
+        product_id: "p1".into(),
+        location_id: "loc-1".into(),
+        current_qty: 3,
+        threshold: 7,
+        status: "acknowledged".into(),
+        triggered_at: "2026-12-29T08:30:00Z".into(),
+        acknowledged_at: Some("2026-12-29T09:00:00Z".into()),
+        resolved_at: None,
+        acknowledged_by: Some("u1".into()),
+        product_sku: "GADGET-9".into(),
+        product_name: "Gadget <Nine>".into(),
+    }];
+    bundle
+}
+
+#[test]
+fn report_email_active_stock_alerts_html() {
+    let email = ReportEmailBuilder::build(&active_alert_bundle(), "Store", "today");
+    assert!(email.html_body.contains("Active Stock Alerts"));
+    assert!(email.html_body.contains("GADGET-9"));
+    // User-controlled name is escaped, never raw markup.
+    assert!(email.html_body.contains("Gadget &lt;Nine&gt;"));
+    assert!(!email.html_body.contains("Gadget <Nine>"));
+    assert!(email.html_body.contains("acknowledged"));
+    assert!(email.html_body.contains("2026-12-29T08:30:00Z"));
+}
+
+#[test]
+fn report_email_active_stock_alerts_text() {
+    let email = ReportEmailBuilder::build(&active_alert_bundle(), "Store", "today");
+    assert!(email.text_body.contains("ACTIVE STOCK ALERTS"));
+    assert!(email.text_body.contains("GADGET-9"));
+    assert!(email.text_body.contains("Gadget <Nine>"));
+    assert!(email.text_body.contains("acknowledged"));
+    assert!(email.text_body.contains("3 in stock"));
+    assert!(email.text_body.contains("threshold: 7"));
+    assert!(email.text_body.contains("2026-12-29T08:30:00Z"));
+}
+
+#[test]
+fn report_email_empty_active_stock_no_section() {
+    let bundle = minimal_bundle();
+    let email = ReportEmailBuilder::build(&bundle, "Store", "today");
+    assert!(!email.html_body.contains("Active Stock"));
+    assert!(!email.text_body.contains("ACTIVE STOCK"));
+}
+
 #[test]
 fn report_email_empty_low_stock_no_section() {
     let bundle = minimal_bundle();
@@ -1665,4 +1725,60 @@ fn get_smtp_config_blank_credentials_read_absent_padded_preserved() {
     let loaded = get_smtp_config(&s).unwrap().unwrap();
     assert_eq!(loaded.username.as_deref(), Some(" ops "));
     assert_eq!(loaded.password.as_deref(), Some(" pass "));
+}
+
+/// The schedule UI offers weekly/monthly revenue checkboxes and the
+/// filter keeps those sections, so the builder must render them: a
+/// checked section that never reaches the email reads as "no revenue
+/// that week/month" to the recipient.
+#[test]
+fn email_renders_weekly_and_monthly_revenue_sections() {
+    use crate::rows::{MonthlyRevenueRow, WeeklyRevenueRow};
+
+    let mut bundle = minimal_bundle();
+    bundle.weekly_revenue = vec![WeeklyRevenueRow {
+        week_start: "2026-12-21".into(),
+        total_minor: 1_500_000,
+        currency: "IDR".into(),
+        sale_count: 42,
+        cogs_minor: 0,
+        gross_profit_minor: 0,
+        gross_margin_percent: 0.0,
+        refund_minor: 0,
+        net_revenue_minor: 1_500_000,
+    }];
+    bundle.monthly_revenue = vec![MonthlyRevenueRow {
+        month: "2026-12".into(),
+        total_minor: 25_050,
+        currency: "USD".into(),
+        sale_count: 7,
+        cogs_minor: 0,
+        gross_profit_minor: 0,
+        gross_margin_percent: 0.0,
+        refund_minor: 0,
+        net_revenue_minor: 25_050,
+    }];
+
+    let email = ReportEmailBuilder::build(&bundle, "Test", "2026-12-01 to 2026-12-28");
+    for body in [&email.html_body, &email.text_body] {
+        assert!(body.contains("2026-12-21"), "week_start missing: {body}");
+        assert!(body.contains("2026-12"), "month missing: {body}");
+        assert!(body.contains("42"), "weekly sale count missing: {body}");
+    }
+    assert!(email.html_body.contains("Weekly Revenue"));
+    assert!(email.html_body.contains("Monthly Revenue"));
+    assert!(email.text_body.contains("WEEKLY REVENUE"));
+    assert!(email.text_body.contains("MONTHLY REVENUE"));
+    // Amounts render per-row currency, like the daily section: IDR is
+    // zero-exponent, USD carries cents.
+    assert!(
+        email.html_body.contains("1500000 IDR") || email.html_body.contains("1,500,000 IDR"),
+        "weekly amount missing: {}",
+        email.html_body
+    );
+    assert!(
+        email.text_body.contains("250.50 USD"),
+        "monthly amount missing: {}",
+        email.text_body
+    );
 }

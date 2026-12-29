@@ -109,6 +109,26 @@ pub(crate) fn sanitise_entry_name(name: &str) -> Result<String, PluginError> {
              marks — rejected; use the composed (NFC) name"
         )));
     }
+    // Characters no extraction target can create or display honestly
+    // are refused for the same reason: `< > " | ? *` cannot be created
+    // on Windows at all, so an archive carrying one validates here and
+    // `extract_to` then fails part-way through on Windows, leaving a
+    // run-dependent half-extracted plugin; control characters (C0,
+    // DEL, C1) in a name are log/terminal injection the moment the
+    // name is printed; bidi formatting overrides make the displayed
+    // name differ from the stored identity, so a script can spoof
+    // another file's name in every listing. The colon is refused per
+    // component below (alternate data streams).
+    if normalised.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '<' | '>' | '"' | '|' | '?' | '*')
+            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }) {
+        return Err(PluginError::Archive(format!(
+            "entry name '{name}' contains a Windows-illegal, control, or \
+             bidi-formatting character — rejected"
+        )));
+    }
     for component in normalised.split('/') {
         match component {
             "" | "." => {

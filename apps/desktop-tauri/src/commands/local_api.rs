@@ -13,8 +13,9 @@
 //!
 //! The lifecycle logic lives in the `run_*` helpers (image dir injected,
 //! no `AppHandle`), so `local_api_command_tests.rs` covers the real
-//! start/stop/restart sequences; the `#[tauri::command]` wrappers only
-//! add session auth + path resolution. Every transition holds
+//! start/stop/restart sequences; the mutating doors' session/permission
+//! gates live in the `*_door` helpers (image dir resolved lazily, only
+//! after auth), so the wrappers only add path resolution. Every transition holds
 //! `AppState::local_api_op` for its full check-then-act sequence, so a
 //! toggle can never interleave with the boot auto-start daemon.
 
@@ -408,9 +409,28 @@ pub async fn local_api_set_enabled_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    run_set_enabled(&state, image_dir_for(&app)?, enabled).await
+    set_enabled_door(&state, &session_token, enabled, || image_dir_for(&app)).await
+}
+
+/// Door body of `local_api_set_enabled_scoped`: session + `settings:edit`
+/// gate, then the lifecycle helper. Split from the wrapper (which only
+/// resolves the image dir) so the gate is testable without an
+/// `AppHandle`; the dir closure runs only after auth succeeds, so a
+/// refused caller never reaches path resolution or any mutation.
+async fn set_enabled_door(
+    state: &AppState,
+    token: &str,
+    enabled: bool,
+    image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
+) -> Result<LocalApiStatus, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    run_set_enabled(state, image_dir()?, enabled).await
 }
 
 /// Change the listen port. Setting the port the server already
@@ -432,9 +452,24 @@ pub async fn local_api_set_port_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    run_set_port(&state, image_dir_for(&app)?, port).await
+    set_port_door(&state, &session_token, port, || image_dir_for(&app)).await
+}
+
+/// Door body of `local_api_set_port_scoped` (see `set_enabled_door`).
+async fn set_port_door(
+    state: &AppState,
+    token: &str,
+    port: u16,
+    image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
+) -> Result<LocalApiStatus, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    run_set_port(state, image_dir()?, port).await
 }
 
 /// Branch-scope gate for the caller-supplied served store.
@@ -485,10 +520,27 @@ pub async fn local_api_set_store_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    authorize_set_store_target(&state, &session, &store_id).await?;
-    run_set_store(&state, image_dir_for(&app)?, &store_id).await
+    set_store_door(&state, &session_token, &store_id, || image_dir_for(&app)).await
+}
+
+/// Door body of `local_api_set_store_scoped` (see `set_enabled_door`):
+/// session gate, then the branch-scope gate on the caller-supplied
+/// target, then the lifecycle helper.
+async fn set_store_door(
+    state: &AppState,
+    token: &str,
+    store_id: &str,
+    image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
+) -> Result<LocalApiStatus, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    authorize_set_store_target(state, &session, store_id).await?;
+    run_set_store(state, image_dir()?, store_id).await
 }
 
 /// Rotate the per-install signing secret.
@@ -512,9 +564,24 @@ pub async fn local_api_rotate_secret_scoped(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<LocalApiStatus, AppError> {
+    // Gate in the wrapper as well as the door: the registration sweep
+    // reads command bodies, and a gate only in the delegated helper
+    // reads as ungated debt. The door re-checks (defense in depth).
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
-    run_rotate_secret(&state, image_dir_for(&app)?).await
+    rotate_secret_door(&state, &session_token, || image_dir_for(&app)).await
+}
+
+/// Door body of `local_api_rotate_secret_scoped` (see
+/// `set_enabled_door`).
+async fn rotate_secret_door(
+    state: &AppState,
+    token: &str,
+    image_dir: impl FnOnce() -> Result<PathBuf, AppError>,
+) -> Result<LocalApiStatus, AppError> {
+    let session = state.resolve_session(token)?;
+    require_permission_for_session(state, &session, permissions::SETTINGS_EDIT).await?;
+    run_rotate_secret(state, image_dir()?).await
 }
 
 /// Mint a long-lived API token signed with the per-install secret.
