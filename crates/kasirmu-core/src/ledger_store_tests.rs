@@ -188,3 +188,63 @@ fn rejects_duplicate_account_code_without_partial_write() {
         0
     );
 }
+
+#[test]
+fn loads_journal_and_posts_balanced_reversal_idempotently() {
+    let conn = connection();
+    let original = journal("journal-1", "sale-1");
+    post_journal(&conn, &original).unwrap();
+    let loaded = load_journal(&conn, "journal-1").unwrap().unwrap();
+    assert_eq!(loaded, original);
+    assert_eq!(
+        post_reversal(
+            &conn,
+            "journal-1",
+            "reversal-1".into(),
+            "sale_reversal".into(),
+            "sale-1-reversal".into(),
+            "Reverse sale".into()
+        )
+        .unwrap(),
+        PostStatus::Posted
+    );
+    let reversal = load_journal(&conn, "reversal-1").unwrap().unwrap();
+    assert_eq!(reversal.lines[0].direction, EntryDirection::Credit);
+    assert_eq!(reversal.lines[1].direction, EntryDirection::Debit);
+    assert_eq!(
+        post_reversal(
+            &conn,
+            "journal-1",
+            "reversal-1".into(),
+            "sale_reversal".into(),
+            "sale-1-reversal".into(),
+            "Reverse sale".into()
+        )
+        .unwrap(),
+        PostStatus::AlreadyPosted
+    );
+}
+
+#[test]
+fn reversal_of_missing_journal_is_rejected_without_rows() {
+    let conn = connection();
+    let error = post_reversal(
+        &conn,
+        "missing",
+        "reversal-1".into(),
+        "sale_reversal".into(),
+        "sale-1-reversal".into(),
+        "Reverse sale".into(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        LedgerStoreError::Database(rusqlite::Error::QueryReturnedNoRows)
+    ));
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM ledger_journals", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

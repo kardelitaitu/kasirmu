@@ -7,7 +7,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use thiserror::Error;
 
-use crate::ledger::{Account, Journal, LedgerError, validate_account};
+use crate::ledger::{Account, EntryDirection, Journal, JournalLine, LedgerError, validate_account};
 
 /// Outcome of attempting to post a source journal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +72,65 @@ pub fn create_account(conn: &Connection, account: &Account) -> Result<(), Ledger
     tx.execute("INSERT INTO ledger_accounts (id, tenant_id, code, name, account_type, currency, parent_id, active) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![account.id, account.tenant_id, account.code, account.name, account.account_type.as_str(), account.currency.trim(), account.parent_id, account.active])?;
     tx.commit()?;
     Ok(())
+}
+
+/// Load one committed journal and its lines in insertion order.
+pub fn load_journal(
+    conn: &Connection,
+    journal_id: &str,
+) -> Result<Option<Journal>, LedgerStoreError> {
+    let header = conn.query_row(
+        "SELECT id, tenant_id, source_type, source_id, description FROM ledger_journals WHERE id = ?1",
+        [journal_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).optional()?;
+    let Some((id, tenant_id, source_type, source_id, description)) = header else {
+        return Ok(None);
+    };
+    let mut lines = Vec::new();
+    let mut statement = conn.prepare(
+        "SELECT account_id, direction, amount_minor, currency FROM ledger_lines WHERE journal_id = ?1 ORDER BY rowid",
+    )?;
+    let rows = statement.query_map([journal_id], |row| {
+        let direction: String = row.get(1)?;
+        let direction = match direction.as_str() {
+            "debit" => EntryDirection::Debit,
+            "credit" => EntryDirection::Credit,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok(JournalLine {
+            account_id: row.get(0)?,
+            direction,
+            amount_minor: row.get(2)?,
+            currency: row.get(3)?,
+        })
+    })?;
+    for row in rows {
+        lines.push(row?);
+    }
+    Ok(Some(Journal {
+        id,
+        tenant_id,
+        source_type,
+        source_id,
+        description,
+        lines,
+    }))
+}
+
+/// Load a journal, reverse every line, and post the reversal atomically.
+pub fn post_reversal(
+    conn: &Connection,
+    original_id: &str,
+    id: String,
+    source_type: String,
+    source_id: String,
+    description: String,
+) -> Result<PostStatus, LedgerStoreError> {
+    let original = load_journal(conn, original_id)?
+        .ok_or_else(|| LedgerStoreError::Database(rusqlite::Error::QueryReturnedNoRows))?;
+    let reversal = original.reversal(id, source_type, source_id, description)?;
+    post_journal(conn, &reversal)
 }
 
 /// Validate and atomically persist one general-ledger journal.
