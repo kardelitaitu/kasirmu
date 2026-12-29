@@ -658,3 +658,65 @@ fn typed_fields_past_99_bytes_fail_validation_like_the_serializer() {
         );
     }
 }
+
+#[test]
+fn display_control_characters_fail_validation() {
+    // validate() must not bless what parse refuses: bidi overrides,
+    // newline/ESC/C1 controls and invisible format marks in the
+    // merchant identity the payer confirms, the slot identity, the
+    // postal code, additional-data labels or extra values.
+    let mut cases: Vec<(QrisPayload, u8)> = Vec::new();
+    let mut p = valid();
+    p.merchant_name = "Test\u{202e}EVIL".to_string();
+    cases.push((p, 59));
+    let mut p = valid();
+    p.merchant_name = "\u{200b}\u{2066}".to_string();
+    cases.push((p, 59));
+    let mut p = valid();
+    p.merchant_city = "Jakarta\nVerified".to_string();
+    cases.push((p, 60));
+    let mut p = valid();
+    p.postal_code = Some("10110\u{7f}".to_string());
+    cases.push((p, 61));
+    let mut p = valid();
+    p.merchant_accounts[0].guid = "ID.CO.QRIS.WWW\u{200b}".to_string();
+    cases.push((p, 0));
+    let mut p = valid();
+    p.merchant_accounts[0].merchant_pan = Some("9360\u{202a}1234".to_string());
+    cases.push((p, 1));
+    let mut p = valid();
+    p.merchant_accounts[0].criteria = Some("UKE\u{85}".to_string());
+    cases.push((p, 3));
+    let mut p = valid();
+    p.merchant_accounts[0]
+        .extra_sub_tags
+        .push((9, "A\u{feff}B".to_string()));
+    cases.push((p, 9));
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        reference_label: Some("INV-1\rINV-2".to_string()),
+        ..Default::default()
+    });
+    cases.push((p, 5));
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        extra: vec![(9, "A\nB".to_string())],
+        ..Default::default()
+    });
+    cases.push((p, 9));
+    let mut p = valid();
+    p.extra.push((64, "A\u{202e}B".to_string()));
+    cases.push((p, 64));
+
+    for (p, tag) in &cases {
+        assert!(
+            matches!(validate(p), Err(QrisError::InvalidTagValue { tag: t, .. }) if t == *tag),
+            "display-control value for tag {tag} must fail validation, got {:?}",
+            validate(p)
+        );
+        assert!(
+            p.to_qris_string().is_err(),
+            "serializer parity for display-control tag {tag}"
+        );
+    }
+}

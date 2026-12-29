@@ -28,10 +28,14 @@ pub(crate) const MERCHANT_CITY_MAX_CHARS: usize = 15;
 /// truncated — the name a payer app shows is merchant identity, and
 /// readers disagree on whether/how to cut it.
 pub(crate) fn is_valid_merchant_name(s: &str) -> bool {
-    !s.trim().is_empty() && s.chars().count() <= MERCHANT_NAME_MAX_CHARS
+    !s.trim().is_empty()
+        && s.chars().count() <= MERCHANT_NAME_MAX_CHARS
+        && !contains_display_control(s)
 }
 pub(crate) fn is_valid_merchant_city(s: &str) -> bool {
-    !s.trim().is_empty() && s.chars().count() <= MERCHANT_CITY_MAX_CHARS
+    !s.trim().is_empty()
+        && s.chars().count() <= MERCHANT_CITY_MAX_CHARS
+        && !contains_display_control(s)
 }
 
 /// Postal Code (tag 61) EMVCo cap, in characters (not bytes).
@@ -40,7 +44,54 @@ pub(crate) const POSTAL_CODE_MAX_CHARS: usize = 10;
 /// Postal code wire format: non-empty and within the EMVCo cap.
 /// Readers disagree on truncating overlong values, so refuse.
 pub(crate) fn is_valid_postal_code(s: &str) -> bool {
-    !s.is_empty() && s.chars().count() <= POSTAL_CODE_MAX_CHARS
+    !s.is_empty() && s.chars().count() <= POSTAL_CODE_MAX_CHARS && !contains_display_control(s)
+}
+
+/// Display-control characters have no legitimate place in a QRIS
+/// text value: C0/C1 controls and DEL (newline/CR forge a second
+/// display line, ESC is terminal injection when a payload is
+/// logged), bidi embeddings/overrides/isolates and marks (U+202A-202E,
+/// U+2066-2069, U+200E/200F, U+061C reorder the merchant name the
+/// payer confirms), and invisible format characters (zero-width
+/// space, word joiner, BOM, soft hyphen, deprecated format controls,
+/// language tags) that make distinct values display identically --
+/// including a merchant name of nothing but invisible marks, which
+/// trim does not catch. ZWNJ/ZWJ (U+200C/200D) stay legitimate:
+/// they shape glyphs in real scripts and emoji sequences without
+/// hiding or reordering text.
+pub(crate) fn contains_display_control(s: &str) -> bool {
+    s.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{00ad}'
+                    | '\u{061c}'
+                    | '\u{180e}'
+                    | '\u{200b}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2064}'
+                    | '\u{2066}'..='\u{206f}'
+                    | '\u{feff}'
+                    | '\u{fff9}'..='\u{fffb}'
+                    | '\u{e0001}'
+                    | '\u{e0020}'..='\u{e007f}'
+            )
+    })
+}
+
+/// The display-control refusal for one (tag, value) pair, shared by
+/// parse, validation, the builder and the serializer so the four
+/// surfaces cannot drift. None means clean.
+pub(crate) fn display_control_error(tag: u8, value: &str) -> Option<QrisError> {
+    contains_display_control(value).then(|| QrisError::InvalidTagValue {
+        tag,
+        value: value.to_owned(),
+        reason: "value must not contain control, bidi-override or invisible format characters",
+    })
 }
 
 /// The serializer's emittability rule for one (tag, value) pair,
@@ -118,7 +169,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         errors.push(QrisError::InvalidTagValue {
             tag: TAG_MERCHANT_NAME,
             value: payload.merchant_name.clone(),
-            reason: "merchant name must carry text and be at most 25 characters",
+            reason: "merchant name must carry visible text and be at most 25 characters",
         });
     }
     // The character cap alone does not bound bytes: 25 four-byte
@@ -132,7 +183,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         errors.push(QrisError::InvalidTagValue {
             tag: TAG_MERCHANT_CITY,
             value: payload.merchant_city.clone(),
-            reason: "merchant city must carry text and be at most 15 characters",
+            reason: "merchant city must carry visible text and be at most 15 characters",
         });
     }
     if payload.merchant_category_code.is_empty() {
@@ -217,12 +268,18 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             if let Some(e) = unemittable_error(sub, value) {
                 errors.push(e);
             }
+            if let Some(e) = display_control_error(sub, value) {
+                errors.push(e);
+            }
         }
         for (sub, value) in &slot.extra_sub_tags {
             if matches!(*sub, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
                 errors.push(QrisError::DuplicateTag(*sub));
             }
             if let Some(e) = unemittable_error(*sub, value) {
+                errors.push(e);
+            }
+            if let Some(e) = display_control_error(*sub, value) {
                 errors.push(e);
             }
         }
@@ -253,7 +310,7 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         errors.push(QrisError::InvalidTagValue {
             tag: TAG_POSTAL_CODE,
             value: pc.clone(),
-            reason: "postal code must be 1-10 characters",
+            reason: "postal code must be 1-10 visible characters",
         });
     }
     if let Some(ad) = &payload.additional_data {
@@ -293,10 +350,13 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             (SUB_TAG_TERMINAL_LABEL, &ad.terminal_label),
             (SUB_TAG_PURPOSE, &ad.purpose),
         ] {
-            if let Some(value) = field
-                && let Some(e) = unemittable_error(sub, value)
-            {
-                errors.push(e);
+            if let Some(value) = field {
+                if let Some(e) = unemittable_error(sub, value) {
+                    errors.push(e);
+                }
+                if let Some(e) = display_control_error(sub, value) {
+                    errors.push(e);
+                }
             }
         }
         for (sub, value) in &ad.extra {
@@ -304,6 +364,9 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
                 errors.push(QrisError::DuplicateTag(*sub));
             }
             if let Some(e) = unemittable_error(*sub, value) {
+                errors.push(e);
+            }
+            if let Some(e) = display_control_error(*sub, value) {
                 errors.push(e);
             }
         }
@@ -350,6 +413,9 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         // serialiser refuses it, so validation must not bless a
         // payload that cannot be serialised.
         if let Some(e) = unemittable_error(*tag, value) {
+            errors.push(e);
+        }
+        if let Some(e) = display_control_error(*tag, value) {
             errors.push(e);
         }
         seen_extra_tags.push(*tag);

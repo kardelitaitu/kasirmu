@@ -647,3 +647,61 @@ fn out_of_range_extra_tag_refuses_at_serialisation() {
         "out-of-range merchant sub-tag must refuse"
     );
 }
+
+#[test]
+fn display_control_characters_are_refused_at_parse() {
+    // A forged payload whose merchant name carries a bidi override
+    // displays as different text in the payer app than the bytes
+    // settle to; newline/ESC forge display lines and terminal
+    // escapes; a zero-width-only name is invisible identity. Parse
+    // refuses every TLV value carrying them, typed or extra, nested
+    // or top-level -- mirroring build and validate.
+    let slot = |guid: &str, extra: &str| {
+        let inner = format!("00{:02}{guid}0215ID1020001234567{extra}", guid.len());
+        format!("26{:02}{inner}", inner.len())
+    };
+    let head = |slot: &str| format!("000201010211{slot}5204581253033605802ID");
+    let tail = "5913Test Merchant6007Jakarta";
+    let good_slot = slot("ID.CO.QRIS.WWW", "");
+    let cases: Vec<(String, u8)> = vec![
+        // Merchant name with RLO, and invisible-only name.
+        (
+            format!("{}5910Test\u{202e}EVI6007Jakarta", head(&good_slot)),
+            59,
+        ),
+        (
+            format!("{}5906\u{200b}\u{202e}6007Jakarta", head(&good_slot)),
+            59,
+        ),
+        // Merchant city with a forged second line.
+        (
+            format!("{}5913Test Merchant6015Jakarta\nVerifie", head(&good_slot)),
+            60,
+        ),
+        // Postal code with ESC.
+        (format!("{}{tail}610610110\u{1b}", head(&good_slot)), 61),
+        // GUID with a zero-width space.
+        (
+            format!("{}{tail}", head(&slot("ID.CO.QRIS.WWW\u{200b}", ""))),
+            0,
+        ),
+        // Unknown merchant sub-tag with a bidi isolate.
+        (
+            format!("{}{tail}", head(&slot("ID.CO.QRIS.WWW", "0905A\u{2066}B"))),
+            9,
+        ),
+        // Additional-data reference label with CR.
+        (format!("{}{tail}62150511INV-1\rINV-2", head(&good_slot)), 5),
+        // Unknown top-level extra tag with a C1 control.
+        (format!("{}{tail}6404A\u{85}B", head(&good_slot)), 64),
+    ];
+    for (partial, tag) in cases {
+        let forged = reforge(&partial);
+        let err =
+            QrisPayload::parse(&forged).expect_err("display-control value must refuse at parse");
+        assert!(
+            matches!(err, QrisError::InvalidTagValue { tag: t, .. } if t == tag),
+            "tag {tag}: got {err:?}"
+        );
+    }
+}

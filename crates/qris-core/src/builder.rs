@@ -294,14 +294,14 @@ impl QrisBuilder {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MERCHANT_NAME,
                 value: merchant_name,
-                reason: "merchant name must carry text and be at most 25 characters",
+                reason: "merchant name must carry visible text and be at most 25 characters",
             });
         }
         if !crate::validate::is_valid_merchant_city(&merchant_city) {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_MERCHANT_CITY,
                 value: merchant_city,
-                reason: "merchant city must carry text and be at most 15 characters",
+                reason: "merchant city must carry visible text and be at most 15 characters",
             });
         }
         if !crate::validate::is_valid_mcc(&merchant_category_code) {
@@ -352,6 +352,15 @@ impl QrisBuilder {
                 _ => Ok(()),
             }
         }
+        fn refuse_display_control(tag: u8, value: &str) -> Result<(), QrisError> {
+            // Shared with parse/validate()/the serializer: no free-text
+            // value may carry control, bidi-override or invisible
+            // format characters (see validate::contains_display_control).
+            match crate::validate::display_control_error(tag, value) {
+                Some(e) => Err(e),
+                None => Ok(()),
+            }
+        }
         fn refuse_unemittable(tag: u8, value: &str) -> Result<(), QrisError> {
             // Shared with validate(): tag and value byte length must
             // each fit the two-digit wire fields, or the built
@@ -375,7 +384,7 @@ impl QrisBuilder {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_POSTAL_CODE,
                 value: pc.clone(),
-                reason: "postal code must be 1-10 characters",
+                reason: "postal code must be 1-10 visible characters",
             });
         }
         for field in [
@@ -400,13 +409,16 @@ impl QrisBuilder {
         refuse_unemittable(TAG_MERCHANT_NAME, &merchant_name)?;
         if let Some(g) = &self.guid {
             refuse_unemittable(SUB_TAG_GUID, g)?;
+            refuse_display_control(SUB_TAG_GUID, g)?;
         }
         if let Some(pan) = &self.merchant_pan {
             refuse_unemittable(0x01, pan)?;
+            refuse_display_control(0x01, pan)?;
         }
         refuse_unemittable(SUB_TAG_NMID, &nmid)?;
         if let Some(criteria) = &self.criteria {
             refuse_unemittable(0x03, criteria)?;
+            refuse_display_control(0x03, criteria)?;
         }
         for (sub, field) in [
             (SUB_TAG_BILL_NUMBER, &self.additional_data.bill_number),
@@ -423,6 +435,7 @@ impl QrisBuilder {
         ] {
             if let Some(value) = field {
                 refuse_unemittable(sub, value)?;
+                refuse_display_control(sub, value)?;
             }
         }
 
@@ -453,12 +466,15 @@ impl QrisBuilder {
             refuse_empty(&account.merchant_pan, account.tag)?;
             refuse_empty(&account.criteria, account.tag)?;
             refuse_unemittable(SUB_TAG_GUID, &account.guid)?;
+            refuse_display_control(SUB_TAG_GUID, &account.guid)?;
             if let Some(pan) = &account.merchant_pan {
                 refuse_unemittable(0x01, pan)?;
+                refuse_display_control(0x01, pan)?;
             }
             refuse_unemittable(SUB_TAG_NMID, &account.nmid)?;
             if let Some(criteria) = &account.criteria {
                 refuse_unemittable(0x03, criteria)?;
+                refuse_display_control(0x03, criteria)?;
             }
             if account
                 .extra_sub_tags
@@ -469,6 +485,7 @@ impl QrisBuilder {
             }
             for (t, v) in &account.extra_sub_tags {
                 refuse_unemittable(*t, v)?;
+                refuse_display_control(*t, v)?;
             }
             let mut slot_fields: Vec<(u8, &str)> = vec![(SUB_TAG_GUID, &account.guid)];
             if let Some(pan) = &account.merchant_pan {
@@ -501,12 +518,14 @@ impl QrisBuilder {
                 return Err(QrisError::DuplicateTag(*t));
             }
             refuse_unemittable(*t, v)?;
+            refuse_display_control(*t, v)?;
         }
         for (t, v) in &self.additional_data.extra {
             if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(t) {
                 return Err(QrisError::DuplicateTag(*t));
             }
             refuse_unemittable(*t, v)?;
+            refuse_display_control(*t, v)?;
         }
         // Nested aggregates: slot 0 and tag 62 must each fit their
         // outer two-digit length as a whole, not just per sub-tag.
@@ -565,6 +584,7 @@ impl QrisBuilder {
             }
             seen_extra_tags.push(*t);
             refuse_unemittable(*t, v)?;
+            refuse_display_control(*t, v)?;
         }
 
         // Validate amount/tip strings in wire format, so builder output

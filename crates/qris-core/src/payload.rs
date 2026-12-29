@@ -522,13 +522,13 @@ impl QrisPayload {
             merchant_name,
             TAG_MERCHANT_NAME,
             crate::validate::is_valid_merchant_name,
-            "merchant name must carry text and be 1-25 characters",
+            "merchant name must carry visible text and be 1-25 characters",
         )?;
         let merchant_city = require(
             merchant_city,
             TAG_MERCHANT_CITY,
             crate::validate::is_valid_merchant_city,
-            "merchant city must carry text and be 1-15 characters",
+            "merchant city must carry visible text and be 1-15 characters",
         )?;
 
         if let Some(pc) = &postal_code
@@ -537,7 +537,7 @@ impl QrisPayload {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_POSTAL_CODE,
                 value: pc.clone(),
-                reason: "postal code must be 1-10 characters",
+                reason: "postal code must be 1-10 visible characters",
             });
         }
 

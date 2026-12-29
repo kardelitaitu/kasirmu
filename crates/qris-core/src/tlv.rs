@@ -24,6 +24,10 @@ pub(crate) struct Tlv {
 /// Does **not** recurse into nested TLV structures (merchant account info,
 /// additional data). Use [`parse_nested`] for those.
 pub(crate) fn parse_tlvs(payload: &str) -> Result<Vec<Tlv>, QrisError> {
+    parse_tlvs_inner(payload, true)
+}
+
+fn parse_tlvs_inner(payload: &str, top_level: bool) -> Result<Vec<Tlv>, QrisError> {
     // QRIS-A: offsets are BYTES, matching `encode_field`. The previous version
     // counted CHARACTERS while the encoder wrote the byte length, so any
     // non-ASCII value (an Indonesian merchant name, an accented store name)
@@ -69,6 +73,20 @@ pub(crate) fn parse_tlvs(payload: &str) -> Result<Vec<Tlv>, QrisError> {
                 reason: "value is not valid UTF-8 at the declared length",
             })?
             .to_owned();
+        // No TLV value, typed or extra, nested or top-level, may carry
+        // display-control characters: a bidi override in the merchant
+        // name reorders what the payer confirms, a newline forges a
+        // display line, ESC injects into terminals that log payloads,
+        // and invisible marks make distinct values display identically.
+        // The builder, validate() and the serializer mirror this rule
+        // through the same shared predicate. Top-level containers
+        // (merchant slots 26-51, additional data 62) defer to the
+        // nested parse, which attributes the refusal to the sub-tag
+        // carrying the character, as build/validate do.
+        let container = top_level && (matches!(tag, 26..=51) || tag == 62);
+        if !container && let Some(e) = crate::validate::display_control_error(tag, &value) {
+            return Err(e);
+        }
         result.push(Tlv { tag, value });
         pos += len;
     }
@@ -90,7 +108,7 @@ fn parse_two_digits(digits: &[u8]) -> Result<u8, ()> {
 ///
 /// Uses the same TLV format as the top level.
 pub(crate) fn parse_nested(value: &str) -> Result<Vec<Tlv>, QrisError> {
-    parse_tlvs(value)
+    parse_tlvs_inner(value, false)
 }
 
 /// Encode a single (tag, value) pair as a QRIS TLV segment.
@@ -119,6 +137,12 @@ pub(crate) fn encode_field(tag: u8, value: &str) -> Result<String, QrisError> {
     let len = value.len();
     if len > 99 {
         return Err(QrisError::FieldTooLong { tag, len });
+    }
+    // Serializer twin of the parser rule above: a payload constructed
+    // in code must not emit display-control characters the parser
+    // (and the payer app) would refuse or render deceptively.
+    if let Some(e) = crate::validate::display_control_error(tag, value) {
+        return Err(e);
     }
     Ok(format!("{tag:02}{len:02}{value}"))
 }
