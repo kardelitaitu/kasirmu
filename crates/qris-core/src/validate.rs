@@ -187,8 +187,12 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
                 reason: "static payload must not carry a transaction amount",
             });
         }
+        // parse_amount must also succeed: a wire-digit amount past
+        // u64::MAX passes the shape check but the parser refuses it, so
+        // validation must refuse it too rather than blessing a payload
+        // that re-parses to an error (or a truncated payer amount).
         if !crate::amount::is_valid_wire_amount(a)
-            || crate::amount::parse_amount(a).is_ok_and(|v| v == 0)
+            || crate::amount::parse_amount(a).map_or(true, |v| v == 0)
         {
             errors.push(QrisError::InvalidAmount(a.clone()));
         }

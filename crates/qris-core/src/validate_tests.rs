@@ -203,3 +203,39 @@ fn tip_variants_validate_wire_format() {
     });
     assert!(matches!(validate(&p), Err(QrisError::InvalidAmount(_))));
 }
+
+#[test]
+fn amount_beyond_u64_fails_validation_like_the_parser() {
+    // validate() is documented as applying the parser's consistency rules
+    // to payloads constructed in code. An amount past u64::MAX is wire
+    // digits, so a shape-only check passes it, but parse_amount (and
+    // therefore QrisPayload::parse / amount_rupiah) refuses it: a caller
+    // trusting validate() would emit a dynamic QR its own parser rejects
+    // and a payer app may read as a different, truncated amount.
+    for amount in [
+        "18446744073709551616".to_string(), // u64::MAX + 1
+        "18446744073709551616.00".to_string(),
+        "9".repeat(99),
+    ] {
+        let mut p = valid();
+        p.initiation = crate::InitiationMethod::Dynamic;
+        p.amount = Some(amount.clone());
+        assert!(
+            matches!(validate(&p), Err(QrisError::InvalidAmount(_))),
+            "amount {amount} past u64::MAX must fail validation"
+        );
+        let wire = p.to_qris_string().unwrap();
+        assert!(
+            matches!(QrisPayload::parse(&wire), Err(QrisError::InvalidAmount(_))),
+            "parser parity for amount {amount}"
+        );
+    }
+
+    // The boundary itself is legitimate and round-trips exactly.
+    let mut p = valid();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = Some(u64::MAX.to_string());
+    assert!(validate(&p).is_ok(), "u64::MAX amount is legitimate");
+    let reparsed = QrisPayload::parse(&p.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.amount_rupiah().unwrap(), Some(u64::MAX));
+}
