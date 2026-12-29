@@ -587,64 +587,6 @@ async fn cloud_read_is_not_attempted_for_a_device_without_a_terminal_row() {
 // the local write use. These cases drive the whole three-request exchange
 // (register → mint → ack) against one scripted fake cloud.
 
-/// A fake cloud that answers a scripted sequence of requests, recording every
-/// one: an echo of what a real server produces for POST /api/v1/terminals,
-/// POST /api/v1/tokens (client-credentials) and POST /api/v1/memos/{id}/ack.
-/// The register reply echoes back the `terminal_id` it was SENT — that is the
-/// pairing's client_id as the server saw it, exactly what a real server does.
-async fn scripted_cloud(
-    token_reply: impl Fn() -> (u16, String) + Send + 'static,
-    ack_reply: impl Fn() -> (u16, String) + Send + 'static,
-) -> (String, std::sync::Arc<tokio::sync::Mutex<Vec<String>>>) {
-    use std::sync::Arc as StdArc;
-    use tokio::io::AsyncWriteExt;
-    use tokio::net::TcpListener;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let server_url = format!("http://{}", listener.local_addr().unwrap());
-    let captured: StdArc<tokio::sync::Mutex<Vec<String>>> = StdArc::default();
-    let sink = captured.clone();
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                return;
-            };
-            let request = read_request(&mut socket).await;
-            let (status, body) = if request.starts_with("POST /api/v1/terminals ") {
-                // Echo the pairing's terminal_id back, the way the real
-                // registration endpoint does — and record the request whole.
-                let id = request
-                    .split("\r\n\r\n")
-                    .nth(1)
-                    .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
-                    .and_then(|v| v["terminal_id"].as_str().map(str::to_owned))
-                    .unwrap_or_default();
-                (
-                    200,
-                    serde_json::json!({"terminal_id": id, "device_secret": "devsec-1"}).to_string(),
-                )
-            } else if request.starts_with("POST /api/v1/tokens ") {
-                token_reply()
-            } else {
-                ack_reply()
-            };
-            let reply = format!(
-                "HTTP/1.1 {} \r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                if status == 200 {
-                    "200 OK"
-                } else {
-                    "403 Forbidden"
-                },
-                body.len(),
-                body
-            );
-            let _ = socket.write_all(reply.as_bytes()).await;
-            sink.lock().await.push(request);
-        }
-    });
-    (server_url, captured)
-}
-
 // ── Authoring lifecycle doors (desktop port) ───────────────────────
 
 fn author_state(conn: rusqlite::Connection) -> tauri::App<tauri::test::MockRuntime> {
