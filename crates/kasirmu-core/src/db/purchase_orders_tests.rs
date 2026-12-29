@@ -2332,3 +2332,31 @@ fn receive_with_lines_cancelled_order_refused_stock_untouched() {
     assert_eq!(after.lines[0].received_qty, 0);
     assert_eq!(recv_cons_stock(&conn, "prod-po"), 10);
 }
+
+/// Creation validates a line SKU trimmed (`PO-FREE-TEXT-SKU-01`: refuse a
+/// SKU the catalog cannot resolve, so the order can never wedge at
+/// receiving). The stored SKU must therefore be the trimmed one that was
+/// validated: storing the caller's padding verbatim re-creates the wedge
+/// — receiving resolves the SKU exactly, finds nothing, and the whole
+/// order (stock and the payable that follows it) can never post.
+#[test]
+fn po_line_sku_is_stored_trimmed_so_receiving_can_resolve_it() {
+    let conn = fresh();
+    seed_supplier(&conn);
+    seed_product(&conn);
+    let po = recv_cons_approved(
+        &conn,
+        "PO-CONS-PADDED-SKU",
+        &[CreatePoLineInput {
+            sku: "  SKU-001  ".into(),
+            product_name: "Widget".into(),
+            qty: 5,
+            unit_cost_minor: 100,
+        }],
+    );
+    assert_eq!(po.lines[0].sku, "SKU-001");
+
+    let received = store(&conn).receive_purchase_order(&po.order.id).unwrap();
+    assert_eq!(received.order.status, "received");
+    assert_eq!(recv_cons_stock(&conn, "prod-po"), 15);
+}

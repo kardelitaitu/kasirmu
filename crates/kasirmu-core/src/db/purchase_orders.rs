@@ -367,7 +367,7 @@ impl Store<'_> {
                 params![
                     line_id,
                     id,
-                    line.sku,
+                    line.sku.trim(),
                     line.product_name,
                     line.qty,
                     line.unit_cost_minor,
@@ -377,7 +377,7 @@ impl Store<'_> {
             created_lines.push(PurchaseOrderLine {
                 id: line_id,
                 po_id: id.clone(),
-                sku: line.sku.clone(),
+                sku: line.sku.trim().to_owned(),
                 product_name: line.product_name.clone(),
                 qty: line.qty,
                 unit_cost_minor: line.unit_cost_minor,
