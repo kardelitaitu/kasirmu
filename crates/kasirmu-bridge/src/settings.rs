@@ -485,7 +485,7 @@ pub async fn get_user_preferences_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<HashMap<String, String>, BridgeError> {
-    own_prefs(ctx, session_token, |db, u| UserPreferences::get_all(db, u)).await
+    own_prefs(ctx, session_token, UserPreferences::get_all).await
 }
 
 /// Read a single setting value by key.
