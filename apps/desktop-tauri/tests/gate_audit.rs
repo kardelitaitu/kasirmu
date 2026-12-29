@@ -420,6 +420,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
             "RECEIVABLES_WRITEOFF",
         ],
     ),
+    // 3 live-holder gate calls (517a6c9c7): count and keys unchanged,
+    // measured through require_permission_live in BRIDGE_GATES.
     ("refunds", 3, &["SALES_PROCESS", "SALES_REFUND"]),
     // 4 -> 5 in d635b58f0 "feat(regional): register get_active_market_profile_scoped
     // Tauri command" -- the command the subject names, gated on the existing pair.
@@ -538,7 +540,12 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
         // 16 -> 17: one more gate call, same key set.
         // The pin is a census, not a floor -- a removal has to be recorded the same
         // way an addition does, or the row stops describing the source.
-        17,
+        // 17 -> 18 (4b77ba9fc): the 16 terminal doors moved from direct
+        // require_session_permission calls to the local require_permission_live
+        // wrapper; the wrapper body delegation to require_session_permission
+        // is counted as well, as with the audit/categories/regional wrappers,
+        // plus the one require_user_permission_scoped call. Same key set.
+        18,
         &[
             "TERMINALS_DELETE",
             "TERMINALS_EDIT",
@@ -569,6 +576,8 @@ static PINNED_DESKTOP: &[(&str, usize, &[&str])] = &[
     // gate calls (the tablet shell keeps the session checks, pinned
     // under tablet `updater`). Pinned 0 so absence is recorded.
     ("updater_guard", 0, &[]),
+    // 1 live-holder gate call (517a6c9c7): count and key unchanged,
+    // measured through require_permission_live in BRIDGE_GATES.
     ("void", 1, &["SALES_VOID"]),
     // 8 -> 9: one more gate call, same key set.
     // 9 -> 10 and keys gain TERMINALS_READ: the workspace terminal
@@ -926,8 +935,15 @@ const SHELL_GATES: &[&str] = &[
 /// definition lines are skipped; a command that calls the store gate
 /// directly is counted by the `.require_permission(&` form, which never
 /// matches a wrapper body (those pass the bare `user_id` parameter).
+///
+/// require_permission_live( is the live-holder form of the session gate
+/// (4b77ba9fc terminals, 517a6c9c7 refunds/void): session permission plus a
+/// direct live-roster read, in ctx.rs for refunds/void and as a local
+/// wrapper in terminals. It consults the same registry keys, so it belongs
+/// in the vocabulary; without it those doors census as ungated.
 const BRIDGE_GATES: &[&str] = &[
     "require_session_permission(",
+    "require_permission_live(",
     "require_permission_for_user(",
     "require_permission_for_session(",
     "require_user_permission_scoped(",
