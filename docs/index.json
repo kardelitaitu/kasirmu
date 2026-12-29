@@ -16377,7 +16377,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17772,
+   "lines": 17801,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16740,7 +16740,8 @@
     "Round 337 - the error seam: BridgeError and CoreError into AppError",
     "Round 338 - the topology persistence adapters",
     "Round 339 - the boot lock's Unusable arm",
-    "Round 340 - the promotion APPLY success path (behaviour, not line count)"
+    "Round 340 - the promotion APPLY success path (behaviour, not line count)",
+    "Round 341 - a RED HEAD: the counts completion suite counted one sku twice"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather real retur return sinkronisasi src still stok struk tmp toko v1"
   },

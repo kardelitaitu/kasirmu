@@ -17769,3 +17769,32 @@ Filtered promotions coverage stays 72/89 (80.9%). This round is BEHAVIOURAL cove
 /Volumes/External/kasirmu-tmp/prom75.json.
 
 Commit: test(coverage): drive the promotion apply success path.
+
+## Round 341 - a RED HEAD: the counts completion suite counted one sku twice
+
+Goal round 77. While starting the canonical coverage pair, the clean-snapshot run aborted at test 2,182 of 19,171 with a REAL failure committed at HEAD:
+
+  kasirmu-app commands::inventory_counts::tests::completing_a_count_freezes_it_and_returns_the_adjustments
+  "validation error on sku: duplicate counted line for sku COUNT-SHIM-1"
+
+### Cause
+
+A lane added a guard in crates/kasirmu-core/src/db/stock_counts.rs:714: each COUNTED line claims its product total, so two counted lines for one sku would apply sequentially (last-wins in SKU order) and corrupt stock - the completion now refuses. The desktop suite's completion case added TWO lines for the same SHIM_SKU and counted both, so it violated the new invariant. The guard is right; the fixture was stale. Any full workspace run (CI included) was red.
+
+### Repair (commit a2e8cb51a)
+
+- The fixture seeds a second product (COUNT-SHIM-2 / "Counted Gadget") and line_args_for(count_id, sku, name, qty) builds a line for an explicit sku; the second counted line now uses the distinct sku, which is what the case always meant (one short line + one exact line).
+- NEW case completing_refuses_two_counted_lines_for_one_sku_and_leaves_the_count_open pins the guard end to end through the desktop doors: two counted lines for one sku -> completion refused with "duplicate counted line", the count is NOT completed, and both lines remain for the operator to merge.
+
+Commands::inventory_counts is 7/7 green after the repair.
+
+### Process traps
+
+- The pre-commit rustfmt step aborts the commit and never reformats; run rustfmt --edition 2024 on the staged file first.
+- The canonical pair must be run from a git-archive SNAPSHOT, not the shared checkout: other lanes' uncommitted work (kasirmu-api auth, read_tiers, analytics) breaks compile and tests mid-run. Snapshot = /Volumes/External/kasirmu-tmp/worktrees/pair77 from HEAD a2e8cb51a.
+
+### Measured
+
+Pair run A/B launched from the snapshot after the repair (/Volumes/External/kasirmu-tmp/pair77a.json, pair77b.json); results and any floor ratchet belong to the next round.
+
+Commit: fix(test): count a distinct sku per counted line in the completion suite.
