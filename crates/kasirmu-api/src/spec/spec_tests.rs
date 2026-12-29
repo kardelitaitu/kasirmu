@@ -553,3 +553,255 @@ fn daily_summary_schemas_match_the_dtos() {
         field_names(&method)
     );
 }
+
+// ── ADR-87 D6: machine-readable auth extensions ─────────────────────
+//
+// Every operation in the base (cloud-merged) and local documents must
+// carry `x-auth-class`, `x-required-permissions`, `x-admin-key` and
+// `x-legacy-full-access`, generated from READ_KEY_MAP / WRITE_KEY_MAP
+// plus the reasoned non-map census below. This test is the
+// independent expectation: it derives the map-backed rows from the
+// maps themselves and pins the factor rows (master-data admin factor,
+// admin-router, public/mint, operator writes) explicitly, so a spec
+// operation without a classification, a map entry without a spec
+// operation, a permission-list mismatch, or a wrong admin/legacy flag
+// fails naming the operation.
+
+type AuthExpectation = (&'static str, Vec<&'static str>, bool, bool);
+
+fn expected_auth(local: bool) -> std::collections::BTreeMap<(String, String), AuthExpectation> {
+    use crate::read_tiers::{READ_KEY_MAP, WRITE_KEY_MAP, WriteClass};
+    let mut expected: std::collections::BTreeMap<(String, String), AuthExpectation> =
+        std::collections::BTreeMap::new();
+    let mut insert = |method: &str, path: &str, row: AuthExpectation| {
+        let key = (method.to_string(), path.to_string());
+        assert!(
+            expected.insert(key.clone(), row).is_none(),
+            "duplicate auth expectation for {} {}",
+            key.0,
+            key.1
+        );
+    };
+    // Scoped reads: legacy full-read on every mount, no admin factor.
+    for entry in READ_KEY_MAP {
+        if entry.path == "/api/v1/reports/daily" && !local {
+            continue; // SCOPE_LOCAL: absent from the base/cloud document
+        }
+        insert(
+            entry.method,
+            entry.path,
+            ("scoped-read", vec![entry.key], false, true),
+        );
+    }
+    // The five grantable master-data writes whose handler keeps the
+    // admin factor for legacy tokens (routes/write_auth.rs census).
+    const MASTER_DATA: &[(&str, &str)] = &[
+        ("POST", "/api/v1/products"),
+        ("PATCH", "/api/v1/products/{sku}/stock"),
+        ("POST", "/api/v1/tax-rates"),
+        ("POST", "/api/v1/exchange-rates"),
+        ("DELETE", "/api/v1/exchange-rates/{id}"),
+    ];
+    for entry in WRITE_KEY_MAP {
+        let row: AuthExpectation = match entry.class {
+            WriteClass::Grantable if MASTER_DATA.contains(&(entry.method, entry.path)) => (
+                "grantable-master-data-write",
+                entry.keys.to_vec(),
+                true,
+                local,
+            ),
+            WriteClass::Grantable => ("grantable-write", entry.keys.to_vec(), false, local),
+            WriteClass::ReadClass => ("read-class-write", entry.keys.to_vec(), false, local),
+            WriteClass::TerminalChannel => ("terminal-channel", Vec::new(), false, false),
+            WriteClass::AdminOnly => match (entry.method, entry.path) {
+                // Public mint: admin-key path, or terminal client
+                // credentials in the body (cloud only).
+                ("POST", "/api/v1/tokens") => ("public-mint", Vec::new(), true, false),
+                // Admin-router: X-Admin-Key only, no bearer authority.
+                ("POST", "/api/v1/terminals")
+                | ("POST", "/api/v1/terminals/{terminal_id}/revoke")
+                | ("POST", "/api/v1/tokens/revoke")
+                | ("POST", "/api/v1/tokens/revoke-all")
+                | ("PUT", "/api/v1/tenants/{tenant_id}/plan")
+                | ("PUT", "/api/v1/settings") => ("admin-key", Vec::new(), true, false),
+                // Protected admin-only writes with an in-handler
+                // admin factor: scoped refused at the gate, legacy
+                // accepted only on the loopback mount, with the key.
+                ("POST", "/api/v1/users") | ("POST", "/api/v1/memos/sync") => {
+                    ("admin-only-write", Vec::new(), true, local)
+                }
+                // Protected admin-only write with NO admin factor:
+                // scoped refused at the gate, legacy loopback-only.
+                ("POST", "/api/v1/topology/publish") => {
+                    ("operator-write", Vec::new(), false, local)
+                }
+                other => panic!("unclassified AdminOnly operation {other:?} in auth census"),
+            },
+        };
+        insert(entry.method, entry.path, row);
+    }
+    // Non-map operations: public surface and the admin-router read.
+    insert(
+        "GET",
+        "/api/v1/health",
+        ("public", Vec::new(), false, false),
+    );
+    insert(
+        "GET",
+        "/api/openapi.json",
+        ("public", Vec::new(), false, false),
+    );
+    insert(
+        "GET",
+        "/api/v1/settings",
+        ("admin-key", Vec::new(), true, false),
+    );
+    expected
+}
+
+fn spec_operations(spec: &Value) -> std::collections::BTreeMap<(String, String), Value> {
+    let mut ops = std::collections::BTreeMap::new();
+    for (path, item) in spec["paths"].as_object().unwrap() {
+        for (verb, op) in item.as_object().unwrap() {
+            if is_operation_key(verb) {
+                ops.insert((verb.to_uppercase(), path.clone()), op.clone());
+            }
+        }
+    }
+    ops
+}
+
+fn assert_auth_extensions(spec: &Value, local: bool) {
+    let expected = expected_auth(local);
+    let ops = spec_operations(spec);
+    // Both directions: no unclassified spec operation, no classified
+    // operation missing from the document.
+    for key in ops.keys() {
+        assert!(
+            expected.contains_key(key),
+            "{} {} has no auth classification (map/census entry missing)",
+            key.0,
+            key.1
+        );
+    }
+    for key in expected.keys() {
+        assert!(
+            ops.contains_key(key),
+            "{} {} is classified but absent from the spec document",
+            key.0,
+            key.1
+        );
+    }
+    for ((method, path), (class, permissions, admin_key, legacy)) in &expected {
+        let op = &ops[&(method.clone(), path.clone())];
+        assert_eq!(
+            op["x-auth-class"],
+            json!(class),
+            "{method} {path} x-auth-class"
+        );
+        assert_eq!(
+            op["x-required-permissions"],
+            json!(permissions),
+            "{method} {path} x-required-permissions must equal the gate map"
+        );
+        assert_eq!(
+            op["x-admin-key"],
+            json!(admin_key),
+            "{method} {path} x-admin-key"
+        );
+        assert_eq!(
+            op["x-legacy-full-access"],
+            json!(legacy),
+            "{method} {path} x-legacy-full-access"
+        );
+    }
+}
+
+#[test]
+fn every_operation_carries_machine_readable_auth() {
+    let base = base_spec();
+    assert_eq!(spec_operations(&base).len(), 41, "base operation census");
+    assert_auth_extensions(&base, false);
+    let local = local_spec(3099);
+    assert_eq!(spec_operations(&local).len(), 42, "local operation census");
+    assert_auth_extensions(&local, true);
+    // SCOPE_LOCAL stays pinned: daily summary only in the local doc.
+    assert!(base["paths"].get("/api/v1/reports/daily").is_none());
+    assert_eq!(
+        local["paths"]["/api/v1/reports/daily"]["get"]["x-required-permissions"],
+        json!(["reports:view"])
+    );
+}
+
+#[test]
+fn security_schemes_match_the_mount() {
+    let base = base_spec();
+    let schemes = &base["components"]["securitySchemes"];
+    assert_eq!(schemes["bearerAuth"]["scheme"], json!("bearer"));
+    assert_eq!(schemes["bearerAuth"]["bearerFormat"], json!("JWT"));
+    assert_eq!(schemes["adminKeyAuth"]["type"], json!("apiKey"));
+    assert_eq!(schemes["adminKeyAuth"]["in"], json!("header"));
+    assert_eq!(schemes["adminKeyAuth"]["name"], json!("X-Admin-Key"));
+    // kasir_ keys are local-only: the cloud/base document must not
+    // advertise key auth anywhere.
+    assert!(
+        schemes.get("apiKeyAuth").is_none(),
+        "base/cloud spec must not advertise kasir_ API-key auth"
+    );
+    assert!(
+        !serde_json::to_string(&base).unwrap().contains("apiKeyAuth"),
+        "base/cloud spec must not reference apiKeyAuth"
+    );
+
+    let local = local_spec(3099);
+    let schemes = &local["components"]["securitySchemes"];
+    assert_eq!(schemes["apiKeyAuth"]["type"], json!("http"));
+    assert_eq!(schemes["apiKeyAuth"]["scheme"], json!("bearer"));
+    // A scoped-read operation accepts JWT or kasir_ key locally,
+    // JWT only in the base document.
+    assert_eq!(
+        base["paths"]["/api/v1/products"]["get"]["security"],
+        json!([{ "bearerAuth": [] }])
+    );
+    assert_eq!(
+        local["paths"]["/api/v1/products"]["get"]["security"],
+        json!([{ "bearerAuth": [] }, { "apiKeyAuth": [] }])
+    );
+    // Admin-router operations take the admin key and no bearer.
+    assert_eq!(
+        local["paths"]["/api/v1/settings"]["get"]["security"],
+        json!([{ "adminKeyAuth": [] }])
+    );
+    // Public operations declare no security requirement.
+    assert_eq!(
+        local["paths"]["/api/v1/health"]["get"]["security"],
+        json!([])
+    );
+    // The terminal channel and admin-only writes never accept a
+    // kasir_ key (no terminal identity; scoped gate refusal).
+    for (path, verb) in [
+        ("/api/v1/memos/{memo_id}/ack", "post"),
+        ("/api/v1/topology/revisions/pull", "get"),
+    ] {
+        assert_eq!(
+            local["paths"][path][verb]["security"],
+            json!([{ "bearerAuth": [] }]),
+            "{verb} {path} must not advertise kasir_ key auth"
+        );
+    }
+    // Admin-only JWT writes need bearer AND admin key together.
+    assert_eq!(
+        local["paths"]["/api/v1/users"]["post"]["security"],
+        json!([{ "bearerAuth": [], "adminKeyAuth": [] }])
+    );
+    // Mint: admin-key path or (cloud only) terminal credentials in
+    // the body; locally the terminal path is disabled.
+    assert_eq!(
+        base["paths"]["/api/v1/tokens"]["post"]["security"],
+        json!([{ "adminKeyAuth": [] }, {}])
+    );
+    assert_eq!(
+        local["paths"]["/api/v1/tokens"]["post"]["security"],
+        json!([{ "adminKeyAuth": [] }])
+    );
+}

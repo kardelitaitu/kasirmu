@@ -19,11 +19,21 @@
 //! policed by `apps/cloud-server/src/openapi_tests.rs`: the merged spec
 //! must equal the route set registered in the router sources, in BOTH
 //! directions.
+//!
+//! Every operation also carries machine-readable auth extensions
+//! (`x-auth-class`, `x-required-permissions`, `x-admin-key`,
+//! `x-legacy-full-access`, ADR-87 D6), generated from the gate maps
+//! in [`auth`] — see that module for the semantics. The base document
+//! stamps the cloud (multi-tenant) mount's behaviour; [`local_spec`]
+//! re-stamps for the loopback mount, where legacy writes and `kasir_`
+//! API keys exist.
 
 use serde_json::{Value, json};
 
+mod auth;
 mod paths;
 mod schemas;
+pub use auth::{AuthMount, annotate_auth};
 use paths::{build_base_paths, build_local_paths};
 use schemas::{build_base_parameters, build_base_schemas, build_local_schemas};
 
@@ -53,7 +63,7 @@ pub fn base_spec() -> Value {
         "info": {
             "title": "kasir.mu API",
             "version": env!("CARGO_PKG_VERSION"),
-            "description": "REST API for the kasir.mu point-of-sale system.\n\n## Authentication\nMost endpoints require a JWT bearer token from `POST /api/v1/tokens`. Pass it as `Authorization: Bearer <token>`. On the desktop local API mount only, a named API key (`kasir_…`) is also accepted as the bearer credential; the cloud mount accepts JWTs only.\n\n## Endpoint scope\nEvery operation carries `x-oz-scope`: `both` means the endpoint is served by the cloud server AND the desktop app's loopback local API (Settings → Local API); `cloud` means cloud-server-only (sync, webhooks, docs UI); `local` means desktop-local-API-only and never appears in this document. This document describes the `both` surface; the cloud server serves the merged superset at its own `/api/openapi.json`.\n\n## Versioning\nThe API is versioned by URL path prefix (`/api/v1/`). Breaking changes will ship under a new version prefix (`/api/v2/`) — the old version remains available for at least 6 months after the new one lands.\n\n## Pagination\nThe keyset-paged list endpoints (products, sales, refunds, inventory stock) accept `?limit` (default 100, clamped to 1..=500) and `?after`, the `next_after` a previous response returned (an opaque cursor for sales/refunds, the plain last sku for products and the stock snapshot), and answer an envelope carrying the page plus `has_more` and `next_after`. There is no offset paging on these endpoints; other list endpoints return flat arrays as their operation descriptions state.\n\n## Errors\nError responses are a flat object: `{ \"error\": \"<message or stable code>\" }`. Scope refusals use the stable value `insufficient_scope` (with a `required` array naming the missing keys); other messages are human-readable and not a stable contract — branch on the HTTP status, not the message string.\n\n## Changelog\n- **Read tiers (0.0.34, spec 0047):** terminal client-credential tokens now bind the `terminal` preset — reads are gated by `permissions` claim keys (403 `insufficient_scope` when missing). Legacy tokens without the claim keep full read. The `OZ_TERMINAL_READ_TIER=full` escape hatch restores legacy terminal reads and is **deprecated** (removal after one release cycle).",
+            "description": "REST API for the kasir.mu point-of-sale system.\n\n## Authentication\nMost endpoints require a JWT bearer token from `POST /api/v1/tokens`. Pass it as `Authorization: Bearer <token>`. On the desktop local API mount only, a named API key (`kasir_…`) is also accepted as the bearer credential; the cloud mount accepts JWTs only, so this document never advertises a key-auth scheme. API keys are minted only in the desktop Settings panel (IPC) — no HTTP endpoint creates one.\n\n## Machine-readable auth (ADR-87)\nEvery operation carries `x-auth-class`, `x-required-permissions` (keys a scoped credential must ALL hold; `[]` where no scoped credential is the authority), `x-admin-key` (an `X-Admin-Key` factor gates the operator path), and `x-legacy-full-access` (a legacy unscoped JWT is accepted on this mount, plus the admin factor where `x-admin-key` is true). On grantable writes a scoped credential holding the listed keys needs NO admin key — scope replaces the install-secret factor; a legacy token keeps that factor on master-data writes (`grantable-master-data-write`) and is accepted for writes only on the desktop loopback mount, never on the cloud mount described here. `admin-only-write` / `operator-write` / `admin-key` operations are never grantable to a scoped credential, whatever keys it holds.\n\n## Endpoint scope\nEvery operation carries `x-oz-scope`: `both` means the endpoint is served by the cloud server AND the desktop app's loopback local API (Settings → Local API); `cloud` means cloud-server-only (sync, webhooks, docs UI); `local` means desktop-local-API-only and never appears in this document. This document describes the `both` surface; the cloud server serves the merged superset at its own `/api/openapi.json`.\n\n## Versioning\nThe API is versioned by URL path prefix (`/api/v1/`). Breaking changes will ship under a new version prefix (`/api/v2/`) — the old version remains available for at least 6 months after the new one lands.\n\n## Pagination\nThe keyset-paged list endpoints (products, sales, refunds, inventory stock) accept `?limit` (default 100, clamped to 1..=500) and `?after`, the `next_after` a previous response returned (an opaque cursor for sales/refunds, the plain last sku for products and the stock snapshot), and answer an envelope carrying the page plus `has_more` and `next_after`. There is no offset paging on these endpoints; other list endpoints return flat arrays as their operation descriptions state.\n\n## Errors\nError responses are a flat object: `{ \"error\": \"<message or stable code>\" }`. Scope refusals use the stable value `insufficient_scope` (with a `required` array naming the missing keys); other messages are human-readable and not a stable contract — branch on the HTTP status, not the message string.\n\n## Changelog\n- **Read tiers (0.0.34, spec 0047):** terminal client-credential tokens now bind the `terminal` preset — reads are gated by `permissions` claim keys (403 `insufficient_scope` when missing). Legacy tokens without the claim keep full read. The `OZ_TERMINAL_READ_TIER=full` escape hatch restores legacy terminal reads and is **deprecated** (removal after one release cycle).",
             "contact": { "name": "kasir.mu" }
         },
         "externalDocs": {
@@ -62,7 +72,7 @@ pub fn base_spec() -> Value {
         },
         "tags": [
             { "name": "Health", "description": "Server health and monitoring endpoints" },
-            { "name": "Auth", "description": "Token generation and authentication. **Read tiers (spec 0047):** a token may carry an optional `permissions` claim (list of permission-registry keys). Reads are then gated per route: a missing key returns `403 insufficient_scope`. A token without the claim is grandfathered as full-read. Presets (`terminal`, `dashboard`, `audit`, `accounting` — PII-bearing —, `inventory-sync`, `catalog-sync`, `ecommerce-sync`) are mint-time sugar — terminal client-credential tokens automatically bind the `terminal` preset; admin-key mints choose exactly one of `preset`, `permissions`, or `full_access: true` (legacy opt-in; `read_preset`/`read_permissions` are deprecated aliases), defaulting to `dashboard` when scopeless (ADR-87 D9 Stage A). The `OZ_TERMINAL_READ_TIER=full` escape hatch preserves legacy terminal reads (deprecated, one release window)." },
+            { "name": "Auth", "description": "Token generation and authentication. **Read tiers (spec 0047):** a token may carry an optional `permissions` claim (list of permission-registry keys). Reads are then gated per route: a missing key returns `403 insufficient_scope`. A token without the claim is grandfathered as full-read. Presets (`terminal`, `dashboard`, `audit`, `accounting` — PII-bearing —, `inventory-sync`, `catalog-sync`, `ecommerce-sync`) are mint-time sugar — terminal client-credential tokens automatically bind the `terminal` preset; admin-key mints choose exactly one of `preset`, `permissions`, or `full_access: true` (legacy opt-in; `read_preset`/`read_permissions` are deprecated aliases), defaulting to `dashboard` when scopeless (ADR-87 D9 Stage A). The `OZ_TERMINAL_READ_TIER=full` escape hatch preserves legacy terminal reads (deprecated, one release window). **Machine-readable auth (ADR-87 D6):** each operation's `x-required-permissions` lists the keys a scoped credential must ALL hold, generated from the same maps the gate enforces; `x-admin-key` marks the operator admin factor (scoped grantable writes need no admin key, legacy master-data writes do); `x-legacy-full-access` states whether a legacy unscoped JWT is accepted on this mount. Named `kasir_` API keys are a local-mount credential minted only via desktop IPC, never over HTTP, and are refused on the cloud mount." },
             { "name": "Products", "description": "Product CRUD and stock management" },
             { "name": "Images", "description": "Content-addressed product/menu-item image store (spec 0046b)" },
             { "name": "Categories", "description": "Product category listing" },
@@ -89,6 +99,12 @@ pub fn base_spec() -> Value {
                     "scheme": "bearer",
                     "bearerFormat": "JWT",
                     "description": "JWT token obtained from `POST /api/v1/tokens`. Include as `Authorization: Bearer <token>`."
+                },
+                "adminKeyAuth": {
+                    "type": "apiKey",
+                    "in": "header",
+                    "name": "X-Admin-Key",
+                    "description": "Operator admin key. The only credential on `x-auth-class: admin-key` operations, the legacy-token factor on master-data writes (a scoped credential holding `x-required-permissions` needs no admin key), and the admin mint path. On the desktop local API this is the per-install secret."
                 }
             },
             "parameters": build_base_parameters(),
@@ -97,6 +113,9 @@ pub fn base_spec() -> Value {
         "paths": build_base_paths()
     });
     annotate_scope(&mut spec["paths"], SCOPE_BOTH);
+    // The base document is the cloud mount's contract: legacy writes
+    // refused, no kasir_ key auth (ADR-87 D6).
+    annotate_auth(&mut spec["paths"], AuthMount::Cloud);
     spec
 }
 
@@ -123,6 +142,15 @@ pub fn local_spec(port: u16) -> Value {
             schemas.insert(name.clone(), schema.clone());
         }
     }
+    // Re-stamp auth for the loopback mount: legacy writes accepted,
+    // kasir_ API keys accepted where a scoped credential can succeed.
+    annotate_auth(&mut spec["paths"], AuthMount::Local);
+    spec["components"]["securitySchemes"]["apiKeyAuth"] = json!({
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "kasir_ API key",
+        "description": "Named API key (`kasir_…`) minted in Settings → Local API (desktop IPC only — no HTTP endpoint creates a key). Accepted on this local mount only; the cloud mount refuses kasir_ bearers. A key is always scoped: it carries exactly its granted permissions and never legacy full access."
+    });
     spec["info"]["title"] = json!("kasir.mu Local Terminal API");
     spec["info"]["description"] = json!(
         "REST API served by the kasir.mu desktop app on this machine only \
@@ -137,8 +165,16 @@ pub fn local_spec(port: u16) -> Value {
          this server). See docs/guides/developer/EXTENDING.md in the source tree \
          for scripting recipes.\n\n\
          ## Authentication\nJWT bearer from the Settings panel: \
-         `Authorization: Bearer <token>`. Master-data writes additionally \
-         require `X-Admin-Key` (the per-install secret — see the guide §2.2). \
+         `Authorization: Bearer <token>`, or a named API key (`kasir_…`, \
+         minted in that panel via desktop IPC only — no HTTP endpoint \
+         creates a key; keys work on this local mount only and are refused \
+         by the cloud mount). Every operation states its auth \
+         machine-readably: `x-required-permissions` (keys a scoped \
+         credential must ALL hold), `x-admin-key`, `x-legacy-full-access`, \
+         `x-auth-class`. A scoped credential holding the listed keys \
+         writes with NO admin key — scope replaces the install-secret \
+         factor; a legacy unscoped token keeps the `X-Admin-Key` factor on \
+         master-data writes (the per-install secret — see the guide §2.2). \
          The terminal client-credentials mint path is disabled on this \
          surface — device credentials are cloud-fleet provisioning."
     );
