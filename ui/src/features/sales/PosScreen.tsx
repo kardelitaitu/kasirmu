@@ -722,6 +722,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     changeQty,
     updateLinePrice,
     removeLine,
+    lines,
     setLines,
     setDiscount,
     discountInput,
