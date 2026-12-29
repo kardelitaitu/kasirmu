@@ -53,7 +53,6 @@ use std::sync::Arc;
 use crate::Money;
 use crate::cache::Cache;
 use crate::error::CoreError;
-use crate::money::Currency;
 
 /// Audit log queries (read / write).
 pub mod analytics;
