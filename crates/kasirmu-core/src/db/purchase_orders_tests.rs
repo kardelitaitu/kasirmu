@@ -336,11 +336,15 @@ fn po_draft_to_pending_to_approved() {
 }
 
 #[test]
-fn po_cancel_then_reopen_then_receive() {
+fn po_cancelled_is_terminal_and_cannot_be_received() {
+    // PO-STATUS-RESURRECTION-01. `update_po_status` blocked only
+    // `-> received` and `received -> *`, so a cancelled order could be
+    // moved back to `approved` and then received: stock and a payable
+    // posted against an order the system had closed. Cancelled is
+    // terminal, like received.
     let conn = fresh();
     seed_supplier(&conn);
     seed_product(&conn);
-
     let lines = vec![CreatePoLineInput {
         sku: "SKU-001".into(),
         product_name: "Widget".into(),
@@ -350,30 +354,30 @@ fn po_cancel_then_reopen_then_receive() {
     let po = store(&conn)
         .create_purchase_order("PO-REOPEN", "sup-po", "", "", None, &lines)
         .unwrap();
-
-    // Cancel first
     let cancelled = store(&conn)
         .update_po_status(&po.order.id, "cancelled")
         .unwrap();
     assert_eq!(cancelled.order.status, "cancelled");
 
-    // Now try to receive while cancelled — should fail
+    for target in ["draft", "pending", "approved", "received"] {
+        let err = store(&conn)
+            .update_po_status(&po.order.id, target)
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "status"),
+            "cancelled -> {target} must be refused, got {err:?}"
+        );
+    }
     let err = store(&conn)
         .receive_purchase_order(&po.order.id)
         .unwrap_err();
     assert!(matches!(err, CoreError::Validation { field, .. } if field == "status"));
 
-    // Reopen: set back to approved
-    let reopened = store(&conn)
-        .update_po_status(&po.order.id, "approved")
+    let still = store(&conn)
+        .get_purchase_order(&po.order.id)
+        .unwrap()
         .unwrap();
-    assert_eq!(reopened.order.status, "approved");
-
-    // Now receive should work
-    let received = store(&conn).receive_purchase_order(&po.order.id).unwrap();
-    assert_eq!(received.order.status, "received");
-
-    // Verify inventory (seed = 10, +3 = 13)
+    assert_eq!(still.order.status, "cancelled");
     let stock: i64 = conn
         .query_row(
             "SELECT qty FROM inventory WHERE product_id='prod-po'",
@@ -381,7 +385,55 @@ fn po_cancel_then_reopen_then_receive() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(stock, 13);
+    assert_eq!(stock, 10, "a cancelled order must never move stock");
+}
+
+#[test]
+fn po_illegal_status_transitions_are_refused() {
+    // PO-STATUS-RESURRECTION-01, the rest of the table: no regressions
+    // out of pending/approved, and an approved order leaves only via
+    // the receive verbs (the UI offers cancel only from draft/pending).
+    // Legal edges stay: draft -> pending/approved/cancelled and
+    // pending -> approved/cancelled, pinned by the lifecycle tests.
+    let conn = fresh();
+    let sid = seed_supplier(&conn);
+    let cases: &[(&[&str], &str)] = &[
+        (&["pending"], "draft"),
+        (&["approved"], "draft"),
+        (&["approved"], "pending"),
+        (&["approved"], "cancelled"),
+    ];
+    for (i, (setup, target)) in cases.iter().enumerate() {
+        let po = store(&conn)
+            .create_purchase_order(&format!("PO-ILLEGAL-{i}"), &sid, "", "", None, &[])
+            .unwrap();
+        for step in *setup {
+            store(&conn).update_po_status(&po.order.id, step).unwrap();
+        }
+        let err = store(&conn)
+            .update_po_status(&po.order.id, target)
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::Validation { field, .. } if field == "status"),
+            "{} -> {target} must be refused, got {err:?}",
+            setup.last().unwrap()
+        );
+        let still = store(&conn)
+            .get_purchase_order(&po.order.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(still.order.status, *setup.last().unwrap());
+    }
+
+    // Same-state replay is an idempotent no-op, so a retried status
+    // write does not fail after it already landed.
+    let po = store(&conn)
+        .create_purchase_order("PO-REPLAY", &sid, "", "", None, &[])
+        .unwrap();
+    for step in ["pending", "pending", "approved", "approved"] {
+        let updated = store(&conn).update_po_status(&po.order.id, step).unwrap();
+        assert_eq!(updated.order.status, step);
+    }
 }
 
 #[test]
