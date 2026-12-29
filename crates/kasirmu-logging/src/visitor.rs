@@ -45,7 +45,7 @@ pub struct MessageVisitor<'a>(
 /// are the same credential as the exact `api_key`/`private_key`
 /// spellings. Acronym-led camelCase segments at the acronym's end
 /// (`APIToken` is `API` + `Token`, `PINCode` is `PIN` + `Code`), and
-/// a numbered field (`password1`) matches its unnumbered segment.
+/// a numbered field (`password1`, `api1_key`) matches its unnumbered segment.
 fn is_credential_field(name: &str) -> bool {
     const SEGMENTS: &[&str] = &[
         "password",
@@ -94,9 +94,9 @@ fn is_credential_field(name: &str) -> bool {
     segments
         .iter()
         .any(|segment| SEGMENTS.contains(&unnumbered(segment)))
-        || segments
-            .windows(2)
-            .any(|pair| (pair[0] == "api" || pair[0] == "private") && unnumbered(&pair[1]) == "key")
+        || segments.windows(2).any(|pair| {
+            matches!(unnumbered(&pair[0]), "api" | "private") && unnumbered(&pair[1]) == "key"
+        })
 }
 
 /// Append `value` with control characters escaped (`\n`, `\r`, `\t`,

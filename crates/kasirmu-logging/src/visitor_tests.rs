@@ -402,3 +402,34 @@ fn compound_and_acronym_credential_fields_are_redacted() {
         "ordinary fields stay: {output:?}"
     );
 }
+
+// A numbered credential pair is still a credential pair: `password1`
+// redacts because trailing digits are not part of a segment's identity,
+// and the same must hold for the FIRST segment of an `api`/`key` or
+// `private`/`key` pair, not only the second. `api1_key`, `private1_key`
+// and `api2Key` printed in plain text while `api_key1` redacted.
+#[test]
+fn numbered_credential_pair_fields_are_redacted() {
+    let output = capture_event(|| {
+        event!(
+            Level::INFO,
+            api1_key = "leak-api1-key",
+            private1_key = "leak-private1-key",
+            api2Key = "leak-api2-key-camel",
+            user = "cashier-5"
+        );
+    });
+    for leaked in ["leak-api1-key", "leak-private1-key", "leak-api2-key-camel"] {
+        assert!(!output.contains(leaked), "{leaked} leaked: {output:?}");
+    }
+    for name in ["api1_key", "private1_key", "api2Key"] {
+        assert!(
+            output.contains(&format!("{name}=[REDACTED]")),
+            "{name} must redact: {output:?}"
+        );
+    }
+    assert!(
+        output.contains("cashier-5"),
+        "ordinary fields stay: {output:?}"
+    );
+}
