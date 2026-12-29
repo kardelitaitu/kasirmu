@@ -399,3 +399,87 @@ async fn a_trashed_users_avatar_cannot_be_written_or_cleared() {
         "a trashed user must not clear their own avatar; got {cleared:?}"
     );
 }
+
+#[tokio::test]
+async fn dead_holders_cannot_read_or_write_avatars() {
+    // A session minted before deactivation/trash must not keep acting:
+    // own_prefs refuses both dead states with InvalidSession, and the
+    // avatar doors are the same session-only shape. The target rule is
+    // unchanged: a live manager may still clear a merely deactivated
+    // target's avatar (editable, as through update_staff_scoped).
+    for dead in ["is_active = 0", "deleted_at = '2026-07-31T00:00:00.000Z'"] {
+        let bridge = avatar_state("cashier-token", "user-cashier", "role-lite");
+        let ctx = bridge.ctx();
+        {
+            let db = ctx.lock_global().await;
+            db.execute(
+                &format!(
+                    "UPDATE users SET avatar = '0123456789abcdef', {dead} WHERE id = 'user-cashier'"
+                ),
+                [],
+            )
+            .unwrap();
+        }
+        let read = get_own_avatar_scoped(&ctx, "cashier-token").await;
+        assert!(
+            matches!(read, Err(BridgeError::InvalidSession)),
+            "dead holder ({dead}) must not read own avatar; got {read:?}"
+        );
+        if dead.starts_with("is_active") {
+            // Trashed self-write already answers NotFound (target rule,
+            // pinned above); the deactivated arm is the new refusal.
+            let cleared = clear_avatar_scoped(&ctx, "cashier-token", "user-cashier").await;
+            assert!(
+                matches!(cleared, Err(BridgeError::InvalidSession)),
+                "deactivated holder must not clear own avatar; got {cleared:?}"
+            );
+            let set = set_avatar_scoped(
+                &ctx,
+                "cashier-token",
+                "user-cashier",
+                "/nonexistent/face.png",
+                std::path::Path::new("/nonexistent"),
+            )
+            .await;
+            assert!(
+                matches!(set, Err(BridgeError::InvalidSession)),
+                "deactivated holder must not set own avatar before ingest; got {set:?}"
+            );
+            let db = ctx.lock_global().await;
+            let avatar: Option<String> = db
+                .query_row(
+                    "SELECT avatar FROM users WHERE id = 'user-cashier'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                avatar.as_deref(),
+                Some("0123456789abcdef"),
+                "refused writes must leave the stored avatar untouched"
+            );
+        }
+    }
+
+    // Live control + target rule: live manager clears a deactivated
+    // target, and the live holder read still works.
+    let bridge = avatar_state("manager-token", "user-manager", "role-manager");
+    let ctx = bridge.ctx();
+    {
+        let db = ctx.lock_global().await;
+        db.execute(
+            "UPDATE users SET avatar = '0123456789abcdef', is_active = 0 \
+             WHERE id = 'user-cashier'",
+            [],
+        )
+        .unwrap();
+    }
+    clear_avatar_scoped(&ctx, "manager-token", "user-cashier")
+        .await
+        .expect("a live manager may clear a deactivated target's avatar");
+    assert_eq!(
+        get_own_avatar_scoped(&ctx, "manager-token").await.unwrap(),
+        None,
+        "live holder read still works"
+    );
+}
