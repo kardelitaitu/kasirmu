@@ -18578,3 +18578,40 @@ and the removal also deletes six permanently-dark lines from the app's denominat
 sibling tests' `app.path()` with eleven `E0599` errors. The fix is the established
 one — `use tauri::Manager as _;` in the test file only (same repair as `health_tests`
 and `local_api_command_tests`).
+
+## Round 365 — the LAN boot refusal arms, and the tier arm that debug cannot reach (2026-12-30)
+
+`commands/local_api_lan.rs` sat at 344/440 = 78.2% after the wrapper round. Its
+`boot_start_lan` body still had two dark blocks: the `read_lan_settings` failure arm
+(:258-:261) and the `RefuseTier | RefuseConfig` arm (:270-:272). Two cases appended to
+`local_api_lan_tests.rs` (9 -> 11 green):
+
+**`boot_turns_an_unreadable_settings_row_into_a_surfaced_error`** — `read_lan_settings`
+parses *defensively*: an unparsable bool is simply "off" and an unparsable port falls
+back to 3100, so the only way it fails is a DB error. The case drops the `settings`
+table and asserts boot returns with the error recorded in
+`state.local_api_lan_last_error` (read directly — a status read would need the table
+that was just dropped).
+
+**`boot_refuses_an_enabled_config_with_no_stored_bind`** — enabled intent persisted
+with `bind = None` reaches `LanBootDecision::RefuseConfig`; boot must surface the
+refusal (which names the missing bind and points at Settings) and never attempt a
+listener.
+
+**Measured (same-filter pair, `commands::local_api_lan`):** 344/440 = 78.2% ->
+351/440 = **79.8%** (+7: :258-:261 and :270-:272, zero newly dark).
+
+**A dead-end recorded so nobody chases it again.** The first version of the second
+case tried to reach the *tier* half of that arm by persisting an enabled config on the
+seeded Free row. It passed but asserted the wrong thing: the debug build's entitlement
+shim promotes the seeded Free row to a tier with LAN access
+(`testing::seeded_row_reaches_a_paid_tier()` — the same shim the subscription suite
+pins), so `boot_decision` answered `Start`, not `RefuseTier`. In a debug test binary
+`LanTierAccess::NoAccess` is therefore unreachable; the tier refusal is a release-only
+branch, and the test was rewritten to state that in its doc comment rather than leave a
+name that lies about what it drove.
+
+**Remaining dark in the file** (89 lines): the `update_config_door` / `rotate_identity_door`
+rollback arms (:388-:424, :466-:532) need a listener that binds and then fails to
+persist, and the rest are decorators. Those rollback arms are the last non-wall
+headroom in the module.
