@@ -246,3 +246,53 @@ fn non_boolean_tax_flags_refuse_on_get_and_list() {
     let rate = repo.get_tax_rate("t-1").unwrap().unwrap();
     assert!(rate.is_default && !rate.is_inclusive);
 }
+
+/// Stored `rate_bps` outside the authoring bound `0..=1_000_000`
+/// (TAX-04) must refuse on both repository doors, never vend a rate
+/// the authoring door would reject: the schema CHECK only floors
+/// the column at 0, so a foreign/sync writer can store an extreme
+/// positive rate without tripping any constraint, and a negative
+/// rate arrives via tampered/restored material. A consumer pricing
+/// from such a row would charge tax at a rate nobody authored
+/// (or negate it), the same repricing class `exact_bool` refuses
+/// for the flag columns. The bound endpoints themselves are legal
+/// rates and must still read back.
+#[test]
+fn out_of_bound_stored_rate_bps_refuses_on_get_and_list() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-1", "VAT", 1100, false, true);
+    let repo = TaxRepository::new(&conn);
+    // The schema CHECK (rate_bps >= 0) refuses planting a negative
+    // row; bypass it to prove the door still refuses a tampered one.
+    // The over-ceiling values need no bypass: no CHECK caps them.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for bad in [-1_i64, 1_000_001, i64::MAX] {
+        conn.execute(
+            "UPDATE tax_rates SET rate_bps = ?1 WHERE id = 't-1'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo.get_tax_rate("t-1").unwrap_err();
+        assert!(
+            matches!(&err, TaxError::Validation { field: f, .. } if *f == "rate_bps"),
+            "stored rate_bps={bad} must refuse on get, got {err:?}"
+        );
+        let err = repo.list_tax_rates().unwrap_err();
+        assert!(
+            matches!(&err, TaxError::Validation { field: f, .. } if *f == "rate_bps"),
+            "stored rate_bps={bad} must refuse on list, got {err:?}"
+        );
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    for legal in [0_i64, 1_000_000] {
+        conn.execute(
+            "UPDATE tax_rates SET rate_bps = ?1 WHERE id = 't-1'",
+            rusqlite::params![legal],
+        )
+        .unwrap();
+        assert_eq!(repo.get_tax_rate("t-1").unwrap().unwrap().rate_bps, legal);
+        assert_eq!(repo.list_tax_rates().unwrap()[0].rate_bps, legal);
+    }
+}
