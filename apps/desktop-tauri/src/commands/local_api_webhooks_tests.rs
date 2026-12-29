@@ -1095,3 +1095,121 @@ async fn requeue_stands_when_its_audit_cannot_be_written() {
         "a blocked audit must not fabricate a row"
     );
 }
+
+// ── Round 106: the two blank-target / unreadable-store arms and the
+// bound-port divergence in the loopback refusal list ──
+
+#[tokio::test]
+async fn a_blank_store_target_resolves_the_primary_store() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let primary = {
+        let db = state.db.lock().await;
+        local_api::primary_store_id(&db)
+    };
+    // A whitespace-only target is the same "use the primary" spelling.
+    let created = local_api_create_webhook_scoped(
+        "editor-token".into(),
+        "   ".into(),
+        "blank target".into(),
+        "https://example.com/blank".into(),
+        "public_https".into(),
+        vec!["sale.completed".into()],
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(created.endpoint.store_id, primary);
+    // An empty target on the read door resolves the same way.
+    let listed =
+        local_api_list_webhooks_scoped("editor-token".into(), String::new(), state.clone())
+            .await
+            .unwrap();
+    assert!(
+        listed.iter().any(|w| w.id == created.endpoint.id),
+        "{listed:?}"
+    );
+}
+
+#[tokio::test]
+async fn requeue_skips_a_store_whose_database_cannot_be_opened() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    seed_delivery_row(
+        &state,
+        "store-1",
+        "del-survivor",
+        &seeded.endpoint.id,
+        "dead_letter",
+        "2026-12-20T12:00:00.000Z",
+    )
+    .await;
+    // store-b's database path is occupied by a DIRECTORY, so the scan's
+    // open_store answer is a failure rather than a connection: the
+    // requeue must skip that store and still drain store-1.
+    let path = state
+        .db_manager
+        .checked_store_db_path("store-b")
+        .expect("store-b path");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let _ = std::fs::remove_file(&path);
+    std::fs::create_dir_all(&path).unwrap();
+
+    let requeued = local_api_requeue_webhook_delivery_scoped(
+        "editor-token".into(),
+        "del-survivor".into(),
+        state.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(requeued.status, "pending");
+    assert_eq!(
+        delivery_status(&state, "store-1", "del-survivor").await,
+        "pending"
+    );
+}
+
+#[tokio::test]
+async fn own_ports_carries_a_bound_port_that_diverged_from_the_setting() {
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // No listeners yet: the configured loopback and LAN ports only.
+    let configured = own_ports(&state).await;
+    let (loopback_port, lan_port) = {
+        let db = state.db.lock().await;
+        (
+            local_api::resolve_port(&db).unwrap_or(local_api::DEFAULT_PORT),
+            local_api::lan::read_lan_settings(&db)
+                .map(|s| s.port)
+                .unwrap_or(local_api::DEFAULT_LAN_PORT),
+        )
+    };
+    assert_eq!(configured, vec![loopback_port, lan_port]);
+    // A listener bound on port 0 answers a port the setting does not
+    // name (the restart race the refusal list exists for).
+    let image_dir = state
+        .test_scratch
+        .as_ref()
+        .expect("test scratch")
+        .path()
+        .join("api-images");
+    std::fs::create_dir_all(&image_dir).unwrap();
+    let handle = kasirmu_local_api::start(
+        state.db.clone(),
+        state.db_path.clone(),
+        image_dir,
+        "loopback-secret".into(),
+        0,
+    )
+    .await
+    .expect("start the loopback API on an ephemeral port");
+    let bound = handle.port;
+    assert!(!configured.contains(&bound));
+    *state.local_api.lock().await = Some(handle);
+    let ports = own_ports(&state).await;
+    assert!(ports.contains(&bound), "{ports:?}");
+    assert_eq!(ports.len(), 3);
+}
