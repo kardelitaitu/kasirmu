@@ -1692,6 +1692,44 @@ async fn lifecycle_doors_refuse_served_store_outside_assignment_branches() {
     );
 }
 
+/// Status names the served store and its loopback port/base URL, so
+/// it is a read of THAT store, not just the session store: a
+/// branch-scoped `settings:read` holder assigned to store-1 must not
+/// learn which foreign branch the API serves (or where) while it
+/// serves store-b — the list-keys door's served-store rule. Their
+/// own branch, and an unrestricted reader, still read status.
+#[tokio::test]
+async fn status_wrapper_refuses_served_store_outside_assignment_branches() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4020").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    let refused = local_api_status_scoped("branch-token".into(), app.state()).await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "branch reader must not read status for a foreign served store: {refused:?}"
+    );
+    // An unrestricted reader still reads the same served store.
+    let s = local_api_status_scoped("reader-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-b");
+    assert_eq!(s.port, 4020);
+    // The branch reader reads status once the API serves their branch.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let s = local_api_status_scoped("branch-token".into(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-1");
+}
+
 // ── Mutating doors: session/permission gates ───────────────────────
 
 /// Persisted local-API intent + secret, for no-mutation assertions.
