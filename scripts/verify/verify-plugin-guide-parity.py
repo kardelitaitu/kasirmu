@@ -232,6 +232,17 @@ def self_test() -> int:
             rc = main(argv=[], root=td)
         if rc != 2 or "guide not found" not in (out.getvalue() + err.getvalue()):
             bad.append(f"a missing guide must refuse with exit 2 (rc={rc})")
+    # A sub-action variant is not a subcommand. FixtureSub exists only in
+    # a sibling enum, so documenting `fixture-sub` as a top-level command
+    # must fail MISSING CLI; reading every Capitalized line in cli.rs
+    # accepted it (and 13 such names on the real tree, 2026-12-30). The
+    # count anchor pins that the sibling enum contributes nothing.
+    rc, text = _shell({**FULL,
+                       GUIDE_REL: FULL[GUIDE_REL] + "cargo run -p kasirmu-cli -- fixture-sub\n",
+                       CLI_REL: FULL[CLI_REL] + "enum FixtureAction {\n    FixtureSub,\n}\n"})
+    if rc != 1 or "MISSING CLI" not in text or "kasirmu-cli fixture-sub" not in text \
+            or "source defines 1 subcommand(s)" not in text:
+        bad.append(f"a sub-action variant documented as a command must exit 1 naming it (rc={rc} text={text[-160:]!r})")
     rc, text = _shell({**FULL, GUIDE_REL: FULL[GUIDE_REL] + "oz.never_impl\n"},
                       argv=["--report-only"])
     if rc != 0 or "1 drift item(s)" not in text:
@@ -240,7 +251,7 @@ def self_test() -> int:
     if bad:
         print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
         return 2
-    print("SELF-TEST OK (6 parser cases + 5 shell cases, no repo files touched)")
+    print("SELF-TEST OK (6 parser cases + 6 shell cases, no repo files touched)")
     # r279: the ladder must be CALLED, not merely defined. r263 found a ladder
     # that existed, satisfied the census TEXT match, and never ran -- measured,
     # --self-test printed this very line and no ladder line at all. The cases
@@ -508,11 +519,37 @@ def documented_cli(root=None) -> set[str]:
 
 
 def implemented_cli(root=None) -> set[str]:
+    """Top-level subcommands: variants of `enum Command` ONLY.
+
+    The previous reading took every 4-space Capitalized line in cli.rs,
+    which also collects the sub-action enums (ProductAction::List,
+    DbAction::Status, ...). Measured 2026-12-30: 36 names read that way
+    against 23 real Command variants, so a guide documenting
+    `cargo run -p kasirmu-cli -- list` -- not a command clap accepts;
+    it is `product list` -- passed this gate clean. That is the phantom
+    class this gate exists to refuse, arriving through a sibling enum.
+    Variants are therefore collected at brace depth 1 inside the
+    Command enum body; a cli.rs with no Command enum reads as defining
+    nothing, so documented commands fail closed as MISSING.
+    """
     cli = _paths(root)["cli"]
     if not cli.exists():
         return set()
     text = cli.read_text(encoding="utf-8")
-    return {_kebab(m.group(1)) for m in re.finditer(r"^\s{4}([A-Z][A-Za-z0-9]*)\s*,?", text, re.M)}
+    head = re.search(r"\benum Command\s*\{", text)
+    if not head:
+        return set()
+    variants: set[str] = set()
+    depth = 1
+    for line in text[head.end():].splitlines():
+        if depth == 1:
+            m = re.match(r"    ([A-Z][A-Za-z0-9]*)", line)
+            if m:
+                variants.add(_kebab(m.group(1)))
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            break
+    return variants
 
 
 def main(argv=None, root=None) -> int:
