@@ -863,7 +863,7 @@ fn sorted_entry_names(dir: &std::path::Path) -> Vec<String> {
 #[cfg(unix)]
 fn set_mode(path: &std::path::Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap(); // skipcq: RS-E1013 -- test-only helper; every call site passes a literal octal mode (0o000, 0o555, or 0o755) for a scratch-dir path
 }
 
 #[test]
