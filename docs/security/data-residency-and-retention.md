@@ -185,7 +185,16 @@ Implemented today:
     retained under one spelling is refused under the other; hashes
     retained by earlier erasures under the bare spelling alone cannot be
     re-keyed and do not match the canonical lookup. A tenant who never
-    claimed a trial retains no hashes.
+    claimed a trial retains no hashes. The salt is a singleton (partial
+    unique index; boot dedupes legacy duplicates to the earliest). Two
+    failure shapes qualify the lock: a database error during the claim
+    check fails closed (generic 500, nothing minted), while an absent
+    collection or absent/blank salt allows the claim with a loud warning
+    — and if the collection is absent at erasure time, retention is
+    skipped, that erasure's lock is dropped, and the erasure still
+    proceeds, because a privacy right must not fail on an unprovisioned
+    fraud collection. A lost salt orphans previously retained hashes;
+    re-minting warns with the orphaned count.
   - **License keys**: unlinked but kept as the financial audit trail; the
     row is revoked (`status=revoked`, `revoked_at` set, so the public CRL
     carries its hash), provider subscription/order ids are cleared, and

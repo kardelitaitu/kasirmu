@@ -22,6 +22,8 @@ the shared typed importer, and resets the anchor only after a successful
 import. PostgreSQL deployments use a dedicated sync database rather than the
 HTTP snapshot endpoint.
 
+Snapshot user rows never reactivate a locally trashed user. The snapshot carries no `deleted_at`, so both snapshot writers (core `sync_pull` and this crate's `import_snapshot`) force `is_active = 0` when the conflicting local row is tombstoned, while profile fields still sync and the preserved local PIN hash is untouched. A pull is not a restore door; only an explicit restore clears a tombstone.
+
 ### Real PostgreSQL integration checks
 
 The crate includes ignored integration tests for the PostgreSQL retention and
