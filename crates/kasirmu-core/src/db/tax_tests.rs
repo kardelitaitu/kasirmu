@@ -2321,3 +2321,55 @@ fn ensure_active_tax_rate_ids_batched_validation_parity() {
         "expected NotFound for archived rate, got {archived_err:?}"
     );
 }
+
+/// Stored `is_default`/`is_inclusive` outside {0, 1} (no schema CHECK)
+/// must refuse on every core read door, never project as true through
+/// rusqlite bool conversion (`i != 0`): `is_inclusive` decides whether
+/// tax is extracted from or added to the price, so a corrupt 2/-1
+/// would silently reprice sales — the modules-tax twin fixed in
+/// 647eff38e, here on list/get/default/resolver.
+#[test]
+fn non_boolean_tax_flags_refuse_on_core_read_doors() {
+    let conn = fresh();
+    let s = store(&conn);
+    let rate = s.create_tax_rate("VAT", 1100, true, false).unwrap();
+    for field in ["is_default", "is_inclusive"] {
+        for bad in [2_i64, -1] {
+            conn.execute(
+                &format!(
+                    "UPDATE tax_rates SET is_default = 1, is_inclusive = 0, \
+                     {field} = ?1 WHERE id = ?2"
+                ),
+                rusqlite::params![bad, rate.id],
+            )
+            .unwrap();
+            for err in [
+                s.list_tax_rates().unwrap_err(),
+                s.get_tax_rate(&rate.id).unwrap_err(),
+                s.resolve_tax_rate_for_location("loc-a", None, "2026-09-08")
+                    .unwrap_err(),
+            ] {
+                assert!(
+                    matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+                    "stored {field}={bad} must refuse, got {err:?}"
+                );
+            }
+            if field == "is_inclusive" {
+                // get_default selects on is_default = 1, so only a
+                // corrupt is_inclusive can reach its projection.
+                let err = s.get_default_tax_rate().unwrap_err();
+                assert!(
+                    matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+                    "stored {field}={bad} must refuse on default, got {err:?}"
+                );
+            }
+        }
+    }
+    conn.execute(
+        "UPDATE tax_rates SET is_default = 1, is_inclusive = 0 WHERE id = ?1",
+        rusqlite::params![rate.id],
+    )
+    .unwrap();
+    let ok = s.get_tax_rate(&rate.id).unwrap().unwrap();
+    assert!(ok.is_default && !ok.is_inclusive);
+}

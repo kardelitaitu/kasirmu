@@ -14,7 +14,7 @@
 
 use rusqlite::params;
 
-use crate::db::Store;
+use crate::db::{Store, exact_bool};
 use crate::error::CoreError;
 use crate::tax_rate::{RoundingMode, TaxRate};
 
@@ -41,6 +41,24 @@ pub struct TaxRateDependencyCounts {
 /// or malicious extreme rate is rejected with a structured error
 /// instead of silently corrupting totals.
 pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
+
+/// Project one `tax_rates` row exactly: rusqlite bool conversion is
+/// `i != 0`, so a stored 2/-1 (no schema CHECK) would read as true —
+/// `is_inclusive` decides whether tax is extracted from or added to
+/// the price, so refuse non-booleans instead of repricing sales.
+/// Shared by list/get/default and the scoped resolver so the doors
+/// cannot drift.
+pub(super) fn tax_rate_from_row(row: &rusqlite::Row) -> Result<TaxRate, CoreError> {
+    Ok(TaxRate {
+        id: row.get("id")?,
+        name: row.get("name")?,
+        rate_bps: row.get("rate_bps")?,
+        is_default: exact_bool("is_default", row.get("is_default")?)?,
+        is_inclusive: exact_bool("is_inclusive", row.get("is_inclusive")?)?,
+        created_at: row.get("created_at")?,
+        updated_at: row.get("updated_at")?,
+    })
+}
 
 impl Store<'_> {
     /// Validate the shared tax-rate input invariants (name + bounded rate).
@@ -73,18 +91,12 @@ impl Store<'_> {
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at
              FROM tax_rates WHERE is_active = 1 ORDER BY name",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(TaxRate {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                rate_bps: row.get("rate_bps")?,
-                is_default: row.get("is_default")?,
-                is_inclusive: row.get("is_inclusive")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        })?;
-        rows.map(|r| Ok(r?)).collect()
+        let mut rows = stmt.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(tax_rate_from_row(row)?);
+        }
+        Ok(out)
     }
 
     /// Look up a single active tax rate by id.
@@ -96,21 +108,10 @@ impl Store<'_> {
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at
              FROM tax_rates WHERE id = ?1 AND is_active = 1",
         )?;
-        let result = stmt.query_row(params![id], |row| {
-            Ok(TaxRate {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                rate_bps: row.get("rate_bps")?,
-                is_default: row.get("is_default")?,
-                is_inclusive: row.get("is_inclusive")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })
-        });
-        match result {
-            Ok(r) => Ok(Some(r)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
+        let mut rows = stmt.query(params![id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(tax_rate_from_row(row)?)),
+            None => Ok(None),
         }
     }
 
@@ -125,15 +126,7 @@ impl Store<'_> {
         )?;
         let mut rows = stmt.query([])?;
         match rows.next()? {
-            Some(row) => Ok(Some(TaxRate {
-                id: row.get("id")?,
-                name: row.get("name")?,
-                rate_bps: row.get("rate_bps")?,
-                is_default: row.get("is_default")?,
-                is_inclusive: row.get("is_inclusive")?,
-                created_at: row.get("created_at")?,
-                updated_at: row.get("updated_at")?,
-            })),
+            Some(row) => Ok(Some(tax_rate_from_row(row)?)),
             None => Ok(None),
         }
     }
