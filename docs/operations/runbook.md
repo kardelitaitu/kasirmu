@@ -688,9 +688,7 @@ curl -s -X POST "$BASE/api/v1/desktop/link/email/consume" -H 'Content-Type: appl
 #   admin key: the account is linked, the device simply holds no sync credential.
 ```
 
-Then finish **one real sign-in in a browser** and confirm the account portal lists it under *Sign-in methods* — that is the only check that exercises Google itself. Two
-failures to expect, and what each means:
-
+Then finish **one real sign-in in a browser** and confirm the account portal lists it under *Sign-in methods* — that is the only check that exercises Google itself. Two failures to expect, and what each means:
 
 - `redirect_uri_mismatch` from Google: the callback for **this** host **and this flow** is not
   registered. With `OZ_GOOGLE_REDIRECT_URI` pinned to the web callback (`DEPLOY.md` section 7b)
@@ -1286,7 +1284,6 @@ an envelope shape, not a conversion any of the four surfaces above performs.
   the purge safe to run at all.
 - **Do not bulk-rewrite values in SQL** for tidiness. Step 3 is one credential at a
   time precisely so that a mistaken save costs one credential.
-
 
 ---
 
