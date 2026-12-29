@@ -68,7 +68,18 @@ def parse_rust(text: str) -> tuple[dict[str, int], int]:
     for arm in re.finditer(r'(b"[A-Z]{3}"(?:\s*\|\s*b"[A-Z]{3}")*)\s*=>\s*(\d+)', body):
         exp = int(arm.group(2))
         for code in re.findall(r"b\"([A-Z]{3})\"", arm.group(1)):
-            out[code] = exp
+            # A code named by two arms is graded by the FIRST arm at runtime
+            # (the later arm is unreachable), so a disagreeing duplicate must
+            # be refused like disagreeing seed rows in parse_sql: taking the
+            # last arm here would grade a value the Rust map never returns,
+            # and a UI/seed updated to that value would pass while the Rust
+            # side still renders at the first arm's exponent.
+            if code in out and out[code] != exp:
+                raise ValueError(
+                    f"rust map arms disagree for {code}: {out[code]} vs {exp} "
+                    "(the first arm is the one that runs)"
+                )
+            out.setdefault(code, exp)
     tail = re.search(r"(?m)^\s*_\s*=>\s*(\d+)", body)
     if tail:
         default = int(tail.group(1))
@@ -226,6 +237,30 @@ def self_test() -> int:
         bad.append("  rust parser: a body-less fixture must be refused, not parsed empty")
     except ValueError:
         pass
+    # A code in two arms: the first arm runs and the second is unreachable, so
+    # a disagreeing duplicate graded at the last arm would pass a UI/seed
+    # updated to a value the Rust map never returns. Refused, like disagreeing
+    # seed rows below; an agreeing duplicate still parses at the first value.
+    dup_fixture = """
+    pub fn minor_unit_exponent(&self) -> u32 {
+        match &self.0 {
+            b"IDR" => 0,
+            b"IDR" => 2,
+            _ => 2,
+        }
+    }
+    """
+    try:
+        parse_rust(dup_fixture)
+        bad.append("  rust parser: disagreeing duplicate arms for one code must be refused")
+    except ValueError:
+        pass
+    try:
+        got = parse_rust(dup_fixture.replace('b"IDR" => 2', 'b"IDR" => 0'))
+        if got != ({"IDR": 0}, 2):
+            bad.append("  rust parser: agreeing duplicate arms parse at the first value, got %r" % (got,))
+    except ValueError as exc:
+        bad.append("  rust parser: refused agreeing duplicate arms (%s)" % exc)
     ts_fixture = """
     export const MINOR_UNIT_EXPONENT: Record<string, number> = {
       IDR: 0, KWD: 3,
@@ -253,7 +288,7 @@ def self_test() -> int:
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n\n" + "\n".join(bad) + "\n")
         return 2
-    print("SELF-TEST OK (%d compare case(s) + 5 parser case(s), live tree untouched)" % len(SELF_TEST_CASES))
+    print("SELF-TEST OK (%d compare case(s) + 7 parser case(s), live tree untouched)" % len(SELF_TEST_CASES))
     return 0
 
 
