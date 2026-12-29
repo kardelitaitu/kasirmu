@@ -40,6 +40,11 @@ mod audit_retention;
 pub mod commands;
 /// Single error type for every Tauri command.
 pub mod error;
+/// The hardware-profile load gate, kept out of `app_setup` so it is
+/// testable (same reason as `sync_origin`: `app_setup` is
+/// `cfg(not(test))`).
+#[cfg_attr(test, allow(dead_code))]
+mod hardware_profile_load;
 /// LAN KDS ticket construction, kept out of `setup_lan` so it is testable
 /// (same reason as `sync_origin`: `setup_lan` is `cfg(not(test))`).
 #[cfg_attr(test, allow(dead_code))]
