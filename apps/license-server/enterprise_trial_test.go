@@ -396,3 +396,111 @@ func TestGenerateEnterpriseTrialKey_Charset(t *testing.T) {
 		}
 	}
 }
+
+// ── Slice B (2026-12-29): rollback-delete residual, request refusals,
+// and the entropy seam ────────────────────────────────────────────────
+
+// TestEnterpriseTrial_RollbackDeleteFailureStillRefuses pins the LIC-03
+// residual arm: when BOTH the redeem save and the rollback delete of
+// the minted key fail, the handler must still answer 500 without
+// handing out the key and must leave the approval code unused. The
+// orphaned key row is the known residual (logged for the operator);
+// silently succeeding or consuming the code would be worse.
+func TestEnterpriseTrial_RollbackDeleteFailureStillRefuses(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedApprovalCode(t, app, "ENT-ROLLBACK-DEL1", "rollback-del@test.com", "unused")
+	app.OnRecordUpdateExecute("enterprise_approvals").BindFunc(func(e *core.RecordEvent) error {
+		return errors.New("forced approval-code save failure")
+	})
+	app.OnRecordDeleteExecute("license_keys").BindFunc(func(e *core.RecordEvent) error {
+		return errors.New("forced rollback delete failure")
+	})
+
+	rec := servePost(t, se, "/api/v1/license/enterprise-trial", "", nil,
+		`{"approval_code":"ENT-ROLLBACK-DEL1","email":"rollback-del@test.com"}`)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("double-failure redemption: got %d, want 500: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "license_key") {
+		t.Errorf("refused redemption leaked a license key: %s", rec.Body.String())
+	}
+	codeRec, err := app.FindFirstRecordByData("enterprise_approvals", "code", "ENT-ROLLBACK-DEL1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := codeRec.GetString("status"); status != "unused" {
+		t.Errorf("code status = %q, want unused after a refused redemption", status)
+	}
+	if keys := countRecords(t, app, "license_keys"); keys != 1 {
+		t.Errorf("license_keys = %d, want the 1 orphaned key the failed rollback could not remove", keys)
+	}
+}
+
+// TestEnterpriseTrial_RequestRefusalsDoNotConsumeCode pins the
+// pre-rate-limit validation arms: whitespace-only fields are "required"
+// refusals after trimming, a display-name email is not a bare address,
+// and an oversized body is refused by the 16KB cap — none of them may
+// consume the approval code or mint a key.
+func TestEnterpriseTrial_RequestRefusalsDoNotConsumeCode(t *testing.T) {
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedApprovalCode(t, app, "ENT-REFUSALS-001", "refusals@test.com", "unused")
+
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"whitespace code", `{"approval_code":"   ","email":"refusals@test.com"}`, "approval_code is required"},
+		{"whitespace email", `{"approval_code":"ENT-REFUSALS-001","email":"   "}`, "email is required"},
+		{"display-name email", `{"approval_code":"ENT-REFUSALS-001","email":"Refusals <refusals@test.com>"}`, "invalid email address"},
+		{"oversized body", `{"approval_code":"ENT-REFUSALS-001","email":"refusals@test.com","pad":"` + strings.Repeat("x", 17*1024) + `"}`, "invalid JSON body"},
+	}
+	for _, tc := range cases {
+		rec := servePost(t, se, "/api/v1/license/enterprise-trial", "", nil, tc.body)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: got %d, want 400: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: body %s, want %q", tc.name, rec.Body.String(), tc.want)
+		}
+	}
+	codeRec, err := app.FindFirstRecordByData("enterprise_approvals", "code", "ENT-REFUSALS-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := codeRec.GetString("status"); status != "unused" {
+		t.Errorf("code consumed by refused requests: %q", status)
+	}
+	if keys := countRecords(t, app, "license_keys"); keys != 0 {
+		t.Errorf("license_keys = %d, want 0 after refusals", keys)
+	}
+	if tenants := countRecords(t, app, "tenants"); tenants != 0 {
+		t.Errorf("tenants = %d, want 0 after refusals", tenants)
+	}
+}
+
+// TestGenerateEnterpriseTrialKey_UsesEntropySeam pins that enterprise
+// trial keys draw from the shared randRead CSPRNG seam (the same seam
+// every sibling minter uses), so the byte-to-charset mapping is
+// deterministic under a stubbed source: byte i maps to
+// charset[i%32], giving the exact key below. Drawing crypto/rand
+// directly would bypass the seam (and any future entropy policy).
+func TestGenerateEnterpriseTrialKey_UsesEntropySeam(t *testing.T) {
+	orig := randRead
+	defer func() { randRead = orig }()
+	randRead = func(b []byte) (int, error) {
+		for i := range b {
+			b[i] = byte(i)
+		}
+		return len(b), nil
+	}
+	// charset = ABCDEFGHJKLMNPQRSTUVWXYZ23456789; bytes 0..15 map to
+	// ABCDEFGHJKLMNPQR, split 5/11 after the OZ-ENTR- prefix.
+	if got, want := generateEnterpriseTrialKey(), "OZ-ENTR-ABCDE-FGHJKLMNPQR"; got != want {
+		t.Errorf("key under stubbed entropy = %q, want %q", got, want)
+	}
+}
