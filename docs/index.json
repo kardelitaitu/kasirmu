@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 211,
+   "lines": 214,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -44,7 +44,7 @@
     "5. Minted identities are never trimmed into another identity",
     "What this document is not"
    ],
-   "keywords": "adjust because bound caller cart check conditional core crates enforced every exists fails foundation guard header inventory kasirmu lines lokasi named negative opname pair penjualan platform products produk qty quantity rejects retur sales sinkronisasi src still stok summary tests",
+   "keywords": "adjust because bound caller cart check closed core crates currency every exists fails foundation guard header inventory kasirmu lines lokasi named negative opname pair penjualan platform products produk qty quantity rejects retur sales sinkronisasi src still stok summary tests",
    "audited": "2026-10-19"
   },
   {
@@ -2039,7 +2039,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1445,
+   "lines": 1447,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -2086,7 +2086,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every expires false features field free gate gated grace inside kasirmu keeps kuota langganan ledger license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships side sinkronisasi src still subscription sync terminal test tier till tsx v1 verification window without wrong",
+   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every exactly expires false features field free gate gated grace inside kasirmu keeps kuota langganan ledger license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships sinkronisasi src still subscription sync terminal test tier tsx v1 verification window without written wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2860,7 +2860,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel card cashier check count create deactivated delete desktop device dinamis directly door every gift holder instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi listed live lokasi loyalitas missing name nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status stock stok store stored table tenant token toko trashed update user variant view windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create deactivated delete desktop device dinamis directly door every gift instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live lokasi loyalitas missing must name nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status stock stok store stored table tenant token toko trashed update user variant view windowed workspace write",
    "audited": "2026-10-11"
   },
   {
