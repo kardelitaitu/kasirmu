@@ -516,14 +516,14 @@
       "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/terminals.rs:765), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
       "sql": "DELETE FROM terminal_profiles WHERE terminal_id = ?1"
     },
-    "crates/kasirmu-core/src/db/terminals.rs:448:.execute": {
+    "crates/kasirmu-core/src/db/terminals.rs:445:.execute": {
       "fn": "fn update_terminal",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/terminals.rs:520, crates/kasirmu-bridge/src/terminals.rs:563), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 2 call site(s) run it with no transaction open (apps/mobile-tauri/src/commands/terminals.rs:520, crates/kasirmu-bridge/src/terminals.rs:563), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer. Re-banked 2026-12-29 after 25ffe205b shifted the door by three lines (448 -> 445); the SQL and call sites are unchanged.",
       "sql": "UPDATE terminals SET name = ?1, device_id = ?2, terminal_secret = ?3, "
     },
-    "crates/kasirmu-core/src/db/terminals.rs:528:.execute": {
+    "crates/kasirmu-core/src/db/terminals.rs:525:.execute": {
       "fn": "fn update_terminal_binding",
-      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/terminals.rs:911), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer.",
+      "note": "single-statement autocommit, measured 2026-12-14: 1 uncovered write(s) in this fn and shape single, so SQLite wraps the statement in its own transaction and there is no cross-statement atomicity to lose here. 1 call site(s) run it with no transaction open (crates/kasirmu-bridge/src/terminals.rs:911), which is why the note claims single-statement safety and NOT a caller-held transaction. Read --callers before treating the shape as anything but a triage pointer. Re-banked 2026-12-29 after 25ffe205b shifted the door by three lines (528 -> 525); the SQL and call sites are unchanged.",
       "sql": "UPDATE terminals SET bound_location_id = ?1, bound_instance_id = ?2, b"
     },
     "crates/kasirmu-core/src/db/workspaces_lifecycle.rs:250:.execute": {

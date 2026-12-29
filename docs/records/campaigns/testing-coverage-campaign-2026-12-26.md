@@ -17280,3 +17280,29 @@ The remaining 11 dark lines are the #[tauri::command] decorators plus one settin
 /Volumes/External/kasirmu-tmp/topo55.json.
 
 Commit: test(coverage): drive the topology template and revision doors.
+
+## Round 320 - the two local-API wrappers that need no AppHandle
+
+Goal round 57. commands/local_api.rs was 213/291 (73.2%): the 1,313-line suite drove every run_* helper directly, but not one #[tauri::command] wrapper.
+
+### What landed: 213/291 -> 236/291 (81.1%), 33/33 green (+3 cases)
+
+1. local_api_status_scoped: fresh install projects off / not running / DEFAULT_PORT, then a persisted enabled intent + port 4020 surface without a server.
+2. status + mint permissions: status is a settings:read door, so a settings:read-only reader IS allowed it; the ghost token is InvalidSession; minting a reader is refused.
+3. local_api_mint_token_scoped: token / expires_at / token_id are non-empty, a second mint reuses the persisted secret (same key, different jti), a blank label is legal (defaults to "local-script").
+
+### Why 81.1% is the ceiling, not a gap
+
+The other four wrappers (set_enabled, set_port, set_store, rotate_secret) and image_dir_for take a concrete tauri::AppHandle (AppHandle<MockRuntime> does not satisfy them), and the remaining ~15 dark lines are map_err closures on error paths the healthy fixtures never enter. That is 30 wrapper lines + 4 image_dir lines + 13 error-arm lines = the 55 dark.
+
+### Traps
+
+- status is gated settings:read, NOT settings:edit; only mint needs the edit grant.
+- The fixture must be async (state.db is a tokio Mutex).
+- A comment containing backticks inside a String.raw template in run_code dies with "Expected a semicolon"; plain quotes only.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/la56b.json.
+
+Commit: test(coverage): drive the two local-API wrappers the mock runtime can reach.
