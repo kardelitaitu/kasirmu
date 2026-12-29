@@ -17462,3 +17462,26 @@ The 5 remaining dark lines are the five #[tauri::command] decorators.
 /Volumes/External/kasirmu-tmp/cur62c.json.
 
 Commit: test(coverage): drive the currency info and default-currency doors.
+
+## Round 327 - the topology revision adapters (a whole file at 100%)
+
+Goal round 64. A refreshed full app-lib sweep (7874/9922 = 79.4%) surfaced one file at 0% that no earlier ranking had named: commands/topology/revisions.rs (33 instrumented lines, four allow(dead_code) adapters over kasirmu_bridge::topology::revisions).
+
+### What landed: 0/33 -> 33/33 (100%), 4/4 green
+
+1. Change-note normalization: absent and whitespace-only notes are EMPTY (not padded), a supplied note is trimmed but not otherwise rewritten, and 501 characters (one over the 500-char limit) is REJECTED rather than truncated - asserted on the actual message ("500 characters or fewer").
+2. Listing a branch with no deploy history answers no rows.
+3. Pinning a revision that does not exist answers a STATUS "not-found" with the requested state echoed, not an error - the same contract the topology doors have.
+4. audit_topology_apply writes ONE audit_log row: action topology.apply, target_type topology, target_id the BRANCH (so the entity filter finds every change to one graph), and details carrying the revision and node/wire counts.
+
+### Traps
+
+- TopologyRevisionContext is the foundation struct: change_note, published_by, workspace_creations/updates/archives, org_id: Option, actor: Option, key_id, signature, base_revision. There is no tenant_id field, and org_id is Optional.
+- audit_log's column is target_type (the PG twin says target_type too), not entity_type - the audit entry's "entity" is a field of the entry, not a column.
+- TOPOLOGY_CHANGE_NOTE_MAX_CHARS is 500, counted in characters (the limit is deliberately char-based so a Thai note of the same visible length is not rejected for its bytes).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/rev63.json; refreshed baseline /Volumes/External/kasirmu-tmp/full63.json (7874/9922 = 79.4%, up from 77.9% at round 61).
+
+Commit: test(coverage): drive the topology revision adapters.
