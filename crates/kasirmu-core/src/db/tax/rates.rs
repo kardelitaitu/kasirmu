@@ -117,12 +117,16 @@ impl Store<'_> {
 
     /// Return the active tax rate marked as the store-wide default.
     ///
-    /// Returns `None` when no default rate is configured or the
-    /// default rate has been archived.
+    /// Store-wide means the tenant-global tier (both scope columns
+    /// NULL, the `clear_tier_default` Global arm): a default authored
+    /// for one legal entity or location is that tier's answer, never
+    /// this one, so it cannot price an unscoped sale. Returns `None`
+    /// when no global default is configured or it has been archived.
     pub fn get_default_tax_rate(&self) -> Result<Option<TaxRate>, CoreError> {
         let mut stmt = self.conn.prepare(
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at
-             FROM tax_rates WHERE is_default = 1 AND is_active = 1",
+             FROM tax_rates WHERE is_default = 1 AND is_active = 1
+               AND legal_entity_id IS NULL AND location_id IS NULL",
         )?;
         let mut rows = stmt.query([])?;
         match rows.next()? {

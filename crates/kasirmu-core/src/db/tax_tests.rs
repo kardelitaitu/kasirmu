@@ -2379,3 +2379,55 @@ fn non_boolean_tax_flags_refuse_on_core_read_doors() {
     let ok = s.get_tax_rate(&rate.id).unwrap().unwrap();
     assert!(ok.is_default && !ok.is_inclusive);
 }
+
+/// `get_default_tax_rate` is the store-wide (tenant-global) answer the
+/// unscoped sale path prices from, so a default authored for one legal
+/// entity or one location must never leak into it: with only scoped
+/// defaults configured there is no global default, and beside a global
+/// default the global row wins regardless of insertion order. Pricing
+/// an unscoped sale at a branch rate taxes it at the wrong rate.
+#[test]
+fn get_default_tax_rate_ignores_scoped_tier_defaults() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_topology(&conn, "ent-a", "loc-a");
+    insert_scoped_rate(
+        &conn,
+        "r-ent",
+        "Entity rate",
+        500,
+        true,
+        Some("ent-a"),
+        None,
+        None,
+        None,
+    );
+    insert_scoped_rate(
+        &conn,
+        "r-loc",
+        "Location rate",
+        1100,
+        true,
+        None,
+        Some("loc-a"),
+        None,
+        None,
+    );
+    assert_eq!(
+        s.get_default_tax_rate().unwrap(),
+        None,
+        "scoped defaults are not the store-wide default"
+    );
+
+    let global = s.create_tax_rate("Global VAT", 1000, true, false).unwrap();
+    let default = s.get_default_tax_rate().unwrap().unwrap();
+    assert_eq!(default.id, global.id);
+    assert_eq!(default.rate_bps, 1000);
+    // The scoped walk is untouched: the location still prices at its
+    // own tier default.
+    let resolved = s
+        .resolve_tax_rate_for_location("loc-a", Some("ent-a"), "2026-09-08")
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved.id, "r-loc");
+}
