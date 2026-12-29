@@ -369,12 +369,40 @@ impl SyncQueue {
         tx: &rusqlite::Transaction<'_>,
         item: &OfflineQueueItem,
     ) -> Result<(), CoreError> {
+        // The receipt pre-check the pull lane runs, for the same
+        // reason: a winner whose effect already landed here -- pulled
+        // earlier under another item id, or this same winner item
+        // presented to a second resolution -- must not apply again.
+        // Applying unconditionally deducted a receipted sale a second
+        // time and re-applied a flat stock delta on winner replay
+        // (measured 2026-12-29). Divergence still Conflicts and an
+        // effect still owed (absent-sale payment/refund, pending
+        // finalize, active void) still applies, exactly as on the
+        // pull lane; a benign replay records only its delivery.
+        let effect_key = remote_effect_key(&item.action, &item.payload);
+        let already: bool = if let Some(key) = effect_key.as_deref() {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_applied_items WHERE item_id = ?1 OR effect_key = ?2)",
+                rusqlite::params![item.id, key],
+                |row| row.get(0),
+            )?
+        } else {
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sync_applied_items WHERE item_id = ?1)",
+                rusqlite::params![item.id],
+                |row| row.get(0),
+            )?
+        };
+        let effect_still_owed = refuse_conflicting_redelivery(tx, item, already)?;
+        if already && !effect_still_owed {
+            return store.mark_remote_item_applied_in_tx(tx, &item.id, &item.action);
+        }
         match self.apply_remote_in_tx(tx, item) {
             Ok(()) => store.mark_remote_item_applied_with_effect_in_tx(
                 tx,
                 &item.id,
                 &item.action,
-                remote_effect_key(&item.action, &item.payload).as_deref(),
+                effect_key.as_deref(),
             ),
             Err(CoreError::Validation {
                 field: "action", ..
