@@ -1729,7 +1729,7 @@ designed. A custom role needs `settings:edit` added explicitly.
 **What an operator sees when they do not hold it.** The gate denies fail-closed and the renderer
 receives `{ kind: "permissionDenied", message: … }`
 (`PermissionDenied` at `apps/desktop-tauri/src/error.rs:136` and `:51`; the underlying denial text is produced
-in `crates/kasirmu-core/src/db/staff.rs:625-660`, e.g. `"user is inactive"`,
+in `crates/kasirmu-core/src/db/staff.rs:692-732`, e.g. `"user is inactive"`,
 `"role <id> not found"`). The UI maps that kind to the localized string
 **"You don't have permission to do this."** (`ui/src/utils/app-error.ts:248-249` →
 `app-error-permission` in `shared-ui/locales/shared.ftl:40`; the Indonesian form is
