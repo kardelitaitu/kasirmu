@@ -325,3 +325,40 @@ fn get_terminal_surfaces_database_failure() {
         "dropped table must surface as a database/namespace error, got {err:?}"
     );
 }
+
+/// The id match is exact, never a pattern or a case variant: this
+/// lookup presents the terminal secret, so a spelling that merely
+/// pattern-matches a stored id (`%`, `_` for one character, or the
+/// ASCII case variant a `LIKE` / `COLLATE NOCASE` comparison would
+/// accept) must resolve nothing, while a stored id that itself
+/// carries a `%` still exact-matches only itself. The core twin
+/// (`Store::get_terminal`) matches with `=` under the column's
+/// BINARY collation; this door must not be looser.
+#[test]
+fn get_terminal_matches_id_exactly_never_as_pattern() {
+    let conn = fresh();
+    for (id, name, device, secret) in [
+        ("t-1", "POS-1", "dev-1", "secret-one"),
+        ("a", "POS-single", "dev-a", "secret-single"),
+        ("t%1", "POS-percent", "dev-pct", "secret-percent"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![id, name, device, secret],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for pattern in ["%", "_", "t_1", "t%", "T-1", "A"] {
+        assert!(
+            repo.get_terminal(pattern).unwrap().is_none(),
+            "pattern/case-variant id {pattern:?} must resolve no terminal"
+        );
+    }
+    // The literal spellings still resolve, each to its own row only.
+    assert_eq!(repo.get_terminal("t-1").unwrap().unwrap().name, "POS-1");
+    let percent = repo.get_terminal("t%1").unwrap().unwrap();
+    assert_eq!(percent.name, "POS-percent");
+    assert_eq!(percent.terminal_secret.as_deref(), Some("secret-percent"));
+}
