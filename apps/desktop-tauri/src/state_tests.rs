@@ -1308,6 +1308,41 @@ fn app_data_dir_absolute_path_is_kept() {
 }
 
 #[test]
+fn log_dir_relative_path_is_refused() {
+    // A relative log dir would write rolling logs and crash
+    // telemetry under the launch CWD, and the diagnostics export
+    // would read whatever log-shaped files sit there into the
+    // support bundle. Every other app_*_dir resolution in this
+    // shell refuses a non-absolute answer; the log dir must too,
+    // degrading to stdout/stderr-only logging instead.
+    for dir in [".", "", "logs", "../logs"] {
+        let err = resolve_log_dir::<&str>(Ok(PathBuf::from(dir)))
+            .expect_err("relative log dir must be refused");
+        assert!(
+            err.contains("not absolute"),
+            "refusal for {dir:?} must name the cause, got: {err}"
+        );
+    }
+}
+
+#[test]
+fn log_dir_resolution_failure_is_refused() {
+    let err = resolve_log_dir::<&str>(Err("no log dir"))
+        .expect_err("a failed app_log_dir() must be refused");
+    assert!(
+        err.contains("no log dir"),
+        "refusal must carry the resolution error, got: {err}"
+    );
+}
+
+#[test]
+fn log_dir_absolute_path_is_kept() {
+    let dir = std::env::temp_dir().join("kasirmu-logs");
+    assert!(dir.is_absolute());
+    assert_eq!(resolve_log_dir::<&str>(Ok(dir.clone())), Ok(dir));
+}
+
+#[test]
 fn plugins_dir_relative_app_data_is_refused() {
     // Plugins are executable code (Lua/WASM): a relative root would
     // load and watch a plugin set planted under the launch CWD.
