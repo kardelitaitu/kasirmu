@@ -215,6 +215,9 @@ const testL10n = {
       'settings-local-api-lan-firewall-macos': 'macOS: allow Local Network access for this app in system settings.',
       'settings-local-api-lan-firewall-linux': 'Linux: no prompt is expected; check your firewall allows the LAN port.',
       'toggle': 'Toggle',
+      'permission-denied-title': 'Access Denied',
+      'settings-load-failed': 'Failed to load settings',
+      'settings-retry': 'Retry',
       // settings.ftl:997. Hole-free, so the FTL text is also this stub's brace form.
       'settings-local-api-desktop-only': 'The Local API server runs on the desktop app.',
     };
@@ -670,14 +673,75 @@ describe('LocalApiSection', () => {
     expect(addToast).not.toHaveBeenCalled();
   });
 
-  it('keeps the last snapshot when the status command answers nothing', async () => {
+  it('a missing status answer is unavailable, not a stopped server', async () => {
     localApiMocks.getLocalApiStatusScoped.mockResolvedValue(undefined);
     render(<Wrapper><LocalApiSection /></Wrapper>);
-    await waitFor(() => expect(localApiMocks.getLocalApiStatusScoped).toHaveBeenCalled());
+    expect(await screen.findByTestId('local-api-load-failed')).toHaveTextContent(
+      'Failed to load settings',
+    );
     const toggle = screen.getByRole('switch', { name: /toggle/i }) as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(true);
+    expect((screen.getByLabelText('Port') as HTMLInputElement).disabled).toBe(true);
     expect(screen.queryByTestId('local-api-status-row')).toBeNull();
+    expect(screen.queryByTestId('local-api-stopped-hint')).toBeNull();
+    expect(screen.queryByTestId('local-api-keys-panel')).toBeNull();
+  });
+
+  it('permission-denied status shows denied, offers no lifecycle actions, and retry recovers', async () => {
+    // Branch-scoped settings:read holder whose session store is not the
+    // served store: the status door refuses, and so does the LAN door.
+    localApiMocks.getLocalApiStatusScoped.mockRejectedValue({
+      kind: 'permissionDenied',
+      message: 'served store is not your store (internal detail)',
+    });
+    localApiMocks.getLocalApiLanStatusScoped.mockRejectedValue({
+      kind: 'permissionDenied',
+      message: 'served store is not your store (internal detail)',
+    });
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    expect(await screen.findByTestId('local-api-load-failed')).toHaveTextContent('Access Denied');
+    // LAN panel gates its own controls behind its failed load too.
+    expect(await screen.findByTestId('local-api-lan-load-failed')).toBeInTheDocument();
+    expect(screen.queryByText(/internal detail/)).toBeNull();
+    expect(screen.queryByTestId('local-api-stopped-hint')).toBeNull();
+    expect(screen.queryByTestId('local-api-status-row')).toBeNull();
+    expect(screen.queryByTestId('local-api-keys-panel')).toBeNull();
+    expect(screen.queryByText('Generate Token')).toBeNull();
+    const toggle = screen.getByRole('switch', { name: /toggle/i }) as HTMLInputElement;
+    expect(toggle.disabled).toBe(true);
+    expect((screen.getByLabelText('Port') as HTMLInputElement).disabled).toBe(true);
+    expect(localApiMocks.setLocalApiEnabledScoped).not.toHaveBeenCalled();
+    expect(localApiMocks.mintLocalApiTokenScoped).not.toHaveBeenCalled();
+
+    // Retry re-reads status; once the door answers, controls return.
+    localApiMocks.getLocalApiStatusScoped.mockResolvedValueOnce(STOPPED);
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(screen.queryByTestId('local-api-load-failed')).toBeNull());
     expect(screen.getByTestId('local-api-stopped-hint')).toBeInTheDocument();
+    expect(toggle.disabled).toBe(false);
+  });
+
+  it('a failed refresh drops the stale running state instead of offering mint', async () => {
+    localApiMocks.getLocalApiStatusScoped
+      .mockResolvedValueOnce(RUNNING)
+      .mockRejectedValueOnce(new Error('boom internals'));
+    localApiMocks.setLocalApiEnabledScoped.mockRejectedValueOnce(new Error('boom'));
+    render(<Wrapper><LocalApiSection /></Wrapper>);
+    await waitFor(() => expect(screen.getByTestId('local-api-status-row')).toBeInTheDocument());
+    expect(screen.getByText('Generate Token')).toBeInTheDocument();
+    // Toggle fails, its refetch fails too: the previously running
+    // snapshot must not keep presenting a base URL / mint / keys.
+    fireEvent.click(screen.getByRole('switch', { name: /toggle/i }));
+    expect(await screen.findByTestId('local-api-load-failed')).toHaveTextContent(
+      'Failed to load settings',
+    );
+    expect(screen.queryByText(/boom internals/)).toBeNull();
+    expect(screen.queryByTestId('local-api-status-row')).toBeNull();
+    expect(screen.queryByText('Generate Token')).toBeNull();
+    expect(screen.queryByTestId('local-api-keys-panel')).toBeNull();
+    expect(screen.queryByTestId('local-api-stopped-hint')).toBeNull();
+    const toggle = screen.getByRole('switch', { name: /toggle/i }) as HTMLInputElement;
+    expect(toggle.disabled).toBe(true);
   });
 
   // ── API keys panel (ADR-87 slice 6) ──────────────────────────────

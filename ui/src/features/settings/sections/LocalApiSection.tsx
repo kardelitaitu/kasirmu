@@ -17,8 +17,10 @@ import {
 } from '@/api/localApi';
 import { listLocationsScoped, type LocationProfile } from '@/api/locations';
 import { isTabletShell } from '@/utils/shellKind';
+import { parseAppError } from '@/utils/app-error';
 import LocalApiKeysPanel, { ShownOnceSecret } from './LocalApiKeysPanel';
 import LocalApiLanPanel from './LocalApiLanPanel';
+import LocalApiWebhooksPanel from './LocalApiWebhooksPanel';
 import { LOCAL_API_PRESETS, localApiPresetByName } from './localApiPresets';
 
 /** Token-picker sentinel for the explicit full-access choice (not a preset). */
@@ -47,6 +49,14 @@ export default function LocalApiSection() {
   const { addToast } = useToast();
 
   const [status, setStatus] = useState<LocalApiStatusDto | null>(null);
+  // A failed status read (e.g. PermissionDenied for a branch-scoped
+  // holder whose session store is not the served store) is NOT a
+  // stopped server: without this, the panel rendered an unchecked
+  // toggle, an editable empty port and the stopped hint, and offered
+  // lifecycle actions that could only fail. 'denied' and 'failed'
+  // pick the alert copy; either disables every status-driven control
+  // and hides any stale snapshot until a refresh succeeds.
+  const [statusLoadError, setStatusLoadError] = useState<'denied' | 'failed' | null>(null);
   const [busy, setBusy] = useState(false);
   const [portDraft, setPortDraft] = useState('');
   const [token, setToken] = useState<LocalApiTokenDto | null>(null);
@@ -135,14 +145,26 @@ export default function LocalApiSection() {
       // A command that answers `undefined` is not a status. `loggedInvoke` is typed to the
       // DTO, but the runtime can hand back nothing (a dev-mock with no handler, a command
       // that resolves null), and `setStatus(undefined)` left the render reading
-      // `status.port` off it -- a crash the settings sweep found on 2026-10-25. Treat a
-      // missing answer like a failed one and keep the last snapshot.
-      if (!s) return;
+      // `status.port` off it -- a crash the settings sweep found on 2026-10-25. A missing
+      // answer is a failed load, same as a rejection below.
+      if (!s) {
+        setStatusLoadError('failed');
+        setToken(null);
+        return;
+      }
       setStatus(s);
+      setStatusLoadError(null);
       // Seed the draft from the server only until the operator starts editing it.
       if (!portEditedRef.current) setPortDraft(String(s.port));
-    } catch {
-      // Status is advisory; a failed fetch leaves the last snapshot.
+    } catch (err) {
+      // Never render the backend message (it can name stores/internals);
+      // only the typed kind decides denied vs generic copy. The last
+      // snapshot is kept for the enabled-not-running poll to converge
+      // from, but the render hides it while this error stands, and a
+      // shown-once token is dropped rather than left beside a state we
+      // can no longer verify.
+      setStatusLoadError(parseAppError(err)?.kind === 'permissionDenied' ? 'denied' : 'failed');
+      setToken(null);
     }
     }
   }, [sessionToken]);
@@ -343,7 +365,10 @@ export default function LocalApiSection() {
     ? (stores.find((store) => store.id === status.storeId)?.name ?? null)
     : null;
   // Local const so TypeScript keeps the narrowing inside JSX callbacks.
-  const baseUrl = status?.running ? status.baseUrl : null;
+  const baseUrl = status?.running && !statusLoadError ? status.baseUrl : null;
+  // No verified status (still loading, or the load failed): lifecycle
+  // controls stay disabled rather than acting on a guessed state.
+  const statusUnavailable = status === null || statusLoadError !== null;
 
   // The tablet gets the heading and a reason, never the controls: every command behind
   // them is desktop-only (see `desktopOnly` above). Rendering the form there would offer
@@ -388,6 +413,19 @@ export default function LocalApiSection() {
           </Localized>
         </p>
 
+        {statusLoadError && (
+          <p className="settings-hint settings-hint--error" role="alert" data-testid="local-api-load-failed">
+            {l10n.getString(
+              statusLoadError === 'denied' ? 'permission-denied-title' : 'settings-load-failed',
+            )}{' '}
+            <Button variant="ghost" onClick={() => void refresh()}>
+              <Localized id="settings-retry">
+                <span>Retry</span>
+              </Localized>
+            </Button>
+          </p>
+        )}
+
         <div className="settings-field settings-field--horizontal">
           <span className="settings-label">
             <Localized id="settings-local-api-enabled">
@@ -406,7 +444,7 @@ export default function LocalApiSection() {
                   role="switch"
                   checked={status?.enabled ?? false}
                   aria-checked={status?.enabled ?? false}
-                  disabled={busy}
+                  disabled={busy || statusUnavailable}
                   onChange={(e) => void onToggle(e.target.checked)}
                 />
                 <span className="settings-toggle-slider" />
@@ -429,10 +467,10 @@ export default function LocalApiSection() {
                 max={65535}
                 inputMode="numeric"
                 value={portDraft}
-                disabled={busy}
+                disabled={busy || statusUnavailable}
                 onChange={(e) => { portEditedRef.current = true; setPortDraft(e.target.value); }}
               />
-              {portDirty && (
+              {portDirty && !statusUnavailable && (
                 <Button variant="ghost" onClick={() => void onApplyPort()} disabled={busy}>
                   <Localized id="settings-local-api-port-apply">
                     <span>Apply</span>
@@ -443,7 +481,7 @@ export default function LocalApiSection() {
           </span>
         </div>
 
-        {status?.enabled && stores.length > 1 && (
+        {status?.enabled && !statusLoadError && stores.length > 1 && (
           <div className="settings-field settings-field--horizontal" data-testid="local-api-store-row">
             <label htmlFor="local-api-store" className="settings-label">
               {l10n.getString('settings-local-api-store')}
@@ -453,7 +491,7 @@ export default function LocalApiSection() {
                 id="local-api-store"
                 className="settings-input"
                 value={status.storeId}
-                disabled={busy}
+                disabled={busy || statusUnavailable}
                 onChange={(e) => void onApplyStore(e.target.value)}
               >
                 {stores.map((s) => (
@@ -475,7 +513,7 @@ export default function LocalApiSection() {
           </div>
         )}
 
-        {status?.enabled && (
+        {status?.enabled && !statusLoadError && (
           <div className="settings-field settings-field--horizontal" data-testid="local-api-rotate-row">
             <span className="settings-label">
               <Localized id="settings-local-api-rotate">
@@ -639,7 +677,7 @@ export default function LocalApiSection() {
           </>
         )}
 
-        {!status?.running && (
+        {status && !status.running && !statusLoadError && (
           <p className="settings-hint" data-testid="local-api-stopped-hint">
             <Localized id="settings-local-api-stopped">
               <span>
@@ -655,12 +693,21 @@ export default function LocalApiSection() {
           onCopy={(text, okKey) => void onCopy(text, okKey)}
         />
 
-        {status && (
+        {status && !statusLoadError && (
           <LocalApiKeysPanel
             sessionToken={sessionToken}
             storeId={status.storeId}
             storeName={servedStoreName}
             invalidateNonce={keysInvalidateNonce}
+            onCopy={(text, okKey) => void onCopy(text, okKey)}
+          />
+        )}
+
+        {status && !statusLoadError && (
+          <LocalApiWebhooksPanel
+            sessionToken={sessionToken}
+            storeId={status.storeId}
+            storeName={servedStoreName}
             onCopy={(text, okKey) => void onCopy(text, okKey)}
           />
         )}
