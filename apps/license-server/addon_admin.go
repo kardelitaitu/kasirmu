@@ -82,6 +82,20 @@ func handleAddLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
+		// Serialize on the per-key lock activate/renew hold while
+		// mutating this same license_keys row, and fetch the row
+		// only under it: this handler saves the whole record, so
+		// computing from an unlocked snapshot let a concurrent
+		// activation (status unused -> activated) or a second
+		// add-on mutation landing between fetch and save be
+		// overwritten by the stale row — a just-activated key
+		// reverted to unused, or a paid add-on vanished while both
+		// requests reported success. No tenant lock is held here,
+		// so taking the key lock alone cannot invert the
+		// tenant -> key lock order activate/renew use.
+		unlock := activationLocks.lock(req.LicenseKey)
+		defer unlock()
+
 		// ── Find the license key ──────────────────────────────
 		keyRec, err := app.FindFirstRecordByData("license_keys", "key", req.LicenseKey)
 		if err != nil {
@@ -180,6 +194,20 @@ func handleRemoveLicenseAddon(app core.App) func(e *core.RequestEvent) error {
 				"error": "license_key must be at most 100 characters",
 			})
 		}
+
+		// Serialize on the per-key lock activate/renew hold while
+		// mutating this same license_keys row, and fetch the row
+		// only under it: this handler saves the whole record, so
+		// computing from an unlocked snapshot let a concurrent
+		// activation (status unused -> activated) or a second
+		// add-on mutation landing between fetch and save be
+		// overwritten by the stale row — a just-activated key
+		// reverted to unused, or a paid add-on vanished while both
+		// requests reported success. No tenant lock is held here,
+		// so taking the key lock alone cannot invert the
+		// tenant -> key lock order activate/renew use.
+		unlock := activationLocks.lock(req.LicenseKey)
+		defer unlock()
 
 		// ── Find the license key ──────────────────────────────
 		keyRec, err := app.FindFirstRecordByData("license_keys", "key", req.LicenseKey)
