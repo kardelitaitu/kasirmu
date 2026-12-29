@@ -25,7 +25,9 @@ should not be able to fail a gate -- the same reasoning verify-ci-docs-drift.py
 uses when it scopes a claim to a live workflow. Shebang is honoured when present
 so a bash-only construct in a bash file is not reported against /bin/sh.
 
-Exit 0 all parse, 1 at least one does not, 2 could not run the parser.
+Exit 0 all parse, 1 at least one does not, 2 could not run the parser
+or no shell entry point was found at all (an empty corpus refuses:
+a clean run over zero files is indistinguishable from a starved one).
 """
 from __future__ import annotations
 
@@ -648,6 +650,35 @@ def shell_ladder() -> int:
                   "(rc=%r tail=%r)" % (rc, text[-170:]), file=sys.stderr)
             return 1
         shell += 1
+        # rung 5: an EMPTY corpus refuses rc 2, never a vacuous OK. If the
+        # scope rule (is_shell/targets) ever breaks so it finds nothing,
+        # "0 shell entry point(s) parse" rc 0 would report a clean tree
+        # while parsing none of it -- the anti-zero shape the sister gate
+        # verify-ps-syntax.py already refuses (its rung 5). Measured before
+        # this rung existed: an empty fixture root returned rc 0.
+        root = Path(tmp) / "empty-fixture"
+        root.mkdir(parents=True, exist_ok=True)
+        rc, text = run(root)
+        if rc != 2 or "REFUSED" not in text or "no shell entry point" not in text:
+            print("  x rung 5: an empty corpus must refuse rc 2, not pass "
+                  "vacuously (rc=%r tail=%r)" % (rc, text[-170:]),
+                  file=sys.stderr)
+            return 1
+        shell += 1
+        # rung 6: a fixture holding ONLY a broken .sample is likewise an
+        # empty corpus (rung 3 excludes samples), so it refuses rc 2 --
+        # it must neither pass rc 0 nor report the sample as a parse error.
+        root = Path(tmp) / "sample-only-fixture"
+        (root / ".githooks").mkdir(parents=True, exist_ok=True)
+        (root / ".githooks/pre-commit.sample").write_text(
+            "#!/bin/sh\nif true; then\n", encoding="utf-8", newline="\n")
+        rc, text = run(root)
+        if rc != 2 or "REFUSED" not in text or "PARSE ERROR" in text:
+            print("  x rung 6: a sample-only fixture is an empty corpus and "
+                  "must refuse rc 2 without a parse error (rc=%r tail=%r)"
+                  % (rc, text[-170:]), file=sys.stderr)
+            return 1
+        shell += 1
 
     print("SHELL-SYNTAX SHELL LADDER OK (%d cases through argv and root, "
           "no repository file touched)" % shell)
@@ -671,9 +702,18 @@ def main(argv: list[str] | None = None, root: str | None = None) -> int:
         return shell_ladder()
 
     base = ROOT if root is None else Path(root).resolve()
+    files = targets(base)
+    if not files:
+        # Anti-zero floor (ladder rungs 5-6): zero files found means the
+        # scope rule starved, not that the tree parses. Refuse rc 2, the
+        # same verdict verify-ps-syntax.py gives an empty .ps1 corpus.
+        print("verify-shell-syntax: REFUSED -- no shell entry point was "
+              "found, so nothing was parsed. A clean run is "
+              "indistinguishable from a starved one.", file=sys.stderr)
+        return 2
     found = False
     checked = 0
-    for p in targets(base):
+    for p in files:
         checked += 1
         ok, why = check(p, base)
         if not ok:
