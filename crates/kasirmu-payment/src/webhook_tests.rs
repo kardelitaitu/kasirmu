@@ -32,7 +32,10 @@ async fn guard_fails_closed_with_nonempty_headers() {
     headers.insert("content-type".into(), "application/json".into());
     let body = r#"{"id":"evt_123","type":"payment_intent.succeeded"}"#;
     let result = guard.verify(&headers, body.as_bytes()).await;
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(crate::PaymentError::Unsupported(_))),
+        "expected Unsupported, got {result:?}"
+    );
 }
 
 #[tokio::test]
@@ -40,7 +43,10 @@ async fn guard_fails_closed_with_empty_body() {
     let guard = UnverifiedWebhookGuard;
     let headers = HashMap::new();
     let result = guard.verify(&headers, b"").await;
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(crate::PaymentError::Unsupported(_))),
+        "expected Unsupported, got {result:?}"
+    );
 }
 
 #[tokio::test]
@@ -49,20 +55,19 @@ async fn guard_fails_closed_with_large_body() {
     let headers = HashMap::new();
     let body = "x".repeat(1024 * 1024); // 1MB
     let result = guard.verify(&headers, body.as_bytes()).await;
-    assert!(result.is_err());
+    assert!(
+        matches!(result, Err(crate::PaymentError::Unsupported(_))),
+        "expected Unsupported, got {result:?}"
+    );
 }
 
 #[tokio::test]
-async fn guard_error_message_contains_planned() {
+async fn guard_rejection_is_terminal_not_retryable() {
     let guard = UnverifiedWebhookGuard;
     let headers = HashMap::new();
-    let result = guard.verify(&headers, b"{}").await;
-    let err = result.unwrap_err();
-    let msg = err.to_string();
-    assert!(
-        msg.contains("PLANNED"),
-        "error message should mention PLANNED: {msg}"
-    );
+    let err = guard.verify(&headers, b"{}").await.unwrap_err();
+    assert!(matches!(err, crate::PaymentError::Unsupported(_)));
+    assert_eq!(err.classify(), crate::ErrorClass::Terminal);
 }
 
 #[tokio::test]
@@ -272,4 +277,70 @@ fn payment_error_unsupported_debug() {
     let debug = format!("{err:?}");
     assert!(debug.contains("Unsupported"));
     assert!(debug.contains("debug test"));
+}
+
+// ── Fail-closed against authenticated-looking deliveries ──────────
+//
+// The guard is the only verifier wired today (per-gateway verifiers
+// are PLANNED), so no delivery shape may authenticate against it —
+// including a perfectly formed, plausibly signed payment-success or
+// refund event from each gateway named in the module docs. A future
+// "helpful" fallback that parses-and-accepts well-formed payloads,
+// or that answers a replay as already-processed, would let an
+// unauthenticated caller finalise or refund a sale. Every delivery,
+// and its exact replay, must refuse as Unsupported/Terminal.
+
+#[tokio::test]
+async fn guard_rejects_gateway_shaped_signed_deliveries_and_replays() {
+    let deliveries: Vec<(HashMap<String, String>, &str)> = vec![
+        (
+            HashMap::from([(
+                "stripe-signature".into(),
+                "t=1735689600,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd,v0=6ffbb59b2300aa8d6b8eb8b0a5a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d".into(),
+            )]),
+            r#"{"id":"evt_1","type":"payment_intent.succeeded","data":{"object":{"id":"pi_1","amount":2500,"currency":"usd","status":"succeeded"}}}"#,
+        ),
+        (
+            HashMap::from([(
+                "paddle-signature".into(),
+                "ts=1735689600;h1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd".into(),
+            )]),
+            r#"{"event_id":"evt_2","event_type":"transaction.completed","data":{"id":"txn_1","status":"completed","details":{"totals":{"total":"2500","currency_code":"USD"}}}}"#,
+        ),
+        (
+            HashMap::from([(
+                "x-square-signature".into(),
+                "2kRE5qRU2tR+tBGlDwMEK2AVJ7c=".into(),
+            )]),
+            r#"{"event_id":"evt_3","type":"payment.updated","data":{"object":{"payment":{"id":"pay_1","status":"COMPLETED","amount_money":{"amount":2500,"currency":"USD"}}}}}"#,
+        ),
+        (
+            // Midtrans signs inside the body, not a header.
+            HashMap::new(),
+            r#"{"order_id":"order_1","transaction_status":"settlement","status_code":"200","gross_amount":"2500.00","currency":"IDR","signature_key":"5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd"}"#,
+        ),
+        (
+            HashMap::from([(
+                "stripe-signature".into(),
+                "t=1735689600,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56ff536d0ce8e108d8bd".into(),
+            )]),
+            r#"{"id":"evt_4","type":"charge.refunded","data":{"object":{"id":"ch_1","amount":2500,"amount_refunded":2500,"currency":"usd","status":"succeeded"}}}"#,
+        ),
+    ];
+
+    let guard = UnverifiedWebhookGuard;
+    for (headers, body) in &deliveries {
+        // First delivery and exact replay refuse identically: the
+        // guard keeps no seen-set that could turn a replay into an
+        // already-processed acknowledgement.
+        for attempt in 0..2 {
+            let result = guard.verify(headers, body.as_bytes()).await;
+            let err = result.unwrap_err();
+            assert!(
+                matches!(err, crate::PaymentError::Unsupported(_)),
+                "attempt {attempt} for {body}: expected Unsupported, got {err:?}"
+            );
+            assert_eq!(err.classify(), crate::ErrorClass::Terminal);
+        }
+    }
 }

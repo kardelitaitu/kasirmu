@@ -38,6 +38,14 @@ pub trait WebhookVerifier: Send + Sync {
     ///
     /// `headers` carries the gateway's signature header(s); the concrete
     /// secret is supplied at construction.
+    ///
+    /// Contract: `Ok` means the signature was verified against the
+    /// raw `body` bytes — never return a parsed-but-unverified event.
+    /// A missing/invalid signature, an empty secret, or a malformed
+    /// body is an `Err`, and a returned event carries a non-empty
+    /// normalised `event_type` with a JSON-object `payload`. Replay
+    /// deduplication is the caller's job; a verifier must not
+    /// acknowledge a redelivery as already processed.
     async fn verify(
         &self,
         headers: &std::collections::HashMap<String, String>,
