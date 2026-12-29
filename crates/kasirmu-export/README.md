@@ -25,7 +25,7 @@ custom-report SQL builder, and the `Store` inherent methods.
 |---|---|
 | `AnalyticsBundle` / `ExportConfig` / `ReportScheduleConfig` | Bundle and configuration types; row shapes in `rows`. |
 | `write_analytics_bundle_csv` | One CSV per report type plus `metadata.json`. |
-| `email_report` | `SmtpConfig`, keep-on-blank merge, `ReportEmailBuilder` (HTML + text). |
+| `email_report` | `SmtpConfig`, keep-on-blank merge, `ReportEmailBuilder` (HTML + text; renders every non-empty bundle section — daily, weekly, and monthly revenue, top products, category breakdown, low-stock alerts, hourly activity — so a section the schedule filter kept never silently vanishes from the email). |
 | `email_sender` | Cadence/timezone scheduling, delivery ledger, SMTP transport, send pipeline. |
 | `cloud_destination` | BigQuery / Snowflake exporters; credential sealing pair. |
 | `SettingsStore` / `AnalyticsBundleSource` / `OffsetResolver` | The seams core implements: settings persistence, bundle assembly, timezone table. |
