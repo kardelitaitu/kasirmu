@@ -590,3 +590,71 @@ fn nested_aggregate_past_99_bytes_fails_validation_like_the_serializer() {
         p.additional_data.unwrap().extra
     );
 }
+
+#[test]
+fn typed_fields_past_99_bytes_fail_validation_like_the_serializer() {
+    // Twin of the builder refusal: validate() checked typed fields
+    // for shape/character caps only, so it blessed payloads the
+    // serializer refuses with FieldTooLong (100-byte GUID/PAN/
+    // criteria/labels/NMID, a 25-char four-byte merchant name,
+    // leading-zero amount/tip strings).
+    let long = "A".repeat(100);
+    let mut cases: Vec<(QrisPayload, u8)> = Vec::new();
+
+    let mut p = valid();
+    p.merchant_name = "\u{1f600}".repeat(25);
+    cases.push((p, 59));
+    let mut p = valid();
+    p.merchant_accounts[0].guid = long.clone();
+    cases.push((p, 0));
+    let mut p = valid();
+    p.merchant_accounts[0].merchant_pan = Some(long.clone());
+    cases.push((p, 1));
+    let mut p = valid();
+    p.merchant_accounts[0].nmid = format!("ID1020{}", "1".repeat(94));
+    cases.push((p, 2));
+    let mut p = valid();
+    p.merchant_accounts[0].criteria = Some(long.clone());
+    cases.push((p, 3));
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        bill_number: Some(long.clone()),
+        ..Default::default()
+    });
+    cases.push((p, 1));
+    let mut p = valid();
+    p.additional_data = Some(crate::AdditionalData {
+        purpose: Some(long.clone()),
+        ..Default::default()
+    });
+    cases.push((p, 8));
+    let mut p = valid();
+    p.initiation = crate::InitiationMethod::Dynamic;
+    p.amount = Some(format!("{}1", "0".repeat(99)));
+    cases.push((p, 54));
+    let mut p = valid();
+    p.tip = Some(crate::payload::Tip::Fixed {
+        amount: format!("{}1", "0".repeat(99)),
+    });
+    cases.push((p, 56));
+    let mut p = valid();
+    p.tip = Some(crate::payload::Tip::Percentage {
+        percent: format!("{}5", "0".repeat(99)),
+    });
+    cases.push((p, 57));
+
+    for (p, tag) in &cases {
+        assert!(
+            matches!(validate(p), Err(QrisError::FieldTooLong { tag: t, len: 100 }) if t == *tag),
+            "typed field for tag {tag} past 99 bytes must fail validation, got {:?}",
+            validate(p)
+        );
+        assert!(
+            matches!(
+                p.to_qris_string(),
+                Err(QrisError::FieldTooLong { tag: t, len: 100 }) if t == *tag
+            ),
+            "serializer parity for typed tag {tag}"
+        );
+    }
+}

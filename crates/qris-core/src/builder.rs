@@ -391,6 +391,41 @@ impl QrisBuilder {
             refuse_empty(field, TAG_ADDITIONAL_DATA)?;
         }
 
+        // Typed fields get the serializer's 99-BYTE ceiling too, not
+        // just their shape/character caps: a 25-char merchant name
+        // of four-byte chars is 100 bytes, GUID/PAN/NMID/criteria
+        // and the additional-data labels have no byte cap in their
+        // shape checks, and nested_overflow_error suppresses itself
+        // when a sub-tag is itself unemittable.
+        refuse_unemittable(TAG_MERCHANT_NAME, &merchant_name)?;
+        if let Some(g) = &self.guid {
+            refuse_unemittable(SUB_TAG_GUID, g)?;
+        }
+        if let Some(pan) = &self.merchant_pan {
+            refuse_unemittable(0x01, pan)?;
+        }
+        refuse_unemittable(SUB_TAG_NMID, &nmid)?;
+        if let Some(criteria) = &self.criteria {
+            refuse_unemittable(0x03, criteria)?;
+        }
+        for (sub, field) in [
+            (SUB_TAG_BILL_NUMBER, &self.additional_data.bill_number),
+            (SUB_TAG_MOBILE_NUMBER, &self.additional_data.mobile_number),
+            (SUB_TAG_STORE_LABEL, &self.additional_data.store_label),
+            (SUB_TAG_LOYALTY_NUMBER, &self.additional_data.loyalty_number),
+            (
+                SUB_TAG_REFERENCE_LABEL,
+                &self.additional_data.reference_label,
+            ),
+            (SUB_TAG_CUSTOMER_LABEL, &self.additional_data.customer_label),
+            (SUB_TAG_TERMINAL_LABEL, &self.additional_data.terminal_label),
+            (SUB_TAG_PURPOSE, &self.additional_data.purpose),
+        ] {
+            if let Some(value) = field {
+                refuse_unemittable(sub, value)?;
+            }
+        }
+
         // Extra merchant accounts are emitted unchecked no longer: a bad
         // NMID, missing GUID, duplicate/reserved slot tag, or a known
         // sub-tag smuggled through extra_sub_tags would build a payload
@@ -417,6 +452,14 @@ impl QrisBuilder {
             crate::nmid::NmidInfo::parse(&account.nmid)?;
             refuse_empty(&account.merchant_pan, account.tag)?;
             refuse_empty(&account.criteria, account.tag)?;
+            refuse_unemittable(SUB_TAG_GUID, &account.guid)?;
+            if let Some(pan) = &account.merchant_pan {
+                refuse_unemittable(0x01, pan)?;
+            }
+            refuse_unemittable(SUB_TAG_NMID, &account.nmid)?;
+            if let Some(criteria) = &account.criteria {
+                refuse_unemittable(0x03, criteria)?;
+            }
             if account
                 .extra_sub_tags
                 .iter()
@@ -538,6 +581,16 @@ impl QrisBuilder {
             Some(Tip::Percentage { percent }) if !crate::amount::is_valid_wire_percent(percent) => {
                 return Err(QrisError::InvalidAmount(percent.clone()));
             }
+            _ => {}
+        }
+        // Leading zeros keep amount/tip values in range at any
+        // length, so their shape checks do not bound byte length.
+        if let Some(a) = &self.amount {
+            refuse_unemittable(TAG_AMOUNT, a)?;
+        }
+        match &self.tip {
+            Some(Tip::Fixed { amount }) => refuse_unemittable(TAG_FEE_FIXED, amount)?,
+            Some(Tip::Percentage { percent }) => refuse_unemittable(TAG_FEE_PERCENT, percent)?,
             _ => {}
         }
 

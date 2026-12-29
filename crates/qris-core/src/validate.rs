@@ -121,6 +121,11 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
             reason: "merchant name must carry text and be at most 25 characters",
         });
     }
+    // The character cap alone does not bound bytes: 25 four-byte
+    // chars are 100 bytes, past the two-digit length field.
+    if let Some(e) = unemittable_error(TAG_MERCHANT_NAME, &payload.merchant_name) {
+        errors.push(e);
+    }
     if payload.merchant_city.is_empty() {
         errors.push(QrisError::MissingTag(TAG_MERCHANT_CITY));
     } else if !is_valid_merchant_city(&payload.merchant_city) {
@@ -195,6 +200,24 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         // past the empty-optional check above. The parser never puts
         // a known sub-tag there; mirror it. Repeated unknown sub-tags
         // stay legitimate: the nested parser preserves them verbatim.
+        // Typed sub-tags get the same individual byte check as the
+        // extras below: nested_overflow_error suppresses itself
+        // when a sub-tag is itself unemittable, so without this a
+        // 100-byte GUID/PAN/NMID/criteria passed validation while
+        // the serializer refused it.
+        let mut typed_slot_fields: Vec<(u8, &str)> = vec![(SUB_TAG_GUID, &slot.guid)];
+        if let Some(pan) = &slot.merchant_pan {
+            typed_slot_fields.push((0x01, pan));
+        }
+        typed_slot_fields.push((SUB_TAG_NMID, &slot.nmid));
+        if let Some(criteria) = &slot.criteria {
+            typed_slot_fields.push((0x03, criteria));
+        }
+        for (sub, value) in typed_slot_fields {
+            if let Some(e) = unemittable_error(sub, value) {
+                errors.push(e);
+            }
+        }
         for (sub, value) in &slot.extra_sub_tags {
             if matches!(*sub, SUB_TAG_GUID | 0x01 | SUB_TAG_NMID | 0x03) {
                 errors.push(QrisError::DuplicateTag(*sub));
@@ -260,6 +283,22 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         // or smuggles an absent label past the empty-optional check
         // above. Repeated unknown sub-tags stay legitimate, as in the
         // merchant slot.
+        for (sub, field) in [
+            (SUB_TAG_BILL_NUMBER, &ad.bill_number),
+            (SUB_TAG_MOBILE_NUMBER, &ad.mobile_number),
+            (SUB_TAG_STORE_LABEL, &ad.store_label),
+            (SUB_TAG_LOYALTY_NUMBER, &ad.loyalty_number),
+            (SUB_TAG_REFERENCE_LABEL, &ad.reference_label),
+            (SUB_TAG_CUSTOMER_LABEL, &ad.customer_label),
+            (SUB_TAG_TERMINAL_LABEL, &ad.terminal_label),
+            (SUB_TAG_PURPOSE, &ad.purpose),
+        ] {
+            if let Some(value) = field
+                && let Some(e) = unemittable_error(sub, value)
+            {
+                errors.push(e);
+            }
+        }
         for (sub, value) in &ad.extra {
             if (SUB_TAG_BILL_NUMBER..=SUB_TAG_PURPOSE).contains(sub) {
                 errors.push(QrisError::DuplicateTag(*sub));
@@ -335,6 +374,11 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
         {
             errors.push(QrisError::InvalidAmount(a.clone()));
         }
+        // Leading zeros keep the value in range at any length, so
+        // the shape check does not bound the byte length.
+        if let Some(e) = unemittable_error(TAG_AMOUNT, a) {
+            errors.push(e);
+        }
     }
 
     // Tip consistency
@@ -345,10 +389,16 @@ pub fn validate_all(payload: &QrisPayload) -> Vec<QrisError> {
                 if !crate::amount::is_valid_wire_amount(amount) {
                     errors.push(QrisError::InvalidAmount(amount.clone()));
                 }
+                if let Some(e) = unemittable_error(TAG_FEE_FIXED, amount) {
+                    errors.push(e);
+                }
             }
             crate::payload::Tip::Percentage { percent } => {
                 if !crate::amount::is_valid_wire_percent(percent) {
                     errors.push(QrisError::InvalidAmount(percent.clone()));
+                }
+                if let Some(e) = unemittable_error(TAG_FEE_PERCENT, percent) {
+                    errors.push(e);
                 }
             }
         }

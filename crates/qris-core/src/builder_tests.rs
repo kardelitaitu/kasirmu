@@ -719,3 +719,80 @@ fn builder_refuses_overlong_extra_values_and_nested_overflow() {
     let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
     assert_eq!(reparsed.extra, built.extra);
 }
+
+#[test]
+fn builder_refuses_typed_fields_past_99_bytes() {
+    // Typed fields were checked for shape/character caps but not the
+    // serializer's 99-BYTE ceiling: a 25-char merchant name of
+    // four-byte chars is 100 bytes, and GUID/PAN/criteria/labels,
+    // a long NMID, and leading-zero amount/tip strings have no byte
+    // cap at all. build() blessed payloads to_qris_string() refuses.
+    // (nested_overflow_error suppresses itself when a sub-tag is
+    // itself unemittable, so it never covered the typed sub-tags.)
+    let base = || {
+        QrisBuilder::new()
+            .nmid("ID1020001234567")
+            .merchant_name("Test")
+            .merchant_city("Jakarta")
+            .merchant_category_code("5812")
+    };
+    let long = "A".repeat(100);
+    let cases: Vec<(Result<QrisPayload, QrisError>, u8)> = vec![
+        // 25 chars (at the EMVCo cap) but 100 bytes.
+        (base().merchant_name("\u{1f600}".repeat(25)).build(), 59),
+        (base().guid(long.clone()).build(), 0),
+        (base().merchant_pan(long.clone()).build(), 1),
+        (base().nmid(format!("ID1020{}", "1".repeat(94))).build(), 2),
+        (base().criteria(long.clone()).build(), 3),
+        (base().bill_number(long.clone()).build(), 1),
+        (base().reference_label(long.clone()).build(), 5),
+        (base().purpose(long.clone()).build(), 8),
+        // Leading zeros keep the value in range at any length.
+        (base().amount(format!("{}1", "0".repeat(99))).build(), 54),
+        (base().tip_fixed(format!("{}1", "0".repeat(99))).build(), 56),
+        (
+            base().tip_percent(format!("{}5", "0".repeat(99))).build(),
+            57,
+        ),
+    ];
+    for (result, tag) in cases {
+        assert!(
+            matches!(result, Err(QrisError::FieldTooLong { tag: t, len: 100 }) if t == tag),
+            "typed field for tag {tag} past 99 bytes must refuse at build, got {result:?}"
+        );
+    }
+
+    // Extra merchant slots carry the same typed sub-tags.
+    let mut account = MerchantAccountInfo {
+        tag: 51,
+        guid: long.clone(),
+        merchant_pan: None,
+        nmid: "ID1023269910700".to_string(),
+        criteria: None,
+        extra_sub_tags: Vec::new(),
+    };
+    assert!(matches!(
+        base().extra_merchant_account(account.clone()).build(),
+        Err(QrisError::FieldTooLong { tag: 0, len: 100 })
+    ));
+    account.guid = "ID.CO.QRIS.WWW".to_string();
+    account.merchant_pan = Some(long);
+    assert!(matches!(
+        base().extra_merchant_account(account).build(),
+        Err(QrisError::FieldTooLong { tag: 1, len: 100 })
+    ));
+
+    // Boundary: multibyte name/city/postal within both caps build
+    // and round-trip (24 four-byte chars = 96 bytes; city cap
+    // 15 chars = at most 60 bytes; postal cap 10 = at most 40).
+    let built = base()
+        .merchant_name("\u{1f600}".repeat(24))
+        .merchant_city("\u{1f600}".repeat(15))
+        .postal_code("\u{1f600}".repeat(10))
+        .build()
+        .unwrap();
+    let reparsed = QrisPayload::parse(&built.to_qris_string().unwrap()).unwrap();
+    assert_eq!(reparsed.merchant_name, built.merchant_name);
+    assert_eq!(reparsed.merchant_city, built.merchant_city);
+    assert_eq!(reparsed.postal_code, built.postal_code);
+}
