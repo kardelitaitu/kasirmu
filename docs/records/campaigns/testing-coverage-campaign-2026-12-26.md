@@ -18689,7 +18689,7 @@ Below them the command shims are decorator-only: `commands/staff.rs` 16 dark for
 
 **Measurement defect found and fixed first.** Every per-line ranking this campaign produced read the llvm-cov segment tuple as `[line, count, has_count, ...]`. In the JSON export the tuple is `[line, column, count, has_count, is_region_entry, is_gap_region]` — so the "hit count" we were testing was the **column number**, which is non-zero for every real segment. A ranking built that way calls covered lines dark (and can invert the order entirely). The corrected rule: a line is covered iff some segment on it has `has_count` true **and** `count > 0`, i.e. `s[3] and s[2] > 0`. Everything below is measured with the corrected rule; the campaign's earlier rankings are directionally right (they were cross-checked against `summary.lines`) but their per-line samples must not be trusted.
 
-**Plateau at HEAD** (`app105.json`, full `--lib` sweep, 996 tests: 996 passed / 1 skipped): **10166/12207 = 83.28% over 86 files, 2271 dark lines.**
+**Plateau at HEAD** (`app105.json`, full `--lib` sweep, 996 passed / 1 skipped): **10166/12207 = 83.28% over 86 files, 2041 uncovered lines** (12207 − 10166; corrected 2026-12-30 — the first writing said 2271 dark lines, which does not reconcile with the covered/total pair).
 
 | File | dark | % | Nature |
 |---|---|---|---|
