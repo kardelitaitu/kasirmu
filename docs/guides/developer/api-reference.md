@@ -645,7 +645,7 @@ Supplier debts raised outside a purchase order. Desktop-only for now.
 - **`record_product_search_scoped`** [D+T] — Record an acted-upon product search for the popularity index. Requires `products:read` on both shells, so a session that cannot read the catalog cannot inflate its ranking; the call is fire-and-forget, so a denied signal is simply not recorded.
 
 Both product lookup doors and the `record_product_search_scoped` popularity-ledger write require `products:read`; the Staff preset holds that grant for register lookup, including cost-field visibility in lookup results.
-- **`set_recipe_scoped`** [D+T] — Set or update the recipe for a composite product, store-scoped.
+- **`set_recipe_scoped`** [D+T] — Set or update the recipe for a composite product, store-scoped. Ingredients must be retail products: a `restaurant` or `service` ingredient is refused `Validation` on `ingredient_product_id` ("ingredient {id} is a {type} product and tracks no stock checkout can deduct; recipe ingredients must be retail products"), because checkout deducts only stock-tracking ingredients — a stocked retail sub-assembly (a retail ingredient with its own recipe) stays legal. An ingredient whose recipe subtree reaches back to the parent is likewise refused `Validation` on `ingredient_product_id` ("ingredient {id} would create a recipe cycle back to {parent_id}"); a shared leaf (diamond) is not a cycle, and rewriting a member of an already-stored cycle to a leaf stays open as the repair. A refusal leaves the existing recipe unchanged.
 - **`update_product_scoped`** [D+T] — Update a product within the store resolved from a session token.
 
 
@@ -731,7 +731,7 @@ compiled cold-boot market profile.
 - **`get_category_forecast_scoped`** [D+T] — Get the next-period demand forecast per top category (simple linear fit
 - **`get_category_popularity_scoped`** [D+T] — Get per-category popularity standings for the session's store: each
 - **`get_category_popularity_trend_scoped`** [D+T] — Get the per-period popularity trend for the session's store: each of the
-- **`get_customer_split_scoped`** [D+T] — Get new vs returning customer counts for the session's store.
+- **`get_customer_split_scoped`** [D+T] — Get new vs returning customer counts for the session's store. Blank or whitespace-only customer ids count as walk-ins like NULL — excluded from both counts, so new + returning partitions the distinct real customers with a completed in-range sale (store-local days).
 - **`get_daily_revenue_scoped`** [D+T] — Get daily revenue for the session's store.
 - **`get_discounts_summary_scoped`** [D+T] — Get discount usage summary for the session's store.
 - **`get_hourly_heatmap_scoped`** [D+T] — Get hourly heatmap for the session's store.
@@ -741,14 +741,14 @@ compiled cold-boot market profile.
 - **`get_inventory_turnover_scoped`** [D+T] — Get a stock-turnover snapshot for the session's store at one location. Units sold are net of refunded units (returned units are back on the shelf), matching the inventory trend.
 - **`get_low_stock_alerts_scoped`** [D+T] — Get low stock alerts for the session's default store location.
 - **`get_menu_engineering_scoped`** [D+T] — Get menu engineering for the session's store.
-- **`get_monthly_revenue_scoped`** [D+T] — Get monthly revenue for the session's store.
+- **`get_monthly_revenue_scoped`** [D+T] — Get monthly revenue for the session's store. A range cutting a month counts revenue, refunds, COGS and refunded cost only for in-range rows, so the partial bucket conserves against the daily sum over the same range instead of importing out-of-range cost.
 - **`get_payment_method_breakdown_scoped`** [D+T] — Get revenue split by payment method for the session's store.
 - **`get_sale_line_margins_scoped`** [D+T] — Get per-line cost and margin for a single sale (HPP exposure).
 - **`get_table_turnover_scoped`** [D+T] — Completed table-bound orders per day for the session's store.
 - **`get_top_products_scoped`** [D+T] — Get top products for the session's store with a bounded limit.
 - **`get_voided_items_scoped`** [D+T] — Get the top voided product lines for the session's store.
 - **`get_voided_sales_summary_scoped`** [D+T] — Get voided-sale totals for the session's store.
-- **`get_weekly_revenue_scoped`** [D+T] — Get weekly revenue for the session's store.
+- **`get_weekly_revenue_scoped`** [D+T] — Get weekly revenue for the session's store. A range cutting a week counts revenue, refunds, COGS and refunded cost only for in-range rows, so the partial bucket conserves against the daily sum over the same range instead of importing out-of-range cost.
 
 ### `commands::scale` (2)
 
