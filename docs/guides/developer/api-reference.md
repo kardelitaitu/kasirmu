@@ -383,7 +383,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 
 ### `commands::health` (13)
 
-- **`get_device_id`** [D+T] — Get the stable device identifier for terminal binding: `COMPUTERNAME` before `HOSTNAME`, blank/control candidates fall through, padding trims, and `unknown-device` is the final fallback.
+- **`get_device_id`** [D+T] — Get the stable device identifier for terminal binding. Desktop: `COMPUTERNAME` before `HOSTNAME`, blank/control candidates fall through, padding trims, `unknown-device` is the final fallback. Tablet: a persistent identity — on non-Android builds a usable `COMPUTERNAME`/`HOSTNAME` answers first (a blank `COMPUTERNAME` does not shadow `HOSTNAME`) without rewriting the stored id; otherwise the stored `device.terminal_id` (blank/control reads absent, padding trimmed and repaired), else adoption of the single provisioning row (a blank stored setting falls through to it and is repaired), else a freshly minted `android-<uuid>` that is persisted before returning — with zero or multiple provisioning rows it never picks a row, it mints.
 - **`get_local_ip`** [D+T] — Get the local IP address of the machine.
 - **`ping`** [D+T] — Liveness probe. Returns `Ok("pong")` if the Tauri runtime is alive.
 - **`version`** [D+T] — Version.
@@ -464,7 +464,7 @@ Statutory number series and fiscal schemes, per legal entity. Desktop and tablet
 
 ### `commands::kds` (9)
 
-KDS doors: `kds:view` gates the reads (queue/list/order/lines), `kds:update` create-from-sale, status and line-item bumps, item replacement and chit printing; a view-only, trashed or deactivated holder is refused `PermissionDenied` on the write doors, an unknown or other-instance id answers the same `NotFound` (no existence oracle), create-from-sale retry returns the existing ticket instead of duplicating it, and an invalid item replacement refuses `Validation` with nothing persisted.
+KDS doors: `kds:view` gates the reads (queue/list/order/lines) and `kds:update` create-from-sale, status and line-item bumps, item replacement and chit printing — the grants are distinct (`kds:update` alone cannot read the queue or a ticket; `kds:view` alone cannot advance or print one), and a trashed or deactivated holder is refused `PermissionDenied` on read and write doors alike. Absence is answered per door, never as an existence oracle: `get_kds_order_scoped` answers `None` and `print_kds_chit_scoped` answers `false` (also `false` when no printer is registered) for an unknown, blank or other-instance id, while `update_kds_status_scoped` refuses `NotFound` for the same ids. Create-from-sale retry returns the existing ticket instead of duplicating it, and an invalid item replacement refuses `Validation` with nothing persisted.
 
 - **`create_kds_order_from_sale_scoped`** [D+T] — Create KDS orders in the store resolved from a session token. ADR #7.
 - **`get_kds_order_lines_scoped`** [D+T] — Get all line items for a KDS order (scoped — ADR #7).
