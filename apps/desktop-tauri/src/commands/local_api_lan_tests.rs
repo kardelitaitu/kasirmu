@@ -589,3 +589,165 @@ async fn boot_turns_an_unreadable_settings_row_into_a_surfaced_error() {
     assert!(recorded.is_some(), "an unreadable row must be surfaced");
     assert!(state.local_api_lan.lock().await.is_none());
 }
+
+/// Blocks writes to the three persisted LAN config keys only, so a
+/// door's post-start persist step fails while its listener is up.
+/// (The TLS identity keys are deliberately left writable: start
+/// mints and stores those before persist runs.)
+async fn block_lan_config_persist(state: &crate::state::AppState) {
+    let db = state.db.lock().await;
+    db.execute_batch(
+        "CREATE TRIGGER block_lan_cfg_ins BEFORE INSERT ON settings
+         WHEN NEW.key IN ('local_api.lan_enabled','local_api.lan_bind','local_api.lan_port')
+         BEGIN SELECT RAISE(ABORT, 'settings write blocked for test'); END;
+         CREATE TRIGGER block_lan_cfg_upd BEFORE UPDATE ON settings
+         WHEN NEW.key IN ('local_api.lan_enabled','local_api.lan_bind','local_api.lan_port')
+         BEGIN SELECT RAISE(ABORT, 'settings write blocked for test'); END;",
+    )
+    .unwrap();
+}
+
+/// A first enable whose settings write fails must not leave a
+/// listener running: the door stops what it started and surfaces
+/// the persist error, so boot never inherits a phantom config.
+#[tokio::test]
+async fn a_failed_first_enable_persist_stops_the_listener_it_just_started() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping persist-failure arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    block_lan_config_persist(&state).await;
+    let err = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("persisting local_api.lan_enabled"),
+        "{err}"
+    );
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(!status.enabled && !status.running, "{status:?}");
+}
+
+/// The restart branch rolls back to the stored config when the new
+/// one cannot be persisted: the listener serving the OLD port must
+/// be back up, because the settings still name it.
+#[tokio::test]
+async fn a_failed_restart_persist_puts_the_previous_listener_back() {
+    let Some((bind, port_a)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping restart-rollback arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let first = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind.clone()),
+        port_a,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    assert!(first.running, "{first:?}");
+
+    let mut port_b = 0u16;
+    for _ in 0..8 {
+        let l = std::net::TcpListener::bind((bind.as_str(), 0)).unwrap();
+        let p = l.local_addr().unwrap().port();
+        drop(l);
+        if p != port_a {
+            port_b = p;
+            break;
+        }
+    }
+    assert_ne!(port_b, port_a, "could not pick a second free port");
+
+    block_lan_config_persist(&state).await;
+    let err = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port_b,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("persisting local_api.lan_enabled"),
+        "{err}"
+    );
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(
+        status.running,
+        "the rolled-back listener must be up: {status:?}"
+    );
+    assert_eq!(
+        status.port, port_a,
+        "settings still name the old port; a listener on {port_b} would be a phantom"
+    );
+    let base = status.base_url.expect("a running door carries a base url");
+    assert!(base.contains(&port_a.to_string()), "{base}");
+}
+
+/// An identity write the rotation cannot complete restores the
+/// listener it stopped and leaves the pinned certificate in place:
+/// no half-rotated state, and status still reports the old
+/// fingerprint.
+#[tokio::test]
+async fn a_refused_rotation_restores_the_listener_and_keeps_the_certificate() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping rotation arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let enabled = update_config_door(
+        &state,
+        "editor-token",
+        true,
+        Some(bind),
+        port,
+        Some(LanTierAccess::Read),
+    )
+    .await
+    .unwrap();
+    let fingerprint = enabled
+        .fingerprint
+        .clone()
+        .expect("identity minted at enable");
+
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "CREATE TRIGGER block_lan_tls_ins BEFORE INSERT ON settings
+             WHEN NEW.key IN ('local_api.lan_tls_cert','local_api.lan_tls_key')
+             BEGIN SELECT RAISE(ABORT, 'tls write blocked for test'); END;
+             CREATE TRIGGER block_lan_tls_upd BEFORE UPDATE ON settings
+             WHEN NEW.key IN ('local_api.lan_tls_cert','local_api.lan_tls_key')
+             BEGIN SELECT RAISE(ABORT, 'tls write blocked for test'); END;",
+        )
+        .unwrap();
+    }
+
+    let err = rotate_identity_door(&state, "editor-token")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, AppError::Invalid(_)), "{err:?}");
+    let status = status_door(&state, "editor-token").await.unwrap();
+    assert!(
+        status.running,
+        "the stopped listener must be restored: {status:?}"
+    );
+    assert_eq!(status.fingerprint, Some(fingerprint), "certificate moved");
+}

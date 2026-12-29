@@ -474,18 +474,23 @@ async fn rotate_identity_door(state: &AppState, token: &str) -> Result<LanStatus
     if running.is_some() {
         stop_lan(state, false).await;
     }
-    let identity = {
+    // Rotate under the settings lock, but release it before any
+    // restart: start_lan_and_store takes the same lock, and tokio's
+    // mutex is not reentrant. Holding it across the restore below
+    // deadlocked every rotation that failed while LAN was running.
+    let rotated = {
         let db = state.db.lock().await;
-        match local_api::tls_identity::rotate_identity(&db, config.bind) {
-            Ok(identity) => identity,
-            Err(e) => {
-                // Rotation refused without touching rows; restore
-                // the listener we stopped, if any.
-                if let Some(old) = running {
-                    let _ = start_lan_and_store(state, image_dir, old).await;
-                }
-                return Err(AppError::Invalid(e.to_string()));
+        local_api::tls_identity::rotate_identity(&db, config.bind)
+    };
+    let identity = match rotated {
+        Ok(identity) => identity,
+        Err(e) => {
+            // Rotation refused without touching rows; restore the
+            // listener we stopped, if any.
+            if let Some(old) = running {
+                let _ = start_lan_and_store(state, image_dir, old).await;
             }
+            return Err(AppError::Invalid(e.to_string()));
         }
     };
     emit_security(state, "cert_rotated", &identity.fingerprint_sha256()).await;
