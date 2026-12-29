@@ -74,7 +74,7 @@ fn kds_state() -> (AppState, tempfile::TempDir) {
                                        priority, ticket_prefix, received_at)
                VALUES
                  ('kds-a', 'sale-kds-1', 'default', '{own}', 'pending',
-                  'Nasi Goreng x2', 2, 12, 'grill', 5, 'K', '2026-12-28T10:00:00.000Z'),
+                  'Nasi Goreng x2', 2, 12, 'grill', 1, 'K', '2026-12-28T10:00:00.000Z'),
                  ('kds-b', 'sale-kds-1', 'default', '{other}', 'pending',
                   'Hidden Ticket', 1, 13, 'cold', 0, '', '2026-12-28T10:01:00.000Z'),
                  ('kds-c', 'sale-kds-1', 'default', NULL, 'served',

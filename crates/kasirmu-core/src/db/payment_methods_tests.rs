@@ -574,7 +574,7 @@ fn the_tier_match_ignores_case() {
 
 #[test]
 fn non_boolean_is_enabled_refuses_instead_of_enabling_the_rail() {
-    // No schema CHECK on is_enabled: a stored 2/-1 (restore/sync plant)
+    // A stored 2/-1 (restore/sync plant, planted past the Boolean B CHECK)
     // read `!= 0` here, so checkout admitted the tender, while the
     // regional profile gates `is_enabled = 1` and hid the rail. The
     // money door must refuse the corrupt flag, not enable the rail.
@@ -583,6 +583,9 @@ fn non_boolean_is_enabled_refuses_instead_of_enabling_the_rail() {
         let store = store(&store_db);
         seed_entity(&store, "ent-1");
         seed_location(&store, "loc-1", Some("ent-1"));
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
         store
             .conn
             .execute(
@@ -593,6 +596,9 @@ fn non_boolean_is_enabled_refuses_instead_of_enabling_the_rail() {
                          ?1, '{}', ?2, ?2)",
                 params![stored, NOW],
             )
+            .unwrap();
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = OFF;")
             .unwrap();
         let err = store
             .local_payment_methods_for_location("loc-1")

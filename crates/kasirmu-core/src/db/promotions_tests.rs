@@ -955,7 +955,7 @@ fn money_ceiling_promotion_application_discount_above_ceiling_refused() {
     );
 }
 
-/// Stored non-boolean `active` (no CHECK) must refuse, not project a
+/// Stored non-boolean `active` must refuse, not project a
 /// discount as active on list/get while `get_active_promotions`
 /// (`active = 1`) excludes it.
 #[test]
@@ -964,11 +964,19 @@ fn non_boolean_stored_active_refused_on_promotion_reads() {
     let store = setup(&store_db);
     store.create_promotion(&test_promo("p-bool")).unwrap();
     for bad in [2, -1] {
+        // Boolean B CHECK now refuses planting a corrupt row; bypass it
+        // to prove the exact gate still refuses a tampered/restored one.
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
         store_db
             .execute(
                 "UPDATE promotions SET active = ?1 WHERE id = 'p-bool'",
                 [bad],
             )
+            .unwrap();
+        store_db
+            .execute_batch("PRAGMA ignore_check_constraints = OFF;")
             .unwrap();
         for err in [
             store.list_promotions().unwrap_err(),
