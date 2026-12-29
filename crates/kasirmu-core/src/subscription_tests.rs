@@ -614,6 +614,79 @@ fn grace_arithmetic_at_max_spellable_expiry_never_panics() {
     );
 }
 
+/// Exact clock boundaries, judged at injected instants so no wall
+/// clock can blur them: expiry and grace-end are inclusive (the paid
+/// second itself still trades), one second past either flips the
+/// verdict, and a trial deadline is likewise inclusive with zero
+/// grace seconds after it. A clock set forward to exactly a boundary
+/// must not lock a paid register early; a clock held one second
+/// inside must not extend past it.
+#[test]
+fn expiry_grace_and_trial_boundaries_are_inclusive_to_the_second() {
+    let parse = |ts: &str| {
+        chrono::DateTime::parse_from_rfc3339(ts)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    // Plus offline grace is 14 days.
+    let sub = state_sub(
+        SubscriptionTier::Plus,
+        "active",
+        Some("2027-01-01T00:00:00Z".into()),
+    );
+    let expiry = parse("2027-01-01T00:00:00Z");
+    let grace_end = parse("2027-01-15T00:00:00Z");
+    let one_sec = chrono::Duration::seconds(1);
+
+    assert_eq!(
+        sub.lifecycle_state_at(expiry - one_sec),
+        SubscriptionLifecycleState::Active
+    );
+    assert_eq!(
+        sub.lifecycle_state_at(expiry),
+        SubscriptionLifecycleState::Active,
+        "the expiry second itself is still paid time"
+    );
+    assert!(sub.is_within_grace_period_at(expiry));
+    assert_eq!(
+        sub.lifecycle_state_at(expiry + one_sec),
+        SubscriptionLifecycleState::Grace
+    );
+    assert_eq!(
+        sub.lifecycle_state_at(grace_end),
+        SubscriptionLifecycleState::Grace,
+        "the grace-end second itself still trades"
+    );
+    assert!(sub.is_within_grace_period_at(grace_end));
+    assert!(!sub.pos_read_only_at(grace_end));
+    assert_eq!(
+        sub.lifecycle_state_at(grace_end + one_sec),
+        SubscriptionLifecycleState::Expired
+    );
+    assert!(!sub.is_within_grace_period_at(grace_end + one_sec));
+    assert!(sub.pos_read_only_at(grace_end + one_sec));
+
+    // Trial: contract expiry far out, trial deadline governs with no
+    // grace seconds beyond it.
+    let mut trial = sub_with_payload(
+        r#"{"tier_key":"plus","is_trial":true,"trial_ends_at":"2027-01-01T00:00:00Z"}"#,
+    );
+    trial.expires_at = Some("2027-03-01T00:00:00Z".into());
+    assert_eq!(
+        trial.lifecycle_state_at(expiry),
+        SubscriptionLifecycleState::Active,
+        "the trial-end second itself is still trial time"
+    );
+    assert!(trial.is_within_grace_period_at(expiry));
+    assert_eq!(
+        trial.lifecycle_state_at(expiry + one_sec),
+        SubscriptionLifecycleState::Expired,
+        "one second past trial end is expired, never grace"
+    );
+    assert!(!trial.is_within_grace_period_at(expiry + one_sec));
+    assert!(trial.pos_read_only_at(expiry + one_sec));
+}
+
 #[test]
 fn lifecycle_state_free_is_active_even_past_expiry() {
     // Mirrors is_within_grace_period: Free never downgrades.

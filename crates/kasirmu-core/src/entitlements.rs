@@ -86,6 +86,10 @@ impl Entitlements {
     /// lapsed subscription. Use this constructor at any door that grants a
     /// capability on the strength of the tier.
     ///
+    /// `state` resolves at the same effective instant
+    /// (`lifecycle_state_for_connection`), so rollback cannot keep
+    /// `addon_grant_flows` alive past the ledger-proven deadline.
+    ///
     /// Doors that already call `TenantSubscription::validate_clock_rollback`
     /// immediately before loading the row are unaffected either way — the
     /// rollback is detected and refused before a tier is read. This is for the
@@ -98,7 +102,8 @@ impl Entitlements {
     ) -> Self {
         Self {
             tier: sub.effective_tier_for_connection(conn),
-            state: sub.lifecycle_state(),
+            // Same effective instant as the tier (see above).
+            state: sub.lifecycle_state_for_connection(conn),
             loaded: true,
             addons: sub.addons(),
             is_trial: sub.is_trial(),

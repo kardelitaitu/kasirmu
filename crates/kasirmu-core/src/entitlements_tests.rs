@@ -460,6 +460,58 @@ fn the_ledger_reader_refuses_a_tier_the_rolled_wall_clock_would_grant() {
     );
 }
 
+/// The lifecycle state is part of the same verdict as the tier: the
+/// ledger reader must not pair a downgraded Free tier with a wall-clock
+/// Grace state. A rolled-back clock would otherwise keep
+/// `addon_grant_flows` (and the analytics add-on it gates) alive past
+/// the grace deadline the ledger proves has lapsed.
+#[test]
+fn the_ledger_reader_expires_the_state_a_rolled_wall_clock_calls_grace() {
+    let conn = migrations::fresh_db();
+    let wall_now = chrono::Utc::now();
+    // Plus grace is 14 days: expired 7 days ago reads Grace on the wall
+    // clock; the ledger, 40 days ahead, proves grace lapsed long ago.
+    let expiry = wall_now - chrono::Duration::days(7);
+    let ledger_now = wall_now + chrono::Duration::days(40);
+    conn.execute(
+        "INSERT INTO sales (id, status, total_minor, currency, line_count, created_at, updated_at) VALUES ('s1', 'completed', 1000, 'USD', 1, ?1, ?1)",
+        rusqlite::params![ledger_now.to_rfc3339()],
+    )
+    .unwrap();
+    let sub = TenantSubscription {
+        tenant_id: "default".into(),
+        tier: SubscriptionTier::Plus,
+        status: "active".into(),
+        expires_at: Some(expiry.to_rfc3339()),
+        max_locations: 5,
+        max_pos_instances: 99,
+        allowed_types_json: "[]".into(),
+        signature: "BOOTSTRAP_FREE".into(),
+        signed_payload: r#"{"addons":["advanced_analytics"]}"#.into(),
+        api_key: String::new(),
+        updated_at: String::new(),
+    };
+
+    let wall = Entitlements::from_subscription(&sub, UsageCounts::default());
+    assert_eq!(wall.state, SubscriptionLifecycleState::Grace);
+    assert!(wall.addon_grant_flows());
+    assert!(wall.supports_analytics());
+
+    let ledger =
+        Entitlements::from_subscription_for_connection(&sub, &conn, UsageCounts::default());
+    assert_eq!(ledger.tier, SubscriptionTier::Free);
+    assert_eq!(
+        ledger.state,
+        SubscriptionLifecycleState::Expired,
+        "state must be judged at the same effective time as the tier"
+    );
+    assert!(
+        !ledger.addon_grant_flows(),
+        "a rolled-back clock must not keep add-on grants flowing past grace"
+    );
+    assert!(!ledger.supports_analytics());
+}
+
 // ── Phase C: trial state in the read model ──────────────────────────
 
 /// Helper: a row whose signed payload carries the given trial fields.
