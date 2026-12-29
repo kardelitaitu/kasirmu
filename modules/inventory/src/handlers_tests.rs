@@ -1886,3 +1886,91 @@ fn handler_refuses_a_blank_sale_id() {
     assert_eq!(inventory_qty(&db, "p1"), 10, "nothing may deduct");
     assert_eq!(stock_summary_qty(&db, "p1"), 10);
 }
+
+/// Conservation when the canonical summary row cannot absorb the
+/// deduction: the location-less sale deducts `stock_summary` at the
+/// canonical default location only, and when that location is bound
+/// without `allow_negative_stock` the
+/// `stock_summary_qty_nonnegative_update` trigger refuses to drive
+/// its thin row below zero — even though branch stock makes the
+/// aggregate `inventory` row cover the sale. That refusal must
+/// refuse the WHOLE deduction: swallowing it (`.ok()`) settled the
+/// sale with `inventory` deducted and SUM(stock_summary) unmoved,
+/// so the two surfaces diverged by the sold quantity and the
+/// summary readers (the authoritative per-location stock) kept
+/// offering units already sold. Both arms share the shape, so both
+/// are pinned, and the refused sale must not be receipted: after a
+/// branch-to-canonical transfer the same sale_id settles.
+#[test]
+fn handler_refuses_when_canonical_summary_cannot_absorb_the_deduction() {
+    const DEFAULT_LOC: &str = "01926b3a-0000-7000-8000-000000000001";
+    const BRANCH_LOC: &str = "01926b3a-0000-7000-8000-000000000002";
+    for (sku, item_id) in [("COFFEE", "p1"), ("CAKE", "p3")] {
+        let db = fresh_db();
+        {
+            let conn = db.lock().unwrap();
+            conn.execute_batch(
+                "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+                    ('p1', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                    ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                    ('p3', 'FLOUR', 'Flour', 100, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+                 INSERT INTO inventory (product_id, qty, updated_at) VALUES
+                    ('p1', 46, '2025-01-01T00:00:00.000Z'),
+                    ('p2', 5, '2025-01-01T00:00:00.000Z'),
+                    ('p3', 46, '2025-01-01T00:00:00.000Z');
+                 INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+                    ('p1', '01926b3a-0000-7000-8000-000000000001', 1, '2025-01-01T00:00:00.000Z'),
+                    ('p1', '01926b3a-0000-7000-8000-000000000002', 45, '2025-01-01T00:00:00.000Z'),
+                    ('p3', '01926b3a-0000-7000-8000-000000000001', 1, '2025-01-01T00:00:00.000Z'),
+                    ('p3', '01926b3a-0000-7000-8000-000000000002', 45, '2025-01-01T00:00:00.000Z');
+                 INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+                 VALUES ('r1', 'p2', 'p3', 2);
+                 INSERT OR IGNORE INTO workspace_types (key, name) VALUES ('retail', 'Retail POS');
+                 INSERT OR IGNORE INTO locations (id, name) VALUES ('loc-thin', 'Thin Site');
+                 INSERT INTO workspace_instances (id, type_key, location_id, name)
+                 VALUES ('ws-thin', 'retail', 'loc-thin', 'Thin');
+                 INSERT INTO workspace_inventory_locations
+                     (id, instance_id, location_id, is_primary, allow_negative_stock, sort_order)
+                 VALUES ('wil-thin', 'ws-thin', '01926b3a-0000-7000-8000-000000000001', 1, 0, 0);",
+            )
+            .unwrap();
+        }
+        let handler = InventoryStockHandler::new(db.clone());
+        // COFFEE 2 deducts 2 from p1; CAKE 1 deducts 1 x 2 flour
+        // from p3. Either way the canonical row holds only 1.
+        let qty = if sku == "COFFEE" { 2 } else { 1 };
+        let mut event = sale_event(sku, qty);
+        event.sale_id = format!("sale-thin-{sku}");
+        assert!(
+            handler.handle(&event).is_err(),
+            "{sku}: a summary refusal must refuse the whole deduction"
+        );
+        assert_eq!(
+            inventory_qty(&db, item_id),
+            46,
+            "{sku}: refused deduction must roll inventory back"
+        );
+        assert_eq!(stock_summary_qty_at(&db, item_id, DEFAULT_LOC), 1);
+        assert_eq!(stock_summary_qty_at(&db, item_id, BRANCH_LOC), 45);
+
+        // Transfer 4 branch -> canonical (SUM conserved), then the
+        // same sale_id must settle: the refusal receipted nothing.
+        {
+            let conn = db.lock().unwrap();
+            conn.execute(
+                "UPDATE stock_summary SET qty = qty + 4 WHERE item_id = ?1 AND location_id = ?2",
+                rusqlite::params![item_id, DEFAULT_LOC],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE stock_summary SET qty = qty - 4 WHERE item_id = ?1 AND location_id = ?2",
+                rusqlite::params![item_id, BRANCH_LOC],
+            )
+            .unwrap();
+        }
+        handler.handle(&event).unwrap();
+        assert_eq!(inventory_qty(&db, item_id), 44, "{sku}: retry deducts");
+        assert_eq!(stock_summary_qty_at(&db, item_id, DEFAULT_LOC), 3);
+        assert_eq!(stock_summary_qty_at(&db, item_id, BRANCH_LOC), 41);
+    }
+}
