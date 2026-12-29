@@ -135,6 +135,11 @@ pub mod tables;
 pub mod tax;
 /// Payment-terminal commands.
 pub mod terminals;
+/// Release-profile vocabulary shared by the `*_tests` modules (paid-tier fork
+/// predicate + the seeded-row refusal guard). Test-only.
+#[cfg(test)]
+#[path = "testing_tests.rs"]
+pub(crate) mod testing;
 /// Node-topology persistence commands.
 pub mod topology;
 /// Void / cancel commands.

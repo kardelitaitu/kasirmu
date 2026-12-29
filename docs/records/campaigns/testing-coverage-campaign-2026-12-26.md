@@ -17038,3 +17038,32 @@ Four cases over a single global-db fixture (seeded roles + owner/lite users + on
 apps/desktop-tauri/src/commands/memo.rs 0/83 (0.0%) -> 76/83 (91.6%), 16/16 green. The seven dark lines are the per-door decorator/signature lines 51, 65, 81, 94, 111, 129, 143. Report /Volumes/External/kasirmu-tmp/memo47b.json.
 
 Commit: test(coverage): drive the seven memo doors through the authoring lifecycle.
+
+## Round 311 - the subscription shim, its four doors and the shared release vocabulary
+
+Goal round 48. subscription.rs was 0/100. The tablet suite ported in full (9 cases, no adaptation beyond the shared-vocabulary module) but covered only 64/100 because it drives the ADAPTERS and not the wired doors; the four doors plus the remaining adapter layer closed the rest.
+
+### What landed
+
+1. Port of the tablet suite (9 cases). One expectation had to change: the tablet asserts the seeded row projects tier free, but the DESKTOP read policy runs the dev-shim Free->Premium bootstrap, so the desktop assertion now follows seeded_row_reaches_a_paid_tier() and pins state active in both profiles.
+2. capabilities_door_answers_from_the_seeded_row: the door answers state/status active, the policy-owned tier, empty feature map, not-a-trial.
+3. verdict_door_is_gated_on_settings_read_and_names_unknown_features: owner allowed, sales:view-only role PermissionDenied, unknown feature key AppError::Invalid, unknown token InvalidSession.
+4. over_quota_doors_assess_the_effective_tier_and_share_one_gate: fresh baseline within every quota, five tenant-global dimensions, the unscoped twin answers the same tier and the same dimension count, both twins refuse the sales:view role, unknown token InvalidSession. NOTE the report answers the row's OWN tier (free) while caps/verdict project premium - the report does not run the DESKTOP policy's upgrade.
+5. adapter_layer_answers_the_same_reads_the_doors_delegate_to: load_capabilities, load_over_quota_report, push_dim_row (None limit never marks; current>limit marks Over with the given store id/limit/current/timestamp) and per_location_over_quota_rows with an empty location list.
+
+### New shared module
+
+apps/desktop-tauri/src/commands/testing_tests.rs copied from the tablet, wired in mod.rs as #[cfg(test)] #[path = "testing_tests.rs"] pub(crate) mod testing; - the release-profile vocabulary (seeded_row_reaches_a_paid_tier, assert_verdict_fail_closed, pin_seeded_row). It carries #![allow(dead_code)] because a port uses a subset.
+
+### Traps
+
+- The provisioned baseline does NOT seed roles, so any users insert needs Store::seed_default_roles first (FOREIGN KEY 787 otherwise).
+- The desktop users insert in a provisioned ledger works after that; the same statement failed before.
+- SubscriptionTier has tier_key(), not as_str(); OverQuotaSeverity variants are Over and At, not OverQuota.
+- app.state::<AppState>() is a temporary guard: bind state first, then lock state.db, or the MutexGuard outlives it (E0716).
+
+### Measured
+
+apps/desktop-tauri/src/commands/subscription.rs 0/100 (0.0%) -> 96/100 (96.0%), 13/13 green. The four dark lines are the per-door decorator/signature lines 44, 64, 91, 113. Report /Volumes/External/kasirmu-tmp/sub47b.json.
+
+Commit: test(coverage): drive the subscription doors and port the release vocabulary.
