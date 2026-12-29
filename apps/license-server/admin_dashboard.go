@@ -507,6 +507,16 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "reason must be at most 1024 characters"})
 		}
 
+		// Serialize on the per-tenant lock the tenant-facing
+		// renew/pause/resume paths hold, and fetch the subscription
+		// only under it: this handler saves the whole record, so
+		// fetching outside the lock let a concurrent pause or
+		// renewal land between fetch and save and be overwritten
+		// by the stale snapshot (pause silently undone, renewed
+		// expiry rewound). Mirrors handleAdminRenew above.
+		unlock := tenantLocks.lock(tenant.Id)
+		defer unlock()
+
 		// Update the latest subscription's tier. A missing row or a
 		// failed read is NOT a successful override.
 		subs, err := app.FindRecordsByFilter("subscriptions",
@@ -520,6 +530,21 @@ func handleAdminTierOverride(app core.App) func(e *core.RequestEvent) error {
 			return e.JSON(http.StatusNotFound, map[string]any{"error": "no subscription found"})
 		}
 		sub := subs[0]
+
+		// A tier change must not silently unpause (destroying the
+		// freeze credit resume pays out, with the pause window
+		// still set) or resurrect a revoked subscription — this
+		// handler forces status="active" below. Unpausing is
+		// resume; revival is grant-subscription, which also flips
+		// the tenant and clears device revocations. Same 409
+		// contract as handleAdminRenew.
+		switch sub.GetString("status") {
+		case "paused":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is paused; resume it before changing tier"})
+		case "revoked":
+			return e.JSON(http.StatusConflict, map[string]any{"error": "subscription is revoked; use grant-subscription to revive"})
+		}
+
 		maxStores, maxPOS, allowedTypes := tierQuotas(req.TierKey, sub.GetString("bundle_id"))
 		sub.Set("tier_key", req.TierKey)
 		sub.Set("status", "active")
