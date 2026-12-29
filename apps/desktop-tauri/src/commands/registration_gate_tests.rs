@@ -292,7 +292,15 @@ mod debt;
 /// endpoint lifecycle doors arrived ALREADY GATED on SETTINGS_EDIT /
 /// SETTINGS_READ in `commands::local_api_webhooks` and moved no ledger
 /// row. Raising this floor records that they landed.
-const REGISTERED_FLOOR: usize = 508;
+/// The 508 -> 512 step, 2026-12-30 (ADR-88 D? LAN lifecycle doors,
+/// `2a2f010c9`): four LAN doors arrived ALREADY GATED on SETTINGS_READ /
+/// SETTINGS_EDIT in `commands::local_api_lan` and moved no ledger row —
+/// `local_api_lan_status_scoped`, `local_api_lan_update_config_scoped`,
+/// `local_api_lan_rotate_identity_scoped` and
+/// `local_api_lan_export_cert_scoped`. The four touched no ceiling, which
+/// makes this leg the only thing in the file able to see them. Raising
+/// this floor records that they landed; it does not approve them.
+const REGISTERED_FLOOR: usize = 512;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

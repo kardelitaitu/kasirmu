@@ -18419,12 +18419,27 @@
    "path": "docs/records/journal/JOURNAL-part-15.md",
    "class": "records",
    "title": "Engineering Journal - part 15",
-   "lines": 12,
+   "lines": 141,
    "headings": [
     "Engineering Journal - part 15",
-    "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened"
+    "2026-12-29 — Journal rotation: part 14 frozen, part 15 opened",
+    "2026-12-29 23:23 WIB — Coding Agent #3 (CLI import TOCTOU / payment gateway replay / RoundingMode divide mutation)",
+    "2026-12-29 23:46 WIB — Coding Agent #1 rotation (desktop pairing-start twin / mobile memo ack path segment / Go grant-subscription lock)",
+    "Coding Agent #3 run 2026-12-29 23:38 WIB (bug hunt, three slices, nothing pushed)",
+    "2026-12-30 00:16 WIB — Coding Agent #1 rotation (desktop browser-opener public-host gate / mobile LAN raw-event tag masking / Kotlin QRIS outgoing auxiliary-subject)",
+    "2026-12-30 00:08 WIB — Coding Agent #3 (reporting net-revenue order / sync location divergence / export mutation)",
+    "2026-12-30 00:25 WIB — docs audit f6c5eb2cd..6911d84c6",
+    "2026-12-30 Coding Agent #3 00:38 run",
+    "2026-12-30 Coding Agent #3 00:53 run",
+    "2026-12-30 00:46 WIB — Coding Agent #1 rotation (desktop local-api mint branch gate / mobile browser-opener twin / UI attribute-only Fluent scan)",
+    "2026-12-30 Coding Agent #3 01:08 run",
+    "2026-12-30 01:16 WIB — Coding Agent #1 rotation (desktop local-api lifecycle branch gate / mobile LAN shape refusal / Go feature-grants lock)",
+    "2026-12-30 01:23 WIB — Coding Agent #3 bug hunt (sync location.updated twin / kernel mutation / lanparse fuzz oracle)",
+    "2026-12-30 01:46 WIB — Coding Agent #1 rotation (desktop local-api status branch gate / mobile LAN item shapes / secret-debug enum scan)",
+    "Coding Agent #3 run 2026-12-30 01:38 WIB (HEAD 8a86ca749 start, load ~18)",
+    "2026-12-30 02:05 WIB — Head of Testing (registration floor 508 -> 512)"
    ],
-   "keywords": "allowlisted append budget cap check commit entries lines"
+   "keywords": "bridge cabang door killed langganan lokasi outlet pembayaran red refund residual retur scoped sinkronisasi store toko verified"
   },
   {
    "path": "docs/records/journal/JOURNAL-part-2.md",
