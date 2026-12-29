@@ -397,6 +397,10 @@ async fn update_config_door(
         return build_status(state).await;
     }
 
+    // INVARIANT: the disabled save returned above, and an enabled
+    // save yields Some(config) on both arms (same-as-running wraps
+    // the validated config; validate_lan_save returns None only
+    // when disabled, and Err when enabling without a bind).
     let config = config.expect("enabled save validated a config");
     if same_as_running {
         persist_lan(state, true, bind_ref, port, discovery, toggled).await?;

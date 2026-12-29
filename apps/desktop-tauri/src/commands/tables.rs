@@ -299,7 +299,7 @@ pub async fn release_table_lease_scoped(
     // lease and broadcast `LockReleased` to every peer, with the same ungated read
     // as its gate. A low-privilege session could cancel a manager's tab-conflict
     // warning — the warning that stops two waiters overwriting one bill. Same gate
-    // as the claim and as the tablet door (apps/mobile-tauri/src/commands/tables.rs:221).
+    // as the claim and as the tablet door (apps/mobile-tauri/src/commands/tables.rs:194).
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, kasirmu_core::permissions::TABLES_EDIT)
         .await?;

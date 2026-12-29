@@ -359,11 +359,6 @@
         ]
       },
       "epilogue": {
-        "desktop": [
-          "#[cfg(test)]",
-          "#[path = \"fiscal_tests.rs\"]",
-          "mod tests;"
-        ],
         "mobile": [
           "// \u2500\u2500 Tests \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
           "",
@@ -501,11 +496,6 @@
         ]
       },
       "epilogue": {
-        "desktop": [
-          "#[cfg(test)]",
-          "#[path = \"analytics_tests.rs\"]",
-          "mod tests;"
-        ],
         "mobile": [
           "#[cfg(test)]",
           "#[path = \"analytics_tests.rs\"]",

@@ -121,6 +121,10 @@ OPAQUE = {
     "tools/fuzz/corpus/kasirpkg_parse/zip-magic-junk": (
         "fuzz corpus seed: deliberate binary junk for the kasirpkg parser"
     ),
+    "tools/fuzz/corpus/lua_sandbox/load-invalid-utf8-comment": (
+        "fuzz corpus seed: deliberate invalid UTF-8 in a Lua comment for the "
+        "lua_sandbox load oracle"
+    ),
     "tools/fuzz/corpus/money_parse/short-15": (
         "fuzz corpus seed: deliberate binary input for the money parser"
     ),
@@ -129,6 +133,10 @@ OPAQUE = {
     ),
     "tools/fuzz/corpus/percentage_parse/pct-255": (
         "fuzz corpus seed: deliberate binary input for the percentage parser"
+    ),
+    "tools/fuzz/corpus/sku_parse/invalid-utf8": (
+        "fuzz corpus seed: deliberate invalid UTF-8 boundary input for the "
+        "SKU parser"
     ),
     "tools/fuzz/corpus/sync_conflict/stock-float-drift": (
         "fuzz corpus seed: deliberate binary input for the sync conflict parser"

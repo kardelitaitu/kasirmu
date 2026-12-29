@@ -72,6 +72,10 @@ fn create_roundtrip_seals_secret_and_scopes_by_store() {
     let debug = format!("{created:?}");
     assert!(debug.contains("<redacted>"));
     assert!(!debug.contains(secret.as_str()));
+    // The endpoint's own Debug redacts the secret prefix and the
+    // (possibly tokenised) URL too, not just the full secret.
+    assert!(!debug.contains(&created.endpoint.secret_prefix));
+    assert!(!debug.contains("example.com/hooks"));
 
     // Store binding: another store sees nothing, by list or by id,
     // and the decrypt door refuses with the NotFound shape.

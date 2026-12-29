@@ -2575,8 +2575,8 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 }
 // -- The two date engines: what they really promise ---------------------
 //
-// `lifecycle_state_at` (subscription.rs:1100) and `is_within_grace_period_at`
-// (:750) are PARALLEL implementations over the same fields, and the doc
+// `lifecycle_state_at` (subscription.rs:1128) and `is_within_grace_period_at`
+// (:752) are PARALLEL implementations over the same fields, and the doc
 // paragraph at :1070 records that it used to claim the two can never disagree
 // with `effective_tier`.
 //

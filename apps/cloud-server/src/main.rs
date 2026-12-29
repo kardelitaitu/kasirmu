@@ -1131,7 +1131,7 @@ pub fn build_router_with_plan_cache(
         // production config whose `OZ_API_SECRET` is unset or empty, and the
         // loader filters an empty env var to `None` first (`config.rs:231-232`),
         // so it cannot pass as a non-empty secret. `kasirmu-api`'s standalone
-        // `serve()` has the mirror-image guard (`kasirmu-api/src/lib.rs:430`,
+        // `serve()` has the mirror-image guard (`kasirmu-api/src/lib.rs:764`,
         // API-1). An empty secret therefore never reaches a production router;
         // in dev it is the intended no-JWT-signing mode.
         api_secret: config.api_secret.clone().unwrap_or_default(),

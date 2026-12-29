@@ -41,6 +41,10 @@ fn create_shows_secret_once_and_list_carries_host_not_secret() {
     let debug = format!("{created:?}");
     assert!(debug.contains("<redacted>"), "{debug}");
     assert!(!debug.contains(&created.secret));
+    // The DTO's own Debug redacts the secret prefix and the
+    // tokenised URL query too, not just the full secret.
+    assert!(!debug.contains(&created.endpoint.secret_prefix), "{debug}");
+    assert!(!debug.contains("token="), "{debug}");
 
     let listed = list_webhooks(&global, "store-1").unwrap();
     assert_eq!(listed.len(), 1);

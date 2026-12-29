@@ -28,6 +28,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use foundation::time_verdict::{Boundary, deadline_verdict};
+
 /// Failure of the loopback listener itself.
 ///
 /// `Invalid` is a caller mistake the wizard can explain (an empty link
@@ -364,7 +366,9 @@ impl LoopbackListener {
             if let Ok(outcome) = rx.try_recv() {
                 return Ok(outcome);
             }
-            if Instant::now() >= deadline {
+            // Exclusive boundary, as before: at the deadline
+            // instant itself the wait is already timed out.
+            if deadline_verdict(Instant::now(), deadline, Boundary::Exclusive).is_expired() {
                 return Err(LoopbackError::Internal(
                     "timed out waiting for the browser to return".to_string(),
                 ));
