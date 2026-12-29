@@ -472,15 +472,23 @@ pub fn enforce_role_assignment_policy(
         }
 
         // Last-owner protection: cannot deactivate/demote the last active Owner.
+        // Both spellings of the target role count, as in the
+        // manage-roles arm above: an account authorization resolves
+        // as Owner through its assignment row is an Owner for this
+        // guard even when users.role_id says otherwise.
         if let Some(target) = store.get_user(target_id)?
-            && target.role_id == kasirmu_core::builtin_roles::OWNER
             && (target_role_id != kasirmu_core::builtin_roles::OWNER || !target_is_active)
         {
-            let active_owners = store.count_active_owners()?;
-            if active_owners <= 1 {
-                return Err(StaffPolicyError::PermissionDenied(
-                    "cannot deactivate or demote the last active Owner".into(),
-                ));
+            let assignment_owner = store
+                .assignment_for_user(target_id)?
+                .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
+            if target.role_id == kasirmu_core::builtin_roles::OWNER || assignment_owner {
+                let active_owners = store.count_active_owners()?;
+                if active_owners <= 1 {
+                    return Err(StaffPolicyError::PermissionDenied(
+                        "cannot deactivate or demote the last active Owner".into(),
+                    ));
+                }
             }
         }
     }
@@ -520,8 +528,15 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, StaffP
         return Ok(false);
     };
     let role_id = effective_role_id(store, &user)?;
-    Ok(role_id == kasirmu_core::builtin_roles::OWNER
-        || role_id == kasirmu_core::builtin_roles::ADMIN)
+    if role_id != kasirmu_core::builtin_roles::OWNER
+        && role_id != kasirmu_core::builtin_roles::ADMIN
+    {
+        return Ok(false);
+    }
+    // A trashed role grants nothing at the authorize root, so it
+    // confers no org-global reach either: the id alone is not the
+    // grant, the live role is.
+    Ok(store.get_live_role(&role_id)?.is_some())
 }
 
 /// The caller's staff reach: `Some(assignment)` restricts reads and writes
