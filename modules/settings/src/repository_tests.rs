@@ -405,3 +405,95 @@ fn get_refusal_precedes_storage_failure() {
         );
     }
 }
+
+/// Mutation (2026-12-30): `key LIKE ?1` in `get` survived the whole
+/// suite — no test read with a pattern-shaped or case-variant key. A
+/// settings key is an exact identity: a wildcard read must not return
+/// some other row (potentially one this door refuses by name), and a
+/// case variant names a different row, not this one.
+#[test]
+fn get_matches_the_key_exactly_not_as_a_pattern() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    repo.set("store.name", "Toko").unwrap();
+    for key in ["%", "store%", "store_nam_", "STORE.NAME", "Store.Name"] {
+        assert_eq!(
+            repo.get(key).unwrap(),
+            None,
+            "get({key:?}) must not match the store.name row"
+        );
+    }
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
+
+/// Mutation (2026-12-30): trimming the stored value, and lower-casing
+/// the key on either door, both survived — every fixture value was
+/// already trimmed and every fixture key already lower-case. Free-text
+/// values are stored verbatim (the funnel's own contract for unknown
+/// keys), and keys differing only by case are distinct rows: folding
+/// either would silently merge or rewrite configuration.
+#[test]
+fn set_stores_the_value_verbatim_under_the_exact_key() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    repo.set("Store.Name", "  Toko  ").unwrap();
+    repo.set("store.name", "other").unwrap();
+    assert_eq!(repo.get("Store.Name").unwrap().as_deref(), Some("  Toko  "));
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("other"));
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 2, "case-variant keys must stay distinct rows");
+}
+
+/// The tracked funnel refuses typed garbage and out-of-bounds rows
+/// through `Settings::validated_value`: a planted `currency.default`
+/// re-denominates the store, a negative `credit.max_limit` reads as no
+/// ceiling at checkout, an unknown `tax.rounding_mode` silently falls
+/// back at read time, and unbounded keys/values grow the table without
+/// limit. This mirror asked none of that, so the same rows landed
+/// through this door. It must ask the same question and store the
+/// canonicalised value the funnel would store.
+#[test]
+fn set_asks_the_canonical_typed_and_bounds_gate() {
+    use kasirmu_core::settings::keys::{CREDIT_MAX_LIMIT, DEFAULT_CURRENCY, TAX_ROUNDING_MODE};
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    for (key, value) in [
+        (DEFAULT_CURRENCY, "us d"),
+        (CREDIT_MAX_LIMIT, "-1"),
+        (CREDIT_MAX_LIMIT, "lots"),
+        (TAX_ROUNDING_MODE, "HALF_UP"),
+        ("store name", "Toko"),
+    ] {
+        let err = repo
+            .set(key, value)
+            .expect_err("typed garbage / malformed key must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { .. }),
+            "expected validation refusal for {key}={value:?}, got {err:?}"
+        );
+    }
+    let long_key = "k".repeat(129);
+    assert!(
+        repo.set(&long_key, "v").is_err(),
+        "over-long key must refuse"
+    );
+    let oversized = "x".repeat(64 * 1024 + 1);
+    assert!(
+        repo.set("future.note", &oversized).is_err(),
+        "oversized value must refuse"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no refused row may land");
+
+    // Spelling variants the funnel canonicalises land canonicalised,
+    // not verbatim and not refused.
+    repo.set(DEFAULT_CURRENCY, " idr ").unwrap();
+    assert_eq!(repo.get(DEFAULT_CURRENCY).unwrap().as_deref(), Some("IDR"));
+    repo.set(CREDIT_MAX_LIMIT, " +007500 ").unwrap();
+    assert_eq!(repo.get(CREDIT_MAX_LIMIT).unwrap().as_deref(), Some("7500"));
+}

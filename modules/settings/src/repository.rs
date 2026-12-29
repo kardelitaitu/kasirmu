@@ -8,6 +8,7 @@ next: when this mirror is wired into the runtime, route writes through platform_
 //! Settings Repository — key-value database persistence layer.
 
 use crate::error::SettingsError;
+use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
 use kasirmu_core::settings::keys::is_secret_setting_key;
@@ -91,7 +92,15 @@ impl<'a> SettingsRepository<'a> {
     /// re-export (near-miss spellings fold onto the list; the funnel's
     /// exact-spelling `smtp_config` exception is deliberately not
     /// replicated, so this door is stricter there). That closes the
-    /// cleartext-credential arm of MSL-5.
+    /// cleartext-credential arm of MSL-5. The canonical typed-value
+    /// and bounds gate is asked too (`Settings::validated_value`
+    /// through kasirmu-core, the same question the tracked funnel and
+    /// the sync receiving door ask), and the canonicalised value it
+    /// returns is what lands — a planted `currency.default`,
+    /// negative `credit.max_limit`, unknown `tax.rounding_mode`, or
+    /// out-of-bounds key/value refuses here exactly as there. The
+    /// synthetic terminal id names this door for the validation
+    /// question only; it stamps no delta (see below).
     ///
     /// What is still NOT asked:
     ///
@@ -122,6 +131,19 @@ impl<'a> SettingsRepository<'a> {
     /// atomic in autocommit too and no runtime assertion can tell them apart.
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
         Self::validate_key(key)?;
+        let value =
+            kasirmu_core::settings::Settings::validated_value(key, value, "settings-mirror")
+                .map_err(|err| match err {
+                    CoreError::Validation { field, message } => {
+                        SettingsError::validation(field, message)
+                    }
+                    // validated_value refuses with Validation today; anything
+                    // else still refuses, without echoing the value.
+                    _ => SettingsError::validation(
+                        "value",
+                        "settings value refused by canonical validation",
+                    ),
+                })?;
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // The write handle is rebuilt over the transaction because `Namespace`
         // borrows the connection it was built from, and the transaction is that

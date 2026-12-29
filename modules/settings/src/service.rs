@@ -25,7 +25,8 @@ impl SettingsService {
     /// # Known hazard — only partly guarded
     ///
     /// Deny-listed credential keys refuse on both doors (the repository
-    /// asks platform-core's predicate through kasirmu-core). Still absent:
+    /// asks platform-core's predicate through kasirmu-core), and the
+    /// write door asks the canonical typed-value/bounds gate. Still absent:
     /// no `settings:edit` permission check, no ingest policy, and no
     /// `terminal_id`, so writes stay invisible to the DB-08 delta ledger.
     /// Zero production callers as of 2026-12-25; latent, not live. The
