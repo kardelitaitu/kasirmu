@@ -2,7 +2,7 @@
 num: 87
 area: api
 title: "ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network"
-status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL (see implementation note)
+status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist, D1 sales/refunds lists, D2 stock snapshot, D3 daily summary / SCOPE_LOCAL, D4 verify + D5 lifecycle backend (mint/list/revoke doors pending) (see implementation note)
 ---
 
 # ADR-87: The local API becomes a scoped integration surface
@@ -17,8 +17,19 @@ allowlist (`2f5b65908`), D1 sales/refunds lists with both-engine indexes
 (`b68abaf4a`, `c566d8078`, OpenAPI `4adc04705`), and D2 stock snapshot
 (`146a3f675`, OpenAPI `48d972d95`; `inventory:view`, carried by the
 `dashboard` preset and mintable), and D3 daily summary (`f03c8095b`,
-OpenAPI `6aaa948ec`; `SCOPE_LOCAL`, local mount only, cloud 404). Not yet
-landed: D4/D5 named API keys, the remaining Phase-2 items (scope
+OpenAPI `6aaa948ec`; `SCOPE_LOCAL`, local mount only, cloud 404). D4/D5
+backend landed 2026-12-29: schema + store (`7abeb808d`, SQLite and
+regenerated Postgres twin — DDL presence only, cloud key auth still absent
+and `kasir_…` bearers invalid on the cloud mount), key-auth door with
+scoped claims (`a3297513c`), global-DB verification with fail-closed store
+binding wired into the desktop local API (`9a78eddb6`), and D5 lifecycle —
+rotation revokes all live keys in the same transaction as the secret
+write, backup/restore/pre-migration copies are stripped of key rows,
+write-audit rows carry `key_id` (`b27c32e49`). Not yet landed: D4
+mint/list/revoke IPC doors and UI (no operator door creates a key yet, so
+verification serves only rows that already exist, and the revoked-key
+count rotation produces is log-only until that UI carries it), rotation
+confirm copy, creation/revocation audit events, the remaining Phase-2 items (scope
 replacing the install-secret admin factor — master-data grantable routes
 still stack `X-Admin-Key` meanwhile — integration presets, image batch-path
 reconciliation, `x-required-permissions`), and Phase 3.
@@ -218,9 +229,10 @@ surface is re-minting scripts, and each stage says so in its release note.
   fails the build instead of shipping fail-open, which is how two GET routes once shipped
   unmapped.
 - The key table lands by the shared migration registry in every database file (global, each
-  store, cloud SQLite) and is authoritative only in the global one; Postgres gets no DDL
-  while cloud key auth is absent, and `kasir_…` bearers are simply invalid on the cloud
-  mount.
+  store, cloud SQLite) and is authoritative only in the global one; the Postgres twin
+  regenerates with the table present but empty — DDL presence, not a cloud auth
+  surface — while cloud key auth is absent, and `kasir_…` bearers are simply invalid
+  on the cloud mount.
 - Scripts that re-mint legacy tokens break at Stage B/C by design, with the remedy named in
   the refusal. Paired-terminal image push, broken today, starts working under D8 — a
   behaviour change to call out in the release note, not smuggle in.

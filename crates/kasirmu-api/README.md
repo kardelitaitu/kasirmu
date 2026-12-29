@@ -25,6 +25,8 @@ Listens on `OZ_API_PORT` (default `3099`), bound to `127.0.0.1` unless `OZ_API_B
 
 ## API routes
 
+On the desktop local mount, `JWT` routes also accept a named `kasir_…` API key with scoped permissions (ADR-87 D4; revoked `token_revoked`, expired `token_expired`, unknown/wrong-store `invalid_token`); cloud accepts JWT only. No mint IPC/UI door exists yet.
+
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
 | GET | `/api/v1/health` | No | Health check |

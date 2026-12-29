@@ -73,7 +73,7 @@ signature-valid forever, so `apply_crl_to_cache` refuses an incoming list
 whose `issued_at` instant is older than the cached one (compared as
 instants, never strings), and likewise an incoming list whose `issued_at`
 does not parse when the cached one does; equal instants still replace, and
-an unparseable cached value establishes no floor and is replaced. A refused
+an unparseable cached value establishes no floor and is replaced. **Amendment 2026-12-29:** the CRL cache decision now lives in `kasirmu-license` (`crl_cache_decision`): same-instant lists union instead of replacing; future-dated (>300 s skew) or unparseable lists are enforced as the union with the cache but never stored as the freshness floor; older-than-cache still enforces the cache. The local payload verdict (`local_payload_verdict`) is likewise fail-closed: non-active/unknown status or malformed expiry/grace dates are inactive, and grace is bounded by expiry plus tier grace days. A refused
 replay restamps neither the cache nor `CRL_CHECKED_AT` — each replay must
 not push the next genuine poll a TTL further out — and the revocation
 verdict and session enforcement run against the cached list, so callers

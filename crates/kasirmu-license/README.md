@@ -29,6 +29,8 @@ lives here; the SQLite cache/store functions
 | `server_origin` | The one compiled definition of the unified deployment origin + precedence resolver. |
 | `attestation` | Prove an origin is really kasir.mu before credentials are sent. |
 | `service_health` | Shared health-state vocabulary and license-server classifier. |
+| `local_payload_verdict` | Fail-closed licence verdict: non-active/unknown status or malformed expiry/grace dates are inactive; grace bounded by expiry plus tier grace days. |
+| `crl_cache_decision` / `merge_crl_payloads` | CRL cache rule: same-instant lists union; future-dated (>300 s skew) or unparseable lists are enforced as the union but never stored as the freshness floor; older replay enforces the cache. |
 | `LicenseError` | `#[non_exhaustive]`; Display wire-identical to the former `CoreError` variants. |
 
 ## Invariants
