@@ -29,6 +29,21 @@
 //! ties, unknown status ranks below active, lose-no-fact flattening);
 //! it is a regression oracle, not a second implementation to drift.
 //!
+//! Strengthened again 2026-12-30: the exact oracle above only ever
+//! saw stock-merge metadata (envelope `v`, priority, origin, sale id,
+//! status, `last_error`, `synced_at`) at equal defaults — table-mode
+//! items share every default and both wire seeds carried nulls — so
+//! a merge laundering a newer remote `v` down to the local one
+//! (the G3.1 refusal bypass `conflict.rs` documents), taking the
+//! remote origin/priority, or keeping a stale `synced_at` would have
+//! passed corpus replay. Wire seeds now pin differing metadata in
+//! both directions, the stock winner id must be fresh (distinct
+//! from both inputs, not merely non-empty: reusing an input id
+//! collides with that queue row), every pair is checked in BOTH
+//! orders (commutativity of the exact winner, quarantine and
+//! remote-wins-ties included), and each item must resolve against
+//! itself to itself (idempotence) for every non-stock strategy.
+//!
 //! Input grammar (structure-aware, so mutations stay inside the
 //! payload JSON instead of dying on an outer envelope):
 //!
@@ -465,7 +480,7 @@ fn envelope_leaves(payload: &str) -> Vec<String> {
 }
 
 #[cfg(feature = "platform-sync-fuzz")]
-fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
+fn check_pair_directed(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
     assert_action_table_parity();
     // The pair itself (wire inputs can carry actions outside the
     // table) must be classified exactly as the reference says.
@@ -553,6 +568,14 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
     );
     assert_eq!(stock.winner.sale_id, local.sale_id, "stock: local sale_id");
     assert!(!stock.winner.id.is_empty(), "stock: fresh id present");
+    assert_ne!(
+        stock.winner.id, local.id,
+        "stock: winner id must not reuse the local row id"
+    );
+    assert_ne!(
+        stock.winner.id, remote.id,
+        "stock: winner id must not reuse the remote row id"
+    );
 
     // Convergence: merging in the opposite order carries the same
     // multiset of leaf deltas (slot order may differ).
@@ -619,6 +642,14 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
             "stock dispatch retry_count"
         );
         assert_eq!(resolved.winner.v, stock.winner.v, "stock dispatch v");
+        assert_ne!(
+            resolved.winner.id, local.id,
+            "stock dispatch: winner id must not reuse the local row id"
+        );
+        assert_ne!(
+            resolved.winner.id, remote.id,
+            "stock dispatch: winner id must not reuse the remote row id"
+        );
     } else {
         let expected = if local.action.starts_with("sale.")
             || matches!(
@@ -649,6 +680,52 @@ fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
             expected,
             "resolve_conflict dispatch",
         );
+    }
+}
+
+/// Both orders, exactly: replicas presenting the same pair from
+/// opposite sides must reach the oracle winner for their direction
+/// (remote-wins-ties and quarantine are directional by contract, so
+/// this pins each direction rather than demanding one winner), and
+/// an item resolved against itself must come back itself — a
+/// converged replica re-presenting its own row must not drift.
+#[cfg(feature = "platform-sync-fuzz")]
+fn check_pair(local: &OfflineQueueItem, remote: &OfflineQueueItem) {
+    check_pair_directed(local, remote);
+    check_pair_directed(remote, local);
+    for item in [local, remote] {
+        assert_exact(
+            &resolve_lww(item, item),
+            item,
+            item,
+            item,
+            "resolve_lww idempotent",
+        );
+        assert_exact(
+            &resolve_version_lww(item, item),
+            item,
+            item,
+            item,
+            "resolve_version_lww idempotent",
+        );
+        assert_exact(
+            &resolve_sale_lww(item, item),
+            item,
+            item,
+            item,
+            "resolve_sale_lww idempotent",
+        );
+        if !item.action.starts_with("stock.") {
+            // Stock dispatch merges into a fresh envelope by design;
+            // its self-merge is pinned by the no-growth check above.
+            assert_exact(
+                &resolve_conflict(item, item),
+                item,
+                item,
+                item,
+                "resolve_conflict idempotent",
+            );
+        }
     }
 }
 
