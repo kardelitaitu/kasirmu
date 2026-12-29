@@ -420,7 +420,7 @@
     "kasirmu-hal": 92.2,
     "platform-startup": 94.4,
     "kasirmu-cloud": 90.3,
-    "kasirmu-app": 50.5,
+    "kasirmu-app": 80.0,
     "kasirmu-mobile": 60.9
   },
   "_measured_bridge_2026_12_25": {
@@ -1634,6 +1634,13 @@
     },
     "gate": "python3.12 scripts/verify/verify-ui-coverage-floors.py --summary <report> reports 'ui-coverage-floors: OK (34 areas graded)' on BOTH reports, before and after the raises",
     "preceded_by": "the pair this round replaced was measured 2026-12-26 at HEAD c3474e6f7 (98.61/97.44/97.80/90.18); the 2026-12-27 pair is +0.20 lines, +0.27 statements, +0.23 functions, +0.21 branches, from 20 rounds of slices that closed retail, tables, sales-history and staff-login gaps"
+  },
+  "_ratchet_app_2026_12_30": {
+    "date": "2026-12-30",
+    "decision": "kasirmu-app floor 50.5 -> 80.0. A raise only, and deliberately FOUR points under the measured 84.39 rather than the usual two: the measurement behind it is the lib test target (a cargo llvm-cov report over a 'nextest -p kasirmu-app --lib' run), which cannot see the shell's bin target (apps/desktop-tauri/src/main.rs), so a two-point margin would let the bin's uninstrumented lines erode it on the first CI run.",
+    "measured": "84.39% (9798/11610 counted lines over the apps/desktop-tauri/src prefix). Raw report /Volumes/External/kasirmu-tmp/app98.json; produced by 'cargo llvm-cov clean --profraw-only && CARGO_TARGET_DIR=/Volumes/External/cache/cargo-target cargo llvm-cov nextest -p kasirmu-app --lib --no-fail-fast --no-report' followed by 'cargo llvm-cov report --json --output-path app98.json' (the report step is what makes a run with unrelated red tests still usable for a ranking; it is NOT floor evidence for the other crates).",
+    "why_now": "rounds 90-98 of this campaign raised the app from 83.29% to 84.39% while the floor sat at 50.5, set from a 52.5 measurement; at that value it no longer described the crate at all.",
+    "not_graded_here": "the ~1000 #[tauri::command]/#[specta::specta] decorator lines and the ~800 lines inside configure(&mut tauri::App)/build_app() stay dark by construction (Wry runtime, unreachable from MockRuntime); the ceiling without seam 3 is ~84-85%."
   },
   "_ratchet_ui_2026_12_27_pair2": {
     "date": "2026-12-27",
