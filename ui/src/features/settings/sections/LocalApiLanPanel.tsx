@@ -69,7 +69,15 @@ export default function LocalApiLanPanel({
   const { addToast } = useToast();
 
   const [status, setStatus] = useState<LocalApiLanStatusDto | null>(null);
-  const [loadFailed, setLoadFailed] = useState(false);
+  // A failed status read (e.g. PermissionDenied for a branch-scoped
+  // holder whose session store is not the served store) is NOT the
+  // last snapshot: keeping it rendered a stale enabled/running state,
+  // base URL, fingerprint and exported PEM with editable controls and
+  // no alert at all once a status had loaded (the banner below was
+  // gated on !status). 'denied' and 'failed' pick the alert copy;
+  // either hides every status-driven control and pairing artifact
+  // until a refresh succeeds (the LocalApiSection precedent).
+  const [loadError, setLoadError] = useState<'denied' | 'failed' | null>(null);
   const [bindDraft, setBindDraft] = useState('');
   const [portDraft, setPortDraft] = useState('3100');
   const [busy, setBusy] = useState(false);
@@ -84,7 +92,7 @@ export default function LocalApiLanPanel({
 
   const applyStatus = useCallback((s: LocalApiLanStatusDto, force: boolean) => {
     setStatus(s);
-    setLoadFailed(false);
+    setLoadError(null);
     if (force || !editedRef.current) {
       setBindDraft(s.bind ?? '');
       setPortDraft(String(s.port));
@@ -102,10 +110,26 @@ export default function LocalApiLanPanel({
       if (!sessionToken) return;
       try {
         const s = await getLocalApiLanStatusScoped(sessionToken);
-        if (!s) return;
+        // A missing answer is a failed load, same as a rejection:
+        // it must not leave a stale snapshot presenting as current.
+        if (!s) {
+          setLoadError('failed');
+          setCert(null);
+          setConfirmRotate(false);
+          return;
+        }
         applyStatus(s, false);
-      } catch {
-        setLoadFailed(true);
+      } catch (err) {
+        // Never render the backend message (it can name stores or
+        // internals); only the typed kind decides denied vs generic
+        // copy. The snapshot is kept internally so the
+        // enabled-not-running poll can still converge, but the render
+        // hides it while this error stands, and an exported PEM is
+        // dropped rather than left beside a fingerprint we can no
+        // longer verify.
+        setLoadError(parseAppError(err)?.kind === 'permissionDenied' ? 'denied' : 'failed');
+        setCert(null);
+        setConfirmRotate(false);
       }
     }
   }, [sessionToken, applyStatus]);
@@ -249,19 +273,32 @@ export default function LocalApiLanPanel({
               </span>
             </Localized>
           </p>
-          {loadFailed && !status && (
+          {loadError && (
             <p className="settings-hint settings-hint--error" role="alert" data-testid="local-api-lan-load-failed">
-              <Localized id="settings-local-api-lan-load-failed">
-                <span>Could not load the LAN status.</span>
-              </Localized>
+              {l10n.getString(
+                loadError === 'denied'
+                  ? 'permission-denied-title'
+                  : 'settings-local-api-lan-load-failed',
+              )}{' '}
+              {/* Distinct accessible name: the section above renders
+                  its own Retry when both doors refuse. */}
+              <Button
+                variant="ghost"
+                aria-label={`${l10n.getString('settings-retry')} — ${l10n.getString('settings-local-api-lan-title')}`}
+                onClick={() => void refresh()}
+              >
+                <Localized id="settings-retry">
+                  <span>Retry</span>
+                </Localized>
+              </Button>
             </p>
           )}
-          {status?.tierAccess === 'none' && (
+          {!loadError && status?.tierAccess === 'none' && (
             <p className="settings-hint" data-testid="local-api-lan-tier-refusal">
               {status.tierRefusal ?? l10n.getString('settings-local-api-lan-tier-free')}
             </p>
           )}
-          {status?.tierAccess === 'read' && (
+          {!loadError && status?.tierAccess === 'read' && (
             <p className="settings-hint" data-testid="local-api-lan-tier-readonly">
               <Localized id="settings-local-api-lan-tier-readonly">
                 <span>
@@ -273,7 +310,7 @@ export default function LocalApiLanPanel({
         </span>
       </div>
 
-      {status && (
+      {status && !loadError && (
         <>
           <div className="settings-field settings-field--horizontal">
             <span className="settings-label">
