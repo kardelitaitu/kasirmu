@@ -91,6 +91,13 @@ The selected language is remembered on the device when storage is available. If 
 - Enter your PIN to unlock and resume where you left off
 - Lock screen shows your name and workspace
 
+## Terminal status
+
+- A terminal counts as **online** when its last heartbeat is within 5 minutes of the current time, in either direction. The multi-store dashboard counter and the terminal status panel use the same window, so they never disagree.
+- Small clock differences between devices are tolerated: a heartbeat dated slightly ahead of this device still counts as online and reads "Just now".
+- A heartbeat dated more than 5 minutes in the future does **not** count as online, and the panel shows that future date instead of "Just now". That usually means the sending device's clock is wrong — fix its date/time, then let it report in again rather than deleting and re-registering the terminal.
+- A terminal with no heartbeat, or an unreadable one, counts as offline.
+
 ---
 
 > last audited 21-12-26 by docs-auditor

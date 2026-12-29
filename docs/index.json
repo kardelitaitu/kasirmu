@@ -3552,7 +3552,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 97,
+   "lines": 104,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3566,9 +3566,10 @@
     "Tables and reservations",
     "Tablet Usage",
     "Language",
-    "Session Lock"
+    "Session Lock",
+    "Terminal status"
    ],
-   "keywords": "available bill buttons cannot card cart cashier change discount diskon enter label lanjutkan left min name number open party pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select service size stored struk tab table tap urgent",
+   "keywords": "again available bill buttons cannot card cart cashier change counts device discount diskon enter heartbeat instead label lanjutkan left min name number open party pembayaran pengguna penjualan produk read receipt refund resume retur saved screen section select size struk tab table tap urgent",
    "audited": "2026-10-11"
   },
   {
