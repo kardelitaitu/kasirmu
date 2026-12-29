@@ -335,83 +335,13 @@ type exchangeConsumeRequest struct {
 // spends it, which is also the single-use gate for racing consumers.
 func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 	return func(e *core.RequestEvent) error {
-		e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, webMaxBodyBytes)
-		if !webOriginAllowed(e) {
-			return e.JSON(http.StatusForbidden, map[string]any{"error": "origin not allowed"})
+		code, handled, err := parseExchangeConsumeCode(e)
+		if handled {
+			return err
 		}
-
-		// Per-IP backstop for browser-origin calls only (see
-		// exchangeConsumeLimiter doc — the Worker proxy is exempt so its
-		// shared egress IP never becomes a single point of throttling).
-		if e.Request.Header.Get("Origin") != "" {
-			if !exchangeConsumeLimiter.allow(e.RealIP()) {
-				return e.JSON(http.StatusTooManyRequests, map[string]any{
-					"error": "rate limit exceeded, try again later",
-				})
-			}
-		}
-
-		var req exchangeConsumeRequest
-		if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
-		}
-		code := strings.TrimSpace(req.Code)
-		if code == "" || len(code) < 32 {
-			return e.JSON(http.StatusBadRequest, map[string]any{"error": "code is required"})
-		}
-		entry := webExchangeStore.peek(code)
-		if entry == nil || !time.Now().Before(entry.absoluteExpiresAt) {
-			// The originating login's absolute deadline may pass inside
-			// the 30s code TTL; exchanging then would issue a stillborn
-			// session (expires_at already past) and still disclose the
-			// tenant/license/subscription summaries in a 200. Refuse
-			// with the same uniform 401 as an unknown/expired code.
-			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
-		}
-		tenant, err := app.FindRecordById("tenants", entry.tenantID)
-		if err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				// Tenant gone: same uniform 401 as an unknown/expired
-				// code. The code is not burned (peek only), though a
-				// deleted tenant will not return inside the TTL.
-				return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
-			}
-			// A genuine database failure must not masquerade as an
-			// invalid code, and must not burn it: the retry after
-			// the database recovers can still honour the code.
-			log.Printf("/web/exchange-consume: tenant lookup failed for tenant %q: %v", entry.tenantID, err)
-			return e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not start a session"})
-		}
-		if tenant.GetString("status") != "active" {
-			// Non-active tenant: same uniform 401 as an unknown/expired
-			// code, matching verify-otp. Without this, an account
-			// suspended inside the code TTL still earns a successor
-			// session here even though every other issuance door
-			// (OTP, password, desktop link) refuses it. The code is
-			// not burned: reactivated inside the TTL, it still
-			// consumes.
-			return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
-		}
-		if entry.originTokenHash != "" {
-			// The code is bound to the session that minted it: if that
-			// session has since been logged out, rotated away, or
-			// expired inside the code TTL, the code dies with it —
-			// same uniform 401 as an unknown/expired code. Sibling
-			// codes from the same origin are covered by the same
-			// per-consume check; while the origin stays alive they
-			// remain consumable. The refusal does not burn the code
-			// (peek only), so a restored origin session inside the
-			// TTL can still honour it. sessionInfo is the non-extending
-			// liveness check (no sliding-TTL refresh). The origin
-			// session is deliberately NOT revoked here: it is the
-			// marketing-host session and the successor is the admin
-			// session (host-only cookies), so revoking on consume
-			// would sign the user out of the marketing host. Whether
-			// consume should revoke the origin is an open ruling.
-			originTenantID, _, _, originAlive := webOtpStore.sessionInfo(entry.originTokenHash)
-			if !originAlive || originTenantID != entry.tenantID {
-				return e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
-			}
+		tenant, handled, err := validateExchangeConsumeCode(app, e, code)
+		if handled {
+			return err
 		}
 		// Pre-generate the successor token BEFORE the take: token
 		// generation is the only fallible step left (entropy), and
@@ -435,4 +365,99 @@ func handleExchangeConsume(app core.App) func(e *core.RequestEvent) error {
 		log.Printf("/web/exchange-consume: session issued for tenant %q via one-time code", tenant.Id)
 		return e.JSON(http.StatusOK, webSessionResponse(app, tenant, token, expiresAt))
 	}
+}
+
+// parseExchangeConsumeCode applies the origin and rate-limit gates
+// and decodes the one-time code from the request body. When handled
+// is true the refusal response has already been written and err is
+// that write's result.
+func parseExchangeConsumeCode(e *core.RequestEvent) (code string, handled bool, err error) {
+	e.Request.Body = http.MaxBytesReader(e.Response, e.Request.Body, webMaxBodyBytes)
+	if !webOriginAllowed(e) {
+		return "", true, e.JSON(http.StatusForbidden, map[string]any{"error": "origin not allowed"})
+	}
+
+	// Per-IP backstop for browser-origin calls only (see
+	// exchangeConsumeLimiter doc — the Worker proxy is exempt so its
+	// shared egress IP never becomes a single point of throttling).
+	if e.Request.Header.Get("Origin") != "" {
+		if !exchangeConsumeLimiter.allow(e.RealIP()) {
+			return "", true, e.JSON(http.StatusTooManyRequests, map[string]any{
+				"error": "rate limit exceeded, try again later",
+			})
+		}
+	}
+
+	var req exchangeConsumeRequest
+	if err := json.NewDecoder(e.Request.Body).Decode(&req); err != nil {
+		return "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+	}
+	code = strings.TrimSpace(req.Code)
+	if code == "" || len(code) < 32 {
+		return "", true, e.JSON(http.StatusBadRequest, map[string]any{"error": "code is required"})
+	}
+	return code, false, nil
+}
+
+// validateExchangeConsumeCode peeks the code and runs every
+// validate-before-burn check (absolute deadline, tenant active,
+// origin liveness) without spending it, returning the bound tenant.
+// When handled is true the refusal response has already been
+// written and err is that write's result.
+func validateExchangeConsumeCode(app core.App, e *core.RequestEvent, code string) (tenant *core.Record, handled bool, err error) {
+	entry := webExchangeStore.peek(code)
+	if entry == nil || !time.Now().Before(entry.absoluteExpiresAt) {
+		// The originating login's absolute deadline may pass inside
+		// the 30s code TTL; exchanging then would issue a stillborn
+		// session (expires_at already past) and still disclose the
+		// tenant/license/subscription summaries in a 200. Refuse
+		// with the same uniform 401 as an unknown/expired code.
+		return nil, true, e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+	}
+	tenant, err = app.FindRecordById("tenants", entry.tenantID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			// Tenant gone: same uniform 401 as an unknown/expired
+			// code. The code is not burned (peek only), though a
+			// deleted tenant will not return inside the TTL.
+			return nil, true, e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+		}
+		// A genuine database failure must not masquerade as an
+		// invalid code, and must not burn it: the retry after
+		// the database recovers can still honour the code.
+		log.Printf("/web/exchange-consume: tenant lookup failed for tenant %q: %v", entry.tenantID, err)
+		return nil, true, e.JSON(http.StatusInternalServerError, map[string]any{"error": "could not start a session"})
+	}
+	if tenant.GetString("status") != "active" {
+		// Non-active tenant: same uniform 401 as an unknown/expired
+		// code, matching verify-otp. Without this, an account
+		// suspended inside the code TTL still earns a successor
+		// session here even though every other issuance door
+		// (OTP, password, desktop link) refuses it. The code is
+		// not burned: reactivated inside the TTL, it still
+		// consumes.
+		return nil, true, e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+	}
+	if entry.originTokenHash != "" {
+		// The code is bound to the session that minted it: if that
+		// session has since been logged out, rotated away, or
+		// expired inside the code TTL, the code dies with it —
+		// same uniform 401 as an unknown/expired code. Sibling
+		// codes from the same origin are covered by the same
+		// per-consume check; while the origin stays alive they
+		// remain consumable. The refusal does not burn the code
+		// (peek only), so a restored origin session inside the
+		// TTL can still honour it. sessionInfo is the non-extending
+		// liveness check (no sliding-TTL refresh). The origin
+		// session is deliberately NOT revoked here: it is the
+		// marketing-host session and the successor is the admin
+		// session (host-only cookies), so revoking on consume
+		// would sign the user out of the marketing host. Whether
+		// consume should revoke the origin is an open ruling.
+		originTenantID, _, _, originAlive := webOtpStore.sessionInfo(entry.originTokenHash)
+		if !originAlive || originTenantID != entry.tenantID {
+			return nil, true, e.JSON(http.StatusUnauthorized, map[string]any{"error": "invalid or expired code"})
+		}
+	}
+	return tenant, false, nil
 }
