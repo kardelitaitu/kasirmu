@@ -331,7 +331,7 @@ fn seed_pending_sale_in(conn: &Connection, tenant_id: &str) -> String {
         .unwrap();
     let sale = Sale::from_cart(&cart).unwrap();
     store(conn)
-        .create_sale_for_tenant(&sale, tenant_id)
+        .create_sale_for_tenant(&sale, tenant_id, SaleOrigin::Legacy)
         .unwrap();
     sale.id
 }
@@ -719,4 +719,57 @@ fn create_sale_refuses_a_negative_unit_price_and_stores_nothing() {
     store(&conn)
         .create_sale(&sale)
         .expect("a zero unit price is a comped item and stays legal");
+}
+
+// ── ADR-89 origin-gated capture (create_sale_for_tenant) ────────
+
+fn webhook_event_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM webhook_events", [], |r| r.get(0))
+        .unwrap()
+}
+
+fn pending_sale(sku: &str) -> Sale {
+    let mut cart = Cart::new(usd());
+    cart.add_line(CartLine::new(Sku::new(sku), 1, price(1000)))
+        .unwrap();
+    Sale::from_cart(&cart).unwrap()
+}
+
+/// The API door is an originator: it captures sale.completed inside
+/// the insert transaction, carrying the stored status string.
+#[test]
+fn api_origin_create_sale_for_tenant_captures_sale_completed() {
+    let conn = migrations::fresh_db();
+    let sale = pending_sale("WH-API-ORIGIN");
+    store(&conn)
+        .create_sale_for_tenant(&sale, "org-a", SaleOrigin::Api)
+        .unwrap();
+    assert_eq!(webhook_event_count(&conn), 1);
+    let (event_type, entity_id, body): (String, String, String) = conn
+        .query_row(
+            "SELECT type, entity_id, body FROM webhook_events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(event_type, "sale.completed");
+    assert_eq!(entity_id, sale.id);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["status"], sale.status.as_stored_str());
+}
+
+/// Legacy origin, the create_sale wrapper, and the import door
+/// (create_sale_in_tx) capture nothing: no capturing default exists.
+#[test]
+fn legacy_wrapper_and_import_doors_capture_nothing() {
+    let conn = migrations::fresh_db();
+    let s = store(&conn);
+    s.create_sale_for_tenant(&pending_sale("WH-LEGACY"), "org-a", SaleOrigin::Legacy)
+        .unwrap();
+    s.create_sale(&pending_sale("WH-WRAPPER")).unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    s.create_sale_in_tx(&tx, &pending_sale("WH-IMPORT"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(webhook_event_count(&conn), 0);
 }

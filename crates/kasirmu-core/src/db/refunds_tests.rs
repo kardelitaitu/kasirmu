@@ -4653,3 +4653,79 @@ fn cumulative_line_tolerance_is_granted_once_and_residual_is_claimable() {
     );
     assert_eq!(get_stock_at(&conn, "CONS", DEFAULT_LOC), 6);
 }
+
+// ── ADR-89 capture seat (refund) ────────────────────────────────
+
+fn webhook_event_count(conn: &Connection, event_type: &str, entity_id: &str) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM webhook_events WHERE type = ?1 AND entity_id = ?2",
+        rusqlite::params![event_type, entity_id],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn create_refund_captures_refund_created_once() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(700),
+        "customer changed mind",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "ref-sl-1",
+            "COFFEE",
+            2,
+            price(350),
+            price(700),
+        )],
+    );
+    let refund_id = refund.id.clone();
+    s.create_refund(&refund).unwrap();
+    assert_eq!(webhook_event_count(&conn, "refund.created", &refund_id), 1);
+    let body: String = conn
+        .query_row(
+            "SELECT body FROM webhook_events WHERE type = 'refund.created' AND entity_id = ?1",
+            rusqlite::params![refund_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["sale_id"], "ref-sale-1");
+    assert_eq!(v["data"]["total_minor"], 700);
+}
+
+/// Stock-credit failure after the capture seat rolls the event back.
+#[test]
+fn rolled_back_refund_leaves_no_webhook_event() {
+    let conn = fresh();
+    seed_completed_sale(&conn);
+    conn.execute(
+        "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position)
+         VALUES ('wh-non-existent-sl', 'ref-sale-1', 'COFFEE', 1, 350, 350, 'USD', 9)",
+        [],
+    )
+    .unwrap();
+    let s = store(&conn);
+    let refund = Refund::new(
+        "ref-sale-1",
+        price(350),
+        "test",
+        "",
+        "user-1",
+        vec![RefundLine::new(
+            "wh-non-existent-sl",
+            "COFFEE",
+            1,
+            price(350),
+            price(350),
+        )],
+    );
+    let refund_id = refund.id.clone();
+    assert!(s.create_refund(&refund).is_err());
+    assert_eq!(webhook_event_count(&conn, "refund.created", &refund_id), 0);
+}

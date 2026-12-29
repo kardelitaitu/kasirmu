@@ -313,6 +313,19 @@ fn insert_sale_with_lines(
     Ok(())
 }
 
+/// Who originated a sale written through `create_sale_for_tenant`
+/// (ADR-89 D3). Explicit at every call site: there is no default,
+/// capturing or otherwise, so a new caller must decide whether it
+/// is an originator seat or a suppressed legacy/import door.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaleOrigin {
+    /// The Local API door: an originator, captures `sale.completed`
+    /// inside the insert transaction.
+    Api,
+    /// Legacy/import-shaped callers: capture nothing.
+    Legacy,
+}
+
 // ── Sale CRUD ────────────────────────────────────────────────────
 
 impl Store<'_> {
@@ -420,7 +433,8 @@ impl Store<'_> {
     /// between the status commit and the handler INSERT loses the sync row
     /// permanently and invisibly.
     pub fn create_sale(&self, sale: &Sale) -> Result<(), CoreError> {
-        self.create_sale_for_tenant(sale, "default")
+        // ADR-89 D3: the legacy wrapper is suppressed, never capturing.
+        self.create_sale_for_tenant(sale, "default", SaleOrigin::Legacy)
     }
 
     /// Persist a [`Sale`] (header + all line items) inside a single
@@ -436,7 +450,12 @@ impl Store<'_> {
     /// Reject the same negative money/qty class MONEY-06 guards on the
     /// `complete_sale`* entry points, or a hostile import writes negative
     /// ledger rows. Zero-total (free) sales with empty lines stay legal.
-    pub fn create_sale_for_tenant(&self, sale: &Sale, tenant_id: &str) -> Result<(), CoreError> {
+    pub fn create_sale_for_tenant(
+        &self,
+        sale: &Sale,
+        tenant_id: &str,
+        origin: SaleOrigin,
+    ) -> Result<(), CoreError> {
         validate_sale_money(sale)?;
 
         let cur_str = std::str::from_utf8(&sale.currency.0).map_err(|e| CoreError::Validation {
@@ -448,6 +467,13 @@ impl Store<'_> {
         let tx = self.conn.unchecked_transaction()?;
 
         insert_sale_with_lines(&tx, sale, cur_str, status_str, tenant_id)?;
+
+        // ADR-89 D3: only the API origin captures, inside this same
+        // transaction after the insert, with the stored status. The
+        // PG arm never reaches here (cloud capture is suppressed).
+        if origin == SaleOrigin::Api {
+            super::super::webhook_capture::capture_sale_completed_in_tx(&tx, sale, status_str)?;
+        }
 
         tx.commit()?;
         Ok(())

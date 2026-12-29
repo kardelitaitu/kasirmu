@@ -2217,3 +2217,68 @@ fn the_shortfall_door_refuses_gift_card_tenders() {
     }
     assert_eq!(sale_count(&conn), 0, "a refused tender writes no sale");
 }
+
+// ── ADR-89 capture seat (checkout) ──────────────────────────────
+
+fn webhook_events(conn: &Connection) -> Vec<(String, String, String)> {
+    conn.prepare("SELECT type, entity_id, body FROM webhook_events ORDER BY type, entity_id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// Checkout captures exactly one sale.completed with status pending,
+/// and finalize (a shared helper) captures nothing more.
+#[test]
+fn checkout_captures_pending_sale_completed_once_even_after_finalize() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "WH-CHECKOUT-SKU");
+    let sale = single_line_sale("WH-CHECKOUT-SKU", Some("cashier-1"));
+    s.complete_sale_deduction_with_locations_and_estimate(
+        &sale,
+        None,
+        &[],
+        &tender(1000),
+        "cashier-1",
+        None,
+        &[],
+        false,
+    )
+    .unwrap();
+    let events = webhook_events(&conn);
+    assert_eq!(events.len(), 1, "one capture at settlement: {events:?}");
+    assert_eq!(events[0].0, "sale.completed");
+    assert_eq!(events[0].1, sale.id);
+    let body: serde_json::Value = serde_json::from_str(&events[0].2).unwrap();
+    assert_eq!(body["data"]["status"], "pending");
+    s.finalize_sale(&sale.id).unwrap();
+    s.finalize_sale(&sale.id).unwrap();
+    assert_eq!(webhook_events(&conn).len(), 1, "finalize captures nothing");
+}
+
+/// A failure after the capture seat rolls the event back with the sale.
+#[test]
+fn checkout_rollback_leaves_no_webhook_event() {
+    let conn = fresh();
+    let s = store(&conn);
+    seed_stocked_product(&conn, "WH-ROLLBACK-SKU");
+    let sale = single_line_sale("WH-ROLLBACK-SKU", Some("cashier-1"));
+    let err = s
+        .complete_sale_deduction_with_locations_and_estimate(
+            &sale,
+            None,
+            &[],
+            &tender_with_colliding_keys(1000),
+            "cashier-1",
+            None,
+            &[],
+            false,
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("idempotency_key"));
+    assert_eq!(webhook_events(&conn).len(), 0);
+    assert_eq!(sale_count(&conn), 0);
+}

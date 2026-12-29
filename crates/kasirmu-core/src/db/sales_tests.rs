@@ -3878,7 +3878,7 @@ fn a_multi_tenant_file_freezes_the_cost_of_the_sale_s_own_tenant() {
     .unwrap();
 
     let sale = make_single_line_sale("LATTE", 1, 500);
-    s.create_sale_for_tenant(&sale, "tenant-b")
+    s.create_sale_for_tenant(&sale, "tenant-b", SaleOrigin::Legacy)
         .expect("create_sale_for_tenant");
 
     let frozen: Option<i64> = conn

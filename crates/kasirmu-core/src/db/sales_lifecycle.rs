@@ -843,6 +843,9 @@ impl Store<'_> {
         // transaction spanning completion and is NOT wired - it keeps relying
         // on the handler. See the note there.
         Store::enqueue_sale_outbox_in_tx(&tx, sale)?;
+        // ADR-89 D3: webhook capture at the same originator seat; the
+        // retry row is terminal 'completed' on write (SF-01).
+        super::super::webhook_capture::capture_sale_completed_in_tx(&tx, sale, "completed")?;
 
         // ── AUDIT LOG IN-TX (PCI 10.2.1) ──────────────────────────────
         // Same seat and same contract as the main checkout door
@@ -1133,6 +1136,11 @@ impl Store<'_> {
         // voided sale never leaves a ghost ticket on the kitchen board.
         self.cancel_kds_orders_for_sale_in_tx(&tx, sale_id)?;
 
+        // ADR-89 D3: capture only here, after the CAS rows==1 arm; the
+        // rows==0 idempotent arm returned Ok above with no event, and
+        // a stock-credit failure earlier rolls back before this seat.
+        super::super::webhook_capture::capture_sale_voided_in_tx(&tx, sale_id, "pending")?;
+
         // MSL-18: this reversal used to write NO audit row, which contradicted
         // the module invariant one line above it ("voids write audit entries")
         // and its own sibling `void_sale`, which records `sale.void` with the
@@ -1297,6 +1305,8 @@ impl Store<'_> {
         // conditional - the `rows == 0` branch above rolls back before this
         // point, so a lost race writes no queue row.
         Store::enqueue_void_sale_outbox_in_tx(&tx, sale_id)?;
+        // ADR-89 D3: capture only after the CAS above succeeded.
+        super::super::webhook_capture::capture_sale_voided_in_tx(&tx, sale_id, "active")?;
 
         tx.commit()?;
 

@@ -1,0 +1,262 @@
+//! ADR-89 D3 writer census: every production sale/refund writer is
+//! classified as a capturing originator seat or a suppressed door.
+//!
+//! The scan walks production `.rs` files (test files/dirs excluded)
+//! under the workspace roots and collects, per file in source order,
+//! each sale/refund INSERT and each `UPDATE sales SET status`. The
+//! result must equal the classification table exactly: a new writer,
+//! a removed writer, or a writer moving files fails here until a
+//! human classifies it — capture must never silently appear at a
+//! sync/import/shared-helper door, nor silently vanish from a seat.
+//!
+//! Capturing files must also still contain their capture calls, and
+//! suppressed files must contain none, so deleting a seat call while
+//! keeping the writer fails too.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// One classified writer occurrence, in file source order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    /// Originator seat: captures in the mutation transaction.
+    Capturing(&'static str),
+    /// Origin-gated: captures only for `SaleOrigin::Api`.
+    OriginGated(&'static str),
+    /// Deliberately captures nothing (sync, import, seed, helper...).
+    Suppressed(&'static str),
+}
+
+use Writer::{Capturing, OriginGated, Suppressed};
+
+/// The classification table: repo-relative path -> writers in order.
+fn classified() -> BTreeMap<&'static str, Vec<Writer>> {
+    BTreeMap::from([
+        // Checkout settlement seat (status 'pending').
+        (
+            "crates/kasirmu-core/src/db/sales_checkout.rs",
+            vec![Capturing("checkout settlement")],
+        ),
+        // finalize_sale, finalize_sale_in_tx (shared helpers),
+        // shortfall-retry insert ('completed'), void_pending_sale
+        // CAS, void_sale CAS.
+        (
+            "crates/kasirmu-core/src/db/sales_lifecycle.rs",
+            vec![
+                Suppressed("finalize_sale helper"),
+                Suppressed("finalize_sale_in_tx sync helper"),
+                Capturing("shortfall-retry settlement"),
+                Capturing("void_pending_sale CAS"),
+                Capturing("void_sale CAS"),
+            ],
+        ),
+        // insert_sale_with_lines (API origin captures; legacy
+        // wrapper and create_sale_in_tx import do not),
+        // update_sale_status_for_tenant helper.
+        (
+            "crates/kasirmu-core/src/db/sales_crud.rs",
+            vec![
+                OriginGated("create_sale_for_tenant insert"),
+                Suppressed("update_sale_status helper"),
+            ],
+        ),
+        (
+            "crates/kasirmu-core/src/db/refunds.rs",
+            vec![Capturing("create_refund")],
+        ),
+        // KDS stub sale row on secondary terminals.
+        (
+            "crates/kasirmu-core/src/db/kds.rs",
+            vec![Suppressed("KDS stub sale")],
+        ),
+        // PG materialize arm: cloud capture is suppressed.
+        (
+            "crates/kasirmu-api/src/pg/sales.rs",
+            vec![
+                Suppressed("PG create_sale"),
+                Suppressed("PG create_refund"),
+                Suppressed("PG update_sale_status"),
+            ],
+        ),
+        (
+            "crates/kasirmu-cli/src/seed_demo/retail.rs",
+            vec![Suppressed("seed demo retail")],
+        ),
+        (
+            "crates/kasirmu-cli/src/seed_demo/restaurant.rs",
+            vec![Suppressed("seed demo restaurant")],
+        ),
+        (
+            "modules/sales/src/repository.rs",
+            vec![
+                Suppressed("modules/sales insert"),
+                Suppressed("modules/sales status update"),
+            ],
+        ),
+        // Sync appliers: the originator already captured (or not);
+        // applying a remote mutation must never re-announce it.
+        (
+            "platform/sync/src/queue/appliers_sale.rs",
+            vec![Suppressed("sync void_sale applier")],
+        ),
+        (
+            "platform/sync/src/queue/appliers_refund.rs",
+            vec![Suppressed("sync refund_sale applier")],
+        ),
+    ])
+}
+
+/// Capture calls each capturing/origin-gated file must still contain.
+fn required_capture_calls() -> BTreeMap<&'static str, Vec<&'static str>> {
+    BTreeMap::from([
+        (
+            "crates/kasirmu-core/src/db/sales_checkout.rs",
+            vec!["capture_sale_completed_in_tx"],
+        ),
+        (
+            "crates/kasirmu-core/src/db/sales_lifecycle.rs",
+            vec![
+                "capture_sale_completed_in_tx",
+                "capture_sale_voided_in_tx",
+                "capture_sale_voided_in_tx",
+            ],
+        ),
+        (
+            "crates/kasirmu-core/src/db/sales_crud.rs",
+            vec!["capture_sale_completed_in_tx"],
+        ),
+        (
+            "crates/kasirmu-core/src/db/refunds.rs",
+            vec!["capture_refund_created_in_tx"],
+        ),
+    ])
+}
+
+fn repo_root() -> PathBuf {
+    // crates/kasirmu-core -> repo root.
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("manifest dir has a repo root two levels up")
+        .to_path_buf()
+}
+
+fn is_test_path(rel: &Path) -> bool {
+    let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    name.ends_with("_tests.rs")
+        || name == "tests.rs"
+        || name == "webhook_writer_census_tests.rs"
+        || rel
+            .components()
+            .any(|c| matches!(c.as_os_str().to_str(), Some("tests" | "benches" | "target")))
+}
+
+fn collect_rs(dir: &Path, root: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+        if path.is_dir() {
+            if !is_test_path(&rel) {
+                collect_rs(&path, root, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") && !is_test_path(&rel) {
+            out.push(rel);
+        }
+    }
+}
+
+/// Writer occurrences in one file, as (kind) in source order. Kinds:
+/// `insert-sales`, `insert-refunds`, `update-sales-status`.
+fn writer_kinds(source: &str) -> Vec<&'static str> {
+    let mut kinds = Vec::new();
+    for line in source.lines() {
+        let upper = line.to_ascii_uppercase();
+        if upper.contains("INSERT") && upper.contains("INTO SALES") {
+            kinds.push("insert-sales");
+        } else if upper.contains("INSERT") && upper.contains("INTO REFUNDS") {
+            kinds.push("insert-refunds");
+        } else if upper.contains("UPDATE SALES SET STATUS") {
+            kinds.push("update-sales-status");
+        }
+    }
+    kinds
+}
+
+#[test]
+fn every_sale_refund_writer_is_classified() {
+    let root = repo_root();
+    let mut files = Vec::new();
+    for area in ["crates", "modules", "platform", "foundation", "apps"] {
+        collect_rs(&root.join(area), &root, &mut files);
+    }
+    files.sort();
+
+    // Found writers per file (kinds only; classification below).
+    let mut found: BTreeMap<String, Vec<&'static str>> = BTreeMap::new();
+    let mut sources: BTreeMap<String, String> = BTreeMap::new();
+    for rel in &files {
+        let source = std::fs::read_to_string(root.join(rel)).expect("read production source");
+        let kinds = writer_kinds(&source);
+        if !kinds.is_empty() {
+            found.insert(rel.to_string_lossy().replace('\\', "/"), kinds);
+        }
+        sources.insert(rel.to_string_lossy().replace('\\', "/"), source);
+    }
+
+    let table = classified();
+    let found_paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    let table_paths: Vec<&str> = table.keys().copied().collect();
+    assert_eq!(
+        found_paths, table_paths,
+        "unclassified or vanished sale/refund writer file: classify it in \
+         webhook_writer_census_tests.rs (capturing seat vs suppressed door) \
+         before landing it"
+    );
+    for (path, writers) in &table {
+        assert_eq!(
+            found[*path].len(),
+            writers.len(),
+            "{path}: writer count changed; re-classify every occurrence in order: {writers:?}"
+        );
+    }
+
+    // Seats still capture; suppressed doors still do not.
+    let required = required_capture_calls();
+    for (path, calls) in &required {
+        let source = &sources[*path];
+        for call in calls {
+            assert!(
+                source.contains(call),
+                "{path}: capturing seat lost its {call} call"
+            );
+        }
+        let total: usize = [
+            "capture_sale_completed_in_tx",
+            "capture_sale_voided_in_tx",
+            "capture_refund_created_in_tx",
+        ]
+        .iter()
+        .map(|c| source.matches(c).count())
+        .sum();
+        assert_eq!(
+            total,
+            calls.len(),
+            "{path}: capture call count drifted from the census"
+        );
+    }
+    for path in table.keys() {
+        if !required.contains_key(path) {
+            let source = &sources[*path];
+            assert!(
+                !source.contains("capture_sale_completed_in_tx")
+                    && !source.contains("capture_sale_voided_in_tx")
+                    && !source.contains("capture_refund_created_in_tx"),
+                "{path}: suppressed writer gained a capture call; \
+                 re-classify it as a seat deliberately"
+            );
+        }
+    }
+}
