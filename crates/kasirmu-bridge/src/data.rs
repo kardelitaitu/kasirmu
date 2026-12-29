@@ -60,18 +60,17 @@ pub use helpers::{exportable_settings_rows, gate_import_product_batch, gate_impo
 // re-exporting.
 use helpers::{
     EXPORT_ARMS, created_at_in_window, default_backup_path, distinct_admitted_settings_keys,
-    export_date_window, human_size, protected_db_paths, resolve_export_types,
+    export_date_window, human_size, protected_db_paths, read_package_file, resolve_export_types,
     validate_contained_path, validate_new_output_path, validate_overwrite_output_path,
     warn_if_header_unauthenticated, write_new_file,
 };
-// The bounded reader itself lives in `data/helpers.rs`; the package
-// doors below stay here because they carry the non-blocking open and
-// the opened-handle verdict the helpers copy does not (a FIFO swapped
-// in after the stat must refuse, not block in `open`). Porting those
-// two into helpers and deleting the local doors is the follow-up;
-// until then the helpers `read_package_file`/`read_opened_package_file`
-// copies are superseded by the local ones.
-use helpers::read_package_reader;
+// The rest of the package-read band is named only by `data_tests.rs`
+// through `use super::*`; production reaches it through
+// `read_package_file` alone.
+#[cfg(test)]
+use helpers::{
+    open_package_file, opened_package_len, read_opened_package_file, read_package_reader,
+};
 
 // ── Commands ──────────────────────────────────────────────────────
 
@@ -575,116 +574,6 @@ async fn export_data_direct(
         size_bytes,
         types: data_types_for_result,
     })
-}
-
-/// Read a `.kasirpkg` file through a bounded reader, refusing it
-/// BEFORE its body is materialised (H4).
-///
-/// `check_package_size` is the parser's own bound: the parser can
-/// only refuse a buffer it has already been given, so the bound has
-/// to be enforced here, at the read. The input must be a regular
-/// file (a directory, FIFO or device is refused by name), its
-/// metadata size is checked first, and the read itself is
-/// `take(cap + 1)` on the opened handle — re-statted after opening —
-/// so a file swapped or grown between the stat and the read still
-/// cannot pull more than one byte past the cap into memory. Both
-/// import doors (preview and import) go through this one helper so
-/// they cannot drift apart.
-fn read_package_file(path: &str) -> Result<Vec<u8>, BridgeError> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
-    if !metadata.is_file() {
-        return Err(BridgeError::Internal(format!(
-            "reading file: {path} is not a regular file"
-        )));
-    }
-    kasirmu_core::kasirpkg::check_package_size(metadata.len())?;
-
-    let file = open_package_file(path)?;
-    read_opened_package_file(path, file)
-}
-
-/// Open the package path read-only without ever blocking in `open`.
-/// Split out of [`read_package_file`] so the open itself is
-/// reachable in a test: the caller stats the path first, but the
-/// path may be swapped between that stat and this open, and the
-/// handle is what will actually be read — so the regular-file
-/// verdict is taken from the opened handle by
-/// [`read_opened_package_file`], not the earlier stat. The open is
-/// `O_NONBLOCK` on unix (mirroring the CLI kasirpkg import door and
-/// the plugin archive door): a plain `File::open` of a FIFO swapped
-/// in after the caller's stat blocks forever waiting for a writer,
-/// before the handle re-stat could refuse it. With `O_NONBLOCK`
-/// that open returns immediately and the re-stat refuses it by
-/// name; a directory or device swapped in refuses the same way, and
-/// regular files ignore the flag, so the normal read is unchanged.
-/// The flag value is spelled per-OS because this crate carries no
-/// `libc` dependency; unlisted Unixes fall back to a plain open and
-/// rely on the handle re-stat.
-fn open_package_file(path: &str) -> Result<std::fs::File, BridgeError> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly"
-        ))]
-        const O_NONBLOCK: i32 = 0x0004;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        const O_NONBLOCK: i32 = 0o4000;
-        #[cfg(not(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "openbsd",
-            target_os = "netbsd",
-            target_os = "dragonfly",
-            target_os = "linux",
-            target_os = "android"
-        )))]
-        const O_NONBLOCK: i32 = 0;
-        options.custom_flags(O_NONBLOCK);
-    }
-    options
-        .open(path)
-        .map_err(|e| BridgeError::Internal(format!("reading file: {e}")))
-}
-
-/// The opened-handle half of [`read_package_file`]: re-stat the handle
-/// itself (a path swapped for a directory between the first stat and
-/// the open is refused by name, not read), then the bounded read.
-/// Split out so the re-stat refusal is reachable in a test — the swap
-/// it guards against is a race no fixture can schedule.
-fn read_opened_package_file(path: &str, file: std::fs::File) -> Result<Vec<u8>, BridgeError> {
-    let len = opened_package_len(path, file.metadata())?;
-    read_package_reader(path, file, len)
-}
-
-/// The opened handle's verdict: its length when it is a regular
-/// file, a named refusal otherwise. Split from the opened-file door
-/// so the metadata fault arm is reachable in a test — `fstat` on a
-/// live handle cannot be made to fail by a fixture, but the
-/// decision over its result is pure, and swallowing the fault as
-/// length 0 would hand the bounded reader a capacity hint that
-/// lies about the package it is about to read.
-fn opened_package_len(
-    path: &str,
-    metadata: std::io::Result<std::fs::Metadata>,
-) -> Result<u64, BridgeError> {
-    let metadata =
-        metadata.map_err(|e| BridgeError::Internal(format!("reading file metadata: {e}")))?;
-    if !metadata.is_file() {
-        return Err(BridgeError::Internal(format!(
-            "reading file: {path} is not a regular file"
-        )));
-    }
-    Ok(metadata.len())
 }
 
 /// Import preview.
