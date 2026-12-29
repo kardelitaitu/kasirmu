@@ -326,3 +326,64 @@ async fn scoped_promotion_write_gates_before_it_opens_the_store() {
         "an unauthorised caller must be refused by the GATE, not by the store: got {result:?}"
     );
 }
+
+#[tokio::test]
+async fn apply_and_read_sale_promotions_answer_unknown_ids_without_a_promotion_row() {
+    let (app, _temp) = promotions_app(&[("owner-token", "user-owner")]);
+    let state = app.state::<AppState>();
+
+    // The apply door resolves the store from the session and hands the pair to
+    // the engine; an unknown sale or promotion is answered by the engine's own
+    // validation, which proves the adapter reached it (rather than refusing the
+    // session first).
+    let missing_sale = apply_promotion_scoped(
+        "owner-token".into(),
+        "sale-missing".into(),
+        "promo-missing".into(),
+        state.clone(),
+    )
+    .await;
+    let text = format!("{missing_sale:?}");
+    assert!(missing_sale.is_err(), "{text}");
+    assert!(
+        !text.contains("InvalidSession"),
+        "the session was accepted: {text}"
+    );
+
+    // The read door answers an empty list for a sale with no applications.
+    let read =
+        get_sale_promotions_scoped("owner-token".into(), "sale-missing".into(), state.clone())
+            .await
+            .expect("no applications is an empty list, not an error");
+    assert!(read.is_empty());
+}
+
+#[tokio::test]
+async fn apply_refuses_a_session_without_the_promotion_grants() {
+    let (app, _temp) = promotions_app(&[
+        ("owner-token", "user-owner"),
+        ("cashier-token", "user-cashier"),
+    ]);
+    let state = app.state::<AppState>();
+
+    let refused = apply_promotion_scoped(
+        "cashier-token".into(),
+        "sale-1".into(),
+        "promo-1".into(),
+        state.clone(),
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(AppError::PermissionDenied(_))),
+        "{refused:?}"
+    );
+
+    let ghost = apply_promotion_scoped(
+        "ghost-token".into(),
+        "sale-1".into(),
+        "promo-1".into(),
+        state.clone(),
+    )
+    .await;
+    assert!(matches!(ghost, Err(AppError::InvalidSession)), "{ghost:?}");
+}

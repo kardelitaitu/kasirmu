@@ -17630,3 +17630,20 @@ The 276 dark lines are configure() itself plus the PSK/pin material paths that n
 /Volumes/External/kasirmu-tmp/lan69.json.
 
 Commit: test(coverage): drive the LAN bind, KDS-event and snapshot-rebuild helpers.
+
+## Round 334 - the promotions apply/read doors
+
+Goal round 70 (second slice). commands/promotions.rs measured 61/89 (68.5%) after the earlier port: the seven CRUD/gate doors were covered, but apply_promotion_scoped and get_sale_promotions_scoped had never been called - 17 dark lines.
+
+### What landed: 61/89 -> 72/89 (80.9%), 10/10 green (+2 cases)
+
+1. The apply door reaches the ENGINE for an unknown sale/promotion pair: the error is the engine's validation, NOT InvalidSession, so the adapter's session resolution, permission check and store open all ran. The read door answers an EMPTY list for a sale with no applications.
+2. The apply gate: a cashier (sales:view only) is PermissionDenied on promotions:apply, and a ghost token is InvalidSession.
+
+The 17 remaining dark lines are the apply SUCCESS path (needs a promotion row whose rules a sale satisfies - a fixture belonging to the core promotions suite, already covered there at the engine level) and the #[tauri::command] decorators.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/prom70.json.
+
+Commit: test(coverage): drive the promotion apply and sale-application doors.
