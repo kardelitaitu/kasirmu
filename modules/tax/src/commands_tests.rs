@@ -1483,3 +1483,117 @@ fn category_rows_follow_category_list_order() {
         "category rows must keep category list order, rates attached"
     );
 }
+
+// ── Mutation survivors (2026-12-29 slice C): scope/window projection ──
+
+/// A tenant-global rate names NO scope target and NO window bound on
+/// every arm — legacy create, legacy update, and the list join.
+/// Mutation-proven: populating `legal_entity_id` on the global scope
+/// arm, or an `effective_to` bound on either legacy arm's window,
+/// previously survived (earlier fixtures asserted only the `global`
+/// label and the absent `effective_from`).
+#[test]
+fn global_scope_and_legacy_window_name_no_target_and_no_bounds() {
+    let conn = temp_conn();
+    let created = run_create_tax_rate(&conn, &create_args("Global VAT", 1100)).unwrap();
+    for dto in [&created] {
+        let scope = dto.scope.as_ref().unwrap();
+        assert_eq!(scope.scope, "global");
+        assert!(
+            scope.legal_entity_id.is_none() && scope.location_id.is_none(),
+            "global scope must name neither target"
+        );
+        let window = dto.window.as_ref().unwrap();
+        assert!(
+            window.effective_from.is_none() && window.effective_to.is_none(),
+            "legacy create window must carry no bound"
+        );
+    }
+    let updated =
+        run_update_tax_rate(&conn, &update_args(&created.id, "Global VAT 2", 1200)).unwrap();
+    let scope = updated.scope.as_ref().unwrap();
+    assert_eq!(scope.scope, "global");
+    assert!(scope.legal_entity_id.is_none() && scope.location_id.is_none());
+    let window = updated.window.as_ref().unwrap();
+    assert!(
+        window.effective_from.is_none() && window.effective_to.is_none(),
+        "legacy update window must carry no bound"
+    );
+
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    let scope = rows[0].scope.as_ref().unwrap();
+    assert_eq!(scope.scope, "global");
+    assert!(scope.legal_entity_id.is_none() && scope.location_id.is_none());
+    let window = rows[0].window.as_ref().unwrap();
+    assert!(window.effective_from.is_none() && window.effective_to.is_none());
+}
+
+/// The list DTO preserves the core listing order (by name), so the
+/// configuration screen order is stable and not insertion order.
+/// Mutation-proven: reversing the projected rows previously survived
+/// (every earlier multi-row fixture looked rows up by name or id).
+#[test]
+fn list_tax_rates_preserves_name_order() {
+    let conn = temp_conn();
+    for name in ["Zebra VAT", "Alpha VAT", "Middle VAT"] {
+        run_create_tax_rate(&conn, &create_args(name, 1100)).unwrap();
+    }
+    let names: Vec<String> = run_list_tax_rates(&conn)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(names, ["Alpha VAT", "Middle VAT", "Zebra VAT"]);
+}
+
+/// A scoped update forwards the requested name verbatim: the DTO and
+/// the stored row both carry it. Mutation-proven: substituting a
+/// constant name in the scoped-update forwarding call previously
+/// survived (earlier scoped-update fixtures asserted scope/window/
+/// flags, never the name).
+#[test]
+fn scoped_update_forwards_name_verbatim() {
+    let conn = temp_conn();
+    let mut create = create_args("Scoped before", 700);
+    create.location_id = Some("default".into());
+    let created = run_create_tax_rate(&conn, &create).unwrap();
+
+    let mut update = update_args(&created.id, "Scoped after rename", 800);
+    update.location_id = Some("default".into());
+    let updated = run_update_tax_rate(&conn, &update).unwrap();
+    assert_eq!(updated.name, "Scoped after rename");
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "Scoped after rename");
+}
+
+/// The scope/window DTOs serialize camelCase — the keys the tax
+/// configuration screen reads (`r.scope?.legalEntityId`,
+/// `r.window?.effectiveFrom`). Mutation-proven: dropping either
+/// `rename_all = "camelCase"` previously survived (no fixture
+/// serialized these DTOs, so snake_case keys would have silently
+/// blanked the scope/window form fields).
+#[test]
+fn scope_and_window_dto_wire_is_camel_case() {
+    let scope = TaxRateScopeDto {
+        scope: "legal_entity".into(),
+        legal_entity_id: Some("ent-1".into()),
+        location_id: None,
+    };
+    let value = serde_json::to_value(&scope).unwrap();
+    assert_eq!(value["legalEntityId"], "ent-1");
+    assert!(value.get("locationId").is_some_and(|v| v.is_null()));
+    assert!(value.get("legal_entity_id").is_none());
+    assert!(value.get("location_id").is_none());
+
+    let window = TaxRateWindowDto {
+        effective_from: Some("2026-01-01".into()),
+        effective_to: Some("2027-01-01".into()),
+    };
+    let value = serde_json::to_value(&window).unwrap();
+    assert_eq!(value["effectiveFrom"], "2026-01-01");
+    assert_eq!(value["effectiveTo"], "2027-01-01");
+    assert!(value.get("effective_from").is_none());
+    assert!(value.get("effective_to").is_none());
+}
