@@ -288,7 +288,11 @@ mod debt;
 /// `local_api::local_api_revoke_key_scoped` and
 /// `local_api::local_api_revoke_all_keys_scoped`. Raising this floor records that
 /// they landed; it does not approve them.
-const REGISTERED_FLOOR: usize = 501;
+/// The 501 -> 508 step, 2026-12-30 (ADR-89 D9 webhook doors): seven
+/// endpoint lifecycle doors arrived ALREADY GATED on SETTINGS_EDIT /
+/// SETTINGS_READ in `commands::local_api_webhooks` and moved no ledger
+/// row. Raising this floor records that they landed.
+const REGISTERED_FLOOR: usize = 508;
 /// How far the GENERATED ledger's total may lag the tree before the ledger is overdue a
 /// regeneration. It is not slack on this floor — the floor is measured, not padded — and
 /// the hard pin on the ledger's own rows is

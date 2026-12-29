@@ -396,6 +396,34 @@
     "start_apk_download": {
       "shell": "tablet",
       "reason": "Native file pickers and product-image folders are desktop OS integrations with no Android equivalent."
+    },
+    "local_api_create_webhook_scoped": {
+      "shell": "desktop",
+      "reason": "Outbound webhooks are a desktop integration surface; a tablet is not a server (ADR-89)."
+    },
+    "local_api_list_webhooks_scoped": {
+      "shell": "desktop",
+      "reason": "Outbound webhooks are a desktop integration surface; a tablet is not a server (ADR-89)."
+    },
+    "local_api_update_webhook_scoped": {
+      "shell": "desktop",
+      "reason": "Outbound webhooks are a desktop integration surface; a tablet is not a server (ADR-89)."
+    },
+    "local_api_set_webhook_active_scoped": {
+      "shell": "desktop",
+      "reason": "Outbound webhooks are a desktop integration surface; a tablet is not a server (ADR-89)."
+    },
+    "local_api_rotate_webhook_secret_scoped": {
+      "shell": "desktop",
+      "reason": "Outbound webhooks are a desktop integration surface; a tablet is not a server (ADR-89)."
+    },
+    "local_api_delete_webhook_scoped": {
+      "shell": "desktop",
+      "reason": "Outbound webhooks are a desktop integration surface; a tablet is not a server (ADR-89)."
+    },
+    "local_api_ping_webhook_scoped": {
+      "shell": "desktop",
+      "reason": "Outbound webhooks are a desktop integration surface; a tablet is not a server (ADR-89)."
     }
   }
 }
