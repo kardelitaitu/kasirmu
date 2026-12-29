@@ -194,7 +194,6 @@ const testL10n = {
       'settings-local-api-lan-saved': 'LAN settings saved.',
       'settings-local-api-lan-save-failed': 'Could not save the LAN settings.',
       'settings-local-api-lan-load-failed': 'Could not load the LAN status.',
-      'settings-local-api-lan-running': 'LAN access is running.',
       'settings-local-api-lan-not-running': 'LAN access is on but not running: {error}',
       'settings-local-api-lan-not-running-remedy': 'If this machine got a new address from the router, update the LAN address above and save.',
       'settings-local-api-lan-fingerprint': 'Certificate fingerprint',
