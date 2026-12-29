@@ -35,14 +35,24 @@ use rusqlite::OptionalExtension as _;
 /// `display_number` (the producer mints it from a daily counter
 /// starting at 1 and legacy tickets carry `None`; ingest upserts it
 /// verbatim, so a re-place carrying zero or negative would relabel
-/// a real ticket).
+/// a real ticket), or a negative or duplicated `line_position`
+/// (the producer enumerates the ticket's lines, so positions are
+/// 0-based and unique, and the board orders by course then
+/// position with no tiebreak; ingest upserts the position
+/// verbatim, so a negative would jump its dish ahead of position
+/// 0 within its course and a duplicate would leave dish order --
+/// and which same-sku line a later item replacement carries
+/// progress onto, FIFO in position order -- ambiguous).
 pub(crate) fn order_from_placed(placed: &KdsOrderPlaced) -> Option<KdsOrder> {
     let mut line_ids = std::collections::HashSet::with_capacity(placed.items.len());
+    let mut line_positions = std::collections::HashSet::with_capacity(placed.items.len());
     if placed.display_number.is_some_and(|n| n < 1)
         || placed.items.iter().any(|i| {
             i.kds_order_id != placed.kds_order_id
                 || i.item_status != "pending"
+                || i.line_position < 0
                 || !line_ids.insert(i.id.as_str())
+                || !line_positions.insert(i.line_position)
         })
     {
         return None;
@@ -329,8 +339,12 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// unknown status would be stored verbatim and never surface on
 /// the queue, which only shows pending/preparing/ready, while its
 /// lines stay resident), a non-positive `display_number` (daily
-/// counter from 1, or `None` legacy), or a negative
-/// `prep_time_seconds` (only ever 0 or a clamped duration).
+/// counter from 1, or `None` legacy), a negative
+/// `prep_time_seconds` (only ever 0 or a clamped duration), or a
+/// negative or duplicated `line_position` (producer-enumerated
+/// 0-based and unique per ticket; the board orders by course
+/// then position with no tiebreak, so either would reorder or
+/// ambiguously order the ticket's dishes).
 /// Header-only legacy tickets (no lines) keep
 /// their positive
 /// header count. The header count is not required to equal the line
@@ -338,6 +352,7 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 /// independently of the stored lines.
 pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem]) -> bool {
     let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
+    let mut line_positions = std::collections::HashSet::with_capacity(lines.len());
     order.item_count >= 1
         && order.display_number.is_none_or(|n| n >= 1)
         && order.prep_time_seconds >= 0
@@ -345,7 +360,9 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
         && lines.iter().all(|l| {
             l.kds_order_id == order.id
                 && kds_status_known(&l.item_status)
+                && l.line_position >= 0
                 && line_ids.insert(l.id.as_str())
+                && line_positions.insert(l.line_position)
         })
         && line_item_count(lines).is_some()
 }
