@@ -5614,6 +5614,74 @@ fn a_remote_refund_line_money_above_the_sold_line_ceiling_is_refused() {
     );
 }
 
+/// Twin of the originator cumulative line-value conservation
+/// (`foundation::money::refund_line_claim_ceiling`, core split-refund
+/// fix): the +1 minor unit of rounding tolerance belongs to the whole
+/// refund sequence, not to each split. The sale line booked 1000 over
+/// 10 units, so each one-unit split may claim 101 under the per-refund
+/// pro-rata ceiling while its header total stays 100 — ten splits
+/// would book 1010 of line value against 1000 sold, and neither the
+/// cumulative header cap (1000 of 1000) nor the quantity cap (10 of
+/// 10) ever fires. The tenth split must refuse: only 92 of tolerance
+/// remains after nine claims of 101.
+#[test]
+fn split_remote_refunds_cannot_harvest_the_line_tolerance_per_split() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-split-line-value", 10);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let split_payload = |n: i64| {
+        format!(
+            concat!(
+                "{{\"id\":\"refund-split-{n}\",\"sale_id\":\"sale-split-line-value\",",
+                "\"total_minor\":100,\"currency\":\"USD\",\"reason\":\"damaged\",",
+                "\"note\":\"\",\"processed_by\":\"user-1\",",
+                "\"created_at\":\"2026-01-02T00:00:00.000Z\",\"lines\":[",
+                "{{\"id\":\"rl-split-{n}\",\"sale_line_id\":\"sl-1\",",
+                "\"sku\":\"COFFEE\",\"qty\":1,\"unit_minor\":101,",
+                "\"line_minor\":101,\"currency\":\"USD\",",
+                "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
+            ),
+            n = n
+        )
+    };
+    for n in 1..=9 {
+        let remote = OfflineQueueItem::new("refund_sale", split_payload(n));
+        queue
+            .apply_remote_atomic_full(&store, &remote)
+            .unwrap_or_else(|e| panic!("split refund {n} within tolerance must apply: {e:?}"));
+    }
+    let remote = OfflineQueueItem::new("refund_sale", split_payload(10));
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("the tenth split harvests the tolerance again and must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.line_minor"),
+        "expected Validation on refund_line.line_minor, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-split-10"), 0);
+    let claimed: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(line_minor), 0) FROM refund_lines",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        claimed, 909,
+        "only the nine in-tolerance splits book line value"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        58,
+        "a refused split must not credit stock (49 after sale, +9 splits)"
+    );
+}
+
 /// Overflow audit (2026-12-27): the cumulative money cap adds the new
 /// refund total to the already-refunded SUM. A prior row near
 /// `i64::MAX` (a corrupt or divergent writer's row) plus any positive

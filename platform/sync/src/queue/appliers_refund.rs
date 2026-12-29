@@ -288,12 +288,20 @@ pub(super) fn apply_refund_with_sale_in_tx(
                 });
             }
         }
-        let already: i64 = tx.query_row(
-            "SELECT COALESCE(SUM(rl.qty), 0) FROM refund_lines rl
+        // Prior claimed line value rides the same read: the ceiling
+        // below is cumulative, so it needs what earlier refunds of
+        // this line already claimed in this currency (spelling
+        // variants are the same money, as in the header SUM above).
+        // Both reads fail CLOSED like the money cap.
+        let (already, prior_claimed): (i64, i64) = tx.query_row(
+            "SELECT COALESCE(SUM(rl.qty), 0),
+                    COALESCE(SUM(CASE WHEN rl.qty > 0 AND UPPER(TRIM(rl.currency)) = ?3
+                                      THEN rl.line_minor ELSE 0 END), 0)
+             FROM refund_lines rl
              JOIN refunds r ON r.id = rl.refund_id
              WHERE r.sale_id = ?1 AND rl.sale_line_id = ?2",
-            rusqlite::params![payload.sale_id, sale_line_id],
-            |row| row.get(0),
+            rusqlite::params![payload.sale_id, sale_line_id, refund_currency_code],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let after = already
             .checked_add(*requested)
@@ -312,19 +320,25 @@ pub(super) fn apply_refund_with_sale_in_tx(
         // ORIGINATOR PARITY (create_refund per-line money ceiling): the
         // sale-level cap bounds the refund TOTAL, never the booked line
         // money — a 350 refund whose line claimed line_minor = i64::MAX
-        // was inserted verbatim (measured 2026-12-25). Mirror the
-        // originator's pro-rata ceiling (+1 minor unit for the UI's
-        // rounding) in i128 so the multiplication cannot overflow.
+        // was inserted verbatim (measured 2026-12-25). The ceiling is
+        // the originator's shared helper, cumulative arm included: the
+        // +1 minor unit of rounding tolerance belongs to the whole
+        // refund sequence, so split refunds cannot harvest it once per
+        // split while their header totals stay under the sale cap
+        // (measured 2026-12-29: ten one-unit splits of a 1000/10 line
+        // claiming 101 each booked 1010 of line value).
         let claimed = claimed_value.get(sale_line_id).copied().unwrap_or(0);
-        let ceiling = (i128::from(sold_line_minor) * i128::from(*requested)
-            / i128::from(sold_qty).max(1))
-        .max(0)
-            + 1;
-        if i128::from(claimed) > ceiling {
+        let ceiling = foundation::money::refund_line_claim_ceiling(
+            sold_line_minor,
+            sold_qty,
+            *requested,
+            prior_claimed,
+        );
+        if i128::from(claimed) > ceiling.max(0) {
             return Err(CoreError::Validation {
                 field: "refund_line.line_minor",
                 message: format!(
-                    "refund line total {claimed} exceeds the {ceiling} minor units refundable for sale line {sale_line_id} (line booked {sold_line_minor}, {sold_qty} units sold, {requested} refunded)"
+                    "refund line total {claimed} exceeds the {ceiling} minor units refundable for sale line {sale_line_id} (line booked {sold_line_minor}, {sold_qty} units sold, {requested} refunded, {prior_claimed} already claimed)"
                 ),
             });
         }
