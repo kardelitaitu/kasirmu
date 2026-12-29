@@ -312,3 +312,43 @@ fn stop_before_start_does_not_wedge_later_start() {
         Some(ModuleStatus::Started)
     );
 }
+
+/// Assertion strength: the substring test above cannot tell field from
+/// message (swapping them keeps both substrings present). Pin the exact
+/// variants callers match on, including the `Db` conversion, so a
+/// field/message swap or a variant reshuffle fails here.
+#[test]
+fn error_variants_carry_exact_fields() {
+    let err = PurchasingError::validation("supplier_id", "must not be empty");
+    assert!(
+        matches!(
+            err,
+            PurchasingError::Validation {
+                field: "supplier_id",
+                ref message
+            } if message == "must not be empty"
+        ),
+        "validation must keep field and message in their own slots"
+    );
+
+    let err = PurchasingError::NotFound {
+        entity: "purchase_order",
+        id: "po-42".to_string(),
+    };
+    assert!(matches!(
+        err,
+        PurchasingError::NotFound {
+            entity: "purchase_order",
+            ref id
+        } if id == "po-42"
+    ));
+
+    let err: PurchasingError = rusqlite::Error::QueryReturnedNoRows.into();
+    assert!(
+        matches!(
+            err,
+            PurchasingError::Db(rusqlite::Error::QueryReturnedNoRows)
+        ),
+        "rusqlite errors must convert into the Db variant unchanged"
+    );
+}
