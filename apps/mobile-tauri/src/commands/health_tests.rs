@@ -394,3 +394,134 @@ fn resolve_persistent_device_id_never_adopts_a_blank_or_control_char_row() {
         assert_eq!(saved.as_deref(), Some(resolved.as_str()));
     }
 }
+
+// ── Device-id resolution order ───────────────────────────────────
+// The three arms below decide which identity a tablet binds to when
+// more than one source could answer. Each is a place where picking
+// the wrong source silently rebinds the terminal: a blank env value
+// shadowing the real hostname, an arbitrary pick between two
+// provisioned rows, or a blank stored setting minting over the
+// provisioned identity.
+
+/// Restore the two env vars `resolve_persistent_device_id` reads on
+/// non-Android builds, whatever the test set them to. nextest runs
+/// each test in its own process, but the restore keeps plain
+/// `cargo test` honest too.
+struct DeviceIdEnvGuard {
+    computername: Option<String>,
+    hostname: Option<String>,
+}
+
+impl DeviceIdEnvGuard {
+    fn set(computername: Option<&str>, hostname: Option<&str>) -> Self {
+        let guard = Self {
+            computername: std::env::var(COMPUTERNAME_ENV).ok(),
+            hostname: std::env::var(HOSTNAME_ENV).ok(),
+        };
+        // SAFETY: same pattern as desktop_link_tests — nextest process
+        // isolation, and no other test reads these two vars.
+        unsafe {
+            match computername {
+                Some(v) => std::env::set_var(COMPUTERNAME_ENV, v),
+                None => std::env::remove_var(COMPUTERNAME_ENV),
+            }
+            match hostname {
+                Some(v) => std::env::set_var(HOSTNAME_ENV, v),
+                None => std::env::remove_var(HOSTNAME_ENV),
+            }
+        }
+        guard
+    }
+}
+
+impl Drop for DeviceIdEnvGuard {
+    fn drop(&mut self) {
+        // SAFETY: see `set`.
+        unsafe {
+            match &self.computername {
+                Some(v) => std::env::set_var(COMPUTERNAME_ENV, v),
+                None => std::env::remove_var(COMPUTERNAME_ENV),
+            }
+            match &self.hostname {
+                Some(v) => std::env::set_var(HOSTNAME_ENV, v),
+                None => std::env::remove_var(HOSTNAME_ENV),
+            }
+        }
+    }
+}
+
+#[test]
+fn resolve_persistent_device_id_blank_computername_does_not_shadow_hostname() {
+    // A blank COMPUTERNAME is not an identity: classifying only the
+    // first present env value would fall through to minting a fresh
+    // random id while HOSTNAME names the bound terminal. The padded
+    // HOSTNAME must also resolve trimmed, like every other source.
+    let _env = DeviceIdEnvGuard::set(Some("   "), Some("  tablet-host-01  "));
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    kasirmu_core::migrations::run(&mut conn).unwrap();
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "stored-tablet-99").unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, false).unwrap();
+    assert_eq!(
+        resolved, "tablet-host-01",
+        "blank COMPUTERNAME must not shadow HOSTNAME on a non-Android build"
+    );
+    let saved = kasirmu_core::Settings::get(&conn, "device.terminal_id").unwrap();
+    assert_eq!(
+        saved.as_deref(),
+        Some("stored-tablet-99"),
+        "the env arm answers without rewriting the stored identity"
+    );
+}
+
+#[test]
+fn resolve_persistent_device_id_never_picks_between_multiple_provisioning_rows() {
+    // Two provisioned rows are ambiguous: adopting whichever the
+    // query returns first would bind this tablet to another
+    // terminal's identity. Like zero rows, it must mint fresh and
+    // persist that, so the next resolve is stable.
+    let conn = conn_with_provisioning_row("tablet-alpha");
+    conn.execute(
+        "INSERT INTO provisioning (terminal_id, location_id, owner_user_id, mode, home_region)
+         VALUES ('tablet-beta', 'loc-1', 'user-1', 'local', 'global')",
+        [],
+    )
+    .unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, true).unwrap();
+    assert!(
+        resolved.starts_with("android-"),
+        "ambiguous provisioning must mint, not pick a row: {resolved:?}"
+    );
+    assert_ne!(resolved, "tablet-alpha");
+    assert_ne!(resolved, "tablet-beta");
+    let saved = kasirmu_core::Settings::get(&conn, "device.terminal_id").unwrap();
+    assert_eq!(saved.as_deref(), Some(resolved.as_str()));
+    assert_eq!(
+        resolve_persistent_device_id(&conn, true).unwrap(),
+        resolved,
+        "the minted id must be the stable identity from then on"
+    );
+}
+
+#[test]
+fn resolve_persistent_device_id_blank_setting_adopts_the_provisioned_row() {
+    // A blank stored setting reads as absent, so resolution falls
+    // through to provisioning adoption — it must neither return the
+    // blank (a shared identity) nor mint over the provisioned row
+    // (which would strand the existing binding).
+    let conn = conn_with_provisioning_row("unknown-device");
+    kasirmu_core::Settings::set(&conn, "device.terminal_id", "   ").unwrap();
+
+    let resolved = resolve_persistent_device_id(&conn, true).unwrap();
+    assert_eq!(
+        resolved, "unknown-device",
+        "blank setting must fall through to the single provisioned row"
+    );
+    let saved = kasirmu_core::Settings::get(&conn, "device.terminal_id").unwrap();
+    assert_eq!(
+        saved.as_deref(),
+        Some("unknown-device"),
+        "adoption must repair the blank stored value"
+    );
+}
