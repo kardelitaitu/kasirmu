@@ -462,12 +462,12 @@ pub fn write_analytics_bundle_csv(
     }
     if dest_exists {
         for name in BUNDLE_FILE_NAMES {
-            if let Ok(md) = fs::symlink_metadata(root.join(name)) {
-                if md.is_dir() {
-                    return Err(ExportError::Internal(format!(
-                        "export path {name} in {dir} is a directory; refusing to replace it"
-                    )));
-                }
+            if let Ok(md) = fs::symlink_metadata(root.join(name))
+                && md.is_dir()
+            {
+                return Err(ExportError::Internal(format!(
+                    "export path {name} in {dir} is a directory; refusing to replace it"
+                )));
             }
         }
     }

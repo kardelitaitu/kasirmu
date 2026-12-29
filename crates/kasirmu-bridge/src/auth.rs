@@ -1619,7 +1619,7 @@ fn account_is_live(ctx: &BridgeCtx<'_>, user_id: &str) -> bool {
 ///
 /// The grant is a *downgrade* of an existing session, not an authentication,
 /// so a busy identity DB must not become a new failure mode: failing open
-/// (see [`account_is_live`]) is not a hole, as the ticket only reaches the
+/// (see `account_is_live`) is not a hole, as the ticket only reaches the
 /// picker and `create_session` re-derives live authority on the next step.
 ///
 /// # Errors
