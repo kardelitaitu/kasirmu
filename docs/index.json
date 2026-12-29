@@ -3970,7 +3970,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 580,
+   "lines": 581,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",

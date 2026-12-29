@@ -1670,6 +1670,12 @@ step "redirect policy self-test" "$PYTHON scripts/verify/verify-redirect-policy.
 # require_permission_live must lower its entry in the same change.
 step "holder liveness" "$PYTHON scripts/verify/verify-holder-liveness.py" "$PYTHON" scripts/verify/verify-holder-liveness.py
 step "holder liveness self-test" "$PYTHON scripts/verify/verify-holder-liveness.py --self-test" "$PYTHON" scripts/verify/verify-holder-liveness.py --self-test
+# Boolean-reads census (Boolean B): stored booleans outside {0,1}
+# projected as active via != 0 / rusqlite bool while = 1 gates treat
+# the row as inactive. Column census over the final migrated schema
+# (PG twin parity) plus projection read sites; baseline shrink-only.
+step "boolean reads" "$PYTHON scripts/verify/verify-boolean-reads.py" "$PYTHON" scripts/verify/verify-boolean-reads.py
+step "boolean reads self-test" "$PYTHON scripts/verify/verify-boolean-reads.py --self-test" "$PYTHON" scripts/verify/verify-boolean-reads.py --self-test
 
 step "self-tests wired" "$PYTHON scripts/verify/verify-selftests-wired.py" "$PYTHON" scripts/verify/verify-selftests-wired.py
 step "self-tests wired self-test" "$PYTHON scripts/verify/verify-selftests-wired.py --self-test" "$PYTHON" scripts/verify/verify-selftests-wired.py --self-test

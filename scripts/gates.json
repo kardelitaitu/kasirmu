@@ -1165,6 +1165,36 @@
       "budget_note": "net-new: no existing gate censuses holder-liveness at auth doors; gate_audit pins permission-gate counts per module but cannot tell a live-holder door from a session-only one, and the 2026-12-29 census found 487 session-only doors and 9 hand-copied predicates beside the 50-door seam, so review discipline alone demonstrably does not hold this line"
     },
     {
+      "id": "boolean-reads",
+      "hooks": [
+        {
+          "surface": "pre-commit",
+          "section": "Drift gates: cheap census checks",
+          "order": 18,
+          "folded_label": "Boolean reads"
+        }
+      ],
+      "ci": {
+        "workflow": "dev-ci.yml",
+        "job": "static-gates",
+        "steps": [
+          "Boolean reads",
+          "Boolean reads self-test"
+        ]
+      },
+      "label": "Boolean reads (exact-boolean census: columns + projection sites)",
+      "status": "required",
+      "_note": "Added 2026-12-29 (Boolean B slice 2, owner-approved census gate + schema CHECK). Stored booleans outside {0,1} projected as active via != 0 / rusqlite bool while = 1 gates treated the row as inactive, fixed mapper by mapper all day. verify-boolean-reads.py applies the migration registry to an in-memory SQLite database and censuses the final schema (32 boolean columns at creation: 5 CHECK, 24 pending-check, 3 exempt priority-ordering; no TEXT/nullable) with PG-twin parity, and scans production Rust for boolean-projection read sites (35 baselined at creation) outside the exact helper. scripts/boolean-reads-baseline.json is shrink-only: a new column/site, stale entry, dropped CHECK, or pending-check column whose CHECK landed without flipping its class all fail. The CHECK migration slice flips pending-check entries to check; exact pg_bool / sync-ingest refusals shrink the read entries.",
+      "runners": {
+        "check.sh": [
+          "boolean reads",
+          "boolean reads self-test"
+        ]
+      },
+      "self_test": "python3 scripts/verify/verify-boolean-reads.py --self-test",
+      "budget_note": "net-new: no existing gate censuses boolean columns or boolean-projection read sites; the 2026-12-29 census found 24 boolean columns without CHECK and 35 projection sites beside the exact helpers, after a day of per-mapper fixes for the same bug shape, so review discipline alone demonstrably does not hold this line"
+    },
+    {
       "id": "gate-completeness",
       "ci": {
         "workflow": "dev-ci.yml",
@@ -3539,7 +3569,7 @@
         {
           "surface": "pre-commit",
           "section": "Rust compile: affected crates",
-          "order": 18
+          "order": 19
         },
         {
           "surface": "pre-push",
