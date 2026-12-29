@@ -1,11 +1,17 @@
 //! ADR-88 Slice 4 LAN listener tests: settings validation matrix,
 //! save-time bind test, and real-socket TLS end-to-end over the LAN
 //! mount (verification against the exported PEM, never disabled).
+//! The Slice 8 final-verification proofs live here too: the
+//! EXTENDING §7.8 recipes extracted and run verbatim against a
+//! real private-IP bind, the full JWT-class refusal matrix, a
+//! tier flip with a real grantable write, the failure bucket's
+//! `Retry-After`, certificate rotation re-pairing, and a store
+//! switch through the `LocalApiServers` restart seam.
 
 use super::*;
 use crate::{
     ApiKeyMount, LocalApiHandle, StoreAuditSink, api_key_doors, load_or_create_secret, mint_token,
-    open_api_store_connection, start_with_audit_and_keys,
+    mint_token_scoped, open_api_store_connection, start_with_audit_and_keys,
 };
 use std::future::Future;
 use std::io::{Read, Write};
@@ -359,6 +365,31 @@ async fn fixture(name: &str) -> Fixture {
     }
 }
 
+/// Mint another named key on the fixture's global DB (the door
+/// service layer Settings calls), returning the shown-once
+/// plaintext. Callers create keys before (re)starting the listener
+/// whose key store must see them.
+fn create_key_on_global(fx: &Fixture, name: &str, store_id: &str, preset: &str) -> String {
+    let global = rusqlite::Connection::open(&fx.global_path).unwrap();
+    global
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let created = api_key_doors::create_key(
+        &global,
+        name,
+        store_id,
+        Some(preset),
+        None,
+        false,
+        None,
+        "user-lan",
+        chrono::Utc::now(),
+    )
+    .unwrap();
+    assert!(created.plaintext.starts_with("kasir_"));
+    created.plaintext
+}
+
 /// The fixture shop is on a paid Pro+ plan unless a test says
 /// otherwise: tier refusal is the tier tests' subject, not every
 /// lifecycle test's (ADR-88 D10).
@@ -426,9 +457,12 @@ impl Fixture {
 }
 
 /// One raw HTTP/1.1 request over TLS verified against `cert_pem`
-/// (the exported pairing PEM as the sole root; SNI `kasirmu.local`).
+/// (the exported pairing PEM as the sole root; SNI `kasirmu.local`),
+/// returning status, response headers and body. A TLS verification
+/// failure (the rotated-away PEM) is an `Err`, not a panic, so the
+/// re-pairing proof can assert it.
 #[allow(clippy::too_many_arguments)]
-async fn tls_request(
+async fn tls_request_full(
     port: u16,
     cert_pem: &str,
     method: &str,
@@ -437,7 +471,7 @@ async fn tls_request(
     bearer: Option<&str>,
     extra_headers: &[(&str, &str)],
     body: Option<&str>,
-) -> (u16, String) {
+) -> Result<(u16, String, String), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let der: Vec<u8> = {
@@ -467,9 +501,12 @@ async fn tls_request(
     let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
     let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port))
         .await
-        .unwrap();
+        .map_err(|e| format!("tcp connect: {e}"))?;
     let server_name = rustls::pki_types::ServerName::try_from("kasirmu.local").unwrap();
-    let mut stream = connector.connect(server_name, tcp).await.unwrap();
+    let mut stream = connector
+        .connect(server_name, tcp)
+        .await
+        .map_err(|e| format!("tls connect: {e}"))?;
 
     let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     if let Some(token) = bearer {
@@ -488,15 +525,18 @@ async fn tls_request(
     if let Some(body) = body {
         request.push_str(body);
     }
-    stream.write_all(request.as_bytes()).await.unwrap();
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|e| format!("tls write: {e}"))?;
     let mut raw = Vec::new();
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         stream.read_to_end(&mut raw),
     )
     .await
-    .expect("response within 10s")
-    .unwrap();
+    .map_err(|_| "response within 10s".to_string())?
+    .map_err(|e| format!("tls read: {e}"))?;
     let text = String::from_utf8_lossy(&raw).into_owned();
     let status: u16 = text
         .split_whitespace()
@@ -512,6 +552,34 @@ async fn tls_request(
     } else {
         body.to_string()
     };
+    Ok((status, headers.to_string(), body))
+}
+
+/// [`tls_request_full`] for the common arm: TLS must verify and
+/// the answer is status + body.
+#[allow(clippy::too_many_arguments)]
+async fn tls_request(
+    port: u16,
+    cert_pem: &str,
+    method: &str,
+    path: &str,
+    host: &str,
+    bearer: Option<&str>,
+    extra_headers: &[(&str, &str)],
+    body: Option<&str>,
+) -> (u16, String) {
+    let (status, _headers, body) = tls_request_full(
+        port,
+        cert_pem,
+        method,
+        path,
+        host,
+        bearer,
+        extra_headers,
+        body,
+    )
+    .await
+    .unwrap();
     (status, body)
 }
 
@@ -599,6 +667,56 @@ async fn lan_tls_end_to_end_keys_only() {
     assert_eq!(status, 401, "{body}");
     assert!(body.contains("invalid_token"), "{body}");
 
+    // Scoped JWT (a read-tier claim naming sales:view — valid and
+    // sufficient on loopback) refused on LAN before validation:
+    // scope never converts a JWT into a LAN credential (D1).
+    let scoped =
+        mint_token_scoped(&fx.secret, "scoped-lan", Some(1), Some(&["sales:view"])).unwrap();
+    let (status, body) = tls_request(
+        port,
+        &cert,
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(&scoped.token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("invalid_token"), "{body}");
+
+    // Terminal JWT (terminal_id claim + the terminal preset a
+    // paired device mints with) refused the same way: the Noise
+    // terminal channel is a different surface (D9), and its
+    // credential gains nothing here.
+    let terminal_perms: Vec<String> = kasirmu_api::read_tiers::TERMINAL_PRESET
+        .iter()
+        .map(|key| key.to_string())
+        .collect();
+    let terminal = kasirmu_api::auth::create_token_full(
+        "terminal-lan",
+        Some(1),
+        None,
+        Some("pos-1"),
+        Some(&terminal_perms),
+        Some(&fx.secret),
+    )
+    .unwrap();
+    let (status, body) = tls_request(
+        port,
+        &cert,
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(&terminal.token),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "{body}");
+    assert!(body.contains("invalid_token"), "{body}");
+
     // Public mint absent by construction: 404 with and without a key.
     for bearer in [Some(key), None] {
         let (status, _) = tls_request(
@@ -634,6 +752,24 @@ async fn lan_tls_end_to_end_keys_only() {
         )
         .await;
         assert_eq!(status, 404, "admin settings must be absent on LAN");
+    }
+
+    // Terminal register/revoke absent too, even presenting the
+    // install secret as the admin factor: operator authority over
+    // devices is not a LAN route at any credential strength.
+    for path in ["/api/v1/terminals", "/api/v1/terminals/pos-1/revoke"] {
+        let (status, _) = tls_request(
+            port,
+            &cert,
+            "POST",
+            path,
+            &host,
+            Some(key),
+            &[("X-Admin-Key", fx.secret.as_str())],
+            Some("{}"),
+        )
+        .await;
+        assert_eq!(status, 404, "terminal admin {path} must be absent on LAN");
     }
 
     // No public health route.
@@ -764,8 +900,11 @@ async fn lan_failure_bucket_throttles_probing_over_tls() {
         .await;
         assert_eq!(status, 401, "probe {i} is an auth failure, not yet shed");
     }
-    // 21st probe: failure bucket exhausted, shed pre-auth.
-    let (status, body) = tls_request(
+    // 21st probe: failure bucket exhausted, shed pre-auth. The
+    // rotated X-Forwarded-For above minted no fresh bucket (the
+    // socket peer is the only key), and the shed carries a
+    // Retry-After the recipes honour.
+    let (status, headers, body) = tls_request_full(
         port,
         &cert,
         "GET",
@@ -775,20 +914,45 @@ async fn lan_failure_bucket_throttles_probing_over_tls() {
         &[("X-Forwarded-For", "198.51.100.9")],
         None,
     )
-    .await;
+    .await
+    .unwrap();
     assert_eq!(status, 429, "{body}");
     assert!(body.contains("rate_limited"), "{body}");
+    let retry_after: u64 = headers
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("retry-after")
+                .then(|| value.trim().parse().ok())?
+        })
+        .unwrap_or_else(|| panic!("429 must carry Retry-After, headers: {headers}"));
+    assert!(retry_after > 0, "Retry-After must be positive: {headers}");
 
     handle.stop_async().await;
-    crate::await_audit_writers().await;
-    let db = fx.api_db.lock().await;
-    let rows: i64 = db
-        .query_row(
-            "SELECT COUNT(*) FROM audit_log WHERE action = ?1 AND details LIKE ?2",
-            rusqlite::params!["local_api.lan_security", "%auth_failure%"],
-            |row| row.get(0),
-        )
-        .unwrap();
+    // Poll for the audit row itself rather than
+    // `await_audit_writers`: that barrier waits on a process-global
+    // writer counter, and writers belonging to sibling tests whose
+    // runtimes have already shut down never decrement it (their
+    // tasks are aborted mid-await), so under plain `cargo test`
+    // the barrier spins forever on other tests' leaks. The row is
+    // the fact under proof; poll it with a deadline.
+    let mut rows = 0_i64;
+    for _ in 0..100 {
+        {
+            let db = fx.api_db.lock().await;
+            rows = db
+                .query_row(
+                    "SELECT COUNT(*) FROM audit_log WHERE action = ?1 AND details LIKE ?2",
+                    rusqlite::params!["local_api.lan_security", "%auth_failure%"],
+                    |row| row.get(0),
+                )
+                .unwrap();
+        }
+        if rows >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert!(rows >= 1, "auth-failure burst audited, got {rows} rows");
 }
 
@@ -1173,14 +1337,49 @@ impl kasirmu_api::lan_tier::LanTierProvider for FlippingTier {
     }
 }
 
-/// ADR-88 D10 over the real TLS surface: Pro write passes the
-/// tier gate, Plus read continues while the grantable write
-/// refuses 403 naming Pro, lapse to free refuses reads too — all
-/// on ONE listener, flipping only the provider's answer.
+/// ADR-88 D10 over the real TLS surface, with a REAL grantable
+/// write (inventory-sync stock adjust against a seeded product):
+/// Pro write lands 200, Plus read continues while the write
+/// refuses 403 naming Pro, lapse to free refuses reads too,
+/// re-upgrade resumes — all on ONE listener, flipping only the
+/// provider's answer. The quantities prove the refused writes
+/// were shed before the handler, not applied then reported.
 #[tokio::test]
 async fn tier_downgrade_and_lapse_apply_without_restart() {
     use kasirmu_api::lan_tier::LanTierAccess;
     let fx = fixture("kasirmu-local-api-lan-tier").await;
+    // A product the inventory-sync key may adjust (the ADR-87 E2E
+    // seed shape: per-location stock and the legacy aggregate
+    // agreeing at 10).
+    {
+        let db = fx.api_db.lock().await;
+        db.execute(
+            "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id)
+             VALUES ('prod-lan', 'LAN-001', 'LAN Widget', 100000, 'IDR', 'default')",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO inventory_locations (id, name, type, is_active)
+             VALUES (?1, 'Main Store', 'store', 1)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, is_active = 1",
+            rusqlite::params![kasirmu_core::CANONICAL_DEFAULT_LOCATION_UUID],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO stock_summary (item_id, location_id, qty, updated_at)
+             VALUES ('prod-lan', ?1, 10, '2026-12-29T00:00:00.000Z')",
+            rusqlite::params![kasirmu_core::CANONICAL_DEFAULT_LOCATION_UUID],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO inventory (product_id, qty) VALUES ('prod-lan', 10)",
+            [],
+        )
+        .unwrap();
+    }
+    let inventory_key = create_key_on_global(&fx, "inventory-lan", STORE_ID, "inventory-sync");
+
     let tier = Arc::new(FlippingTier(std::sync::atomic::AtomicU8::new(2)));
     let lan = fx
         .lan_future_with_tier(tier.clone() as Arc<dyn kasirmu_api::lan_tier::LanTierProvider>)
@@ -1197,11 +1396,11 @@ async fn tier_downgrade_and_lapse_apply_without_restart() {
                 port,
                 &pem,
                 "PATCH",
-                "/api/v1/products/prod-1/stock",
+                "/api/v1/products/LAN-001/stock",
                 &host,
                 Some(&key),
                 &[],
-                Some(r#"{"quantity":1}"#),
+                Some(r#"{"delta":1}"#),
             )
             .await
         }
@@ -1226,37 +1425,45 @@ async fn tier_downgrade_and_lapse_apply_without_restart() {
         }
     };
 
-    // Pro: read ok; the grantable write passes the TIER gate
-    // (the accounting key's missing inventory scope may still
-    // refuse downstream — never with the tier error).
+    // Pro: read ok and the grantable write LANDS (10 -> 11), no
+    // admin factor presented — scope plus tier is the authority.
     let (status, _) = read(&lan, &host, &fx.accounting_key).await;
     assert_eq!(status, 200, "Pro read");
-    let (_, body) = write(&lan, &host, &fx.accounting_key).await;
-    assert!(
-        !body.contains("lan_tier_required"),
-        "Pro write must not tier-refuse: {body}"
-    );
+    let (status, body) = write(&lan, &host, &inventory_key).await;
+    assert_eq!(status, 200, "Pro write lands: {body}");
+    assert!(body.contains(r#""new_qty":11"#), "{body}");
 
     // Downgrade to Plus on the same listener: read continues,
     // grantable write refuses 403 naming the Pro remedy.
     tier.set(LanTierAccess::Read);
     let (status, _) = read(&lan, &host, &fx.accounting_key).await;
     assert_eq!(status, 200, "Plus read continues");
-    let (status, body) = write(&lan, &host, &fx.accounting_key).await;
+    let (status, body) = write(&lan, &host, &inventory_key).await;
     assert_eq!(status, 403, "Plus write refuses: {body}");
     assert!(body.contains("lan_tier_required"), "{body}");
     assert!(body.contains("Pro"), "remedy named: {body}");
 
-    // Lapse to free: the listener refuses reads as well.
+    // Lapse to free: the listener refuses reads and writes alike.
     tier.set(LanTierAccess::NoAccess);
     let (status, body) = read(&lan, &host, &fx.accounting_key).await;
     assert_eq!(status, 403, "free read refuses: {body}");
+    assert!(body.contains("lan_tier_required"), "{body}");
     assert!(body.contains("paid plan"), "remedy named: {body}");
+    let (status, body) = write(&lan, &host, &inventory_key).await;
+    assert_eq!(status, 403, "free write refuses: {body}");
+    assert!(body.contains("lan_tier_required"), "{body}");
 
-    // Upgrade back: service resumes, still no restart.
+    // Upgrade back: service resumes, still no restart — and the
+    // write lands at 12, proving neither refused write applied.
     tier.set(LanTierAccess::ReadWrite);
     let (status, _) = read(&lan, &host, &fx.accounting_key).await;
     assert_eq!(status, 200, "re-upgrade resumes");
+    let (status, body) = write(&lan, &host, &inventory_key).await;
+    assert_eq!(status, 200, "re-upgrade write lands: {body}");
+    assert!(
+        body.contains(r#""previous_qty":11"#) && body.contains(r#""new_qty":12"#),
+        "refused writes must not have applied: {body}"
+    );
     lan.stop_async().await;
 }
 
@@ -1297,4 +1504,535 @@ async fn summary_flusher_emits_without_a_next_request() {
     assert_eq!(events[0].kind, "auth_failure_summary");
     assert_eq!(events[0].count, 2, "both folded failures counted");
     assert_eq!(events[0].peer_ip.as_deref(), Some("192.168.1.99"));
+}
+
+// ── ADR-88 Slice 8: rotation, store switch, documented recipes ──────
+
+/// Certificate rotation re-pairing over real TLS (D3): rotate the
+/// identity and restart through the `LocalApiServers` seam the
+/// desktop lifecycle drives (the Settings confirm/audit door
+/// itself is desktop-owned and not exercised here). The old PEM
+/// must fail TLS verification against the restarted listener —
+/// that breakage is the point — the new PEM serves, and the
+/// fingerprint the operator compares has changed.
+#[tokio::test]
+async fn cert_rotation_breaks_old_pem_and_serves_new_pem() {
+    let fx = fixture("kasirmu-local-api-lan-rotate").await;
+    let mut servers = LocalApiServers {
+        loopback: None,
+        lan: Some(fx.lan_future().await.unwrap()),
+    };
+    let (old_pem, old_fingerprint) = {
+        let lan = servers.lan.as_ref().unwrap();
+        (lan.cert_pem.clone(), lan.fingerprint_sha256.clone())
+    };
+    let lan = servers.lan.as_ref().unwrap();
+    let (status, _) = tls_request(
+        lan.port,
+        &old_pem,
+        "GET",
+        "/api/v1/sales",
+        &format!("kasirmu.local:{}", lan.port),
+        Some(&fx.accounting_key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "paired PEM serves before rotation");
+
+    // Rotate inside the restart future: `restart_lan` stops the
+    // old listener before polling it, so no request can meet a
+    // half-rotated identity — the desktop rotate sequence's shape.
+    let db = fx.api_db.clone();
+    let db_path = fx.api_path.clone();
+    let image_dir = fx.dir.join("images");
+    let secret = fx.secret.clone();
+    let audit = fx.audit();
+    let global_path = fx.global_path.clone();
+    servers
+        .restart_lan(
+            async move {
+                {
+                    let global =
+                        rusqlite::Connection::open(&global_path).map_err(|e| e.to_string())?;
+                    global
+                        .busy_timeout(std::time::Duration::from_secs(5))
+                        .map_err(|e| e.to_string())?;
+                    crate::tls_identity::rotate_identity(&global, ip(LAN_BIND))
+                        .map_err(|e| e.to_string())?;
+                }
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                start_lan_on_listener(
+                    db,
+                    db_path,
+                    image_dir,
+                    secret,
+                    audit,
+                    ApiKeyMount::new(global_path, STORE_ID),
+                    LanConfig {
+                        bind: ip(LAN_BIND),
+                        port: DEFAULT_LAN_PORT,
+                    },
+                    paid_tier(),
+                    listener,
+                )
+                .await
+            },
+            None::<std::future::Ready<Result<LanApiHandle, String>>>,
+        )
+        .await
+        .unwrap();
+
+    let lan = servers.lan.as_ref().expect("rotated listener running");
+    assert_ne!(
+        lan.fingerprint_sha256, old_fingerprint,
+        "rotation presents a new fingerprint to compare in Settings"
+    );
+    assert_ne!(lan.cert_pem, old_pem, "rotation presents a new PEM");
+    let host = format!("kasirmu.local:{}", lan.port);
+
+    // The previously paired PEM no longer verifies: the client
+    // must re-pair, never click past.
+    let old_attempt = tls_request_full(
+        lan.port,
+        &old_pem,
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(&fx.accounting_key),
+        &[],
+        None,
+    )
+    .await;
+    assert!(
+        old_attempt.is_err(),
+        "old PEM must fail TLS verification after rotation, got: {old_attempt:?}"
+    );
+
+    // The new PEM serves the same key (rotation is identity-only;
+    // keys are the install-secret rotation's subject, not this).
+    let (status, body) = tls_request(
+        lan.port,
+        &lan.cert_pem.clone(),
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(&fx.accounting_key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("sale-lan-1"), "{body}");
+
+    servers.stop_all_async().await;
+}
+
+/// Store switch over real TLS (D8 lifecycle): restart both
+/// listeners onto store B through `LocalApiServers::restart_all`
+/// — the manager seam the desktop store-switch drives; the
+/// desktop wiring that decides to call it is not exercised here.
+/// Afterwards the LAN mount serves B: a key bound to A refuses
+/// `invalid_token` (no store oracle) and B's key reads B's sale.
+#[tokio::test]
+async fn store_switch_restart_serves_new_store_only() {
+    const STORE_B: &str = "store-b";
+    let fx = fixture("kasirmu-local-api-lan-store-switch").await;
+
+    // Store B exists in the global registry, has its own real
+    // store DB file with its own sale, and its own accounting key.
+    {
+        let global = rusqlite::Connection::open(&fx.global_path).unwrap();
+        global
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        global
+            .execute(
+                "INSERT INTO locations (id, name, timezone, is_primary)
+                 VALUES (?1, 'Store B', '+07:00', 0)",
+                rusqlite::params![STORE_B],
+            )
+            .unwrap();
+    }
+    let key_b = create_key_on_global(&fx, "accounting-lan-b", STORE_B, "accounting");
+    let manager =
+        platform_core::StoreDatabaseManager::new(fx.dir.clone(), kasirmu_core::migrations::ALL);
+    let (db_b, path_b) = open_api_store_connection(&manager, STORE_B).unwrap();
+    {
+        let db = db_b.lock().await;
+        db.execute("UPDATE locations SET is_primary = 0", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO locations (id, name, timezone, is_primary)
+             VALUES ('default', 'Store B Main', '+07:00', 1)
+             ON CONFLICT(id) DO UPDATE SET timezone = excluded.timezone, is_primary = 1",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sales (id, total_minor, currency, line_count, status, payment_method,
+                                tendered_minor, discount_percent, discount_label, user_id,
+                                created_at, updated_at, subtotal_minor, tax_total_minor,
+                                customer_id, version, tenant_id, tip_minor, service_charge_minor)
+             VALUES ('sale-lan-b', 75000, 'IDR', 1, 'completed', 'cash', 75000, 0, NULL,
+                     'cashier-1', '2026-12-29T01:00:00.000Z', '2026-12-29T01:00:00.000Z',
+                     75000, 0, NULL, 1, 'default', 0, 0)",
+            [],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency,
+                                     line_position, tax_minor, tenant_id)
+             VALUES ('sale-lan-b-line', 'sale-lan-b', 'LAN-001', 1, 75000, 75000, 'IDR', 1, 0,
+                     'default')",
+            [],
+        )
+        .unwrap();
+    }
+    let audit_b: Option<Arc<dyn kasirmu_api::api_audit::AuditSink>> = Some(Arc::new(
+        StoreAuditSink::new(db_b.clone(), STORE_B.to_string()),
+    ));
+
+    let mut servers = LocalApiServers {
+        loopback: Some(fx.loopback_future().await.unwrap()),
+        lan: Some(fx.lan_future().await.unwrap()),
+    };
+    {
+        let lan = servers.lan.as_ref().unwrap();
+        assert_eq!(lan.store_id, STORE_ID);
+        let (status, body) = tls_request(
+            lan.port,
+            &lan.cert_pem.clone(),
+            "GET",
+            "/api/v1/sales",
+            &format!("kasirmu.local:{}", lan.port),
+            Some(&fx.accounting_key),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("sale-lan-1"), "{body}");
+    }
+
+    // The switch: both listeners restart onto store B. The
+    // futures are built unpolled, exactly as the desktop
+    // lifecycle hands them over.
+    let loopback_b = {
+        let db = db_b.clone();
+        let path = path_b.clone();
+        let image_dir = fx.dir.join("images");
+        let secret = fx.secret.clone();
+        let audit = audit_b.clone();
+        let global_path = fx.global_path.clone();
+        async move {
+            start_with_audit_and_keys(
+                db,
+                path,
+                image_dir,
+                secret,
+                0,
+                audit,
+                ApiKeyMount::new(global_path, STORE_B),
+            )
+            .await
+            .map(Some)
+        }
+    };
+    let lan_b = {
+        let db = db_b.clone();
+        let image_dir = fx.dir.join("images");
+        let secret = fx.secret.clone();
+        let global_path = fx.global_path.clone();
+        async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| e.to_string())?;
+            start_lan_on_listener(
+                db,
+                path_b,
+                image_dir,
+                secret,
+                audit_b,
+                ApiKeyMount::new(global_path, STORE_B),
+                LanConfig {
+                    bind: ip(LAN_BIND),
+                    port: DEFAULT_LAN_PORT,
+                },
+                paid_tier(),
+                listener,
+            )
+            .await
+            .map(Some)
+        }
+    };
+    servers.restart_all(loopback_b, lan_b).await.unwrap();
+
+    // New loopback answers; LAN now serves store B only.
+    let loopback = servers.loopback.as_ref().expect("loopback restarted");
+    let client = reqwest::Client::new();
+    assert_eq!(
+        client
+            .get(format!("{}/health", loopback.base_url))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200,
+        "store B loopback up after switch"
+    );
+    let lan = servers.lan.as_ref().expect("LAN restarted");
+    assert_eq!(lan.store_id, STORE_B);
+    let host = format!("kasirmu.local:{}", lan.port);
+    let cert = lan.cert_pem.clone();
+
+    let (status, body) = tls_request(
+        lan.port,
+        &cert,
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(&fx.accounting_key),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "old store's key refused: {body}");
+    assert!(body.contains("invalid_token"), "{body}");
+
+    let (status, body) = tls_request(
+        lan.port,
+        &cert,
+        "GET",
+        "/api/v1/sales",
+        &host,
+        Some(&key_b),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("sale-lan-b"), "serves B's sale: {body}");
+    assert!(!body.contains("sale-lan-1"), "not A's sale: {body}");
+
+    servers.stop_all_async().await;
+}
+
+/// Extract one fenced block from EXTENDING §7.8, verbatim: the
+/// first `lang` block of the section (the openssl fingerprint
+/// check), or of its Recipes part when `after_recipes` (the curl
+/// and Python recipes). The docs are the source under test — a
+/// recipe edit that breaks against the real mount fails here,
+/// not on an integrator's host.
+fn extending_7_8_block(lang: &str, after_recipes: bool) -> String {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/guides/developer/EXTENDING.md");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("EXTENDING.md must exist at {}: {e}", path.display()));
+    let section = text
+        .split("### 7.8")
+        .nth(1)
+        .expect("EXTENDING has a §7.8 LAN section");
+    let section = section.split("\n## 8.").next().unwrap_or(section);
+    let scope = if after_recipes {
+        section
+            .split("**Recipes.**")
+            .nth(1)
+            .expect("§7.8 has a Recipes part")
+    } else {
+        section
+    };
+    let fence = format!("```{lang}\n");
+    let start = scope
+        .find(&fence)
+        .unwrap_or_else(|| panic!("§7.8 has a {lang} block"))
+        + fence.len();
+    let rest = &scope[start..];
+    let end = rest.find("\n```").expect("fenced block closes");
+    rest[..end].to_string()
+}
+
+/// Run one extracted recipe as a subprocess off the async runtime
+/// (a blocking wait on the test thread would starve the very
+/// listener under test), returning success + stdout + stderr.
+async fn run_recipe(
+    program: &str,
+    args: Vec<String>,
+    cwd: PathBuf,
+    envs: Vec<(String, String)>,
+) -> (bool, String, String) {
+    let program = program.to_string();
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(&program)
+                .args(&args)
+                .current_dir(&cwd)
+                .envs(envs)
+                .output()
+        }),
+    )
+    .await
+    .expect("recipe finishes within 30s")
+    .expect("recipe task joins")
+    .expect("recipe program spawns");
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// The EXTENDING §7.8 recipes, extracted verbatim and run as an
+/// integrator runs them, against the production [`start_lan`]
+/// entry bound to this machine's real private address (the
+/// `suggested_bind` prefill, confirmed here as an operator would
+/// confirm it). The only pointing is the recipes' own env knobs
+/// (`KASIR_LAN_BASE` / `KASIR_LAN_PEM` / `KASIR_KEY`) plus the
+/// working directory holding `kasirmu-lan.pem` for the openssl
+/// fingerprint check. Skips — loudly, by eprintln — only where
+/// the machine has no private default-route address or lacks
+/// bash/curl/python3/openssl; on a shop-network-shaped host this
+/// is the pairing path end to end.
+#[tokio::test]
+async fn extending_7_8_recipes_run_verbatim_against_real_lan_bind() {
+    let Some(bind) = suggested_bind() else {
+        eprintln!("no private default-route address; skipping §7.8 recipe run");
+        return;
+    };
+    for (tool, arg) in [
+        ("bash", "--version"),
+        ("curl", "--version"),
+        ("python3", "--version"),
+        ("openssl", "version"),
+    ] {
+        let probe =
+            tokio::task::spawn_blocking(move || std::process::Command::new(tool).arg(arg).output())
+                .await
+                .unwrap();
+        match probe {
+            Ok(output) if output.status.success() => {}
+            _ => {
+                eprintln!("{tool} unavailable; skipping §7.8 recipe run");
+                return;
+            }
+        }
+    }
+
+    let fx = fixture("kasirmu-local-api-lan-recipes").await;
+    // Production entry, exact private bind; an ephemeral port
+    // stands in for the operator's 3100 (probed free, retried —
+    // the probe/drop/bind race is the only concession).
+    let mut handle = None;
+    let mut last_error = String::new();
+    for _ in 0..3 {
+        let probe = std::net::TcpListener::bind((bind, 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+        match start_lan(
+            fx.api_db.clone(),
+            fx.api_path.clone(),
+            fx.dir.join("images"),
+            fx.secret.clone(),
+            fx.audit(),
+            ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
+            LanConfig { bind, port },
+            paid_tier(),
+        )
+        .await
+        {
+            Ok(started) => {
+                handle = Some(started);
+                break;
+            }
+            Err(error) => last_error = error,
+        }
+    }
+    let handle = handle.unwrap_or_else(|| panic!("start_lan on {bind}: {last_error}"));
+    assert_eq!(handle.bind, bind);
+
+    let recipe_dir = fx.dir.join("recipe");
+    std::fs::create_dir_all(&recipe_dir).unwrap();
+    let pem_path = recipe_dir.join("kasirmu-lan.pem");
+    std::fs::write(&pem_path, &handle.cert_pem).unwrap();
+    let envs = vec![
+        ("KASIR_KEY".to_string(), fx.accounting_key.clone()),
+        ("KASIR_LAN_BASE".to_string(), handle.base_url.clone()),
+        (
+            "KASIR_LAN_PEM".to_string(),
+            pem_path.to_string_lossy().into_owned(),
+        ),
+    ];
+
+    // Pairing check first, as documented: openssl fingerprint of
+    // the exported PEM, compared with the Settings fingerprint.
+    let openssl_block = extending_7_8_block("bash", false);
+    assert!(
+        openssl_block.contains("openssl x509"),
+        "first §7.8 bash block is the fingerprint check: {openssl_block}"
+    );
+    let (ok, stdout, stderr) = run_recipe(
+        "bash",
+        vec!["-c".to_string(), openssl_block],
+        recipe_dir.clone(),
+        envs.clone(),
+    )
+    .await;
+
+    // curl recipe verbatim (env-pointed): --cacert verification
+    // against the paired PEM, headers shown, sale read back.
+    let curl_block = extending_7_8_block("bash", true);
+    assert!(
+        curl_block.contains("--cacert"),
+        "curl recipe pins --cacert: {curl_block}"
+    );
+    let (curl_ok, curl_stdout, curl_stderr) = run_recipe(
+        "bash",
+        vec!["-c".to_string(), curl_block],
+        recipe_dir.clone(),
+        envs.clone(),
+    )
+    .await;
+
+    // Python recipe verbatim, saved and run as a file: ssl
+    // cafile verification, hostname check on, one seeded sale in
+    // the recipe's watermark window.
+    let python_block = extending_7_8_block("python", true);
+    assert!(
+        python_block.contains("cafile=PEM"),
+        "python recipe pins cafile: {python_block}"
+    );
+    std::fs::write(recipe_dir.join("lan_recipe.py"), &python_block).unwrap();
+    let (python_ok, python_stdout, python_stderr) = run_recipe(
+        "python3",
+        vec!["lan_recipe.py".to_string()],
+        recipe_dir.clone(),
+        envs,
+    )
+    .await;
+
+    let fingerprint = handle.fingerprint.clone();
+    handle.stop_async().await;
+
+    assert!(ok, "openssl fingerprint check failed: {stderr}");
+    assert!(
+        stdout.contains(&fingerprint),
+        "openssl fingerprint must match Settings ({fingerprint}): {stdout}"
+    );
+    assert!(
+        python_ok,
+        "python recipe failed: {python_stderr}\n{python_stdout}"
+    );
+    assert!(curl_ok, "curl recipe failed: {curl_stderr}\n{curl_stdout}");
+    assert!(
+        curl_stdout.contains(" 200") && curl_stdout.contains("sale-lan-1"),
+        "curl recipe reads the seeded sale over verified TLS: {curl_stdout}"
+    );
+    assert_eq!(
+        python_stdout.trim(),
+        "1 sales; has_more: False",
+        "python recipe reads the seeded sale over verified TLS"
+    );
 }
