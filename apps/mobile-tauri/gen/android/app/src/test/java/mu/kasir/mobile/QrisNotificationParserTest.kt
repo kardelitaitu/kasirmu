@@ -575,6 +575,53 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun outgoingAuxiliarySubjectFormsNeverParseAsPayment() {
+        // The reject phrases anchor anda/kamu to telah/berhasil or
+        // the bare verb, so auxiliary forms -- sudah, telah berhasil,
+        // baru saja, and the common bank phrasing telah melakukan
+        // pembayaran/transfer -- matched none of them, named no ke
+        // destination, and read as money arriving: a pending sale of
+        // the same amount could auto-confirm against money the owner
+        // just paid out.
+        for ((pkg, text) in listOf(
+            "com.bca" to "Anda sudah membayar Rp 50.000. Transaksi berhasil.",
+            "id.dana" to "Kamu sudah kirim Rp 50.000, transfer berhasil",
+            "com.bca" to "Anda telah melakukan pembayaran Rp 50.000 berhasil",
+            "id.dana" to "Kamu telah melakukan transfer Rp 50.000 berhasil",
+            "com.bca" to "Anda telah berhasil membayar Rp 50.000",
+            "id.dana" to "Anda melakukan pembayaran QRIS Rp 50.000 berhasil",
+            "id.dana" to "Kamu baru saja membayar Rp 50.000, pembayaran berhasil",
+            "com.bca" to "Anda sudah mentransfer Rp 50.000, transaksi berhasil",
+            "id.dana" to "Kamu sudah berhasil mengirim Rp 50.000, pembayaran berhasil"
+        )) {
+            assertNull(QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // Payer-subject and owner-receiving incoming text still
+        // parses: the pattern is anchored on anda/kamu plus an
+        // outgoing verb, not on the auxiliary alone.
+        for (text in listOf(
+            "BUDI membayar Rp 50.000, dana masuk diterima",
+            "Anda menerima pembayaran Rp 50.000 berhasil",
+            "Saldo masuk Rp 50.000, anda sudah menerima pembayaran",
+            "Pembayaran Rp 50.000 dari BUDI sudah masuk ke akun kamu"
+        )) {
+            val incoming = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(incoming)
+            assertEquals(50000L, incoming!!.amountMinor)
+        }
+    }
+
+    @Test
     fun promoOfferPushesNeverParseAsPayment() {
         // Promo/offer pushes from a real payment app carry the same
         // "qris"/"pembayaran" keywords and an Rp figure, but no money

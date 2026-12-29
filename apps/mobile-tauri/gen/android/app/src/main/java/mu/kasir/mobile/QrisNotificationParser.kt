@@ -20,10 +20,10 @@ data class ParsedQrisPayment(
  * same package allowlist and reject phrasing (non-settled, negated, promo,
  * and plain outgoing forms), but exact case-sensitive package matching,
  * abbreviated-amount refusal, wallet top-up refusal,
- * outgoing ke-direction refusal, and outgoing spend refusal
+ * outgoing ke-direction refusal, outgoing spend refusal
  * (bill payment, belanja, withdraw/cash out, isi ulang,
- * cicilan/angsuran) that the Rust parser does not
- * yet implement. This listener path is the live auto-confirm
+ * cicilan/angsuran), and outgoing auxiliary-subject refusal
+ * that the Rust parser does not yet implement. This listener path is the live auto-confirm
  * surface, so it must not be relaxed to the Rust twin's current rules.
  */
 object QrisNotificationParser {
@@ -306,6 +306,35 @@ object QrisNotificationParser {
             """kartu\s+kredit)\b"""
     )
 
+    // Outgoing subject with an auxiliary the reject phrases do not
+    // spell: REJECT_KEYWORDS anchors anda/kamu to telah/berhasil or
+    // the bare verb ("anda telah membayar", "anda berhasil
+    // membayar", "anda membayar"), so "Anda sudah membayar
+    // Rp 50.000. Transaksi berhasil.", "Anda telah berhasil
+    // membayar ..." and the very common bank phrasing "Anda telah
+    // melakukan pembayaran Rp 50.000 berhasil" matched no reject
+    // phrase, named no ke destination for OUTGOING_DIRECTION_REGEX,
+    // and read as money arriving -- auto-confirming a pending sale
+    // against money the owner just paid out. The subject stays
+    // anchored on anda/kamu and the verb must follow the auxiliary
+    // chain immediately, so payer-subject incoming text ("BUDI
+    // membayar ..., dana masuk") and owner-receiving text ("anda
+    // sudah menerima pembayaran", "sudah masuk ke akun kamu")
+    // still parse; passive forms (dibayar/dikirim) are excluded
+    // because they describe money arriving. A pattern, not
+    // REJECT_KEYWORDS entries, for the same parity reason as
+    // TOP_UP_REGEX: that list is graded phrase for phrase against
+    // the Rust twin, which does not yet refuse these forms.
+    // Refusing is fail-safe -- a settled payment whose text also
+    // carries one of these forms falls back to manual confirmation.
+    private val OUTGOING_SUBJECT_REGEX = Regex(
+        """\b(?:anda|kamu)\s+""" +
+            """(?:(?:telah|sudah|baru\s+saja|berhasil)\s+){0,2}""" +
+            """(?:melakukan\s+(?:pembayaran|transfer|pengiriman)|""" +
+            """membayar(?:kan)?|bayar|mengirim(?:kan)?|kirim(?:kan)?|""" +
+            """mentransfer|transfer(?!\s+masuk))\b"""
+    )
+
     /**
      * Returns null if the package is not an exact known bank/e-wallet
      * package (payment keywords alone are never sufficient: any app can
@@ -345,6 +374,7 @@ object QrisNotificationParser {
         if (TOP_UP_REGEX.containsMatchIn(lowerContent)) return null
         if (OUTGOING_DIRECTION_REGEX.containsMatchIn(lowerContent)) return null
         if (OUTGOING_SPEND_REGEX.containsMatchIn(lowerContent)) return null
+        if (OUTGOING_SUBJECT_REGEX.containsMatchIn(lowerContent)) return null
 
         val amountMinor = extractAmount(content) ?: return null
         if (amountMinor <= 0) return null
