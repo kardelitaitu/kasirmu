@@ -41,6 +41,41 @@
 //! - the cart round-trips through serde unchanged, so no stored
 //!   field (discount percent/label, fixed discount, course, note,
 //!   modifiers, line identity) is silently dropped or rewritten.
+//!
+//! Raw-fidelity oracle (added 2026-12-29): the money oracle above
+//! derives its expectations from the *stored* fields, so it cannot
+//! see a first-parse regression that drops, defaults, or remaps a
+//! declared value — the stored cart would be self-consistent and
+//! round-trip cleanly while no longer being the cart that was
+//! persisted. The input is therefore also re-parsed as a raw
+//! `serde_json::Value` and every declared field is checked against
+//! the stored cart: identity (any UUID spelling the parser accepts
+//! — hyphenated, simple, braced, URN, any case — must name the
+//! stored id), currency (three ASCII letters, stored uppercased),
+//! line count and order, per-line id/sku (stored trimmed,
+//! non-empty)/qty/prices/optionals, and the discount triple with
+//! its absent-field defaults (percent 0, label none, fixed 0;
+//! explicit `null` for percent/fixed is refused by production, so
+//! an accepted cart never carries it). Both serde shapes are
+//! covered: the derive also accepts the sequence form
+//! (`[id, currency, lines, …]`, likewise per line and per `Money`,
+//! trailing defaulted fields omissible), so raw fields are read by
+//! name from objects and by position from arrays.
+//!
+//! Deliberately NOT asserted, because production does not claim
+//! them (flagged for the coordinator, not invented here): unknown
+//! fields are accepted and dropped at every level — there is no
+//! `deny_unknown_fields` on `Cart`/`CartLine`/`Money`, so a lying
+//! `total`/`tax_total` field is silently ignored (harmless for
+//! money, which is always recomputed, but a forward-compatibility
+//! ambiguity); the oracle pins only that unknown fields do not
+//! survive re-serialisation. Duplicate line ids and duplicate SKUs
+//! are preserved, never merged or refused. Course, coursing
+//! status, note, and modifiers are stored verbatim — the setter
+//! normalisation (`drinks` → `beverage`, trimming, lowercasing,
+//! empty-clears) is bypassed by deserialization, and
+//! `modifiers_json` is not validated as JSON. Any three ASCII
+//! letters are a currency, ISO-4217 or not.
 
 #![no_main]
 
@@ -111,6 +146,290 @@ fn expected_cart_minor(cart: &Cart) -> (Option<i64>, Option<i64>) {
     )
 }
 
+/// One raw field of an accepted cart/line/money value: by name from
+/// the object form, by declaration position from the sequence form
+/// the derive also accepts. `None` means absent (only defaulted or
+/// optional fields may be absent in an accepted cart).
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn raw_field<'a>(
+    value: &'a serde_json::Value,
+    name: &str,
+    index: usize,
+) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map.get(name),
+        serde_json::Value::Array(seq) => seq.get(index),
+        other => panic!("accepted cart field container is not object/array: {other}"),
+    }
+}
+
+/// Raw integer field of an accepted cart: present, a JSON integer,
+/// and inside `i64` (a float or out-of-range spelling is refused by
+/// production, so it cannot appear here).
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn raw_i64(value: &serde_json::Value, name: &str, index: usize) -> i64 {
+    raw_field(value, name, index)
+        .unwrap_or_else(|| panic!("accepted cart is missing raw field {name}"))
+        .as_i64()
+        .unwrap_or_else(|| panic!("accepted cart raw field {name} is not an i64"))
+}
+
+/// Raw optional-string field: absent or `null` reads as `None`, a
+/// string is stored verbatim (no setter normalisation on this door).
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn raw_opt_str(value: &serde_json::Value, name: &str, index: usize) -> Option<String> {
+    match raw_field(value, name, index) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(raw) => Some(
+            raw.as_str()
+                .unwrap_or_else(|| panic!("accepted cart raw field {name} is not a string"))
+                .to_owned(),
+        ),
+    }
+}
+
+/// Canonical UUID digits for comparison: every spelling the UUID
+/// parser accepts (hyphenated, simple, braced, URN, any case) must
+/// name the same stored identity.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn uuid_digits(spelling: &str) -> String {
+    let lower = spelling.to_ascii_lowercase();
+    let bare = lower
+        .strip_prefix("urn:uuid:")
+        .unwrap_or(&lower)
+        .trim_start_matches('{')
+        .trim_end_matches('}');
+    let digits: String = bare.chars().filter(|c| *c != '-').collect();
+    assert!(
+        digits.len() == 32 && digits.chars().all(|c| c.is_ascii_hexdigit()),
+        "accepted cart carries a non-UUID identity spelling: {spelling:?}"
+    );
+    digits
+}
+
+/// Raw currency field: three ASCII letters, stored uppercased.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_currency_fidelity(raw: &serde_json::Value, stored: foundation::money::Currency) {
+    let spelling = raw
+        .as_str()
+        .expect("accepted cart currency is not a string");
+    assert!(
+        spelling.len() == 3 && spelling.bytes().all(|b| b.is_ascii_alphabetic()),
+        "accepted cart currency is not three ASCII letters: {spelling:?}"
+    );
+    assert_eq!(
+        spelling.to_ascii_uppercase(),
+        stored.to_string(),
+        "stored currency diverged from the declared spelling"
+    );
+}
+
+/// Raw `Money` fidelity, in either serde shape.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_money_fidelity(raw: &serde_json::Value, stored: Money) {
+    assert_eq!(
+        raw_i64(raw, "minor_units", 0),
+        stored.minor_units,
+        "stored minor_units diverged from the declared amount"
+    );
+    let currency = raw_field(raw, "currency", 1).expect("accepted money missing currency");
+    assert_currency_fidelity(currency, stored.currency);
+}
+
+/// The serialised cart must carry exactly the schema keys at every
+/// level: unknown input fields are dropped, never preserved, and no
+/// schema field is omitted from the persisted form.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn assert_serialised_keys(cart: &Cart) {
+    fn keys(value: &serde_json::Value) -> Vec<String> {
+        let mut keys: Vec<String> = value
+            .as_object()
+            .expect("serialised cart level is not an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        keys
+    }
+    let serialised = serde_json::to_value(cart).expect("cart serialises to a value");
+    assert_eq!(
+        keys(&serialised),
+        [
+            "currency",
+            "discount_label",
+            "discount_percent",
+            "fixed_discount_minor",
+            "id",
+            "lines",
+        ],
+        "serialised cart keys are not exactly the schema"
+    );
+    for line in serialised["lines"]
+        .as_array()
+        .expect("serialised lines is not an array")
+    {
+        assert_eq!(
+            keys(line),
+            [
+                "course",
+                "coursing_status",
+                "id",
+                "modifiers_json",
+                "note",
+                "overridden_price",
+                "qty",
+                "sku",
+                "unit_price",
+            ],
+            "serialised line keys are not exactly the schema"
+        );
+        assert_eq!(
+            keys(&line["unit_price"]),
+            ["currency", "minor_units"],
+            "serialised money keys are not exactly the schema"
+        );
+        if !line["overridden_price"].is_null() {
+            assert_eq!(
+                keys(&line["overridden_price"]),
+                ["currency", "minor_units"],
+                "serialised override keys are not exactly the schema"
+            );
+        }
+    }
+}
+
+/// Raw-vs-stored fidelity for an accepted cart (see module docs).
+/// Duplicate known keys never reach here — the derive refuses them
+/// (including escaped spellings of the same key) — while duplicate
+/// unknown keys collapse in the raw re-parse exactly as they are
+/// ignored by the typed parse, so no declared value can hide.
+#[cfg(feature = "kasirmu-core-fuzz")]
+fn check_raw_fidelity(input: &str, cart: &Cart) {
+    let raw: serde_json::Value =
+        serde_json::from_str(input).expect("accepted cart must re-parse as a raw JSON value");
+
+    let raw_id = raw_field(&raw, "id", 0)
+        .and_then(|v| v.as_str())
+        .expect("accepted cart id is not a string");
+    assert_eq!(
+        uuid_digits(raw_id),
+        uuid_digits(&cart.id().to_string()),
+        "stored cart id diverged from the declared identity"
+    );
+    assert_currency_fidelity(
+        raw_field(&raw, "currency", 1).expect("accepted cart missing currency"),
+        cart.currency(),
+    );
+
+    // Discount triple: absent reads as the documented default, a
+    // declared value is stored exactly (percent bounded 0..=100 by
+    // its type; a negative fixed amount is stored verbatim and
+    // only read as none by the totals).
+    let raw_percent = raw_field(&raw, "discount_percent", 3)
+        .map(|v| v.as_i64().expect("accepted discount_percent is not an i64"))
+        .unwrap_or(0);
+    assert!(
+        (0..=100).contains(&raw_percent),
+        "accepted discount_percent out of range: {raw_percent}"
+    );
+    assert_eq!(
+        raw_percent,
+        cart.discount_percent(),
+        "stored discount_percent diverged from the declared value"
+    );
+    assert_eq!(
+        raw_opt_str(&raw, "discount_label", 4).as_deref(),
+        cart.discount_label(),
+        "stored discount_label diverged from the declared value"
+    );
+    let raw_fixed = raw_field(&raw, "fixed_discount_minor", 5)
+        .map(|v| {
+            v.as_i64()
+                .expect("accepted fixed_discount_minor is not an i64")
+        })
+        .unwrap_or(0);
+    assert_eq!(
+        raw_fixed,
+        cart.fixed_discount_minor(),
+        "stored fixed_discount_minor diverged from the declared value"
+    );
+
+    let raw_lines = raw_field(&raw, "lines", 2)
+        .and_then(|v| v.as_array())
+        .expect("accepted cart lines is not an array");
+    assert_eq!(
+        raw_lines.len(),
+        cart.line_count(),
+        "stored line count diverged from the declared lines"
+    );
+    for (raw_line, line) in raw_lines.iter().zip(cart.lines()) {
+        let raw_line_id = raw_field(raw_line, "id", 0)
+            .and_then(|v| v.as_str())
+            .expect("accepted line id is not a string");
+        assert_eq!(
+            uuid_digits(raw_line_id),
+            uuid_digits(&line.id.to_string()),
+            "stored line id diverged from the declared identity"
+        );
+        let raw_sku = raw_field(raw_line, "sku", 1)
+            .and_then(|v| v.as_str())
+            .expect("accepted line sku is not a string");
+        assert_eq!(
+            raw_sku.trim(),
+            line.sku.as_str(),
+            "stored sku diverged from the declared sku"
+        );
+        assert!(
+            !line.sku.as_str().is_empty() && line.sku.as_str().trim() == line.sku.as_str(),
+            "stored sku is empty or untrimmed: {:?}",
+            line.sku.as_str()
+        );
+        assert_eq!(
+            raw_i64(raw_line, "qty", 2),
+            line.qty,
+            "stored qty diverged from the declared quantity"
+        );
+        assert_money_fidelity(
+            raw_field(raw_line, "unit_price", 3).expect("accepted line missing unit_price"),
+            line.unit_price,
+        );
+        match (
+            raw_field(raw_line, "overridden_price", 4),
+            line.overridden_price,
+        ) {
+            (None | Some(serde_json::Value::Null), None) => {}
+            (Some(raw_override), Some(stored_override)) => {
+                assert_money_fidelity(raw_override, stored_override);
+            }
+            (raw_override, stored_override) => panic!(
+                "override presence diverged: raw {raw_override:?} vs stored {stored_override:?}"
+            ),
+        }
+        assert_eq!(
+            raw_opt_str(raw_line, "course", 5),
+            line.course,
+            "stored course diverged from the declared value"
+        );
+        assert_eq!(
+            raw_opt_str(raw_line, "coursing_status", 6),
+            line.coursing_status,
+            "stored coursing_status diverged from the declared value"
+        );
+        assert_eq!(
+            raw_opt_str(raw_line, "modifiers_json", 7),
+            line.modifiers_json,
+            "stored modifiers_json diverged from the declared value"
+        );
+        assert_eq!(
+            raw_opt_str(raw_line, "note", 8),
+            line.note,
+            "stored note diverged from the declared value"
+        );
+    }
+
+    assert_serialised_keys(cart);
+}
+
 #[cfg(feature = "kasirmu-core-fuzz")]
 fn check_cart(cart: &Cart) {
     for line in cart.lines() {
@@ -160,6 +479,7 @@ fuzz_target!(|data: &[u8]| {
         // accepted cart must satisfy the exact oracle above.
         if let Ok(cart) = serde_json::from_str::<Cart>(s) {
             check_cart(&cart);
+            check_raw_fidelity(s, &cart);
         }
     }
 });
