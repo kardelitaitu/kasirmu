@@ -3502,7 +3502,7 @@
    "path": "docs/guides/user/subscription-tiers.md",
    "class": "claims",
    "title": "Subscription Tiers — Final Decisions",
-   "lines": 966,
+   "lines": 969,
    "headings": [
     "Subscription Tiers — Final Decisions",
     "1. Lineup",
@@ -3604,7 +3604,7 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "activation add admin adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end endpoints enforce every expiry fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
+   "keywords": "add admin adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end endpoints enforce every expiry fails field grace gudang harga history jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather read resume row sales screen server sinkronisasi src staff still tenant terminal test unlimited until usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
