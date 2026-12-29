@@ -30,6 +30,8 @@ hex = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
+# ADR-89 D5 destination shape validation (webhook_destination.rs).
+url = { workspace = true }
 
 [dev-dependencies]
 reqwest = { workspace = true }

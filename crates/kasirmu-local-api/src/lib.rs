@@ -54,6 +54,7 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub mod api_key_doors;
 pub mod api_keys;
 mod audit;
+pub mod webhook_destination;
 
 #[cfg(test)]
 pub(crate) use audit::{AlwaysFails, AuditTarget};

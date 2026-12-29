@@ -3855,6 +3855,7 @@ dependencies = [
  "specta",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

@@ -184,6 +184,10 @@ notify = { version = "9", features = [] }
 windows-sys = { version = "0.101" }
 
 regex = "1"
+# ADR-89 D5 webhook destination validation: WHATWG URL parsing, whose
+# numeric-host normalisation (2130706433 -> 127.0.0.1) the destination
+# classifier relies on. Already resolved in the lock via reqwest.
+url = "2"
 mdns-sd = "0.23"
 zip = "4"
 
