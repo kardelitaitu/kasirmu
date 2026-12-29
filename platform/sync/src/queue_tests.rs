@@ -10289,3 +10289,128 @@ fn differing_product_created_redelivery_conflicts_despite_the_effect_receipt() {
     assert_eq!(landed.price.minor_units, 350);
     assert_eq!(inventory_qty(&store, "COFFEE"), 5);
 }
+
+/// Owed-erasure cell, the `customer.erased` twin of the absent-sale
+/// payment/refund cells: a tombstone consumed while this terminal
+/// had no such customer row receipts as already satisfied
+/// (`customer:<id>:erase`), but the scrub never landed here. When
+/// the row later arrives (restore, import, re-added under the same
+/// id) carrying the person's identity, a redelivery of the
+/// tombstone was suppressed by that receipt and the identity stayed
+/// forever, despite the erasure. The row itself proves whether the
+/// effect is present: an unscrubbed row (no `erased_at`, or identity
+/// fields back on a tombstone) means the scrub is still owed and
+/// the arm runs despite the receipt; a scrubbed tombstone absorbs
+/// identical and differently-stamped redeliveries benignly and
+/// keeps its original stamp.
+#[test]
+fn receipted_customer_erasure_still_scrubs_a_row_that_landed_later() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    let queue = SyncQueue::new();
+    let tombstone = |erased_at: &str| {
+        OfflineQueueItem::new(
+            "customer.erased",
+            &serde_json::json!({"customer_id": "cust-owed-1", "erased_at": erased_at}).to_string(),
+        )
+    };
+    let stamp = "2026-12-26T00:00:00.000Z";
+
+    // Consumed while absent: satisfied, and the effect receipt lands.
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tombstone(stamp))
+            .unwrap(),
+        "an absent customer must not fail the pull"
+    );
+
+    // The row lands afterwards, identity and points intact.
+    store
+        .conn()
+        .execute_batch(
+            "INSERT INTO customers (id, name, email, phone, notes, total_spent_minor,
+                                    created_at, updated_at)
+             VALUES ('cust-owed-1', 'Alice', 'alice@example.com', '+1-555-0101', 'Regular',
+                     2500, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO loyalty_accounts (id, customer_id, points, lifetime_points,
+                                           created_at, updated_at)
+             VALUES ('la-owed-1', 'cust-owed-1', 40, 90,
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+        )
+        .unwrap();
+
+    // Redelivery under a fresh item id: the scrub is still owed.
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tombstone(stamp))
+            .unwrap(),
+        "a receipted tombstone whose scrub never landed must apply, not suppress"
+    );
+    let scrubbed = store.get_customer("cust-owed-1").unwrap().unwrap();
+    assert_eq!(scrubbed.name, "Erased customer");
+    assert!(scrubbed.email.is_none() && scrubbed.phone.is_none());
+    assert_eq!(scrubbed.total_spent_minor, 2500, "the ledger is preserved");
+    let points: i64 = store
+        .conn()
+        .query_row(
+            "SELECT points FROM loyalty_accounts WHERE customer_id = 'cust-owed-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(points, 0, "the owed scrub forfeits the points balance");
+
+    // Identical and differently-stamped redeliveries against the
+    // scrubbed tombstone stay benign receipt skips, original stamp kept.
+    for again in [stamp, "2026-12-27T00:00:00.000Z"] {
+        assert!(
+            !queue
+                .apply_remote_atomic(&store, &tombstone(again))
+                .unwrap(),
+            "a scrubbed tombstone absorbs redelivery {again} benignly"
+        );
+    }
+    let erased_at: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT erased_at FROM customers WHERE id = 'cust-owed-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(erased_at.as_deref(), Some(stamp));
+
+    // Identity written back onto the tombstone (a raw writer; the
+    // update doors refuse erased rows): the scrub is owed again and
+    // the original stamp still stands.
+    store
+        .conn()
+        .execute(
+            "UPDATE customers SET name = 'Alice', email = 'alice@example.com'
+             WHERE id = 'cust-owed-1'",
+            [],
+        )
+        .unwrap();
+    assert!(
+        queue
+            .apply_remote_atomic(&store, &tombstone(stamp))
+            .unwrap(),
+        "identity back on a tombstone means the scrub is owed again"
+    );
+    let rescrubbed = store.get_customer("cust-owed-1").unwrap().unwrap();
+    assert_eq!(rescrubbed.name, "Erased customer");
+    assert!(rescrubbed.email.is_none());
+    let erased_at: Option<String> = store
+        .conn()
+        .query_row(
+            "SELECT erased_at FROM customers WHERE id = 'cust-owed-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        erased_at.as_deref(),
+        Some(stamp),
+        "the original stamp stands"
+    );
+}

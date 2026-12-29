@@ -322,6 +322,19 @@ pub(super) fn refuse_divergent_location_create(
 /// stored version with different content, Conflicts instead of
 /// being suppressed while each terminal keeps its own profile.
 ///
+/// `customer.erased` is the owed cell, twin of the absent-sale
+/// payment/refund cells: a tombstone consumed while this terminal
+/// had no such customer row receipted as already satisfied, but
+/// the scrub never landed here. If the row has since arrived
+/// carrying the person's identity, the receipt would suppress the
+/// redelivery and the identity would stay despite the erasure, so
+/// this returns `true` and the arm scrubs despite the receipt.
+/// The row proves whether the effect is present: no `erased_at`,
+/// or identity fields back on a tombstone (the scrub set
+/// `erase_customer_in_tx` clears), means still owed; a scrubbed
+/// tombstone and a still-absent row stay benign skips, and a
+/// differently-stamped redelivery keeps the original stamp.
+///
 /// finalize/void have no content to compare, only status: when a
 /// receipt already exists (consumed while the sale was absent) and
 /// the sale has since landed in a status the effect does not
@@ -470,6 +483,26 @@ pub(super) fn refuse_conflicting_redelivery(
                     field: "sku",
                 }),
             }
+        }
+        "customer.erased" if already_receipted => {
+            let Ok(payload) = serde_json::from_str::<Value>(&item.payload) else {
+                return Ok(false);
+            };
+            let Some(customer_id) = payload["customer_id"]
+                .as_str()
+                .filter(|id| !id.trim().is_empty() && id.trim() == *id)
+            else {
+                return Ok(false);
+            };
+            let scrub_owed: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM customers WHERE id = ?1 \
+                 AND (erased_at IS NULL OR name <> 'Erased customer' \
+                      OR email IS NOT NULL OR phone IS NOT NULL OR notes <> '' \
+                      OR credit_limit_minor IS NOT NULL OR loyalty_points <> 0))",
+                rusqlite::params![customer_id],
+                |row| row.get(0),
+            )?;
+            Ok(scrub_owed)
         }
         "location.created" if already_receipted => {
             if let Ok(payload) = serde_json::from_str::<LocationPayload>(&item.payload) {
