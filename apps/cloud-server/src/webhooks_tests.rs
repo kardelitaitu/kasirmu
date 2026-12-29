@@ -3666,10 +3666,14 @@ async fn stripe_charge_captured_with_refund_never_finalizes_the_full_sale() {
         let conn = state.db.lock().await;
         seed_payment(&conn, "pi_charge_refunded", "sale-charge-refunded");
     }
-    // Seeded payment row is 1000 USD.
-    for (event_id, object) in [
+    // Seeded payment row is 1000 USD. The first delivery is blocked
+    // by the net-amount gate and records refund evidence as terminal
+    // for the intent, so later deliveries for the same intent are
+    // refused as refunded before the amount gate.
+    for (event_id, expected_reason, object) in [
         (
             "evt_charge_full_refund",
+            "amount_currency_mismatch",
             serde_json::json!({
                 "id": "ch_full_refund", "payment_intent": "pi_charge_refunded",
                 "amount": 1000, "amount_captured": 1000, "captured": true,
@@ -3679,6 +3683,7 @@ async fn stripe_charge_captured_with_refund_never_finalizes_the_full_sale() {
         ),
         (
             "evt_charge_partial_refund",
+            "refunded",
             serde_json::json!({
                 "id": "ch_partial_refund", "payment_intent": "pi_charge_refunded",
                 "amount": 1000, "amount_captured": 1000, "captured": true,
@@ -3688,6 +3693,7 @@ async fn stripe_charge_captured_with_refund_never_finalizes_the_full_sale() {
         ),
         (
             "evt_charge_refunded_no_amount",
+            "refunded",
             serde_json::json!({
                 "id": "ch_refunded_no_amount", "payment_intent": "pi_charge_refunded",
                 "amount": 1000, "amount_captured": 1000, "captured": true,
@@ -3697,6 +3703,7 @@ async fn stripe_charge_captured_with_refund_never_finalizes_the_full_sale() {
         ),
         (
             "evt_charge_refund_malformed",
+            "refunded",
             serde_json::json!({
                 "id": "ch_refund_malformed", "payment_intent": "pi_charge_refunded",
                 "amount": 1000, "amount_captured": 1000, "captured": true,
@@ -3709,18 +3716,23 @@ async fn stripe_charge_captured_with_refund_never_finalizes_the_full_sale() {
             post_stripe_payment_object(&state, event_id, "charge.captured", object).await;
         assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
         assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
-        assert_eq!(json["reason"], "amount_currency_mismatch", "{event_id}");
+        assert_eq!(json["reason"], expected_reason, "{event_id}");
     }
     assert_eq!(finalize_queue_count(&state).await, 0);
 
     // An explicit zero refund is the ordinary captured charge and
-    // still finalizes.
+    // still finalizes -- on a fresh intent, since the intent above
+    // is terminally refunded.
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_charge_zero_refund", "sale-charge-zero-refund");
+    }
     let (status, json) = post_stripe_payment_object(
         &state,
         "evt_charge_zero_refund",
         "charge.captured",
         serde_json::json!({
-            "id": "ch_zero_refund", "payment_intent": "pi_charge_refunded",
+            "id": "ch_zero_refund", "payment_intent": "pi_charge_zero_refund",
             "amount": 1000, "amount_captured": 1000, "captured": true,
             "amount_refunded": 0, "refunded": false,
             "currency": "usd", "status": "succeeded",
@@ -3789,6 +3801,96 @@ async fn square_completed_payment_with_refund_never_finalizes_the_full_sale() {
     );
     let signature = square_signature(payload.as_bytes(), url, secret);
     let (status, json) = post_square_event(&state, &payload, &signature).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "accepted");
+    assert_eq!(finalize_queue_count(&state).await, 1);
+}
+
+#[tokio::test]
+async fn stripe_refund_seen_before_delayed_paid_event_never_finalizes() {
+    // Out-of-order delivery, PaymentIntent edition: a charge is
+    // captured and refunded, `charge.refunded` is processed first,
+    // and only then does the delayed `payment_intent.succeeded`
+    // arrive. A PaymentIntent object carries no refund fields, so
+    // the gross `amount_received` reads as fully kept money and the
+    // refund gate on that event alone cannot see the refund. The
+    // same holds when the first delivery is a `charge.captured`
+    // already carrying `amount_refunded` (blocked by the gate) and
+    // the gross PaymentIntent event follows. Refund evidence for a
+    // payment intent is terminal for finalizing its sale, the way a
+    // recorded Midtrans refund blocks a delayed settlement.
+    let state = test_state_with_stripe("whsec_refund_terminal");
+    {
+        let conn = state.db.lock().await;
+        seed_payment(&conn, "pi_refund_first", "sale-refund-first");
+        seed_payment(&conn, "pi_refunded_capture", "sale-refunded-capture");
+        seed_payment(&conn, "pi_unrelated_paid", "sale-unrelated-paid");
+    }
+    // Seeded payment rows are 1000 USD.
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_charge_refunded_first",
+        "charge.refunded",
+        serde_json::json!({
+            "id": "ch_refund_first", "payment_intent": "pi_refund_first",
+            "amount": 1000, "amount_captured": 1000, "captured": true,
+            "amount_refunded": 1000, "refunded": true,
+            "currency": "usd", "status": "succeeded",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_refunded_capture_first",
+        "charge.captured",
+        serde_json::json!({
+            "id": "ch_refunded_capture", "payment_intent": "pi_refunded_capture",
+            "amount": 1000, "amount_captured": 1000, "captured": true,
+            "amount_refunded": 400, "refunded": false,
+            "currency": "usd", "status": "succeeded",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json["status"], "ignored");
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // Delayed gross PaymentIntent events carry no refund fields.
+    for (event_id, payment_id) in [
+        ("evt_pi_delayed_after_refund", "pi_refund_first"),
+        ("evt_pi_delayed_after_capture", "pi_refunded_capture"),
+    ] {
+        let (status, json) = post_stripe_payment_object(
+            &state,
+            event_id,
+            "payment_intent.succeeded",
+            serde_json::json!({
+                "id": payment_id, "amount": 1000, "amount_received": 1000,
+                "currency": "usd", "status": "succeeded",
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{event_id} must be acknowledged");
+        assert_eq!(json["status"], "ignored", "{event_id} must not finalise");
+    }
+    assert_eq!(finalize_queue_count(&state).await, 0);
+
+    // An unrelated payment intent with no refund evidence still
+    // finalizes: the terminal marker is per payment, not global.
+    let (status, json) = post_stripe_payment_object(
+        &state,
+        "evt_pi_unrelated_paid",
+        "payment_intent.succeeded",
+        serde_json::json!({
+            "id": "pi_unrelated_paid", "amount": 1000, "amount_received": 1000,
+            "currency": "usd", "status": "succeeded",
+        }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["status"], "accepted");
     assert_eq!(finalize_queue_count(&state).await, 1);

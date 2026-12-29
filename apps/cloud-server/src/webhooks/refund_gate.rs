@@ -54,3 +54,47 @@ pub(super) fn square_refunded_amount(
             }),
     }
 }
+
+/// Synthetic `processed_webhooks` key marking one Stripe payment
+/// intent as refunded. The prefix cannot collide with a real Stripe
+/// event id (`evt_…`). Recorded on `charge.refunded` and on any paid
+/// event carrying refund evidence; checked before a paid event may
+/// finalize, because a delayed gross `payment_intent.succeeded`
+/// carries no refund fields of its own. A refunded payment intent
+/// cannot be paid again -- a new payment is a new intent -- so the
+/// marker never needs clearing.
+fn stripe_refund_terminal_key(payment_id: &str) -> String {
+    format!("stripe-refunded-payment:{payment_id}")
+}
+
+pub(super) async fn record_stripe_refund_terminal(
+    state: &crate::CloudServerState,
+    payment_id: &str,
+) -> Result<(), (axum::http::StatusCode, String)> {
+    super::record_event_processed(
+        state,
+        &stripe_refund_terminal_key(payment_id),
+        "stripe",
+        Some("charge.refunded"),
+    )
+    .await
+}
+
+pub(super) async fn stripe_refund_terminal_recorded(
+    state: &crate::CloudServerState,
+    payment_id: &str,
+) -> Result<bool, (axum::http::StatusCode, String)> {
+    super::event_already_processed(state, &stripe_refund_terminal_key(payment_id)).await
+}
+
+/// Acknowledgement for a paid event whose payment intent is already
+/// proved refunded: ignored, so the provider stops retrying a
+/// delivery that will never finalize.
+pub(super) fn refunded_ignore(event_id: &str, event_type: &str) -> axum::Json<serde_json::Value> {
+    axum::Json(serde_json::json!({
+        "status": "ignored",
+        "event_id": event_id,
+        "event_type": event_type,
+        "reason": "refunded",
+    }))
+}

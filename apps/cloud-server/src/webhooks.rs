@@ -718,6 +718,18 @@ async fn stripe_webhook_handler(
     let object = &event.data.object;
     let paid_status = stripe_paid_status(&event.r#type);
     let object_status = object.get("status").and_then(|v| v.as_str());
+    // A refund event is terminal for its payment intent, recorded
+    // before the ignore below: delivery order is not guaranteed, and
+    // a delayed gross `payment_intent.succeeded` carries no refund
+    // fields for the amount gate to net against. Without the marker
+    // that delayed event finalizes a sale whose money went back --
+    // the Stripe twin of a recorded Midtrans refund blocking a
+    // delayed settlement.
+    if event.r#type == "charge.refunded"
+        && let Some(payment_id) = extract_stripe_payment_id(object)
+    {
+        refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
+    }
     if paid_status.is_none() || object_status != paid_status {
         tracing::debug!(
             event_type = %event.r#type,
@@ -740,10 +752,20 @@ async fn stripe_webhook_handler(
         )
     })?;
 
-    // 8. Look up the sale (and its owner tenant) by gateway_reference,
-    //    then cross-check the event amount/currency against the payment
-    //    row we issued. A paid event for a different amount or currency
-    //    is not payment for this sale.
+    // 8. A payment intent already proved refunded never finalizes,
+    //    however clean this delayed delivery reads.
+    if refund_gate::stripe_refund_terminal_recorded(&state, &payment_id).await? {
+        tracing::warn!(
+            payment_id,
+            "stripe paid event for a refunded payment intent — not finalizing"
+        );
+        record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
+        return Ok(refund_gate::refunded_ignore(&event.id, &event.r#type));
+    }
+    // Look up the sale (and its owner tenant) by gateway_reference,
+    // then cross-check the event amount/currency against the payment
+    // row we issued. A paid event for a different amount or currency
+    // is not payment for this sale.
     let (sale_id, tenant_id, expected_minor, expected_currency) =
         lookup_sale_by_gateway_reference(&state, &payment_id).await?;
     // The paid amount is the money actually collected, never the
@@ -773,6 +795,15 @@ async fn stripe_webhook_handler(
     if event_amount != Some(expected_minor)
         || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
     {
+        // Refund evidence on this event is terminal for the payment
+        // intent even though this delivery is already blocked: a
+        // delayed gross PaymentIntent event carries no refund fields
+        // and must not finalize what this event just proved refunded.
+        // Unreadable refund state (`None`) counts as evidence; an
+        // explicit zero does not.
+        if refund_gate::stripe_refunded_amount(object) != Some(0) {
+            refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
+        }
         tracing::warn!(
             payment_id,
             sale_id,
