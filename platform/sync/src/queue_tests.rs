@@ -7637,6 +7637,93 @@ fn refund_same_id_different_total_is_a_conflict() {
     );
 }
 
+/// Same refund id and header total, DIFFERENT lines: the header probe
+/// compared only sale/total/currency, so a redelivery whose lines
+/// credit a different SKU (or claim different line money) was
+/// suppressed as a benign replay even though the stored
+/// `refund_lines` rows exist to compare against — no payload hash
+/// needed for this cell. Aggregation, not row equality (the
+/// complete_sale precedent): reordered or re-split lines aggregating
+/// to the same sale-line/SKU quantity and line money are the same
+/// refund; anything else under the minted id is divergence.
+#[test]
+fn refund_same_id_different_lines_is_a_conflict() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-refund-lines", 2);
+    deduct_one_coffee(&store);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+    let refund_with_lines = |lines: &str| {
+        OfflineQueueItem::new(
+            "refund_sale",
+            format!(
+                r#"{{"id":"refund-lines-1","sale_id":"sale-refund-lines","total_minor":1000,"currency":"USD","reason":"damaged","note":"","processed_by":"user-1","created_at":"2026-01-02T00:00:00.000Z","lines":{lines}}}"#
+            ),
+        )
+    };
+    let line = |id: &str, sku: &str, qty: i64, line_minor: i64| {
+        format!(
+            r#"{{"id":"{id}","sale_line_id":"sl-1","sku":"{sku}","qty":{qty},"unit_minor":350,"line_minor":{line_minor},"currency":"USD","created_at":"2026-01-02T00:00:00.000Z"}}"#
+        )
+    };
+
+    let first = refund_with_lines(&format!(
+        "[{},{}]",
+        line("rl-1", "COFFEE", 1, 350),
+        line("rl-2", "COFFEE", 1, 350)
+    ));
+    assert!(queue.apply_remote_atomic(&store, &first).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // Re-split (merged) redelivery aggregating to the same quantity
+    // and line money: benign skip, no second credit.
+    let merged = refund_with_lines(&format!("[{}]", line("rl-merged", "COFFEE", 2, 700)));
+    assert!(!queue.apply_remote_atomic(&store, &merged).unwrap());
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50);
+
+    // Same id, same header, lines crediting a different SKU:
+    // divergence, not a replay.
+    let differing = refund_with_lines(&format!("[{}]", line("rl-1", "BAGEL", 2, 700)));
+    let err = queue
+        .apply_remote_atomic(&store, &differing)
+        .expect_err("same refund id with different lines must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+    assert!(
+        store
+            .is_remote_failure_dead_lettered(&differing.id)
+            .unwrap()
+    );
+    assert_eq!(inventory_qty(&store, "COFFEE"), 50, "no second credit");
+    assert_eq!(inventory_qty(&store, "BAGEL"), 30, "no foreign credit");
+    let (rows, qty): (i64, i64) = store
+        .conn()
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(qty), 0) FROM refund_lines \
+             WHERE refund_id = 'refund-lines-1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rows, qty), (2, 2), "the first refund lines stand");
+
+    // Legacy parity: same lines, different claimed line money.
+    let err = queue
+        .apply_remote(
+            &store,
+            &refund_with_lines(&format!("[{}]", line("rl-1", "COFFEE", 2, 701))),
+        )
+        .expect_err("legacy same-id different line money must conflict");
+    assert!(
+        matches!(err, CoreError::Conflict { .. }),
+        "expected Conflict, got {err:?}"
+    );
+}
+
 #[test]
 fn payment_same_id_or_key_different_amount_is_a_conflict() {
     let store_conn = migrations::fresh_db();
