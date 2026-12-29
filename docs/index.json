@@ -2715,7 +2715,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 705,
+   "lines": 776,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2727,7 +2727,7 @@
     "3.1 Public / admin-key endpoints (no JWT)",
     "3.2 JWT-protected endpoints",
     "4. Authentication",
-    "4.1 Two mint paths",
+    "4.1 Mint paths (JWT) and named API keys",
     "4.2 Token shape and lifecycle",
     "4.3 401 taxonomy (act on the code, not the message)",
     "5. Authorization tiers",
@@ -2744,7 +2744,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "adr against amplop answers any app audit auth both cannot cashier crates create created dashboard default delivery desktop dispute envelope events every exchange full images invalid inventory json kasirmu legacy list live memos missing never openapi opname payment pembayaran penjualan permissions plan pos post preset products produk push rates reference refund register reports retur returns revision router row sales scope scripts secret served settings sinkronisasi src status stok store sync tauri tenant toko topology v1 v7 view",
+   "keywords": "adjust adr against amplop answers app audit auth both cannot cashier crates create created dashboard days default desktop envelope events every exchange fields full grantable images invalid inventory kasirmu legacy list live memos missing never openapi opname payment pembayaran penjualan permissions plan pos post preset products produk push rates reference refund register reports required retur revision revoked router sales scope scripts secret served settings sinkronisasi src status stok store sync tenant toko topology v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {

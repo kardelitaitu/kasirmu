@@ -66,13 +66,19 @@ deployment, by design:
 - tokens are signed with a **per-install secret** generated on first
   enable (persisted, so they survive restarts); a token forged with the
   known dev fallback constant is rejected;
-- the secret doubles as the `X-Admin-Key` for master-data writes (§5) and
-  for token minting over HTTP — it lives in the settings table and is
-  deliberately not shown in the UI;
-- no `/api/sync/*`, no webhooks, and no Swagger/Scalar UI pages — those
+- the secret doubles as the `X-Admin-Key` for token minting over HTTP
+  and for **legacy** (unscoped) master-data writes — a scoped token or
+  named API key needs no admin key on grantable writes (§5.2). It lives
+  in the settings table and is deliberately not shown in the UI;
+- **LAN exposure and outbound webhooks are not available on the local
+  API.** Both are ADR-87 Phase 3, queued after the scoped surface and
+  not yet built: today the bind is loopback-only and nothing pushes
+  events to your scripts (poll instead, §7.6.1). Webhooks exist only
+  on the cloud surface (§7.4);
+- no `/api/sync/*` and no Swagger/Scalar UI pages — those
   are cloud-server extras. `GET /api/openapi.json` **is** served: the
-  machine-readable contract for exactly this surface, every operation
-  tagged `x-oz-scope: "both"` (§2.3).
+  machine-readable contract for exactly this surface, operations
+  tagged `x-oz-scope: "both"` or `"local"` (§2.3).
 
 **Standalone playground (develop against the full cloud surface):**
 
@@ -254,7 +260,7 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 
 ## 4. Authentication
 
-### 4.1 Two mint paths
+### 4.1 Mint paths (JWT) and named API keys
 
 **A. Admin-key mint** (dashboards, scripts you run yourself):
 
@@ -279,7 +285,9 @@ curl -X POST https://<server>/api/v1/tokens \
   refused. Unknown values → 422 `unknown_preset` / `unknown_permission`,
   the latter naming the refused keys in a `rejected` array.
 - Omit every scope field ⇒ the **`dashboard` preset**, not legacy.
-  Legacy full access is explicit opt-in only: `full_access: true`.
+  Legacy full access is explicit opt-in only: `full_access: true`
+  (the UI puts it behind an acknowledgement — it is the old
+  everything-token, kept for migration, not for new integrations).
 - Optional `tenant_id` must be 1–64 bytes of `[A-Za-z0-9_-]`; invalid values return HTTP 400 `invalid_tenant`.
 
 **B. Terminal client-credentials mint** (device tokens, no admin key at
@@ -308,7 +316,13 @@ expiry clamped to at most 24 hours by the door — a named API key is
 the long-lived credential) with a preset picker defaulting to `dashboard`; full
 access sits behind an explicit acknowledgement. The same panel creates,
 lists, and revokes named API keys by preset choice (plaintext shown
-once), and rotating the secret reports how many keys it revoked. No
+once; expiry defaults to **365 days**, the panel offers 90 days /
+365 days / never-expire, and a key is bound to one store), and
+rotating the secret reports how many keys it revoked. Keys are
+created **only** here (IPC/UI) — there is no HTTP door that mints
+one, so a script holding the admin key cannot create a persistent
+credential. Prefer a named key for a long-lived integration and a
+short-lived JWT for ad-hoc scripts. No
 admin key is needed in the UI because the Tauri commands themselves are
 permission-gated (`settings:edit` / `settings:read`). Over HTTP on that
 server, path A works with `X-Admin-Key` set to the per-install secret
@@ -320,8 +334,14 @@ Claims (`ApiTokenClaims` in `crates/kasirmu-api/src/auth.rs`):
 `sub` (label) · `jti` (token id, UUID v7) · `iat` / `exp` · `tenant_id?` ·
 `terminal_id?` · `permissions?` (read-tier keys).
 
-- Default expiry **24 h**; there is **no revocation list** — a leaked token
-  is valid until `exp`. Mint short-lived tokens and re-mint.
+- Script/dashboard tokens live **at most 24 h** (default 24 h;
+  `expiry_hours` is clamped to the ceiling, not refused);
+  terminal/device tokens at most 7 days. There is no 30-day token.
+- Operator revocation exists (`POST /api/v1/tokens/revoke` /
+  `revoke-all`, admin-key gated, never grantable to a scoped
+  credential, §5.2): a revoked token answers 401 `token_revoked`.
+  Still mint short-lived and re-mint — revocation is the emergency
+  brake, not the lifecycle.
 - Validation is exact at `exp` (zero leeway, `nbf` enforced); the 60 s
   validation cache never extends a token past its own `exp`.
 
@@ -366,17 +386,22 @@ claim keeps full read (legacy).
 | `reports:view` | `GET /api/v1/reports/daily?from=&to=` — **local mount only** (cloud 404, `SCOPE_LOCAL`); both store-local dates required, at most 366 days inclusive, else 400 with no clamping. The response carries `from`, `to`, `utc_offset`, activity-days only in `days[]` (a refund-only day nets negative), and `payment_methods[]` with split tenders decomposed per rail |
 | `analytics:view`, `audit:view` | registered keys used by the `dashboard`/`audit` presets — **no REST routes consume them yet** |
 
-Presets (seven): `terminal` = products+categories+reference+plan reads plus
-`products:upload_images` · `dashboard` = products+inventory+reports+analytics ·
-`audit` = audit+reports · `accounting` = `sales:view` + `inventory:view` +
-`reports:view` (**PII-bearing** — it reads sale history) · `inventory-sync` =
-`products:read` + `inventory:view` + `inventory:adjust` · `catalog-sync` =
-`products:read` + `products:create` + `categories:read` + `reference:read` +
-`products:upload_images` · `ecommerce-sync` = `products:read` +
-`inventory:view` + `inventory:adjust` + `products:create` +
-`sales:status_update` (deliberately no `sales:view`). `reference:write` is in
-no preset — grant it explicitly. A scoped refusal is 403 `insufficient_scope` with a
-`required` array naming the missing keys.
+Presets (seven, verbatim from `read_tiers.rs` — the same list at
+every mint door; no plan/tier gate applies to a preset or key today):
+
+| Preset | Keys |
+|---|---|
+| `terminal` | `products:read`, `categories:read`, `reference:read`, `plan:read`, `products:upload_images` |
+| `dashboard` | `products:read`, `inventory:view`, `reports:view`, `analytics:view` |
+| `audit` | `audit:view`, `reports:view` |
+| `accounting` | `sales:view`, `inventory:view`, `reports:view` — **PII-bearing** (reads sale/refund history), never a default |
+| `inventory-sync` | `products:read`, `inventory:view`, `inventory:adjust` |
+| `catalog-sync` | `products:read`, `products:create`, `categories:read`, `reference:read`, `products:upload_images` |
+| `ecommerce-sync` | `products:read`, `inventory:view`, `inventory:adjust`, `products:create`, `sales:status_update` — deliberately no `sales:view`, and no `sales:process`/`sales:override_price` pair |
+
+`reference:write` is in no preset — grant it explicitly. A scoped
+refusal is 403 `insufficient_scope` with a `required` array naming
+the missing keys.
 Escape hatch `OZ_TERMINAL_READ_TIER=full` restores legacy terminal reads —
 deprecated, removal after one release cycle.
 
@@ -415,6 +440,35 @@ create with `initial_stock > 0` additionally requires
 `inventory:adjust`. The three newest keys are in no staff preset, and
 `reference:write` is in no integration preset (§5.1).
 
+The 10 grantable operations, with the exact keys a scoped credential
+must carry (all of them):
+
+| Operation | Required keys |
+|---|---|
+| `POST /api/v1/products` | `products:create` (+ `inventory:adjust` when `initial_stock > 0`) |
+| `PATCH /api/v1/products/{sku}/stock` | `inventory:adjust` |
+| `POST /api/v1/tax-rates` | `reference:write` |
+| `POST /api/v1/exchange-rates` | `reference:write` |
+| `DELETE /api/v1/exchange-rates/{id}` | `reference:write` |
+| `POST /api/v1/sales` | `sales:process` **and** `sales:override_price` |
+| `PATCH /api/v1/sales/{id}/status` | `sales:status_update` |
+| `PUT /api/v1/images` | `products:upload_images` |
+| `POST /api/v1/images` | `products:upload_images` |
+| `POST /api/v1/images:batch` | `products:upload_images` (alias, same handler) |
+
+Never grantable to a scoped credential, whatever it claims (the
+in-app registry keys for some of these — `staff:create`,
+`settings:edit`, `topology:write`, `terminals:register` — are not
+API scopes): `POST /api/v1/tokens`, `POST /api/v1/terminals`,
+`POST /api/v1/terminals/{terminal_id}/revoke`,
+`POST /api/v1/tokens/revoke`, `POST /api/v1/tokens/revoke-all`,
+`PUT /api/v1/tenants/{tenant_id}/plan`, `PUT /api/v1/settings`,
+`POST /api/v1/users`, `POST /api/v1/topology/publish`,
+`POST /api/v1/memos/sync`. Plus the two non-grantable classes:
+`POST /api/v1/topology/plan` is read-class (`topology:read`), and
+`POST /api/v1/memos/{memo_id}/ack` is the terminal channel (the
+handler's terminal-identity check is its gate).
+
 ## 6. Wire conventions
 
 - **Money is always integer minor units.** JSON shape:
@@ -438,9 +492,13 @@ create with `initial_stock > 0` additionally requires
   `updated_at`, refunds on `created_at`), `limit` (default 100, clamped
   `1..=500`), and an opaque `after` cursor freezing `(timestamp, id)`;
   sales also take a `status` comma-list of raw stored values (refunds
-  refuse `status`). The envelope is `{sales|refunds, has_more, next_after}`,
+  have no status — passing `status` there is a 400, not an ignored
+  filter). The envelope is `{sales|refunds, has_more, next_after}`,
   sale status is the raw stored string, and delivery is at-least-once:
-  overlap the watermark and upsert by `id`. `GET /api/v1/inventory/stock`
+  restart each poll slightly **before** your watermark (overlap
+  re-read) and upsert by `id`. Sales and refunds are separate feeds
+  with separate cursors and watermarks — a refund does not move the
+  sale's `updated_at`, so a sales-only poll understates refunds. `GET /api/v1/inventory/stock`
   lists every tenant product (inactive and untracked included) in sku
   order with a plain last-sku `after` cursor, the same limit clamp, an
   optional `location_id` that narrows only the per-location breakdown
@@ -451,6 +509,18 @@ create with `initial_stock > 0` additionally requires
   Products page by plain last-sku cursor too. Other list endpoints still
   return flat arrays; the `PaginatedResponse` component is forward-declared,
   not wired.
+- **Integration error taxonomy** (flat `{"error": ...}` bodies, §6
+  above): 403 `insufficient_scope` with `required` naming the missing
+  keys (empty `required` on admin-only/unmapped writes); 401
+  `token_revoked` (revoked key or token — fix config, do not
+  refresh), `token_expired` (re-mint), `invalid_token` (bad
+  signature, unknown/malformed key, **or a key bound to another
+  store** — deliberately indistinguishable, no store oracle), and
+  `missing_token`; 422 at mint: `conflicting_scope_fields`,
+  `empty_permissions`, `unknown_preset`, `unknown_permission` (with
+  `rejected` naming the refused keys); 400 for bad list/report
+  parameters (a `status` filter on `/refunds`, missing or >366-day
+  daily range, non-integer `limit`).
 - **CORS** is an allowlist (`OZ_CORS_ORIGINS`; defaults to the website +
   Tauri origins). Empty ⇒ deny all cross-origin; `"*"` ⇒ dev opt-in.
 - **Security headers** on every response: `nosniff`, `X-Frame-Options: DENY`,
@@ -665,8 +735,9 @@ Documented so scripts don't build on sand:
    the push commits (a crash in that window loses the fan-out, not the
    data); no per-endpoint delivery history UI yet (outbox rows are the
    record).
-4. **No token revocation** — keep `expiry_hours` short for third-party
-   scripts.
+4. **LAN mode and local webhooks do not exist yet** (ADR-87 Phase 3,
+   queued) — loopback polling (§7.6) is the local integration shape
+   today; do not build against a LAN bind or a local event push.
 5. **utoipa migration** (generating the spec from handler code) is recorded
    in spec 0047 as the eventual permanent fix; deliberately not done yet.
 
