@@ -409,13 +409,11 @@ async fn dir_entries(dir: &Path) -> Vec<PathBuf> {
 /// delete is not a reason to fail a download the operator asked for.
 async fn prune_other_apks(updates_dir: &Path, keep: &Path, keep_part: &Path) {
     for path in dir_entries(updates_dir).await {
-        if path == keep || path == keep_part {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !is_downloaded_apk(name) {
+        let owned = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(is_downloaded_apk);
+        if path == keep || path == keep_part || !owned {
             continue;
         }
         if let Err(error) = tokio::fs::remove_file(&path).await {
@@ -503,10 +501,8 @@ pub fn decide_update(
 /// before it is buffered -- the buffer can never grow past the cap.
 async fn read_manifest(mut response: reqwest::Response) -> Result<AndroidUpdateManifest, AppError> {
     let too_big = || AppError::Internal(format!("Manifest exceeds {MAX_MANIFEST_BYTES} bytes"));
-    if response
-        .content_length()
-        .is_some_and(|n| n > MAX_MANIFEST_BYTES)
-    {
+    let declared = response.content_length();
+    if declared.is_some_and(|n| n > MAX_MANIFEST_BYTES) {
         return Err(too_big());
     }
     let mut body = Vec::new();
@@ -797,12 +793,7 @@ fn check_storage(available_bytes: u64, required_bytes: u64) -> Result<(), AppErr
 /// could still complete. A known shortfall is refused with
 /// [`AppError::InsufficientStorage`].
 fn ensure_storage_for_download(updates_dir: &Path, apk_size_bytes: u64) -> Result<(), AppError> {
-    if required_storage_bytes(apk_size_bytes).is_none() {
-        return Ok(());
-    }
-    probe_available_bytes(updates_dir).map_or(Ok(()), |available| {
-        check_download_storage(available, apk_size_bytes)
-    })
+    probe_available_bytes(updates_dir).map_or(Ok(()), |a| check_download_storage(a, apk_size_bytes))
 }
 
 /// Free bytes on the volume holding `dir`, or `None` when the probe fails:
@@ -856,6 +847,25 @@ async fn sha256_file(path: &Path) -> Result<String, AppError> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+/// Whether an existing `.part` is already the whole APK, checksum-proven.
+///
+/// A crash after the last byte but before the rename leaves a complete
+/// partial: resuming it asks for bytes past its end, draws a 416, and the
+/// discard-and-re-request arm then re-downloads bytes already on disk. Hash
+/// it first when its length says it could be complete -- exactly the
+/// advertised size, or any length when no size was advertised (the checksum
+/// arbitrates) -- but never past the download cap, so an absurd advertised
+/// size cannot make an oversized file acceptable. A mismatch is not a
+/// discard: the part may be a resumable prefix under a wrong advertised
+/// size, so the resume/416 flow still decides its fate.
+async fn part_is_complete(part: &Path, offset: u64, size: u64, sha: &str) -> bool {
+    (size == 0 || offset == size)
+        && (1..=download_cap_bytes(size)).contains(&offset)
+        && sha256_file(part)
+            .await
+            .is_ok_and(|d| d.eq_ignore_ascii_case(sha))
+}
+
 /// Download APK streaming with resume and SHA-256 verification.
 #[command]
 #[specta::specta]
@@ -897,6 +907,25 @@ pub async fn start_apk_download(
         let _ = tokio::fs::remove_file(&target_path).await;
     }
 
+    // A complete, checksum-proven `.part` (crash before the rename) needs no
+    // request and no new space: rename and return before either gate below
+    // can refuse or discard it.
+    let mut initial_offset = tokio::fs::metadata(&part_path).await.map_or(0, |m| m.len());
+    if part_is_complete(
+        &part_path,
+        initial_offset,
+        expected_size_bytes,
+        &expected_sha256,
+    )
+    .await
+    {
+        tokio::fs::rename(&part_path, &target_path)
+            .await
+            .map_err(|e| AppError::Internal(format!("Rename part to target: {e}")))?;
+        prune_other_apks(&updates_dir, &target_path, &part_path).await;
+        return Ok(target_path.to_string_lossy().to_string());
+    }
+
     // Storage pre-flight: the download must not begin (or truncate an existing
     // `.part`) unless the cache volume can hold the APK plus its headroom.
     // The verified-target return above skips this deliberately: a copy already
@@ -904,13 +933,6 @@ pub async fn start_apk_download(
     ensure_storage_for_download(&updates_dir, expected_size_bytes)?;
 
     let client = build_download_client(DOWNLOAD_READ_TIMEOUT, DOWNLOAD_CONNECT_TIMEOUT)?;
-    let mut initial_offset = 0u64;
-
-    if part_path.exists()
-        && let Ok(metadata) = tokio::fs::metadata(&part_path).await
-    {
-        initial_offset = metadata.len();
-    }
     if download_exceeded_expected(initial_offset, 0, download_cap_bytes(expected_size_bytes)) {
         // A partial already longer than the APK it claims to be a prefix of
         // can never verify; resuming it only asks for an unsatisfiable range.
@@ -997,26 +1019,21 @@ pub async fn start_apk_download(
         }
     };
 
-    let mut file = if is_resumed {
-        tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_path)
-            .await
-            .map_err(|e| AppError::Internal(format!("Open part file: {e}")))?
+    // A non-resume arm starts the file over, and the byte counter with it: a
+    // leftover offset would report progress above 100% and a negative
+    // remaining time for a download that has not begun.
+    let mut options = tokio::fs::OpenOptions::new();
+    options.create(true).write(true);
+    if is_resumed {
+        options.append(true);
     } else {
-        // Both non-resume arms start the file over, and the byte counter with
-        // it: a leftover offset would report progress above 100% and a
-        // negative remaining time for a download that has not begun.
         initial_offset = 0;
-        tokio::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&part_path)
-            .await
-            .map_err(|e| AppError::Internal(format!("Create part file: {e}")))?
-    };
+        options.truncate(true);
+    }
+    let mut file = options
+        .open(&part_path)
+        .await
+        .map_err(|e| AppError::Internal(format!("Open part file: {e}")))?;
 
     let total_bytes = response_total_bytes(
         is_resumed,
@@ -1164,14 +1181,13 @@ fn is_pre_update_snapshot(name: &str) -> bool {
 /// `kasirmu_core::db::validate_candidate`: an empty or truncated file left by an
 /// interrupted write must never be reported as a recovery point.
 fn existing_snapshot_is_reusable(candidate: &Path) -> bool {
-    if !candidate.is_file() {
-        return false;
-    }
-    let report = kasirmu_core::db::validate_candidate(candidate);
+    let report = candidate
+        .is_file()
+        .then(|| kasirmu_core::db::validate_candidate(candidate));
     // `is_restorable` alone would accept a zero-byte file: SQLite opens it as
     // an empty database and `PRAGMA integrity_check` answers ok. A snapshot of
     // the store always carries `schema_migrations`, so require a schema id too.
-    report.verdict.is_restorable() && report.candidate_schema.is_some()
+    report.is_some_and(|r| r.verdict.is_restorable() && r.candidate_schema.is_some())
 }
 
 /// Which backup path an attempt may report after `VACUUM INTO`.
@@ -1345,9 +1361,7 @@ pub fn check_backup_storage(available_bytes: u64, db_size_bytes: u64) -> Result<
 /// must not block an update the OS could still complete. A known shortfall is
 /// refused with [`AppError::InsufficientStorage`], before `VACUUM INTO` starts.
 fn ensure_storage_for_backup(backup_dir: &Path, db_size_bytes: u64) -> Result<(), AppError> {
-    probe_available_bytes(backup_dir).map_or(Ok(()), |available| {
-        check_backup_storage(available, db_size_bytes)
-    })
+    probe_available_bytes(backup_dir).map_or(Ok(()), |a| check_backup_storage(a, db_size_bytes))
 }
 
 /// A pre-update snapshot, as the pruner and the lookup see it.

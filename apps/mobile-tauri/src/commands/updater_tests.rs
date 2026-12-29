@@ -1529,6 +1529,69 @@ async fn sha256_file_digests_the_whole_file() {
 }
 
 #[tokio::test]
+async fn a_complete_part_is_verified_before_any_resume_request() {
+    // Crash after the last byte but before the rename leaves a complete
+    // `.part`: resuming it asks for bytes past its end, draws a 416, and the
+    // old flow discarded the good file and re-downloaded the whole APK.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let part = dir.path().join("kasirmu-0.0.44-android-arm64-v8a.apk.part");
+    std::fs::write(&part, b"abc").expect("seed complete part");
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert!(
+        part_is_complete(&part, 3, 3, sha).await,
+        "size-complete part with matching checksum must be accepted without a request"
+    );
+    assert!(
+        part_is_complete(&part, 3, 0, sha).await,
+        "unknown manifest size: the checksum alone arbitrates completeness"
+    );
+    // A same-size part whose bytes are wrong is not accepted, and the helper
+    // must not discard it: it may still be a resumable prefix if the
+    // advertised size itself is wrong, so the 206/416 answer decides.
+    assert!(!part_is_complete(&part, 3, 3, &"0".repeat(64)).await);
+    assert!(
+        part.exists(),
+        "a refused complete part must be left for the resume flow"
+    );
+    // A part short of the advertised size is not hashed into acceptance:
+    // ordinary resumes must not pay a full-file hash on every attempt.
+    assert!(!part_is_complete(&part, 3, 4, sha).await);
+    // An absurd advertised size past the download cap never verifies, and an
+    // empty part never does either (empty-file digest, unknown size).
+    assert!(
+        !part_is_complete(
+            &part,
+            MAX_APK_DOWNLOAD_BYTES + 1,
+            MAX_APK_DOWNLOAD_BYTES + 1,
+            sha
+        )
+        .await
+    );
+    let empty_sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    assert!(!part_is_complete(&part, 0, 0, empty_sha).await);
+}
+
+#[test]
+fn the_complete_part_check_runs_before_storage_and_range() {
+    // Source pin: the helper alone does nothing if the command never calls
+    // it, calls it after the storage pre-flight (a full disk would refuse a
+    // download that needs no new bytes), or after the Range request (the
+    // 416 discard this slice removes).
+    let src = include_str!("updater.rs");
+    let call = src
+        .find("if part_is_complete(")
+        .expect("download must verify a complete part");
+    let storage = src
+        .find("ensure_storage_for_download(&updates_dir")
+        .expect("storage pre-flight");
+    let range = src.find("request.header(\"Range\"").expect("range request");
+    assert!(
+        call < storage && call < range,
+        "complete-part verification must precede the storage pre-flight and any Range request"
+    );
+}
+
+#[tokio::test]
 async fn sha256_file_reports_a_read_failure_instead_of_a_short_digest() {
     // A directory cannot be hashed: opening or reading it fails. The old
     // `while let Ok(n) = read(...)` loop treated that error as EOF, returned
