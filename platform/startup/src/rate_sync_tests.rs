@@ -601,6 +601,60 @@ async fn enabled_tick_invalid_json_sets_a_parse_error_and_stores_nothing() {
 }
 
 #[tokio::test]
+async fn enabled_tick_refuses_a_response_for_a_different_amount() {
+    // The request never sends `amount`, so rates are per 1 unit of base.
+    // A response for amount=100 carries rates scaled x100; storing them
+    // as per-unit rates would persist exchange rates 100x too large and
+    // every later conversion would move the wrong money.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":100.0,"base":"USD","date":"2026-06-30","rates":{"EUR":92.34}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_sync_at.is_some());
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("amount"),
+        "expected an amount-mismatch error, got: {error}"
+    );
+    drop(s);
+    assert!(
+        stored_rates(&db).is_empty(),
+        "amount-scaled rates must not be stored as per-unit rates"
+    );
+}
+
+#[tokio::test]
+async fn enabled_tick_refuses_a_response_for_a_different_base() {
+    // Asked for USD, answered for EUR: the rows would be labelled EUR,
+    // so no wrong rate lands -- but the cycle would report success for
+    // USD while USD rates silently stay stale. Refuse the response.
+    let db = enabled_tick_db();
+    let (base_url, server) = stub_api(
+        "200 OK",
+        r#"{"amount":1.0,"base":"EUR","date":"2026-06-30","rates":{"GBP":0.85}}"#,
+    );
+    let status = run_enabled_tick(&db, &base_url).await;
+    server.join().unwrap();
+
+    let s = status.read().await;
+    assert_eq!(s.rates_updated, 0, "stale count must be overwritten");
+    assert!(s.last_sync_at.is_some());
+    let error = s.last_error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("base"),
+        "expected a base-mismatch error, got: {error}"
+    );
+    drop(s);
+    assert!(stored_rates(&db).is_empty());
+}
+
+#[tokio::test]
 async fn daemon_restarts_after_stopping_during_the_disabled_sleep() {
     // The disabled cycle sleeps for DISABLED_POLL_INTERVAL (5 min); stop
     // must wake it via the watch channel, and a later start must spawn a

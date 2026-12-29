@@ -98,7 +98,6 @@ pub struct RateSyncStatus {
 
 /// Response shape from the Frankfurter API.
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct FrankfurterResponse {
     amount: f64,
     base: String,
@@ -375,6 +374,33 @@ impl RateSyncDaemon {
                 return;
             }
         };
+
+        // The response must answer the request that was sent: no
+        // `amount` parameter goes out, so rates are per 1 unit of
+        // `base_currency`. A different amount means every rate is
+        // scaled by that amount and storing it as a per-unit rate
+        // persists a wrong-money conversion; a different base means
+        // the requested base was not updated, however the rows would
+        // be labelled. Refuse the whole response, like a parse failure.
+        if parsed.amount != 1.0
+            || !parsed
+                .base
+                .trim()
+                .eq_ignore_ascii_case(base_currency.trim())
+        {
+            let msg = format!(
+                "Frankfurter response mismatch: amount {} base {:?}, \
+                 expected amount 1 base {:?}",
+                parsed.amount, parsed.base, base_currency
+            );
+            tracing::error!(error = %msg, "rate sync response refused");
+            let mut s = daemon_status.write().await;
+            s.last_sync_at =
+                Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+            s.last_error = Some(msg);
+            s.rates_updated = 0;
+            return;
+        }
 
         // All rates returned are FROM base_currency TO target_currency
         let effective_date = parsed.date.clone();
