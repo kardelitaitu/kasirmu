@@ -1556,3 +1556,50 @@ fn archive_with_file_directory_ancestor_collision_is_rejected() {
         .expect("sibling entries must stay legal");
     assert_eq!(archive.len(), 5);
 }
+
+#[test]
+fn archive_with_duplicate_manifest_keys_is_rejected() {
+    // serde_json::Value keeps only the LAST copy of a repeated object
+    // key, so a manifest carrying two "id" (or nested permission)
+    // fields validates as one plugin here while a reviewer, signer,
+    // or first-wins JSON reader sees another. Ambiguous identity is
+    // refused for entries; the manifest body must not reopen it.
+    let cases: [(&str, &[u8]); 3] = [
+        (
+            "duplicate top-level id",
+            br#"{"id":"benign","name":"Benign","version":"1.0.0","id":"other"}"#,
+        ),
+        (
+            "duplicate nested key",
+            br#"{"id":"benign","name":"Benign","version":"1.0.0","permissions":{"db":false,"db":true}}"#,
+        ),
+        (
+            "duplicate key inside array element",
+            br#"{"id":"benign","name":"Benign","version":"1.0.0","hooks":[{"name":"a","name":"b"}]}"#,
+        ),
+    ];
+    for (label, manifest) in cases {
+        let bytes = build_kasirpkg(&[("manifest.json", manifest)]);
+        let err = KasirpkArchive::from_bytes(&bytes, "dup-key.kasirpkg")
+            .expect_err("duplicate manifest key must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate") && err.contains("manifest.json"),
+            "{label}: refusal must name the duplicate manifest key, got: {err}"
+        );
+    }
+
+    // Positive control: the same key name in DIFFERENT objects is
+    // ordinary JSON and stays legal.
+    let ok = br#"{"id":"benign","name":"Benign","version":"1.0.0","a":{"id":1},"b":{"id":2}}"#;
+    let bytes = build_kasirpkg(&[("manifest.json", ok)]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "ok.kasirpkg")
+        .expect("same key in different objects must stay legal");
+    assert_eq!(
+        archive
+            .manifest()
+            .and_then(|m| m.get("id"))
+            .and_then(|v| v.as_str()),
+        Some("benign")
+    );
+}
