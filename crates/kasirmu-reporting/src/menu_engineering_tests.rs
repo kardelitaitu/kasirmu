@@ -368,6 +368,38 @@ fn menu_engineering_merge_same_product_different_prices() {
     assert_eq!(result.rows[0].total_margin_minor, 700);
 }
 
+/// Same price, different cost snapshots: the merged row's unit cost must
+/// come from the highest-revenue (price, cost) point (REP-B), not from an
+/// arbitrary line in the SQL group. One unit sold at cost 900, then the
+/// product cost drops to 0 and fifty units sell at the same price, so the
+/// representative unit margin is the full 1000 — reporting 100 would tell
+/// the owner this product barely profits while its total margin says
+/// otherwise. Totals must conserve: margin = revenue - sum(cost x qty).
+#[test]
+fn menu_engineering_unit_cost_comes_from_highest_revenue_cost_point() {
+    let conn = fresh();
+    seed_product(&conn, "COSTSHIFT", 1000, 900);
+    complete_sale(&conn, "COSTSHIFT", 1, 1000);
+    conn.execute(
+        "UPDATE products SET cost_minor = 0 WHERE sku = 'COSTSHIFT'",
+        [],
+    )
+    .unwrap();
+    complete_sale(&conn, "COSTSHIFT", 50, 1000);
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let row = &result.rows[0];
+    assert_eq!(row.total_volume, 51);
+    assert_eq!(row.total_revenue_minor, 51_000);
+    assert_eq!(row.total_margin_minor, 51_000 - 900);
+    assert_eq!(
+        row.unit_cost_minor, 0,
+        "unit cost must be the highest-revenue cost point, not an arbitrary grouped line"
+    );
+    assert_eq!(row.margin_per_unit, 1000);
+}
+
 /// A sale line with `unit_price = 0` (currency zero-boundary) MUST
 /// contribute 0 to revenue. Pins the contract so 100%-discount
 /// promotions and gift card zero-balance sales don't inflate

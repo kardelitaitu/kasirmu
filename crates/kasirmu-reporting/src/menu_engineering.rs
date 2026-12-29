@@ -199,6 +199,14 @@ impl MenuEngineeringResult {
 /// the query runs. Comparing the date strings directly made a day mean
 /// `00:00Z..24:00Z` for every store, which is only the store's day on UTC.
 ///
+/// The resolved unit cost is a GROUP BY key alongside `unit_minor`: without
+/// it, `unit_cost_minor`/`margin_per_unit` are bare columns over a group
+/// whose lines can carry different cost snapshots (the product cost changed
+/// between sales at one price), and SQLite picks an arbitrary line's cost —
+/// measured: one unit at cost 900 hid fifty at cost 0, reporting a unit
+/// margin of 100 on a product whose representative margin is 1000. Grouping
+/// by (price, cost) lets the merge keep the highest-revenue point (REP-B).
+///
 /// REP-05 residue: identity and label come from the sale-line snapshots
 /// (`product_id`, `product_name`) with the mutable `products` row as the
 /// legacy fallback, and both are GROUP BY keys. Reading `p.id`/`p.name`
@@ -223,6 +231,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, sl.sku), sl.currency, sl.unit_minor,
+                  COALESCE(sl.cost_minor, p.cost_minor, 0),
                   COALESCE(sl.product_name, p.name, sl.sku), sl.sku
          ORDER BY total_revenue_minor DESC";
 
@@ -513,10 +522,11 @@ fn merge_same_product_rows(
                 existing.total_margin_minor = total_margin_minor;
                 existing.total_revenue_minor = total_revenue_minor;
                 // REP-B: keep the first-seen unit price/cost. That is the row
-                // the SQL ordered first — the HIGHEST-REVENUE price point, not
-                // "the most common" as this comment used to claim. The merged
-                // margin_per_unit is therefore representative of the biggest
-                // price point rather than of the product overall; derive it from
+                // the SQL ordered first — the HIGHEST-REVENUE (price, cost)
+                // point, not "the most common" as this comment used to claim.
+                // The merged margin_per_unit is therefore representative of
+                // the biggest price/cost point rather than of the product
+                // overall; derive it from
                 // total_revenue/total_volume if an average is wanted.
             }
             Entry::Vacant(entry) => {
