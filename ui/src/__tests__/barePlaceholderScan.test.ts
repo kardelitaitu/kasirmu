@@ -25,6 +25,7 @@ import { describe, expect, it } from 'vitest';
 import {
   findBarePlaceholders,
   scanLocaleFiles,
+  scanLocaleSources,
   messageDeclaredVars,
   findLocalizedSites,
   scanLocalizedVars,
@@ -94,6 +95,56 @@ describe('findBarePlaceholders', () => {
       'chip = { created } created',
     ].join('\n');
     expect(findBarePlaceholders(src)).toEqual([{ line: 2, ident: 'created' }]);
+  });
+
+  it('flags an attribute reference to an undefined message', () => {
+    // JS-template habit: { customer.name } is not a variable in Fluent —
+    // it is a message reference (customer) with an attribute (name).
+    // With no such message the runtime renders the literal {customer}
+    // and records Unknown message, exactly the round-150 defect; the
+    // scanner must not let the dot hide it.
+    expect(findBarePlaceholders('chip = { customer.name } created')).toEqual([
+      { line: 1, ident: 'customer.name' },
+    ]);
+  });
+
+  it('ignores an attribute reference whose attribute is defined, flags a missing one', () => {
+    const src = [
+      'real =',
+      '    .title = Boss',
+      'ok = { real.title }',
+      'bad = { real.missing }',
+    ].join('\n');
+    // Unknown attribute renders the literal {real.missing} too.
+    expect(findBarePlaceholders(src)).toEqual([{ line: 4, ident: 'real.missing' }]);
+  });
+
+  it('ignores a reference to a message defined elsewhere in the same locale bundle', () => {
+    // Production joins every domain file of a locale into ONE bundle
+    // (i18n/index.ts), so a reference to a message defined in a sibling
+    // file resolves at runtime — flagging it would block a legitimate
+    // reference. The known-messages map carries sibling ids + attributes.
+    const known = new Map([['retry', new Set(['label'])]]);
+    expect(findBarePlaceholders('cta = { retry } now', known)).toEqual([]);
+    expect(findBarePlaceholders('cta = { retry.label } now', known)).toEqual([]);
+    expect(findBarePlaceholders('cta = { retry.missing } now', known)).toEqual([
+      { line: 1, ident: 'retry.missing' },
+    ]);
+  });
+});
+
+describe('scanLocaleSources (per-locale bundle union)', () => {
+  it('resolves references across files of one locale but not across locales', () => {
+    const hits = scanLocaleSources({
+      'src/locales/a.ftl': 'cta = { retry } and { shared.title }',
+      'src/locales/b.ftl': 'retry = Retry\nshared =\n    .title = Shared',
+      // The id bundle is a separate FluentBundle: en definitions must
+      // not excuse an id reference (and vice versa).
+      'src/locales/a.id.ftl': 'cta = { retry }',
+    });
+    expect(hits).toEqual([
+      { file: 'src/locales/a.id.ftl', line: 1, ident: 'retry' },
+    ]);
   });
 });
 
