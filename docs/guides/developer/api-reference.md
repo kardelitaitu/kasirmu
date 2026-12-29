@@ -693,7 +693,7 @@ Product image slot assignment (slots 1..=5). The bytes live on disk; these comma
 - **`list_suppliers_scoped`** [D+T] — Scoped variant of `list_suppliers` (ADR #7).
 - **`receive_purchase_order_scoped`** [D+T] — Scoped variant of `receive_purchase_order` (ADR #7).
 - **`receive_purchase_order_with_lines_scoped`** [D+T] — Scoped variant of `receive_purchase_order_with_lines` (ADR #7).
-- **`update_po_status_scoped`** [D+T] — Scoped variant of `update_po_status` (ADR #7).
+- **`update_po_status_scoped`** [D+T] — Scoped variant of `update_po_status` (ADR #7). Status moves are a closed transition table (`Store::update_po_status` in `crates/kasirmu-core/src/db/purchase_orders.rs`, `d9a08b12f`): `draft` may move to `pending`, `approved`, or `cancelled`; `pending` to `approved` or `cancelled`; a same-status write for `draft`/`pending`/`approved`/`cancelled` succeeds without changing the status. `approved` leaves only through the receive verbs, `cancelled` and `received` are terminal, and `received` is never reachable by a status write. Every other move — including `approved` → `cancelled`, any move out of `cancelled` or `received`, and a stored status outside the table — refuses with `Validation` on `status` (`cannot move a {current} purchase order to {new}`) and writes nothing.
 - **`update_supplier_scoped`** [D+T] — Scoped variant of `update_supplier` (ADR #7).
 
 ### `commands::qris_auto` — Dynamic QRIS (2)
