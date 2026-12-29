@@ -27,6 +27,9 @@ tower = { workspace = true }
 hyper = { version = "1", features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["server-auto", "http1", "http2", "tokio", "service"] }
 tokio = { workspace = true }
+# Door TLS termination (src/door.rs, ADR-88 D3/D6): the LAN listener
+# acceptor. Workspace spec is ring/tls12/logging — no aws-lc-rs.
+tokio-rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 kasirmu-test-support = { path = "../kasirmu-test-support" }
@@ -50,6 +53,9 @@ deadpool-postgres = { workspace = true }
 pg-tests = []
 
 [dev-dependencies]
+# Door TLS tests mint a throwaway self-signed identity per run;
+# production certificate generation lives in kasirmu-local-api.
+rcgen = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 http-body-util = { workspace = true }
 serde_json = { workspace = true }
