@@ -675,6 +675,17 @@ pub const ALL: &[Migration] = &[
         id: "20261229_boolean_check_constraints.sql",
         sql: include_str!("../migrations/20261229_boolean_check_constraints.sql"),
     },
+    // ADR-87 D1 (2026-12-29): keyset indexes for the sales/refunds
+    // integration lists — sales(tenant_id, updated_at, id) and
+    // refunds(tenant_id, created_at, id), matching each list's
+    // tenant predicate, ORDER BY, and frozen cursor tuple. Index
+    // only: no table, no trigger; the index surface pin moves by
+    // exactly two. PG twin regenerates from final SQLite state.
+    // Appended at the registry tail.
+    Migration {
+        id: "20261229_sales_refunds_list_indexes.sql",
+        sql: include_str!("../migrations/20261229_sales_refunds_list_indexes.sql"),
+    },
 ];
 
 /// Postgres DDL for the full schema, parallel to the SQLite `init.sql`.

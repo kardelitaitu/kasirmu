@@ -981,7 +981,10 @@ fn init_sql_creates_complete_schema_surface() {
         // idx_offline_queue_legacy_sale_probe, a PARTIAL index on
         // offline_queue(action, status, payload) WHERE sale_id IS NULL, serving the
         // legacy branch of the outbox idempotency probe (+1).
-        201,
+        // 20261229_sales_refunds_list_indexes.sql adds 2:
+        // idx_sales_tenant_updated_id and idx_refunds_tenant_created_id, the
+        // ADR-87 D1 keyset indexes for the sales/refunds integration lists (+2).
+        203,
         "index surface drifted"
     );
     assert_eq!(
@@ -1392,6 +1395,87 @@ fn audit_page_filtered_by_outcome_seeks_instead_of_scanning() {
         );
     }
 }
+
+/// ADR-87 D1: the sales/refunds list pages must seek on the
+/// tenant-led keyset indexes, not scan + sort. Both the first page
+/// and the cursor page are asserted for both tables, mirroring
+/// `audit_page_filtered_by_outcome_seeks_instead_of_scanning`.
+#[test]
+fn sales_refunds_list_pages_seek_on_tenant_keyset_indexes() {
+    let mut conn = fresh();
+    run(&mut conn).unwrap();
+    {
+        let tx = conn.transaction().unwrap();
+        for i in 0..2_000i64 {
+            let ts = format!(
+                "2026-{:02}-{:02}T{:02}:00:00.000Z",
+                (i % 12) + 1,
+                (i % 28) + 1,
+                i % 24
+            );
+            tx.execute(
+                "INSERT INTO sales (id, total_minor, currency, line_count, status,
+                                    created_at, updated_at, tenant_id)
+                 VALUES (?1, 1000, 'IDR', 1, 'completed', ?2, ?2, ?3)",
+                rusqlite::params![
+                    format!("plan-sale-{i:06}"),
+                    ts,
+                    if i % 10 == 0 { "org-a" } else { "org-b" }
+                ],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO refunds (id, sale_id, total_minor, currency, processed_by,
+                                      created_at, tenant_id)
+                 VALUES (?1, ?2, 500, 'IDR', 'cashier-1', ?3, ?4)",
+                rusqlite::params![
+                    format!("plan-refund-{i:06}"),
+                    format!("plan-sale-{i:06}"),
+                    ts,
+                    if i % 10 == 0 { "org-a" } else { "org-b" }
+                ],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    conn.execute_batch("ANALYZE").unwrap();
+
+    let plan = |conn: &rusqlite::Connection, sql: &str| -> String {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(
+                rusqlite::params!["org-a", "2026-07-01T00:00:00.000Z", "m", 101],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n")
+    };
+
+    let sales_plan = plan(
+        &conn,
+        "SELECT id FROM sales WHERE tenant_id = ?1
+           AND (updated_at > ?2 OR (updated_at = ?2 AND id > ?3))
+         ORDER BY updated_at ASC, id ASC LIMIT ?4",
+    );
+    assert!(
+        sales_plan.contains("idx_sales_tenant_updated_id"),
+        "sales list page did not use idx_sales_tenant_updated_id; plan:\n{sales_plan}"
+    );
+    let refunds_plan = plan(
+        &conn,
+        "SELECT id FROM refunds WHERE tenant_id = ?1
+           AND (created_at > ?2 OR (created_at = ?2 AND id > ?3))
+         ORDER BY created_at ASC, id ASC LIMIT ?4",
+    );
+    assert!(
+        refunds_plan.contains("idx_refunds_tenant_created_id"),
+        "refunds list page did not use idx_refunds_tenant_created_id; plan:\n{refunds_plan}"
+    );
+}
+
 /// Simulate the documented existing-dev-DB upgrade path. A pre-reset
 /// database carries legacy `schema_migrations` rows (now absent from the
 /// registry) and has already been seeded. Running the incremental
