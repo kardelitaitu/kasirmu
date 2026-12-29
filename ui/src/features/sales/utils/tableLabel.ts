@@ -125,7 +125,10 @@ export function matchesTableBill(
  *   "Table 2 (Budi)" -> "Budi"
  *   "Meja 2 (Budi)"  -> "Budi"
  *   "Table 2 - Budi" -> "Budi"
+ *   "Table VIP 1 (Budi)" -> "Budi" (custom table names are multi-word)
  *   "Table 2"        -> null (table identifier only, no customer)
+ *   "Table VIP 1"    -> null (ditto -- the identifier's last fragment
+ *                      is not a customer named "1")
  *   "Meja 2"         -> null
  *   "Budi"           -> "Budi"
  */
@@ -134,20 +137,48 @@ export function extractCustomerNameFromTableBill(raw?: string | null): string | 
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // Table-only labels like "Table 2", "Meja 12", "Table", "Meja" carry no customer name.
-  if (/^(?:table|meja)\b(?:\s+\w+)?$/i.test(trimmed)) {
-    return null;
+  const prefix = /^(?:table|meja)\b/i.exec(trimmed);
+  if (!prefix) return trimmed;
+  const rest = trimmed.slice(prefix[0].length).trim();
+  if (!rest) return null;
+
+  // An extracted name that itself reads as a table tag ("Table 5
+  // (Table 7)") is a table name in the customer slot, not a customer.
+  const accept = (name: string): string | null =>
+    name.length > 0 && !/^(?:table|meja)\b/i.test(name) ? name : null;
+
+  // Parenthesised customer at the end: "VIP 1 (Budi)", "A-1 (Siti Aminah)".
+  // The identifier before the parenthesis may be any shape, so anchor on
+  // the parenthesis itself rather than on a single identifier token.
+  const paren = /\((.*)\)\s*$/.exec(rest);
+  if (paren) {
+    return accept((paren[1] ?? '').trim());
   }
 
-  // Extract name from tab labels like "Table 2 (Budi)", "Meja 2 (Budi)", "Table 2 - Budi"
-  const stripped = trimmed
-    .replace(/^(?:table|meja)\s+\w+\s*[-–(]?\s*/i, '')
-    .replace(/\)$/, '')
-    .trim();
-
-  if (!stripped || /^(?:table|meja)\b/i.test(stripped)) {
-    return null;
+  // Spaced-dash separator: "2 - Budi", "A-1 - Budi". An unspaced hyphen
+  // belongs to the identifier. A digit-bearing tail ("VIP - 1") is still
+  // identifier, not a customer.
+  const dash = /^.+?\s+[-\u2013]\s+(.+)$/.exec(rest);
+  if (dash) {
+    const name = (dash[1] ?? '').trim();
+    if (!name || /^\S*\d\S*$/.test(name)) return null;
+    return accept(name);
   }
-  return stripped;
+
+  // Bare remainder: either a table-only tag or "identifier name...".
+  // Identifiers end in a digit-bearing token ("2", "VIP 1", "Booth B1",
+  // "A-1"); anything after the last such token is the customer, and
+  // nothing after it means no customer was attached.
+  const tokens = rest.split(/\s+/);
+  if (tokens.length === 1) return null;
+  let lastDigitIdx = -1;
+  tokens.forEach((token, i) => {
+    if (/\d/.test(token)) lastDigitIdx = i;
+  });
+  if (lastDigitIdx >= 0) {
+    return accept(tokens.slice(lastDigitIdx + 1).join(' ').trim());
+  }
+  // No digit anywhere ("VIP North"): keep the long-standing reading of
+  // first token as identifier, remainder as the customer.
+  return accept(tokens.slice(1).join(' ').trim());
 }
-

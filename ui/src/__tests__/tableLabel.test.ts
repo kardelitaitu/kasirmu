@@ -174,4 +174,37 @@ describe('extractCustomerNameFromTableBill', () => {
   });
 });
 
+describe('extractCustomerNameFromTableBill with multi-word table names', () => {
+  // Producers write customer_name as `Table ${bareTableNumber(name)}` when no
+  // customer is attached, and custom table names are multi-word (VIP 1,
+  // Booth B1, Patio 5 -- the shapes matchesTableBill already supports). The
+  // extractor must read those back as table-only, not invent a customer
+  // named after the identifier's last fragment ("1", "B1") on tab resume.
+  it('returns null for a table-only tag whose identifier is multi-word', () => {
+    expect(extractCustomerNameFromTableBill('Table VIP 1')).toBeNull();
+    expect(extractCustomerNameFromTableBill('Table Booth B1')).toBeNull();
+    expect(extractCustomerNameFromTableBill('Meja Patio 5')).toBeNull();
+    expect(extractCustomerNameFromTableBill('Table A-1')).toBeNull();
+  });
 
+  it('extracts the customer after a multi-word table identifier', () => {
+    expect(extractCustomerNameFromTableBill('Table VIP 1 (Budi)')).toBe('Budi');
+    expect(extractCustomerNameFromTableBill('Table A-1 (Siti Aminah)')).toBe('Siti Aminah');
+    expect(extractCustomerNameFromTableBill('Table A-1 - Budi')).toBe('Budi');
+    expect(extractCustomerNameFromTableBill('Meja Booth B1 (Dewi)')).toBe('Dewi');
+  });
+
+  it('refuses an extracted name that itself reads as a table tag', () => {
+    // A table name parked in the customer slot must not become the
+    // customer on resume, whichever separator carried it.
+    expect(extractCustomerNameFromTableBill('Table 5 (Table 7)')).toBeNull();
+    expect(extractCustomerNameFromTableBill('Table 5 - Meja 7')).toBeNull();
+    expect(extractCustomerNameFromTableBill('Table 5 Table Budi')).toBeNull();
+  });
+
+  it('returns null when the parenthesised customer is blank', () => {
+    expect(extractCustomerNameFromTableBill('Table 2 ()')).toBeNull();
+    expect(extractCustomerNameFromTableBill('Table VIP 1 (   )')).toBeNull();
+    expect(extractCustomerNameFromTableBill('Table ()')).toBeNull();
+  });
+});
