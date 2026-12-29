@@ -555,3 +555,89 @@ fn persist_rolls_back_when_the_settings_table_cannot_take_the_write() {
         "the failed transaction was rolled back"
     );
 }
+
+#[tokio::test]
+async fn operator_pairing_saved_during_registration_is_never_clobbered() {
+    // Sibling of the probe/mint race: pairing itself writes. The
+    // re-check before resolve_terminal_credentials cannot cover the
+    // registration await inside it, so an operator who saves a
+    // production configuration (with its terminal pairing) while the
+    // local registration is in flight must keep that pairing — the
+    // locally minted id/secret landing over it would leave the
+    // production URL paired with dev-stack credentials.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let db = Arc::new(Mutex::new(migrations::fresh_db()));
+    let server_db = db.clone();
+    let task = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buffer = vec![0_u8; 16 * 1024];
+            let n = socket.read(&mut buffer).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or_default()
+                .to_string();
+            if path == "/api/v1/terminals" {
+                let conn = server_db.lock().await;
+                Settings::set_sync_server_url(&conn, "https://prod.example.com").unwrap();
+                Settings::set_sync_api_key(&conn, "operator-key").unwrap();
+                Settings::set_sync_enabled(&conn, false).unwrap();
+                Settings::set_sync_terminal_id(&conn, "operator-terminal").unwrap();
+                Settings::set_sync_terminal_secret(&conn, "operator-secret").unwrap();
+            }
+            let body = match path.as_str() {
+                "/health" => r#"{"status":"ok"}"#.to_string(),
+                "/api/v1/terminals" => {
+                    r#"{"terminal_id":"local-paired-id","device_secret":"local-secret"}"#
+                        .to_string()
+                }
+                _ => r#"{"token":{"token":"jwt-local","expires_at":null,"token_id":"t1"}}"#
+                    .to_string(),
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            if path == "/api/v1/tokens" {
+                break;
+            }
+        }
+    });
+
+    auto_provision_local_sync_with_url(db.clone(), &url).await;
+    task.abort();
+
+    let conn = db.try_lock().unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("operator-terminal"),
+        "operator terminal id saved during registration must survive the bootstrap"
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_secret(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("operator-secret"),
+        "operator terminal secret saved during registration must survive the bootstrap"
+    );
+    assert_eq!(
+        Settings::get_sync_server_url(&conn).unwrap().as_deref(),
+        Some("https://prod.example.com")
+    );
+    assert_eq!(
+        Settings::get_sync_api_key(&conn).unwrap().as_deref(),
+        Some("operator-key")
+    );
+    assert!(!Settings::is_sync_enabled(&conn).unwrap());
+}
