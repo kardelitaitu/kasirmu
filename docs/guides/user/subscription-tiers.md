@@ -298,7 +298,7 @@ handler — a window in which a crash loses the row — so a sale settled throug
 may contribute nothing for the retention window to retain (see
 `docs/security/PCI-DSS_CHECKLIST.md` §10.2.1).
 
-The whole licence verdict is judged at one effective instant, `max(wall clock, ledger)`: tier, lifecycle state (so add-on grants stop when the ledger proves grace lapsed, even if the OS clock was rolled back), and workspace-type entitlement on the list/create/feature-verdict doors. An unreadable ledger fails closed (Free tier and workspace types, expired state). Expiry, grace-end, and trial-end instants are inclusive; one second past flips the verdict, and a trial has no grace seconds after its deadline.
+The whole licence verdict is judged at one effective instant, `max(wall clock, ledger)`: tier, lifecycle state (so add-on grants stop when the ledger proves grace lapsed, even if the OS clock was rolled back), and workspace-type entitlement on the list/create/feature-verdict doors. The same ledger judgement covers POS writability at checkout (both `complete_sale` doors) and offline enqueue, the product- and terminal-quota tier, the topology warehouse quota, and workspace get/recover/suspend; checkout, enqueue, and topology read the global-database ledger, while the product, terminal, and workspace doors read the store-database ledger. An unreadable ledger fails closed (Free tier and workspace types, expired state). Expiry, grace-end, and trial-end instants are inclusive; one second past flips the verdict, and a trial has no grace seconds after its deadline.
 
 ### Workspace Types
 
