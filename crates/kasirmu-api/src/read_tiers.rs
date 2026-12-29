@@ -56,6 +56,15 @@ pub const READ_KEY_MAP: &[ReadKeyEntry] = &[
         key: "products:read",
         pii: false,
     },
+    // ── Inventory (ADR-87 D2) ────────────────────────────────────
+    // Per-location stock breakdown behind the aggregate
+    // products:read already serves; non-PII, dashboard-carried.
+    ReadKeyEntry {
+        method: "GET",
+        path: "/api/v1/inventory/stock",
+        key: "inventory:view",
+        pii: false,
+    },
     // ── Categories ───────────────────────────────────────────────
     ReadKeyEntry {
         method: "GET",
@@ -382,8 +391,14 @@ pub const TERMINAL_PRESET: &[&str] = &[
 ];
 
 /// `dashboard` preset — third-party dashboard reads, derived by
-/// excluding pii-marked routes (spec 0047 decision 3).
-pub const DASHBOARD_PRESET: &[&str] = &["products:read", "reports:view", "analytics:view"];
+/// excluding pii-marked routes (spec 0047 decision 3); carries
+/// `inventory:view` for the ADR-87 D2 stock snapshot.
+pub const DASHBOARD_PRESET: &[&str] = &[
+    "products:read",
+    "inventory:view",
+    "reports:view",
+    "analytics:view",
+];
 
 /// `audit` preset — auditor/accountant reads.
 pub const AUDIT_PRESET: &[&str] = &["audit:view", "reports:view"];

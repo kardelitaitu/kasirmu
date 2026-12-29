@@ -155,6 +155,12 @@ pub use sales_list::{get_sale_detail_pg, list_sales_pg};
 mod refunds;
 pub use refunds::list_refunds_pg;
 
+// ── Stock snapshot (ADR-87 D2) ─────────────────────────────────────
+
+#[path = "pg/inventory.rs"]
+mod inventory;
+pub use inventory::stock_snapshot_pg;
+
 // ── Exchange rates ───────────────────────────────────────────────────
 
 #[path = "pg/exchange_rates.rs"]

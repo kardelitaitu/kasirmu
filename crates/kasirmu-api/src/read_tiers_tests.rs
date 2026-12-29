@@ -26,6 +26,8 @@ fn resolve_preset_terminal_binds_read_keys() {
 fn resolve_preset_dashboard_excludes_pii_routes() {
     let keys = resolve_preset("dashboard").unwrap();
     assert!(keys.contains(&"products:read"));
+    // ADR-87 D2: the stock snapshot is a dashboard read.
+    assert!(keys.contains(&"inventory:view"));
     assert!(keys.contains(&"reports:view"));
     assert!(keys.contains(&"analytics:view"));
     // Dashboard is derived by excluding pii-marked routes (decision 3):
