@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 # HealthState derives specta::Type for the generated IPC bindings (AuthPingResult).
 specta = { workspace = true }
+chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

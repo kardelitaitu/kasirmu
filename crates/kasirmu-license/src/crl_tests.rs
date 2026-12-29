@@ -285,3 +285,47 @@ fn license_signature_with_explicit_pem_verifies_and_refuses_forgeries() {
     // The debug BOOTSTRAP_FREE sentinel is not honoured on this door.
     assert!(verify_license_signature_with_pem(payload, "BOOTSTRAP_FREE", &pem).is_err());
 }
+
+#[test]
+fn crl_cache_decision_future_same_second_and_unparseable() {
+    let cached = CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at: "2026-09-22T07:00:00Z".into(),
+        entries: vec![],
+        revoked_tenants: vec!["tenant-a".into()],
+        revoked_devices: vec![],
+    };
+    let mut incoming = cached.clone();
+    incoming.revoked_tenants = vec!["tenant-b".into()];
+    // 2027-01-15, after every non-future issued_at below.
+    let now = 1_800_000_000i64;
+    // Same instant: union, stored — a same-second replay cannot drop
+    // tenant-a, and tenant-b lands.
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a", "tenant-b"]);
+    // Older: cached wins, nothing stored.
+    incoming.issued_at = "2026-09-22T06:59:59Z".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a"]);
+    // Future-dated: union enforced now, never cached as the floor.
+    incoming.issued_at = "2027-06-01T00:00:00Z".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a", "tenant-b"]);
+    // Unparseable issued_at: same enforce-but-do-not-cache answer,
+    // with and without a cache.
+    incoming.issued_at = "not-a-date".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-a", "tenant-b"]);
+    let (effective, store) = crl_cache_decision(None, &incoming, now);
+    assert!(!store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
+    // Genuinely newer: replaces, so un-revocation still lands.
+    incoming.issued_at = "2026-09-22T07:00:01Z".into();
+    let (effective, store) = crl_cache_decision(Some(&cached), &incoming, now);
+    assert!(store);
+    assert_eq!(effective.revoked_tenants, vec!["tenant-b"]);
+}

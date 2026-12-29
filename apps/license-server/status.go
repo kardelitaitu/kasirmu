@@ -199,20 +199,54 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			map[string]any{"tenant_id": tenantID},
 		)
 		if err != nil || len(subs) == 0 {
-			if err != nil {
-				log.Printf("/status: subscription query failed for tenant=%q: %v", tenantID, err)
-			} else {
-				log.Printf("/status: tenant=%q has no active subscription", tenantID)
+			// No ACTIVE subscription: report the latest subscription's
+			// own status (paused/grace_period/expired/revoked), never
+			// the TENANT status. The tenant passed auth above, so its
+			// status is always "active" here — reporting it conflated
+			// the two axes and told clients a paused/expired
+			// subscription was active, which they cached verbatim.
+			// No subscription row at all is a Free tenant: active/free,
+			// never "expired" (which would lock the register).
+			latestStatus := "active"
+			latestTier := "free"
+			var latestExpires, latestGrace string
+			if err == nil {
+				if latest, lerr := app.FindRecordsByFilter(
+					"subscriptions",
+					"tenant_id = {:tenant_id}",
+					"-starts_at", 1, 0,
+					map[string]any{"tenant_id": tenantID},
+				); lerr == nil && len(latest) > 0 {
+					latestStatus = latest[0].GetString("status")
+					if tier := latest[0].GetString("tier_key"); tier != "" {
+						latestTier = tier
+					}
+					latestExpires = latest[0].GetString("expires_at")
+					latestGrace = latest[0].GetString("grace_until")
+				}
 			}
+			if err != nil {
+				// A query failure is not a lifecycle verdict; answering
+				// 200 with an invented status would let clients cache
+				// it. Fail the request instead.
+				log.Printf("/status: subscription query failed for tenant=%q: %v", tenantID, err)
+				return e.JSON(http.StatusInternalServerError, map[string]any{
+					"error": "subscription lookup failed",
+				})
+			}
+			log.Printf("/status: tenant=%q has no active subscription (latest status %q)", tenantID, latestStatus)
 			return e.JSON(http.StatusOK, map[string]any{
 				"tenant_id": tenantID,
-				"status":    tenant.GetString("status"),
-				// No active subscription means the FREE tier, which is the floor, not an
-				// unknown: a tier a customer cannot be missing is "unknown" to nobody, and
-				// a client rendering that string blank is a bug we already shipped once.
-				// `active: false` below still tells the caller there is nothing paid here.
-				"tier":              "free",
+				"status":    latestStatus,
+				// The tier is the latest subscription's (free when none
+				// exists, the floor a client can always render);
+				// `active: false` tells the caller nothing paid is live,
+				// and the status above carries the lifecycle verdict the
+				// client caches.
+				"tier":              latestTier,
 				"active":            false,
+				"expires_at":        latestExpires,
+				"grace_until":       latestGrace,
 				"device_revoked":    deviceRevoked,
 				"revoke_performed":  revokePerformed,
 				"hardware_verified": hardwareVerified,
@@ -229,7 +263,7 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			tenantID, tierKey, subStatus, subStatus == "active", deviceRevoked, revokePerformed, hardwareVerified)
 		return e.JSON(http.StatusOK, map[string]any{
 			"tenant_id":   tenantID,
-			"status":      tenant.GetString("status"),
+			"status":      subStatus,
 			"tier":        tierKey,
 			"active":      subStatus == "active",
 			"expires_at":  sub.GetString("expires_at"),

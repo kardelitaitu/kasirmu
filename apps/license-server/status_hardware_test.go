@@ -217,3 +217,73 @@ func TestStatusHardware_MachineRegisteredToDifferentTenant(t *testing.T) {
 		t.Errorf("expected hardware_verified = false for machine registered to different tenant, got %v", resp["hardware_verified"])
 	}
 }
+
+// The status response must carry the SUBSCRIPTION status, not the
+// tenant status: the tenant passed auth, so its status is always
+// "active" and reporting it told clients a paused/grace subscription
+// was active, which they cached verbatim into local entitlement rows.
+func TestStatus_ReportsSubscriptionStatusNotTenantStatus(t *testing.T) {
+	for _, subStatus := range []string{"paused", "grace_period", "expired"} {
+		t.Run(subStatus, func(t *testing.T) {
+			app, se := setupDirectApp(t)
+			defer app.Cleanup()
+			tenantID := "statustenant001"
+			apiKey := "oz-live-status-conflation"
+			seedTenant(t, app, tenantID, apiKey, "active")
+			seedSubscription(t, app, tenantID, "pro", subStatus)
+			mux, err := se.Router.BuildMux()
+			if err != nil {
+				t.Fatalf("BuildMux: %v", err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/license/status", strings.NewReader(`{}`))
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if resp["status"] != subStatus {
+				t.Errorf("status = %v, want subscription status %q (not the tenant status)", resp["status"], subStatus)
+			}
+			if resp["active"] != false {
+				t.Errorf("active = %v, want false", resp["active"])
+			}
+			if resp["tier"] != "pro" {
+				t.Errorf("tier = %v, want pro", resp["tier"])
+			}
+		})
+	}
+	// No subscription row at all is a Free tenant: active/free, never
+	// an invented expired verdict that would lock the register.
+	t.Run("no_subscription_is_free_active", func(t *testing.T) {
+		app, se := setupDirectApp(t)
+		defer app.Cleanup()
+		tenantID := "statustenant002"
+		apiKey := "oz-live-status-free"
+		seedTenant(t, app, tenantID, apiKey, "active")
+		mux, err := se.Router.BuildMux()
+		if err != nil {
+			t.Fatalf("BuildMux: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/license/status", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp["status"] != "active" || resp["tier"] != "free" || resp["active"] != false {
+			t.Errorf("free tenant = status %v tier %v active %v, want active/free/false", resp["status"], resp["tier"], resp["active"])
+		}
+	})
+}

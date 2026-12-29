@@ -102,15 +102,6 @@
       "reason": "monotonic callback wait deadline (Instant::now() >= deadline, exclusive); migrate to deadline_verdict(Instant::now(), deadline, Exclusive) in a desktop-link slice"
     },
     {
-      "path": "crates/kasirmu-bridge/src/license.rs",
-      "tier": "hand-rolled",
-      "fn": "get_license_status",
-      "params": "ctx",
-      "detail": "expires_at<,grace_deadline<",
-      "count": 2,
-      "reason": "licence/subscription verdict owned by the licence lane; baselined untouched, migrate with that lane naming Boundary::Exclusive/Inclusive as spelled"
-    },
-    {
       "path": "crates/kasirmu-core/src/db/memos.rs",
       "tier": "hand-rolled",
       "fn": "list_active_for_terminal",
@@ -235,6 +226,15 @@
       "detail": "expires_at_epoch_ms>",
       "count": 1,
       "reason": "table-lease expiry filter (expires_at_epoch_ms > now, exclusive); migrate the four lease readers to deadline_verdict in a table-sync slice"
+    },
+    {
+      "path": "crates/kasirmu-license/src/lib.rs",
+      "tier": "hand-rolled",
+      "fn": "local_payload_verdict",
+      "params": "payload,now,grace_days",
+      "detail": "expires_at<,grace_deadline<",
+      "count": 2,
+      "reason": "licence payload verdict extracted from bridge get_license_status into kasirmu-license by the licence time-residuals slice; same two Exclusive boundaries (now < expires_at, now < grace_deadline), count unchanged -- kasirmu-license carries no foundation dependency, so migrating to the seam is a dependency decision for that lane, not a baseline edit"
     },
     {
       "path": "crates/kasirmu-local-api/src/api_keys.rs",

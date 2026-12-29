@@ -1227,7 +1227,7 @@ pub async fn create_session(
     // honored, matching create_staff_scoped and every other subscription-
     // trusting command: a tampered row (forged tier, invalid RSA signature)
     // must fail closed, not silently widen session access.
-    let mut sub = {
+    let (mut sub, workspace_allowed) = {
         let db = ctx.lock_global().await;
         TenantSubscription::validate_clock_rollback(&db)?;
         let sub = TenantSubscription::load(&db, "default")?.unwrap_or_else(|| {
@@ -1235,9 +1235,13 @@ pub async fn create_session(
             TenantSubscription::bootstrap_free()
         });
         sub.verify_signature()?;
-        sub
+        // Ledger-time verdict, not wall clock: a rolled-back clock
+        // must not re-allow a workspace type past the grace deadline
+        // the ledger already proved.
+        let allowed = sub.allows_workspace_type_for_connection(&db, &derived_type_key);
+        (sub, allowed)
     };
-    if !sub.allows_workspace_type(&derived_type_key) {
+    if !workspace_allowed {
         tracing::warn!(
             user_id = %args.user_id,
             type_key = %derived_type_key,

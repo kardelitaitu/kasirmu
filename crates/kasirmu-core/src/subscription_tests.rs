@@ -762,9 +762,16 @@ fn lifecycle_state_paused_status() {
 #[test]
 fn lifecycle_state_server_written_grace_and_expired_statuses() {
     // Midtrans writes grace_period on failed payment; admin tooling
-    // reads/writes expired — both map directly.
+    // reads/writes expired. Grace is bounded by the expiry date: a
+    // paid grace row with no expiry cannot be measured and fails
+    // closed as Expired, never Grace forever.
     assert_eq!(
         state_sub(SubscriptionTier::Plus, "grace_period", None).lifecycle_state(),
+        SubscriptionLifecycleState::Expired
+    );
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
+    assert_eq!(
+        state_sub(SubscriptionTier::Plus, "grace_period", Some(recent)).lifecycle_state(),
         SubscriptionLifecycleState::Grace
     );
     assert_eq!(
@@ -2568,11 +2575,12 @@ fn debug_redacts_credential_fields_but_keeps_the_row_readable() {
 //     `paused` are their own states (:1069-1071), because callers must tell a
 //     billing outcome from an abuse verdict (ADR #58 section 2.1).
 //
-// This test pins the honest contract: the grace engine and `effective_tier`
-// agree on every cell, and `lifecycle_state` agrees with them on every status
-// EXCEPT the two documented carve-outs.
+// This test pins the honest contract: the grace engine, `effective_tier`
+// and `lifecycle_state` agree on whether the grant stands on every cell.
+// The two former carve-outs (`grace_period` reported unbounded, unknown
+// statuses answered on the date alone) are closed.
 #[test]
-fn lifecycle_state_and_grace_period_agree_except_for_the_documented_carve_outs() {
+fn lifecycle_state_and_grace_period_agree_on_every_cell() {
     let now = chrono::Utc::now();
     let day = chrono::Duration::days(1);
     let iso =
@@ -2655,30 +2663,19 @@ fn lifecycle_state_and_grace_period_agree_except_for_the_documented_carve_outs()
                     state,
                     SubscriptionLifecycleState::Active | SubscriptionLifecycleState::Grace
                 );
+                // No carve-outs remain: `grace_period` is bounded by the
+                // same expiry-plus-grace deadline in both engines, and
+                // an unrecognised status fails closed in both
+                // (`Unavailable` / not within grace) instead of the
+                // grace engine answering on the date alone.
                 if state_is_usable != within_grace {
-                    // Two statuses are left where the engines answer
-                    // differently, and both are by design:
-                    //
-                    //   - `grace_period`: the server SAYS the row is in grace.
-                    //     The lifecycle state reports that straight through,
-                    //     while the date arithmetic knows nothing about the
-                    //     status and may answer false once the date lapses.
-                    //   - anything unrecognized: the lifecycle state fails
-                    //     CLOSED to `Unavailable`, while the grace engine is a
-                    //     bool with no failure channel and answers on the date
-                    //     alone. That asymmetry is the point — `Unavailable` is
-                    //     how a caller learns the row did not parse.
-                    assert!(
-                        status == "grace_period" || status == "something_else",
-                        "{ctx}"
-                    );
                     carve_outs += 1;
                 }
             }
         }
     }
     assert_eq!(checked, 7 * 6 * 6, "the matrix must be walked in full");
-    assert!(carve_outs > 0, "the carve-outs must be exercised");
+    assert_eq!(carve_outs, 0, "the engines must agree on every cell");
 }
 
 /// MSL-13: the server's explicit `expired` verdict is ignored by the grace
@@ -2741,8 +2738,9 @@ fn lifecycle_state_as_str_is_the_wire_form_not_the_status_column_vocabulary() {
 
     // The column vocabulary, pinned at the reader. `grace` is NOT a status the
     // server writes, so it fails closed to Unavailable -- correctly.
+    let recent = (chrono::Utc::now() - chrono::Duration::days(1)).to_rfc3339();
     assert_eq!(
-        state_sub(SubscriptionTier::Plus, "grace_period", None).lifecycle_state(),
+        state_sub(SubscriptionTier::Plus, "grace_period", Some(recent)).lifecycle_state(),
         SubscriptionLifecycleState::Grace,
     );
     assert_eq!(

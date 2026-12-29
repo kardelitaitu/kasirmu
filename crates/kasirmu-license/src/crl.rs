@@ -353,6 +353,86 @@ pub fn verify_crl_signature_with_pem(
     Ok(payload)
 }
 
+/// How far ahead of the local clock a CRL's `issued_at` may sit before
+/// it is treated as future-dated and refused as a cache floor. Server
+/// and client clocks disagree by seconds in practice; five minutes
+/// absorbs that without letting a poisoned list starve genuine ones.
+pub const CRL_FUTURE_SKEW_TOLERANCE_SECS: i64 = 300;
+
+/// Union of two CRLs' revocations, keeping `base`'s issuer/issued_at.
+/// Revocation is monotone within a freshness instant: merging can only
+/// add names, never drop one a verified list already named.
+pub fn merge_crl_payloads(base: &CrlPayload, other: &CrlPayload) -> CrlPayload {
+    let mut merged = base.clone();
+    for entry in &other.entries {
+        if !merged.entries.iter().any(|e| e.key_hash == entry.key_hash) {
+            merged.entries.push(entry.clone());
+        }
+    }
+    for list in [
+        (&mut merged.revoked_tenants, &other.revoked_tenants),
+        (&mut merged.revoked_devices, &other.revoked_devices),
+    ] {
+        for item in list.1 {
+            if !list.0.contains(item) {
+                list.0.push(item.clone());
+            }
+        }
+    }
+    merged
+}
+
+/// Freshness decision for an incoming verified CRL: the payload whose
+/// revocations must be enforced now, and whether it may replace the
+/// cache. `issued_at` values are parsed as instants here; an
+/// unparseable value has no instant and cannot prove freshness.
+///
+/// - Older than the cache: enforce the cached list, store nothing —
+///   a replayed pre-revocation list must not un-revoke anyone.
+/// - Same instant as the cache: enforce and store the UNION. The
+///   server mints at second precision, so two different lists can
+///   share an `issued_at`; replacing on equality let a same-second
+///   replay drop a revocation the cached list named.
+/// - Future-dated beyond [`CRL_FUTURE_SKEW_TOLERANCE_SECS`] or
+///   unparseable: enforce the union with the cache for this call (a
+///   signed list naming us still revokes), but store nothing — a
+///   future `issued_at` cached as the floor would refuse every
+///   genuine CRL minted before it, starving revocation updates.
+/// - Otherwise (newer, or no usable cache): enforce and store it, so
+///   a genuine un-revocation still lands.
+pub fn crl_cache_decision(
+    cached: Option<&CrlPayload>,
+    incoming: &CrlPayload,
+    now_unix: i64,
+) -> (CrlPayload, bool) {
+    let issued_unix = |c: &CrlPayload| {
+        chrono::DateTime::parse_from_rfc3339(&c.issued_at)
+            .map(|d| d.timestamp())
+            .ok()
+    };
+    let cached_issued_unix = cached.and_then(issued_unix);
+    let incoming_issued_unix = issued_unix(incoming);
+    let union_with_cached = |incoming: &CrlPayload| match cached {
+        Some(cached) => merge_crl_payloads(cached, incoming),
+        None => incoming.clone(),
+    };
+    match incoming_issued_unix {
+        None => (union_with_cached(incoming), false),
+        Some(issued) if issued > now_unix + CRL_FUTURE_SKEW_TOLERANCE_SECS => {
+            (union_with_cached(incoming), false)
+        }
+        Some(issued) => match (cached, cached_issued_unix) {
+            (Some(cached), Some(cached_issued)) if issued < cached_issued => {
+                (cached.clone(), false)
+            }
+            (Some(_), Some(cached_issued)) if issued == cached_issued => {
+                (union_with_cached(incoming), true)
+            }
+            _ => (incoming.clone(), true),
+        },
+    }
+}
+
 /// Fetch the Certificate/Licence Revocation List from the licence server.
 ///
 /// Hits `GET /api/v1/license/crl` unauthenticated with a 15-second timeout.

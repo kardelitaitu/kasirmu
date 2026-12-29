@@ -1163,3 +1163,63 @@ fn replayed_older_crl_does_not_unrevoke_cached_newer_crl() {
         "newest CRL must replace the cached one"
     );
 }
+
+/// Same-second CRL replacement and future-dated floors: the server
+/// mints at second precision, so an equal `issued_at` replay used to
+/// replace the cache and drop revocations; a future-dated list cached
+/// as the floor refused every genuine list minted before it.
+#[test]
+fn same_second_and_future_crl_do_not_unrevoke_or_starve() {
+    use crate::migrations;
+    use crate::settings::{Settings, keys};
+
+    let conn = migrations::fresh_db();
+    seed_subscription_row(&conn, "active", Some("2027-01-01T00:00:00Z"));
+    let mk = |issued_at: String, tenants: Vec<String>| CrlPayload {
+        issuer: "kasir.mu".into(),
+        issued_at,
+        entries: vec![],
+        revoked_tenants: tenants,
+        revoked_devices: vec![],
+    };
+    let base = mk(
+        "2026-09-22T07:00:00Z".into(),
+        vec!["tenant-same-second".into()],
+    );
+    assert!(apply_crl_to_cache(&conn, &base, Some("tenant-same-second"), None, None).unwrap());
+
+    // Same instant, empty list: union keeps the revocation.
+    let replay = mk("2026-09-22T07:00:00Z".into(), vec![]);
+    assert!(
+        apply_crl_to_cache(&conn, &replay, Some("tenant-same-second"), None, None).unwrap(),
+        "same-second replay must not un-revoke"
+    );
+    assert!(is_revoked_in_cached_crl(&conn, None, Some("tenant-same-second"), None).unwrap());
+
+    Settings::set(&conn, keys::CRL_CHECKED_AT, "sentinel-checked-at").unwrap();
+    // Future-dated empty list: enforced as union, not cached, and the
+    // poll clock is not restamped.
+    let future = mk(
+        (chrono::Utc::now() + chrono::Duration::days(365)).to_rfc3339(),
+        vec![],
+    );
+    assert!(
+        apply_crl_to_cache(&conn, &future, Some("tenant-same-second"), None, None).unwrap(),
+        "future-dated CRL must not un-revoke the cached verdict"
+    );
+    assert_eq!(
+        Settings::get(&conn, keys::CRL_CHECKED_AT)
+            .unwrap()
+            .as_deref(),
+        Some("sentinel-checked-at"),
+        "a refused future CRL must not restamp crl.checked_at"
+    );
+
+    // A genuine newer list still lands after the future attempt —
+    // the floor was not poisoned.
+    let newer = mk("2026-09-23T07:00:00Z".into(), vec![]);
+    assert!(
+        !apply_crl_to_cache(&conn, &newer, Some("tenant-same-second"), None, None).unwrap(),
+        "genuine newer CRL un-revokes; future floor must not starve it"
+    );
+}

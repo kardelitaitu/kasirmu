@@ -776,10 +776,14 @@ impl TenantSubscription {
         // so match its spelling-normalised form: exact-lowercase matching
         // let a verdict spelled `Expired` keep the paid tier, while the
         // revoked checks already read the same verdict case-insensitively.
-        if matches!(
-            self.status.trim().to_ascii_lowercase().as_str(),
-            "canceled" | "revoked" | "expired" | "paused"
-        ) {
+        // Only the two grant-carrying statuses reach the date engine.
+        // Every other spelling — the four verdicts above, a tenant-axis
+        // value (`suspended`) conflated into this column, or anything
+        // unrecognised — fails closed, matching `lifecycle_state_at`'s
+        // `Unavailable`. Answering on the date alone let an unknown
+        // status with a future expiry keep the paid tier.
+        let status = self.status.trim().to_ascii_lowercase();
+        if !matches!(status.as_str(), "active" | "grace_period") {
             return false;
         }
 
@@ -791,9 +795,11 @@ impl TenantSubscription {
         if self.trial_lapsed_or_unreadable_at(now) {
             return false;
         }
-        // No expiry — lifetime/perpetual license.
+        // No expiry — lifetime/perpetual license, but only for an
+        // `active` row. A `grace_period` row with no expiry cannot be
+        // bounded, so it must not read as perpetual grace.
         let Some(expires_at) = &self.expires_at else {
-            return true;
+            return status == "active";
         };
         let expiry = match chrono::DateTime::parse_from_rfc3339(expires_at) {
             Ok(dt) => dt.with_timezone(&chrono::Utc),
@@ -1075,10 +1081,11 @@ impl TenantSubscription {
     /// missing expiry is a perpetual license, an unparseable expiry fails
     /// closed as expired, and a paid row past its expiry reports `Grace` until
     /// the tier's offline grace window ends. The one remaining divergence is
-    /// `grace_period` — the server SAYS the row is in grace, which this
-    /// function reports directly, while the date arithmetic in
-    /// [`Self::is_within_grace_period`] knows nothing about that status and may
-    /// answer `false` once the date lapses. Prefer this lifecycle state for
+    /// `grace_period` is bounded by the same expiry-plus-grace deadline
+    /// as an `active` row: the server saying "in grace" never extends
+    /// the grant past that date, and a paid grace row with no parseable
+    /// expiry is `Expired`, not Grace forever. Unknown statuses fail
+    /// closed in both engines. Prefer this lifecycle state for
     /// anything user-facing.
     pub fn lifecycle_state(&self) -> SubscriptionLifecycleState {
         self.lifecycle_state_at(chrono::Utc::now())
@@ -1122,8 +1129,7 @@ impl TenantSubscription {
             "revoked" => return SubscriptionLifecycleState::Revoked,
             "paused" => return SubscriptionLifecycleState::Paused,
             "expired" => return SubscriptionLifecycleState::Expired,
-            "grace_period" => return SubscriptionLifecycleState::Grace,
-            "active" => {}
+            "grace_period" | "active" => {}
             _ => return SubscriptionLifecycleState::Unavailable,
         }
         // Free is active forever (same semantics as is_within_grace_period).
@@ -1134,7 +1140,14 @@ impl TenantSubscription {
             return SubscriptionLifecycleState::Expired;
         }
         let Some(expires_at) = &self.expires_at else {
-            return SubscriptionLifecycleState::Active; // perpetual / lifetime
+            // Perpetual / lifetime is an `active` claim. A paid
+            // `grace_period` row without an expiry has no bound to
+            // measure grace against — fail closed, never Grace forever.
+            return if self.status.trim().eq_ignore_ascii_case("active") {
+                SubscriptionLifecycleState::Active
+            } else {
+                SubscriptionLifecycleState::Expired
+            };
         };
         let Ok(expiry) = chrono::DateTime::parse_from_rfc3339(expires_at) else {
             // Unparseable expiry — is_within_grace_period fails closed here.
@@ -1142,7 +1155,14 @@ impl TenantSubscription {
         };
         let expiry = expiry.with_timezone(&chrono::Utc);
         if now <= expiry {
-            return SubscriptionLifecycleState::Active;
+            // The server's `grace_period` verdict stands even before the
+            // date lapses (payment retry), bounded by the same deadline
+            // below — it is a state, not an indefinite grant.
+            return if self.status.trim().eq_ignore_ascii_case("grace_period") {
+                SubscriptionLifecycleState::Grace
+            } else {
+                SubscriptionLifecycleState::Active
+            };
         }
         if now <= foundation::timezone::saturating_add_days(expiry, self.tier.offline_grace_days())
         {

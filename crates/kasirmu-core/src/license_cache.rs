@@ -275,55 +275,31 @@ pub fn apply_crl_to_cache(
     current_license_key: Option<&str>,
     current_machine_id: Option<&str>,
 ) -> Result<bool, CoreError> {
-    // Freshness monotonicity: a signed CRL stays signature-valid
-    // forever, so an older CRL replayed after a newer one (stale CDN,
-    // rolled-back server, captured response re-served) must not
-    // overwrite the cache and un-revoke whoever the newer list named.
-    // Compare `issued_at` as instants, never strings: offsets make
-    // lexical order differ from chronological order. Equal instants
-    // still replace (the server mints at second precision and may
-    // re-issue within the same second). An incoming CRL whose
-    // `issued_at` does not parse cannot prove it is newer than a
-    // parseable cached one, so it is refused the same way; a cached
-    // value that does not parse establishes no floor and is replaced,
-    // as before. A refused replay restamps nothing — in particular not
+    // Freshness monotonicity (`kasirmu_license::crl_cache_decision`):
+    // a signed CRL stays signature-valid forever, so replay, same-second
+    // replacement and future-dated floors must not un-revoke anyone or
+    // starve genuine lists. Compare `issued_at` as instants, never
+    // strings: offsets make lexical order differ from chronological
+    // order. A refused list restamps nothing — in particular not
     // `CRL_CHECKED_AT`, or each replay would push the next genuine
-    // poll a TTL further out — and the verdict/enforcement below run
-    // against the CACHED list, so callers still sweep live sessions.
-    let cached_newer = crate::settings::Settings::get(conn, crate::settings::keys::CRL_CACHE_JSON)?
-        .and_then(|cached_json| {
-            let cached: CrlPayload = serde_json::from_str(&cached_json).ok()?;
-            let cached_issued = chrono::DateTime::parse_from_rfc3339(&cached.issued_at).ok()?;
-            let incoming_issued = chrono::DateTime::parse_from_rfc3339(&crl.issued_at).ok();
-            incoming_issued
-                .is_none_or(|incoming| incoming < cached_issued)
-                .then_some((cached_json, cached))
-        });
-
-    let sets = if let Some((cached_json, cached)) = cached_newer {
-        tracing::warn!(
-            cached_issued_at = %cached.issued_at,
-            incoming_issued_at = %crl.issued_at,
-            "refusing CRL older than the cached one; keeping the cached revocation list"
-        );
-        let sets = Arc::new(ParsedCrlSets::from(&cached));
-        kasirmu_license::store_parsed_crl_cache(cached_json, Arc::clone(&sets));
-        sets
-    } else {
-        let json_str = serde_json::to_string(crl)
+    // poll a TTL further out — and enforcement runs against the
+    // decision's effective payload, so callers still sweep sessions.
+    let cached = crate::settings::Settings::get(conn, crate::settings::keys::CRL_CACHE_JSON)?
+        .and_then(|json| serde_json::from_str::<CrlPayload>(&json).ok());
+    let now_unix = chrono::Utc::now().timestamp();
+    let (effective, store) = kasirmu_license::crl_cache_decision(cached.as_ref(), crl, now_unix);
+    if store {
+        let json_str = serde_json::to_string(&effective)
             .map_err(|e| CoreError::Internal(format!("failed to serialize CRL: {e}")))?;
-
         crate::settings::Settings::set(conn, crate::settings::keys::CRL_CACHE_JSON, &json_str)?;
-        crate::settings::Settings::set(
-            conn,
-            crate::settings::keys::CRL_CHECKED_AT,
-            &chrono::Utc::now().to_rfc3339(),
-        )?;
-
-        let sets = Arc::new(ParsedCrlSets::from(crl));
-        kasirmu_license::store_parsed_crl_cache(json_str, Arc::clone(&sets));
-        sets
-    };
+        let checked_at = chrono::Utc::now().to_rfc3339();
+        crate::settings::Settings::set(conn, crate::settings::keys::CRL_CHECKED_AT, &checked_at)?;
+        let sets = Arc::new(ParsedCrlSets::from(&effective));
+        kasirmu_license::store_parsed_crl_cache(json_str, sets);
+    } else {
+        tracing::warn!(incoming_issued_at = %crl.issued_at, "refusing CRL as cache floor");
+    }
+    let sets = ParsedCrlSets::from(&effective);
 
     let is_revoked = sets.is_revoked(current_license_key, current_tenant_id, current_machine_id);
     if is_revoked {
