@@ -24,6 +24,9 @@ Cargo.toml carries the CURRENT `[workspace.package]` version and edition, so
 a version bump cannot silently leave a stale `0.0.34`/`2021` in the cache
 stage. A per-file exclusion set allows an image to intentionally omit
 members it can still resolve — but the default requires the full list.
+Commented-out COPY/dummy lines do not count: a `# COPY ...` primes no
+cache, so comment lines are dropped before grading (the boundary
+apt_packages() already applies to package names).
 Exit code 0 = consistent, 1 = drift.
 
 Usage:
@@ -128,7 +131,14 @@ def check_dockerfile(name: str, members: list[str], root=None,
     path = df_root / name
     if not path.exists():
         return [f"{name}: Dockerfile not found"]
-    dockerfile = dockerfile_text(path)
+    # A commented-out COPY primes nothing: grading the raw text let
+    # `# COPY crates/beta/Cargo.toml ...` satisfy the member check (and a
+    # commented dummy printf satisfy the inline-dummy checks), so comment
+    # lines are dropped before any grading below.
+    dockerfile = chr(10).join(
+        line for line in dockerfile_text(path).splitlines()
+        if not line.lstrip().startswith("#")
+    )
     exclusions = DOCKERFILES.get(name, set())
     errors: list[str] = []
 
@@ -140,7 +150,9 @@ def check_dockerfile(name: str, members: list[str], root=None,
         if member in INLINE_DUMMY_MEMBERS:
             # Inline dummy Cargo.toml is generated for these (printf ...)
             # because their real manifests are excluded from the build context.
-            if f"> {member}/src/main.rs" not in dockerfile and f"> {member}/src/lib.rs" not in dockerfile:
+            if not re.search(
+                rf"> {re.escape(member)}/src/(?:main|lib)\.rs(?![\w.-])", dockerfile
+            ):
                 errors.append(
                     f"{name}: {member}: expected inline dummy src in cache stage"
                 )
@@ -161,11 +173,17 @@ def check_dockerfile(name: str, members: list[str], root=None,
                         f"(workspace.package) — update the printf line"
                     )
             continue
-        if f"COPY {member}/Cargo.toml" not in dockerfile:
+        # Token boundaries matter: `COPY crates/beta/Cargo.toml.bak` copies
+        # a different file and `mkdir crates/beta/src-old` creates a
+        # different directory, yet both contain the graded substrings.
+        if not re.search(
+            rf"(?m)^\s*COPY\s+(?:--\S+\s+)*{re.escape(member)}/Cargo\.toml(?=\s|$)",
+            dockerfile,
+        ):
             errors.append(f"{name}: missing 'COPY {member}/Cargo.toml' in cache stage")
-        if member.startswith("crates/") or member.startswith("modules/") or member.startswith("platform/"):
+        if member.startswith(("crates/", "modules/", "platform/")):
             src_dir = f"{member}/src"
-            if src_dir not in dockerfile:
+            if not re.search(rf"{re.escape(src_dir)}(?![\w.-])", dockerfile):
                 errors.append(f"{name}: missing dummy src dir '{src_dir}' in cache stage")
 
     return errors
@@ -528,15 +546,67 @@ def _shell_ladder_body() -> int:
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-        # rung 8 -- nested --self-test passes through argv under re-entry guard
+        # rung 8 -- a commented-out COPY (and dummy src) primes nothing and
+        # must fail exactly like a forgotten member
         shell += 1
-        rc, text = run("--self-test")
-        if rc != 0 or "SELF-TEST OK" not in text or "LADDER OK" in text:
-            print("  x rung 8: nested --self-test must exit 0 without running duplicate ladder (rc=%r text=%r)"
+        write_tree()
+        server = base / "ops" / "docker" / "Dockerfile.server"
+        server.write_text(
+            server.read_text(encoding="utf-8")
+            .replace("COPY crates/beta/Cargo.toml crates/beta/",
+                     "# COPY crates/beta/Cargo.toml crates/beta/")
+            .replace("RUN mkdir -p crates/beta/src",
+                     "# RUN mkdir -p crates/beta/src"),
+            encoding="utf-8")
+        rc, text = run()
+        if rc != 1 or "missing 'COPY crates/beta/Cargo.toml'" not in text:
+            print("  x rung 8: a commented-out COPY must fail as DOCKER-09 drift (rc=%r text=%r)"
                   % (rc, text[-90:]), file=sys.stderr)
             return 1
 
-    print("LADDER OK (%d rungs: missing-copy-kill, clean-coverage, stale-dummy-version, missing-dummy-src, apt-drift, apt-exempt, missing-dockerfile, nested-selftest)" % shell)
+        # rung 9 -- near-miss tokens copy/create different paths and must fail:
+        # Cargo.toml.bak is not the manifest, src-old is not the dummy src dir
+        shell += 1
+        write_tree()
+        server.write_text(
+            server.read_text(encoding="utf-8")
+            .replace("COPY crates/beta/Cargo.toml crates/beta/",
+                     "COPY crates/beta/Cargo.toml.bak crates/beta/")
+            .replace("RUN mkdir -p crates/beta/src",
+                     "RUN mkdir -p crates/beta/src-old"),
+            encoding="utf-8")
+        rc, text = run()
+        if (rc != 1 or "missing 'COPY crates/beta/Cargo.toml'" not in text
+                or "missing dummy src dir 'crates/beta/src'" not in text):
+            print("  x rung 9: Cargo.toml.bak / src-old near misses must fail (rc=%r text=%r)"
+                  % (rc, text[-90:]), file=sys.stderr)
+            return 1
+
+        # rung 10 -- commented-out inline dummy lines synthesize nothing
+        shell += 1
+        write_tree()
+        server.write_text(
+            server.read_text(encoding="utf-8")
+            .replace("RUN printf 'fn main() {}' > apps/desktop-tauri/src/main.rs",
+                     "# RUN printf 'fn main() {}' > apps/desktop-tauri/src/main.rs")
+            .replace("RUN printf '[package]",
+                     "# RUN printf '[package]"),
+            encoding="utf-8")
+        rc, text = run()
+        if rc != 1 or "expected inline dummy src" not in text:
+            print("  x rung 10: a commented-out dummy must fail (rc=%r text=%r)"
+                  % (rc, text[-90:]), file=sys.stderr)
+            return 1
+
+        # rung 11 -- nested --self-test passes through argv under re-entry guard
+        shell += 1
+        rc, text = run("--self-test")
+        if rc != 0 or "SELF-TEST OK" not in text or "LADDER OK" in text:
+            print("  x rung 11: nested --self-test must exit 0 without running duplicate ladder (rc=%r text=%r)"
+                  % (rc, text[-90:]), file=sys.stderr)
+            return 1
+
+    print("LADDER OK (%d rungs: missing-copy-kill, clean-coverage, stale-dummy-version, missing-dummy-src, apt-drift, apt-exempt, missing-dockerfile, commented-copy, near-miss-tokens, commented-dummy, nested-selftest)" % shell)
     return 0
 
 
