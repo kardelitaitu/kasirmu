@@ -104,3 +104,15 @@ impl Module for OtherModule {
         Ok(())
     }
 }
+
+#[test]
+fn terminal_module_default_matches_new() {
+    // Default is public API surface alongside new(): a defaulted
+    // module must be the same terminal module, lifecycle included,
+    // never a differently-identified or inert registration.
+    let mut module = TerminalModule::default();
+    assert_eq!(module.id(), "terminal");
+    assert!(module.on_load().is_ok());
+    assert!(module.on_start().is_ok());
+    assert!(module.on_stop().is_ok());
+}

@@ -256,3 +256,44 @@ fn get_terminal_refuses_stored_non_boolean_is_active() {
     conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
 }
+
+/// A refusal must name its reason, not just its field: the message is
+/// what an operator (or a log reader) acts on when a legacy/mirrored
+/// row is refused, and an empty message leaves a blank-identity or
+/// corrupt-flag refusal indistinguishable from a bug in the lookup
+/// itself. Each refusal door keeps its specific reason, including
+/// the offending stored `is_active` value.
+#[test]
+fn get_terminal_refusal_messages_name_the_reason() {
+    let conn = fresh();
+    // Boolean CHECK refuses planting is_active = 2; bypass it to
+    // prove the refusal message on a tampered/restored row.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO terminals (id, name, device_id, is_active) VALUES ('t-blank-device', 'POS', '', 1), ('t-two', 'POS', 'dev-two', 2)",
+        [],
+    )
+    .unwrap();
+    let repo = TerminalRepository::new(&conn);
+
+    let message_of = |err: TerminalError| match err {
+        TerminalError::Validation { message, .. } => message,
+        other => panic!("expected Validation, got {other:?}"),
+    };
+    let id_message = message_of(repo.get_terminal("").unwrap_err());
+    assert!(
+        id_message.contains("must not be blank"),
+        "blank id refusal must name the reason, got {id_message:?}"
+    );
+    let device_message = message_of(repo.get_terminal("t-blank-device").unwrap_err());
+    assert!(
+        device_message.contains("must not be blank"),
+        "blank device_id refusal must name the reason, got {device_message:?}"
+    );
+    let active_message = message_of(repo.get_terminal("t-two").unwrap_err());
+    assert!(
+        active_message.contains("must be 0 or 1") && active_message.contains("got 2"),
+        "non-boolean is_active refusal must name the rule and the stored value, got {active_message:?}"
+    );
+}
