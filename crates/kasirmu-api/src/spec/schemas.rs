@@ -164,8 +164,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "tenant_id": { "type": "string", "description": "Optional tenant/store ID for multi-tenant isolation (admin-key path only — the client-credentials path takes the tenant from the terminal's registration, never the body)" },
                 "client_id": { "type": "string", "description": "Registered terminal ID — client-credentials mint path (ADR sync-auth-hardening P3); paired with client_secret, no admin key needed" },
                 "client_secret": { "type": "string", "description": "Device secret from terminal registration (verified against the stored SHA-256 hash)" },
-                "read_preset": { "type": "string", "enum": ["terminal", "dashboard", "audit"], "description": "Read-tier preset (spec 0047) — admin-key mint path only; terminal client-credentials always bind `terminal` server-side" },
-                "read_permissions": { "type": "array", "items": { "type": "string" }, "description": "Explicit permission-registry keys for the token's read tier — admin-key path only; overrides read_preset when both are present" }
+                "preset": { "type": "string", "enum": ["terminal", "dashboard", "audit", "accounting", "inventory-sync", "catalog-sync", "ecommerce-sync"], "description": "Scope preset (ADR-87 D8; `accounting` is PII-bearing) — admin-key mint path only; terminal client-credentials always bind `terminal` server-side. Mutually exclusive with `permissions` and `full_access: true`" },
+                "permissions": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Explicit scope keys from the mint allowlist (read keys, grantable write keys, pending-read exceptions; anything else is a 422 naming the rejected keys) — admin-key path only. Mutually exclusive with `preset` and `full_access: true`" },
+                "full_access": { "type": "boolean", "description": "Explicit legacy full-access opt-in (ADR-87 D9 Stage A): `true` alone mints a token with no permissions claim; combined with any scope field it is a 422. With no scope field and no opt-in, the mint defaults to the `dashboard` preset" },
+                "read_preset": { "type": "string", "enum": ["terminal", "dashboard", "audit", "accounting", "inventory-sync", "catalog-sync", "ecommerce-sync"], "deprecated": true, "description": "Deprecated alias of `preset`; may repeat it only with the identical value" },
+                "read_permissions": { "type": "array", "items": { "type": "string" }, "deprecated": true, "description": "Deprecated alias of `permissions`; may repeat it only with the identical list" }
             }
         },
         "CreateProductRequest": {

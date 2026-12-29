@@ -2014,3 +2014,63 @@ async fn named_keys_authenticate_revoke_expire_and_bind_to_served_store() {
     assert_eq!(status, reqwest::StatusCode::OK, "JWT on bare start");
     handle.stop_async().await;
 }
+
+// ── Scoped IPC mint (ADR-87 D9 Stage A, slice 5C) ───────────────────
+
+/// The desktop mint door's scope resolution: default dashboard,
+/// named preset, explicit legacy only, conflicts and unknown
+/// presets refused as caller errors.
+#[test]
+fn resolve_mint_permissions_stage_a_defaults() {
+    assert_eq!(
+        resolve_mint_permissions(None, None).unwrap(),
+        Some(kasirmu_api::read_tiers::DASHBOARD_PRESET)
+    );
+    assert_eq!(
+        resolve_mint_permissions(None, Some(false)).unwrap(),
+        Some(kasirmu_api::read_tiers::DASHBOARD_PRESET)
+    );
+    assert_eq!(
+        resolve_mint_permissions(Some("accounting"), None).unwrap(),
+        Some(kasirmu_api::read_tiers::ACCOUNTING_PRESET)
+    );
+    assert_eq!(
+        resolve_mint_permissions(Some("ecommerce-sync"), Some(false)).unwrap(),
+        Some(kasirmu_api::read_tiers::ECOMMERCE_SYNC_PRESET)
+    );
+    assert_eq!(resolve_mint_permissions(None, Some(true)).unwrap(), None);
+    assert!(resolve_mint_permissions(Some("dashboard"), Some(true)).is_err());
+    assert!(resolve_mint_permissions(Some("superuser"), None).is_err());
+}
+
+/// `mint_token_scoped` carries the resolved permissions in the JWT
+/// claim; `None` stays the legacy no-claim token `mint_token`
+/// mints, and expiry/label handling is shared.
+#[tokio::test]
+async fn mint_token_scoped_carries_permissions_claim() {
+    let secret = "s".repeat(32);
+    let scoped = mint_token_scoped(
+        &secret,
+        "accounting-sync",
+        Some(2),
+        Some(kasirmu_api::read_tiers::ACCOUNTING_PRESET),
+    )
+    .unwrap();
+    let claims = kasirmu_api::auth::validate_token_with_secret(&scoped.token, Some(&secret))
+        .await
+        .unwrap();
+    assert_eq!(
+        claims.permissions,
+        Some(vec![
+            "sales:view".to_string(),
+            "inventory:view".to_string(),
+            "reports:view".to_string(),
+        ])
+    );
+
+    let legacy = mint_token_scoped(&secret, "legacy", Some(2), None).unwrap();
+    let claims = kasirmu_api::auth::validate_token_with_secret(&legacy.token, Some(&secret))
+        .await
+        .unwrap();
+    assert_eq!(claims.permissions, None);
+}

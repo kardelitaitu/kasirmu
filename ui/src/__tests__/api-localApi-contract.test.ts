@@ -121,13 +121,15 @@ describe('localApi.ts IPC contract', () => {
     expect(result.revokedApiKeys).toBe(3);
   });
 
-  it('mintLocalApiTokenScoped with expiryHours → local_api_mint_token_scoped with all three fields', async () => {
+  it('mintLocalApiTokenScoped with expiryHours → local_api_mint_token_scoped with null scope fields', async () => {
     mockInvoke.mockResolvedValue(TOKEN_DTO);
     const result = await mintLocalApiTokenScoped('tok_api', 'reporting cron', 720);
     expect(mockInvoke).toHaveBeenCalledWith('local_api_mint_token_scoped', {
       sessionToken: 'tok_api',
       label: 'reporting cron',
       expiryHours: 720,
+      preset: null,
+      fullAccess: null,
     });
     expect(result).toEqual(TOKEN_DTO);
   });
@@ -136,7 +138,13 @@ describe('localApi.ts IPC contract', () => {
     mockInvoke.mockResolvedValue(TOKEN_DTO);
     await mintLocalApiTokenScoped('tok_api', 'backup script');
     const call = mockInvoke.mock.calls[0];
-    expect(call?.[1]).toEqual({ sessionToken: 'tok_api', label: 'backup script', expiryHours: null });
+    expect(call?.[1]).toEqual({
+      sessionToken: 'tok_api',
+      label: 'backup script',
+      expiryHours: null,
+      preset: null,
+      fullAccess: null,
+    });
   });
 
   it('mintLocalApiTokenScoped keeps expiryHours 0 (an explicit value, not "absent")', async () => {
@@ -146,6 +154,8 @@ describe('localApi.ts IPC contract', () => {
       sessionToken: 'tok_api',
       label: 'session only',
       expiryHours: 0,
+      preset: null,
+      fullAccess: null,
     });
   });
 

@@ -1876,13 +1876,17 @@ export const commands = {
 	/**
 	 *  Mint a long-lived API token signed with the per-install secret.
 	 * 
-	 *  Returns the JWT + expiry; the secret itself never crosses the IPC
-	 *  boundary. Master-data writes additionally need
-	 *  `X-Admin-Key: <secret>` — the UI explains this and the secret is
-	 *  available to operators via the settings table only (deny-listed from
+	 *  Scope (ADR-87 D9 Stage A): `preset` names a
+	 *  `kasirmu_api::read_tiers::PRESET_NAMES` entry, `full_access:
+	 *  true` alone is the explicit legacy opt-in, and neither
+	 *  defaults to the `dashboard` read preset. Returns the JWT +
+	 *  expiry; the secret itself never crosses the IPC boundary.
+	 *  Master-data writes additionally need `X-Admin-Key: <secret>`
+	 *  — the UI explains this and the secret is available to
+	 *  operators via the settings table only (deny-listed from
 	 *  `get_setting`).
 	 */
-	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null, options?: InvokeOptions) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours }, options),
+	localApiMintTokenScoped: (sessionToken: string, label: string, expiryHours: number | null, preset: string | null, fullAccess: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<TokenResponse>("local_api_mint_token_scoped", { sessionToken, label, expiryHours, preset, fullAccess }, options),
 	/**
 	 *  Mint a named API key bound to one store (ADR-87 D4). Exactly
 	 *  one of `preset` (`terminal`/`dashboard`/`audit`) or an explicit

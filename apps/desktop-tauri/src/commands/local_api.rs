@@ -635,10 +635,14 @@ async fn rotate_secret_door(
 
 /// Mint a long-lived API token signed with the per-install secret.
 ///
-/// Returns the JWT + expiry; the secret itself never crosses the IPC
-/// boundary. Master-data writes additionally need
-/// `X-Admin-Key: <secret>` — the UI explains this and the secret is
-/// available to operators via the settings table only (deny-listed from
+/// Scope (ADR-87 D9 Stage A): `preset` names a
+/// `kasirmu_api::read_tiers::PRESET_NAMES` entry, `full_access:
+/// true` alone is the explicit legacy opt-in, and neither
+/// defaults to the `dashboard` read preset. Returns the JWT +
+/// expiry; the secret itself never crosses the IPC boundary.
+/// Master-data writes additionally need `X-Admin-Key: <secret>`
+/// — the UI explains this and the secret is available to
+/// operators via the settings table only (deny-listed from
 /// `get_setting`).
 #[tauri::command]
 #[specta::specta]
@@ -646,15 +650,19 @@ pub async fn local_api_mint_token_scoped(
     session_token: String,
     label: String,
     expiry_hours: Option<i64>,
+    preset: Option<String>,
+    full_access: Option<bool>,
     state: tauri::State<'_, AppState>,
 ) -> Result<kasirmu_api::auth::TokenResponse, AppError> {
     let session = state.resolve_session(&session_token)?;
     require_permission_for_session(&state, &session, permissions::SETTINGS_EDIT).await?;
+    let scope = local_api::resolve_mint_permissions(preset.as_deref(), full_access)
+        .map_err(AppError::Invalid)?;
     let secret = {
         let db = state.db.lock().await;
         local_api::load_or_create_secret(&db).map_err(AppError::Internal)?
     };
-    local_api::mint_token(&secret, &label, expiry_hours).map_err(AppError::Internal)
+    local_api::mint_token_scoped(&secret, &label, expiry_hours, scope).map_err(AppError::Internal)
 }
 
 // ── Named API keys (ADR-87 D4/D5): IPC-only doors ──────────────────

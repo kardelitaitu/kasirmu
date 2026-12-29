@@ -57,13 +57,18 @@ export const rotateLocalApiSecretScoped = (
   sessionToken: string,
 ): Promise<LocalApiRotateResultDto> => commands.localApiRotateSecretScoped(sessionToken);
 
-/** Mint a long-lived API token signed with the per-install secret. */
+/**
+ * Mint a long-lived API token signed with the per-install secret.
+ * No scope choice is offered here yet (ADR-87 slice 6 owns the
+ * picker), so preset/fullAccess pass null and the door defaults
+ * to the dashboard read preset (Stage A).
+ */
 export const mintLocalApiTokenScoped = (
   sessionToken: string,
   label: string,
   expiryHours?: number,
 ): Promise<LocalApiTokenDto> =>
-  commands.localApiMintTokenScoped(sessionToken, label, expiryHours ?? null);
+  commands.localApiMintTokenScoped(sessionToken, label, expiryHours ?? null, null, null);
 
 /**
  * Mint a named API key bound to one store (ADR-87 D4, IPC-only).

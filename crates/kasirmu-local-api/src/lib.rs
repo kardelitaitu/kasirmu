@@ -617,18 +617,44 @@ pub fn rotate_secret(conn: &Connection) -> Result<RotatedSecret, String> {
     })
 }
 
-/// Mint an API token signed with the local secret.
+/// Resolve the desktop mint door's scope choice (ADR-87 D9
+/// Stage A), mirroring the HTTP mint: a named `preset` wins its
+/// key list, `full_access: true` alone is the explicit legacy
+/// opt-in (`None`), and neither defaults to the `dashboard` read
+/// preset — scopeless no longer means legacy at either door.
+/// Naming both a preset and full access, or an unknown preset,
+/// is a caller error (`Err`, mapped to the IPC `Invalid` kind).
+pub fn resolve_mint_permissions(
+    preset: Option<&str>,
+    full_access: Option<bool>,
+) -> Result<Option<&'static [&'static str]>, String> {
+    match (preset, full_access) {
+        (Some(_), Some(true)) => Err("choose a preset or full access, not both".to_string()),
+        (Some(name), _) => kasirmu_api::read_tiers::resolve_preset(name)
+            .map(Some)
+            .ok_or_else(|| {
+                format!(
+                    "unknown preset: {name} (expected one of {})",
+                    kasirmu_api::read_tiers::PRESET_NAMES.join(", ")
+                )
+            }),
+        (None, Some(true)) => Ok(None),
+        (None, _) => Ok(Some(kasirmu_api::read_tiers::DASHBOARD_PRESET)),
+    }
+}
+
+/// Mint an API token signed with the local secret, carrying
+/// `permissions` as its scope claim (`None` = legacy, no claim).
 ///
-/// `expiry_hours` is clamped to `1..=MAX_TOKEN_HOURS`. The token carries
-/// no `permissions` claim (legacy) — on this loopback-only bind the
-/// operator is the tenant, so it is full-read/full-write here; on the
-/// multi-tenant cloud mount the same token is read-only (ADR-75).
-/// Master-data writes still additionally require
-/// `X-Admin-Key: <secret>` (the operator tier, D1).
-pub fn mint_token(
+/// `expiry_hours` is clamped to `1..=MAX_TOKEN_HOURS`. Callers
+/// resolve the scope choice through [`resolve_mint_permissions`]
+/// so the Stage A dashboard default and the explicit legacy
+/// opt-in live in one place.
+pub fn mint_token_scoped(
     secret: &str,
     label: &str,
     expiry_hours: Option<i64>,
+    permissions: Option<&[&str]>,
 ) -> Result<kasirmu_api::auth::TokenResponse, String> {
     let hours = expiry_hours
         .unwrap_or(DEFAULT_TOKEN_HOURS)
@@ -638,8 +664,36 @@ pub fn mint_token(
     } else {
         label.trim()
     };
-    kasirmu_api::auth::create_token_full(label, Some(hours), None, None, None, Some(secret))
-        .map_err(|e| format!("minting local API token: {e}"))
+    let permissions: Option<Vec<String>> =
+        permissions.map(|keys| keys.iter().map(|k| k.to_string()).collect());
+    kasirmu_api::auth::create_token_full(
+        label,
+        Some(hours),
+        None,
+        None,
+        permissions.as_deref(),
+        Some(secret),
+    )
+    .map_err(|e| format!("minting local API token: {e}"))
+}
+
+/// Mint a legacy API token signed with the local secret.
+///
+/// The token carries no `permissions` claim — on this
+/// loopback-only bind the operator is the tenant, so it is
+/// full-read/full-write here; on the multi-tenant cloud mount
+/// the same token is read-only (ADR-75). Master-data writes
+/// still additionally require `X-Admin-Key: <secret>` (the
+/// operator tier, D1). Kept for existing callers; the desktop
+/// mint door goes through [`mint_token_scoped`] with
+/// [`resolve_mint_permissions`], where legacy is the explicit
+/// `full_access` opt-in rather than the default.
+pub fn mint_token(
+    secret: &str,
+    label: &str,
+    expiry_hours: Option<i64>,
+) -> Result<kasirmu_api::auth::TokenResponse, String> {
+    mint_token_scoped(secret, label, expiry_hours, None)
 }
 
 /// Named API key mount for [`start_with_audit_and_keys`] (ADR-87 D4):

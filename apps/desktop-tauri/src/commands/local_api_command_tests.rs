@@ -1408,6 +1408,8 @@ async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
         "local-api-token".into(),
         "kds-tablet".into(),
         Some(2),
+        None,
+        None,
         app.state(),
     )
     .await
@@ -1421,6 +1423,8 @@ async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
         "local-api-token".into(),
         "kds-tablet".into(),
         None,
+        None,
+        None,
         app.state(),
     )
     .await
@@ -1428,12 +1432,120 @@ async fn mint_wrapper_issues_a_token_bound_to_the_persisted_secret() {
     assert_ne!(again.token_id, minted.token_id);
 
     // A blank label is legal (defaults to "local-script"); a reader is not.
-    let _ = local_api_mint_token_scoped("local-api-token".into(), "  ".into(), None, app.state())
-        .await
-        .unwrap();
-    let refused =
-        local_api_mint_token_scoped("reader-token".into(), "x".into(), None, app.state()).await;
+    let _ = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "  ".into(),
+        None,
+        None,
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    let refused = local_api_mint_token_scoped(
+        "reader-token".into(),
+        "x".into(),
+        None,
+        None,
+        None,
+        app.state(),
+    )
+    .await;
     assert!(refused.is_err(), "settings:read is not enough to mint");
+}
+
+/// ADR-87 D9 Stage A at the IPC door: no scope choice defaults to
+/// the dashboard preset, a named preset carries its list, legacy
+/// needs the explicit full-access opt-in, and conflict/unknown
+/// choices are `Invalid` — never a silently widened token.
+#[tokio::test]
+async fn mint_wrapper_scope_choices_follow_stage_a() {
+    let app = local_api_app().await;
+    let secret = {
+        let state = app.state::<crate::state::AppState>();
+        let db = state.db.lock().await;
+        local_api::load_or_create_secret(&db).unwrap()
+    };
+    let permissions_of = |token: String| {
+        let secret = secret.clone();
+        async move {
+            kasirmu_api::auth::validate_token_with_secret(&token, Some(&secret))
+                .await
+                .unwrap()
+                .permissions
+        }
+    };
+
+    let default = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "default".into(),
+        None,
+        None,
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        permissions_of(default.token).await,
+        Some(
+            kasirmu_api::read_tiers::DASHBOARD_PRESET
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+        ),
+        "scopeless IPC mint defaults to dashboard, not legacy"
+    );
+
+    let accounting = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "books".into(),
+        None,
+        Some("accounting".into()),
+        None,
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        permissions_of(accounting.token).await,
+        Some(vec![
+            "sales:view".to_string(),
+            "inventory:view".to_string(),
+            "reports:view".to_string(),
+        ])
+    );
+
+    let legacy = local_api_mint_token_scoped(
+        "local-api-token".into(),
+        "legacy".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(permissions_of(legacy.token).await, None);
+
+    for (preset, full_access) in [
+        (Some("dashboard".to_string()), Some(true)),
+        (Some("superuser".to_string()), None),
+    ] {
+        let refused = local_api_mint_token_scoped(
+            "local-api-token".into(),
+            "x".into(),
+            None,
+            preset,
+            full_access,
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(AppError::Invalid(_))),
+            "conflict/unknown scope must be Invalid: {refused:?}"
+        );
+    }
 }
 
 // ── Mutating doors: session/permission gates ───────────────────────
