@@ -34,19 +34,9 @@
 
 use std::path::PathBuf;
 
-// Retained for the sibling test module, which reaches the pure pipeline
-// helpers and size caps through `use super::*`; the command bodies
-// themselves delegate to the bridge.
-#[allow(unused_imports)] // sibling products_images_tests.rs depends on it
-use kasirmu_bridge::products_images::{MAX_DIMENSION, SIZE_HARD_REJECT};
-#[allow(unused_imports)] // sibling products_images_tests.rs depends on it
-use kasirmu_bridge::products_images::{sha256_hex16, sniff_format};
+use tauri::{Manager, State};
 
-use tauri::Manager;
-use tauri::State;
-
-use crate::error::AppError;
-use crate::state::AppState;
+use crate::{error::AppError, state::AppState};
 
 pub use kasirmu_bridge::products_images::ProductImageDto;
 
@@ -144,7 +134,12 @@ fn resolve_image_path(app_handle: &tauri::AppHandle, hash16: &str) -> Result<Pat
         .path()
         .app_cache_dir()
         .map_err(|e| AppError::Internal(format!("resolving app cache dir: {e}")))?;
-    Ok(cache_dir.join("images").join(format!("{hash16}.webp")))
+    image_path_under(cache_dir, hash16)
+}
+
+fn image_path_under(cache_dir: PathBuf, hash16: &str) -> Result<PathBuf, AppError> {
+    let hash = kasirmu_core::db::Hash16::parse(hash16)?;
+    Ok(cache_dir.join("images").join(format!("{hash}.webp")))
 }
 
 #[cfg(test)]
