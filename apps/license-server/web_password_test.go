@@ -1710,3 +1710,109 @@ func TestSendExistingAccountEmailSMTP_ConfigAndDelivery(t *testing.T) {
 		t.Fatal("default-port delivery to a dead relay must error")
 	}
 }
+
+// TestWebPassword_EntropyFailureRefusals: a dead CSPRNG must fail every
+// password flow closed with a generic 500 — no code stored, no session
+// issued, and (register) no tenant row claiming the email, so the signup
+// can simply be retried once entropy recovers. Reset is the deliberate
+// exception on state: the code is consumed and the new password persists
+// before session issuance, so only the session is lost and the user signs
+// in with the new password.
+func TestWebPassword_EntropyFailureRefusals(t *testing.T) {
+	t.Setenv("LOGIN_LOCKOUT_DISABLED", "1")
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenantWithPassword(t, app, "entropypw000001", "entropypw000001", "CurrentPw!123")
+	t.Setenv("OZ_SMTP_HOST", "test.local")
+
+	origRand := randRead
+	defer func() { randRead = origRand }()
+	randRead = func([]byte) (int, error) { return 0, errRandDown }
+
+	// Register: 500, and the email must NOT be claimed by a tenant row
+	// that no confirmation code was ever issued for.
+	rec := webRequest(t, se, http.MethodPost, "/api/v1/web/register",
+		`{"email":"entropynew@example.com","password":"RegisterPw!1"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "could not register an account") {
+		t.Fatalf("register entropy failure: expected generic 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if tenant, _ := app.FindFirstRecordByData("tenants", "email", "entropynew@example.com"); tenant != nil {
+		t.Error("a register that could not mint a confirmation code must not claim the email with a tenant row")
+	}
+
+	// Request-password-reset: 500 and no orphan code left behind.
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/request-password-reset",
+		`{"email":"entropypw000001@example.com"}`, "http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "could not send a reset code") {
+		t.Fatalf("request-reset entropy failure: expected generic 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	webOtpStore.mu.Lock()
+	_, codeStored := webOtpStore.codes["entropypw000001@example.com"]
+	webOtpStore.mu.Unlock()
+	if codeStored {
+		t.Error("a failed reset-code mint must not store a code")
+	}
+
+	// Login with the CORRECT password: 500, no token, no session.
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/login",
+		`{"email":"entropypw000001@example.com","password":"CurrentPw!123"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "could not start a session") {
+		t.Fatalf("login entropy failure: expected generic 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "token") {
+		t.Error("a login that could not mint a session must not return a token")
+	}
+	webOtpStore.mu.Lock()
+	sessions := len(webOtpStore.sessions)
+	webOtpStore.mu.Unlock()
+	if sessions != 0 {
+		t.Errorf("a failed session mint must not store a session, got %d", sessions)
+	}
+
+	// Reset-password with a genuine code: the password change and the
+	// cooldown stamp persist and prior sessions die, but no new session
+	// is issued and the single-use code stays consumed.
+	priorToken := "entropy-prior-session"
+	webOtpStore.createSession(hashWebToken(priorToken), "entropypw000001")
+	webOtpStore.storeCode("entropypw000001@example.com", hashOtpCode("123456"))
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/reset-password",
+		`{"email":"entropypw000001@example.com","code":"123456","password":"BrandNewPw!456"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusInternalServerError ||
+		!strings.Contains(rec.Body.String(), "could not start a session") {
+		t.Fatalf("reset entropy failure: expected generic 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "token") {
+		t.Error("a reset that could not mint a session must not return a token")
+	}
+	if got := webOtpStore.getSession(hashWebToken(priorToken)); got != "" {
+		t.Error("a completed reset must revoke prior sessions even when session issuance then fails")
+	}
+	if _, ok := webOtpStore.takeCode("entropypw000001@example.com"); ok {
+		t.Error("the reset code must stay consumed after a session-mint failure")
+	}
+	tenant, _ := app.FindFirstRecordByData("tenants", "email", "entropypw000001@example.com")
+	if bcrypt.CompareHashAndPassword([]byte(tenant.GetString("password_hash")), []byte("BrandNewPw!456")) != nil {
+		t.Error("the new password must persist even when session issuance fails")
+	}
+	if tenant.GetDateTime("password_reset_at").Time().IsZero() {
+		t.Error("the reset cooldown stamp must persist even when session issuance fails")
+	}
+
+	// Recovery: once entropy is back, the new password signs in — the
+	// 500 above cost the user a session, not the account.
+	randRead = origRand
+	rec = webRequest(t, se, http.MethodPost, "/api/v1/web/login",
+		`{"email":"entropypw000001@example.com","password":"BrandNewPw!456"}`,
+		"http://localhost:4321", "")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "token") {
+		t.Fatalf("login with the reset password after entropy recovery: expected 200 with a token, got %d: %s",
+			rec.Code, rec.Body.String())
+	}
+}

@@ -311,6 +311,19 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 				"error": "could not register an account, please try again",
 			})
 		}
+		// Mint the confirmation code BEFORE creating the tenant: an
+		// entropy failure must not claim the email with a tenant row no
+		// code was ever issued for (a retry would then hit the uniform
+		// existing-account arm and never receive a code). The code is
+		// only stored/emailed after creation succeeds, so a create
+		// failure (reserved identity, DB error) discards it unused.
+		code, err := generateOtpCode()
+		if err != nil {
+			log.Printf("/web/register: code generation failed: %v", err)
+			return e.JSON(http.StatusInternalServerError, map[string]any{
+				"error": "could not register an account, please try again",
+			})
+		}
 		tenant, err := createTenant(app, email, hash)
 		if err != nil {
 			if errors.Is(err, errReservedAdminEmail) {
@@ -333,14 +346,7 @@ func handleRegister(app core.App) func(e *core.RequestEvent) error {
 			})
 		}
 
-		// ── Email the confirmation code ──────────────────────────
-		code, err := generateOtpCode()
-		if err != nil {
-			log.Printf("/web/register: code generation failed: %v", err)
-			return e.JSON(http.StatusInternalServerError, map[string]any{
-				"error": "could not register an account, please try again",
-			})
-		}
+		// ── Email the confirmation code (minted above, pre-create) ──
 		webOtpStore.storeCode(email, hashOtpCode(code))
 		if err := sendOTPEmail(email, code); err != nil {
 			log.Printf("/web/register: confirmation email failed for tenant %q: %v", tenant.Id, err)
