@@ -105,3 +105,7 @@ pub async fn list_all_features_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "features_tests.rs"]
+mod tests;

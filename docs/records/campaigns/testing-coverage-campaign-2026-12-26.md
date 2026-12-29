@@ -17202,3 +17202,31 @@ Remaining 39 lines are the two pick_logo_file fns (concrete tauri::AppHandle + t
 /Volumes/External/kasirmu-tmp/brand53.json. Desktop lib total at refresh: 7306/9932 instrumented lines (73.6%) across 83 app files.
 
 Commit: test(coverage): drive the branding doors and the pre-auth read.
+
+## Round 317 - features, legal entities and avatars: three more door files
+
+Goal round 54. Their honest dark-line counts were features 45, legal_entities 47, avatars 47; the tablet had suites for all three and none was mounted on the desktop.
+
+### What landed
+
+- features.rs 0/45 -> 41/45 (91.1%), 15/15 green (port plus a door case).
+- legal_entities.rs 0/47 -> 43/47 (91.5%), 4/4 green (port plus lifecycle and gate cases).
+- avatars.rs 0/47 -> 35/47 (74.5%), 8/8 green (port only) - the ceiling.
+
+Door cases:
+1. features: set_feature on and set_features_bulk off across TWO HARDWARE features (barcode-scanning, receipt-printing), list_all_features returns the whole registry, and a sales:view-only session is refused. Module-backed features were deliberately avoided: enabling simple-retail in a unit fixture fails with "module 'sales' is not registered" because the kernel registry is empty, so a test that picks metadata[0] is a trap.
+2. legal_entities: list (seeded baseline already holds entities, so assert count+1), create -> get -> update -> list, unknown id answers None; a second case refuses all four doors for a lite session.
+3. avatars: the tablet suite's refusal path (no media root in a mock runtime) is the only set_avatar branch reachable here.
+
+### Traps
+
+- legal_entities doors take ARGS FIRST and the session token SECOND - the mirror of the features doors, in the same round. Read the signature, never assume the file convention.
+- The provisioned baseline seeds a legal entity, so "list is empty" is false from the first line; anchor on the count.
+- Module-backed features cannot be toggled without a kernel registry; pick hardware flags for door tests.
+- AppState has no media_cache_dir field to override: the media root comes from the AppHandle inside bridge_ctx(), so set_avatar's happy path is unreachable from a mock runtime. 74.5% is that boundary.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/four54.json. App lib at the same moment: 7392/9932 (74.4%) over 83 files.
+
+Commit: test(coverage): mount the feature, legal-entity and avatar door suites.
