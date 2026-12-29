@@ -17,10 +17,18 @@ function formatLastSeen(iso: string | null, l10n: ReturnType<typeof useLocalizat
   // arm, printing "Invalid Date" for a heartbeat the operator could read.
   if (Number.isNaN(seenMs)) return iso;
   const diff = Date.now() - seenMs;
-  if (diff < 60_000) return l10n.getString('terminal-status-just-now');
-  if (diff < 3_600_000) return l10n.getString('terminal-status-minutes-ago', { n: Math.floor(diff / 60_000) });
-  if (diff < 86_400_000) return l10n.getString('terminal-status-hours-ago', { n: Math.floor(diff / 3_600_000) });
-  // Older than a day — render the date in the active Fluent locale
+  // A heartbeat dated far ahead of this clock is not fresh: unbounded, its
+  // negative age passes every comparison below and reads "Just now" until
+  // real time catches up, masking a dead terminal behind a skewed writer
+  // clock. Skew within the online window either side of now is tolerated;
+  // beyond it the stamp falls through to the date arm, so the future date
+  // itself is what the operator sees.
+  if (diff >= -ONLINE_THRESHOLD_MS) {
+    if (diff < 60_000) return l10n.getString('terminal-status-just-now');
+    if (diff < 3_600_000) return l10n.getString('terminal-status-minutes-ago', { n: Math.floor(diff / 60_000) });
+    if (diff < 86_400_000) return l10n.getString('terminal-status-hours-ago', { n: Math.floor(diff / 3_600_000) });
+  }
+  // Older than a day (or implausibly future-dated) — render the date in the active Fluent locale
   // (toLocaleDateString with no locale uses the browser default).
   const locale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
   return new Date(iso).toLocaleDateString(locale);
@@ -28,7 +36,11 @@ function formatLastSeen(iso: string | null, l10n: ReturnType<typeof useLocalizat
 
 function isOnline(lastSeenAt: string | null): boolean {
   if (!lastSeenAt) return false;
-  return Date.now() - new Date(lastSeenAt).getTime() < ONLINE_THRESHOLD_MS;
+  // Symmetric window: a far-future stamp (skewed writer clock) has a
+  // negative age that passes a one-sided `< threshold` check for as long
+  // as the skew lasts. An unparseable stamp is NaN and fails both sides.
+  const ageMs = Date.now() - new Date(lastSeenAt).getTime();
+  return ageMs >= -ONLINE_THRESHOLD_MS && ageMs < ONLINE_THRESHOLD_MS;
 }
 
 interface TerminalStatusPanelProps {
