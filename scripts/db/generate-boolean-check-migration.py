@@ -193,7 +193,9 @@ def checked_ddl(table: str, ddl: str, columns: list[str]) -> str:
             r'(?<![\w"])"?' + re.escape(col) + r'"?\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+[01]\b'
         )
         out, n = pattern.subn(
-            lambda m: m.group(0) + f" CHECK ({col} IN (0, 1))", out, count=1
+            lambda m, col=col: m.group(0) + f" CHECK ({col} IN (0, 1))",
+            out,
+            count=1,
         )
         if n != 1:
             raise SystemExit(
@@ -204,6 +206,14 @@ def checked_ddl(table: str, ddl: str, columns: list[str]) -> str:
 
 
 def render() -> str:
+    # Identifiers below are interpolated into generated migration text.
+    # They come only from the frozen PENDING census, never from input;
+    # refuse anything that is not a plain lowercase identifier so the
+    # interpolation can never carry a quote or a statement break.
+    for table, col in PENDING:
+        for ident in (table, col):
+            if not re.fullmatch(r"[a-z][a-z0-9_]*", ident):
+                raise SystemExit(f"error: unsafe identifier in census: {ident!r}")
     db = build_pre_state()
     by_table: dict[str, list[str]] = {}
     for table, col in PENDING:
@@ -269,6 +279,9 @@ def render() -> str:
                 f'FROM "{table}" WHERE "{col}" NOT IN (0, 1);'
             )
             parts.append(
+                # skipcq: BAN-B608 -- generated migration text, not executed
+                # SQL; table/col are frozen census identifiers validated
+                # against [a-z][a-z0-9_]* at the top of render().
                 f'UPDATE "{table}" SET "{col}" = 0 WHERE "{col}" NOT IN (0, 1);'
             )
         parts.append(checked_ddl(table, ddl, columns))

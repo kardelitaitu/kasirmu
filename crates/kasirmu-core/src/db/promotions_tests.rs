@@ -979,6 +979,6 @@ fn non_boolean_stored_active_refused_on_promotion_reads() {
                 "stored active={bad} must be a field-named Validation, got {err:?}"
             );
         }
-        assert!(store.get_active_promotions().unwrap().is_empty());
+        assert_eq!(store.get_active_promotions().unwrap().len(), 0);
     }
 }

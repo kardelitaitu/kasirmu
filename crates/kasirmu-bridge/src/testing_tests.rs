@@ -49,7 +49,7 @@ fn temp_conn_is_fully_migrated() {
 /// the RULE moving, and it no longer pretends to: the profile-dependent
 /// question moved to [`seeded_row_reaches_a_paid_tier`], whose oracle is
 /// `cfg!(debug_assertions)` — the same predicate the product forks on
-/// (`crates/kasirmu-license/src/crl.rs:194-197`, `crates/kasirmu-bridge/src/license.rs:929`/`:974`). That is the test
+/// (`crates/kasirmu-license/src/crl.rs:194-197`, `crates/kasirmu-bridge/src/license.rs:967`/`:1012`). That is the test
 /// that goes red if someone widens the honouring rule past
 /// `tier_key() == "free"`. The smallest change that would do it SILENTLY IN
 /// BOTH profiles is one line in the root manifest:
