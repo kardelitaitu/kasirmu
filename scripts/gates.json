@@ -240,10 +240,12 @@
         "check.sh": [
           "go fmt",
           "go vet",
-          "go test (short)"
+          "go coverage floors self-test",
+          "go test (short)",
+          "go coverage floors"
         ]
       },
-      "_note": "Was ci.yml#go. gofmt/go vet/go test -short ran in dev-ci.yml#static-gates from 0.0.37 until 2026-09-24, when they moved to dev-ci.yml#go-gate -- the job was split because `go test -short` measured 325s on two separate runs and was 51% of a job that also gated ~25 cheap Python/shell checks. Path-gated on the new `go` route output (`^apps/license-server/`), which did not exist before: `apps/license-server/**` matched no router bucket, and the Go steps were covered only because they sat in the ungated static-gates job. The pre-commit Go gate remains the only place Go is enforced on a commit.",
+      "_note": "Was ci.yml#go. gofmt/go vet/go test -short ran in dev-ci.yml#static-gates from 0.0.37 until 2026-09-24, when they moved to dev-ci.yml#go-gate -- the job was split because `go test -short` measured 325s on two separate runs and was 51% of a job that also gated ~25 cheap Python/shell checks. Path-gated on the new `go` route output (`^apps/license-server/`), which did not exist before: `apps/license-server/**` matched no router bucket, and the Go steps were covered only because they sat in the ungated static-gates job. The pre-commit Go gate remains the only place Go is enforced on a commit. Coverage floors added 2026-12-29: the -short run now emits a coverprofile graded by scripts/verify/verify-go-coverage-floors.py against scripts/go-coverage-floors.json (per-file >=95%, total >=96%; measured -short total 98.79%, min file 96.63%). The router go rule also matches the verifier and floors file so weakening the gate exercises it. No new CI job or required context: the steps live inside the existing go-gate job. Pre-commit remains fmt+vet only -- coverage needs the suite, too heavy for a commit hook.",
       "ci": {
         "workflow": "dev-ci.yml",
         "job": "go-gate"

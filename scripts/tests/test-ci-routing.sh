@@ -129,6 +129,11 @@ check "prototype html"      "rust=false ui=false i18n=false website=true docs=fa
 # (2026-09-24) a license-server-only PR would have run no Go check whatsoever.
 check "license-server go"   "rust=false ui=false i18n=false website=false docs=false release=false go=true" "apps/license-server/main.go"
 check "license-server mod"  "rust=false ui=false i18n=false website=false docs=false release=false go=true" "apps/license-server/go.sum"
+# The coverage-floor verifier and its floors file are part of the go gate:
+# a PR touching only them must still run go-gate, or the gate could be
+# weakened without ever being exercised (same reasoning as the i18n scripts).
+check "go cov verifier"     "rust=false ui=false i18n=false website=false docs=true release=false go=true" "scripts/verify/verify-go-coverage-floors.py"
+check "go cov floors"       "rust=false ui=false i18n=false website=false docs=true release=false go=true" "scripts/go-coverage-floors.json"
 check "i18n script"         "rust=false ui=false i18n=true website=false docs=true release=false" "scripts/verify/verify-bundle-parity.py"
 # Docs must route to the drift checker: a docs-only PR is precisely the change
 # that can make CI docs lie, and before this output existed it ran nothing.

@@ -1040,9 +1040,10 @@ fi
 
 # ── Go: license-server (mirrors the Go steps in CI `static-gates` — auto-detected) ────────────
 # The license-server is a Go service (auth, licensing, webhooks, revenue).
-# CI gates on gofmt + go vet + `go test -short`; the local gate mirrors
-# that so a push can't pass locally then fail CI. Only the -short suite
-# runs here (the full suite runs nightly in CI).
+# CI gates on gofmt + go vet + `go test -short` + coverage floors graded
+# from that run's coverprofile (per-file >=95%, total >=96% --
+# scripts/go-coverage-floors.json); the local gate mirrors that so a push
+# can't pass locally then fail CI. Only the -short suite runs here.
 if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
     # Build on the toolchain go.mod DECLARES, the way CI does (setup-go's
     # go-version-file reads the same line). GOTOOLCHAIN=auto silently runs a
@@ -1062,7 +1063,11 @@ if command -v go &>/dev/null && [ -f apps/license-server/go.mod ]; then
     export GOTOOLCHAIN="$GO_PINNED"
     step "go fmt" "gofmt -l apps/license-server" gofmt -l apps/license-server
     step "go vet" "go -C apps/license-server vet ./..." go -C apps/license-server vet ./...
-    step "go test (short)" "go -C apps/license-server test -short ./..." go -C apps/license-server test -short ./...
+    step "go coverage floors self-test" "$PYTHON scripts/verify/verify-go-coverage-floors.py --self-test" "$PYTHON" scripts/verify/verify-go-coverage-floors.py --self-test
+    GO_COVER_PROFILE="$(mktemp "${TMPDIR:-/tmp}/go-coverage.XXXXXX.out")"
+    step "go test (short)" "go -C apps/license-server test -short -coverprofile=<tmp> ./..." go -C apps/license-server test -short -coverprofile="$GO_COVER_PROFILE" ./...
+    step "go coverage floors" "$PYTHON scripts/verify/verify-go-coverage-floors.py --profile <tmp>" "$PYTHON" scripts/verify/verify-go-coverage-floors.py --profile "$GO_COVER_PROFILE"
+    rm -f "$GO_COVER_PROFILE"
 else
     echo -e "${YELLOW}⚠ Go license-server checks skipped (go not found or apps/license-server missing)${NC}"
 fi

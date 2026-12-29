@@ -159,7 +159,7 @@ jobs:
           # PR regardless. Splitting the Go steps into their own job without
           # this output would have silently stopped checking Go on exactly the
           # PRs that change it -- a gate that goes quiet is worse than no gate.
-          grep -qE '^apps/license-server/' "$files_file" \
+          grep -qE '^apps/license-server/|^scripts/verify/verify-go-coverage-floors\.py$|^scripts/go-coverage-floors\.json$' "$files_file" \
             && echo "go=true" >> "$GITHUB_OUTPUT" || echo "go=false" >> "$GITHUB_OUTPUT"
 
           # UI: `ui/` is the vitest suite's boundary, but it is NOT self-contained.
@@ -2571,8 +2571,17 @@ jobs:
         run: test -z "$(gofmt -l apps/license-server)" || { gofmt -l apps/license-server; exit 1; }
       - name: Go vet
         run: go -C apps/license-server vet ./...
+      # Coverage floors (2026-12-29): every prod file >=95% statements,
+      # total >=96%, graded from the profile the -short run below already
+      # produces -- no second suite. Self-test first (milliseconds): a
+      # verifier that cannot fail makes the grade step meaningless.
+      # Floors + protocol: scripts/go-coverage-floors.json.
+      - name: Go coverage floors self-test
+        run: python3 scripts/verify/verify-go-coverage-floors.py --self-test
       - name: Go test (short)
-        run: go -C apps/license-server test -short ./...
+        run: go -C apps/license-server test -short -coverprofile="$RUNNER_TEMP/go-coverage.out" ./...
+      - name: Go coverage floors
+        run: python3 scripts/verify/verify-go-coverage-floors.py --profile "$RUNNER_TEMP/go-coverage.out"
 
   # ── 7c. IPC parity: the checker and its liveness proof ────────────────
   #
