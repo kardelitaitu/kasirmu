@@ -60,6 +60,7 @@ mod appliers_validation;
 // the parent helpers it shares keep their exact visibility.
 mod legacy_apply;
 pub use appliers::{ApplyOutcome, ResolvedItem};
+use appliers_validation::refuse_empty_identity;
 // The appliers are private to the sync::queue MODULE: the dispatcher here calls
 // the ones it needs, and nothing outside needs the payload types.
 use appliers::{
@@ -1479,17 +1480,8 @@ fn customer_erasure_identity<'a>(
 /// classification that refuses every interior whitespace.
 fn product_created_sku(payload: &Value) -> Result<&str, CoreError> {
     let sku = payload["sku"].as_str().unwrap_or("");
-    match trimmed_identity(Some(sku.to_string())) {
-        None => Err(CoreError::Validation {
-            field: "sku",
-            message: "sku must not be empty".to_string(),
-        }),
-        Some(normalised) if normalised != sku => Err(CoreError::Validation {
-            field: "sku",
-            message: "sku must not be whitespace-padded".to_string(),
-        }),
-        Some(_) => Ok(sku),
-    }
+    refuse_empty_identity("sku", sku)?;
+    Ok(sku)
 }
 
 /// An optional string field of a `product.created` payload, or a refusal.
@@ -1508,23 +1500,16 @@ fn optional_payload_str<'a>(
         Some(Value::String(value)) => {
             // Present-but-empty names nothing: an empty category_id/barcode
             // would land as a real identity value on the product row. A
-            // whitespace-padded value is the same drift one step on: it
-            // lands verbatim as an identity no reader exact-matches (an
-            // orphaned category, a barcode no scan matches, a
-            // product_type no comparison recognises), receipted as
-            // applied.
-            if value.trim().is_empty() {
-                return Err(CoreError::Validation {
-                    field,
-                    message: format!("{field} must not be empty"),
-                });
-            }
-            if value.trim() != value {
-                return Err(CoreError::Validation {
-                    field,
-                    message: format!("{field} must not be whitespace-padded"),
-                });
-            }
+            // whitespace-padded or interior-control value is the same
+            // drift one step on: it lands verbatim as an identity no
+            // reader exact-matches (an orphaned category, a barcode no
+            // scan matches, a product_type no comparison recognises),
+            // receipted as applied -- or, for category_id, fails the
+            // foreign key as a transient Db error that burns retries
+            // instead of quarantining. The shared identity gate every
+            // other pull arm uses decides; hand-rolled trim checks
+            // here let interior controls through.
+            refuse_empty_identity(field, value)?;
             Ok(Some(value))
         }
         Some(_) => Err(CoreError::Validation {
