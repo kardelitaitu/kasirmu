@@ -51,12 +51,12 @@
       "note": "single-statement autocommit: PG and SQLite arms are mutually exclusive branches, each one INSERT in its own implicit transaction; the dedup row is written after side effects by design (duplicate-over-lost, register CC2), so there is no cross-statement atomicity to lose here. Re-keyed 2026-12-28 after line drift from the watermark door above it. Re-keyed 2026-12-29 after the webhook handlers above moved (line drift from a foreign commit), same door, same statement. Re-banked 2026-12-29: the handler shifted five lines, so the door key moved with it (note and verdict unchanged).",
       "sql": "INSERT OR IGNORE INTO processed_webhooks (event_id, provider, event_ty"
     },
-    "crates/kasirmu-api/src/pg/exchange_rates.rs:212:.execute": {
+    "crates/kasirmu-api/src/pg/exchange_rates.rs:232:.execute": {
       "fn": "fn create_exchange_rate_pg",
       "note": "PG single INSERT INTO exchange_rates. One statement, one implicit transaction. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_milli"
     },
-    "crates/kasirmu-api/src/pg/exchange_rates.rs:249:.execute": {
+    "crates/kasirmu-api/src/pg/exchange_rates.rs:269:.execute": {
       "fn": "fn delete_exchange_rate_pg",
       "note": "PG single DELETE FROM exchange_rates WHERE id. One statement. Accepted by the round-66 rest-family re-baseline (2026-12-13).",
       "sql": "DELETE FROM exchange_rates WHERE id = $1"
