@@ -763,3 +763,57 @@ panicking the header builder or smuggling a second header. The receiver
 contract is documented in EXTENDING section 7.7. What remains of the
 residual is cosmetic: the signed body's capture-time stamp can still read
 `"default"`, and receivers must route on the header, not the stamp.
+
+## 9. Amendment (2026-12-30) — v1.1 stock and product events
+
+The owner ordered v1.1 started 2026-12-30. Semantics recorded before
+implementation, from a writer census of the tree at `15afdb46a`:
+
+- **Vocabulary**: `stock.changed`, `stock.low`, `product.updated`, and
+  `product.deleted`. This renames the reserved `stock.adjusted` (the event is
+  latest-state, not an adjustment record) and adds `product.deleted` as its
+  own type rather than a flag on `product.updated`, following every existing
+  vocabulary (`product.deleted` sync, `ProductDeleted` domain, `sale.voided`
+  separate from `sale.completed`): updated-subscribers must not receive a
+  terminal event, read-back returns 404 after delete so the payload is
+  self-contained, and `changed_fields` is meaningless for a delete.
+  `product.created` stays unbuilt in this slice; opening stock announces via
+  `stock.changed` when initial stock is positive at an originator create.
+- **Repeatable types**: money events keep exactly-once `(type, entity_id)`.
+  The four v1.1 types repeat per entity, so the partial unique index narrows
+  to the money types and receivers dedupe v1.1 types on `X-OZ-Event-Id`,
+  applying latest `occurred_at` (payloads are absolute latest state).
+- **Coalescing**: capture of a repeatable type updates an existing
+  same-`(type, entity_id)` event that has no delivery rows yet (latest body
+  and `occurred_at`, same event id — never fanned out, so invisible to
+  receivers); otherwise it inserts. This bounds rows with no endpoints,
+  collapses a multi-line checkout inside its transaction, and caps delivery
+  at one event per entity per poll window. Advancing `occurred_at` is
+  latest-state semantics: it can make the event deliverable to a just-created
+  endpoint and reclassifies against disabled intervals. Post-fan-out bodies
+  are never rewritten.
+- **`stock.changed`**: absolute `qty` per product+location (entity
+  `product_id:location_id`), with `sku`, `delta`, `reason`. Capture inside
+  the canonical stock writer and its legacy arms, origin-gated: sync
+  appliers use explicit suppressed variants, originator doors capture.
+  Sale/refund/void-pending/adjustment/transfer/stocktake/purchase seats all
+  route through the canonical writer. `void_sale` does not restock and owes
+  no event. Import writes no stock; rebuild/seed/derived writes suppressed.
+- **`stock.low`**: only when a `stock_thresholds` row is configured
+  (location-specific else global, enabled only; no invented default).
+  Crossing down (`prev > threshold && new <= threshold`) fires once;
+  rising above re-arms. The `<=` boundary matches the report/WhatsApp
+  semantics; the synchronous alert writer's `<` divergence is documented,
+  not silently changed here.
+- **`product.updated`**: `sku`, `id`, `version`, `changed_fields` names only
+  (no values; `cost_minor`/`default_supplier_id`/`notes` excluded entirely
+  as local-only). Empty diff suppresses the event. One UI save spans three
+  transactions (update, tax rates, attributes), so a save can emit two
+  events with disjoint `changed_fields`; receivers must not dedupe by
+  version. Tax-rate-only changes are uncaptured in v1.1 (residual).
+  Category-unlink bulk and variants are suppressed/out of scope; image
+  assignment captures `changed_fields:["image_hash"]` on real change.
+  Import/snapshot/sync suppressed by seat; legacy sync create/delete reroute
+  to suppressed arms.
+- **Downgrade**: an older binary reading an endpoint subscribed to v1.1
+  types fails closed (`CorruptRow`) per existing registry validation.
