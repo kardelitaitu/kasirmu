@@ -35,14 +35,6 @@
       "reason": "3 session-permission door(s) in this file rely on windowed session revalidation plus the core is_active gate, with no direct live-roster read (2026-12-29 census); shrink by migrating doors to require_permission_live or landing the root live gate, then lower or delete this entry"
     },
     {
-      "path": "apps/desktop-tauri/src/commands/inventory.rs",
-      "tier": "session-only",
-      "fn": "*",
-      "detail": "gates=require_permission_for_user",
-      "count": 1,
-      "reason": "1 session-permission door(s) in this file rely on windowed session revalidation plus the core is_active gate, with no direct live-roster read (2026-12-29 census); shrink by migrating doors to require_permission_live or landing the root live gate, then lower or delete this entry"
-    },
-    {
       "path": "apps/desktop-tauri/src/commands/local_api.rs",
       "tier": "session-only",
       "fn": "*",
@@ -137,14 +129,6 @@
       "detail": "gates=require_permission_for_session",
       "count": 6,
       "reason": "6 session-permission door(s) in this file rely on windowed session revalidation plus the core is_active gate, with no direct live-roster read (2026-12-29 census); shrink by migrating doors to require_permission_live or landing the root live gate, then lower or delete this entry"
-    },
-    {
-      "path": "apps/mobile-tauri/src/commands/inventory.rs",
-      "tier": "session-only",
-      "fn": "*",
-      "detail": "gates=require_permission_for_user",
-      "count": 1,
-      "reason": "1 session-permission door(s) in this file rely on windowed session revalidation plus the core is_active gate, with no direct live-roster read (2026-12-29 census); shrink by migrating doors to require_permission_live or landing the root live gate, then lower or delete this entry"
     },
     {
       "path": "apps/mobile-tauri/src/commands/inventory_counts.rs",

@@ -7,7 +7,6 @@ use tauri::State;
 use crate::error::AppError;
 use crate::state::AppState;
 
-use crate::commands::authz::require_permission_for_user;
 #[allow(unused_imports)] // sibling *_tests.rs depends on it
 use kasirmu_core::availability::UsageCounts;
 #[allow(unused_imports)] // sibling *_tests.rs depends on it
@@ -23,23 +22,6 @@ use kasirmu_core::{
         WorkspaceLocationBinding, get_workspace_locations, invalidate_location_cache,
     },
 };
-
-/// Check a permission against the GLOBAL identity DB (ADR #4/#7).
-///
-/// Users and roles are global authentication records; the store-scoped DBs
-/// contain no users. Every inventory command must authorise through this
-/// helper rather than `require_permission_for_user(&store, …)` on the store
-/// connection, which would fail with "user not found" for every caller.
-#[allow(dead_code)] // command bodies now delegate to the bridge gate
-async fn require_inventory_permission(
-    state: &AppState,
-    user_id: &str,
-    permission: &str,
-) -> Result<(), AppError> {
-    let db = state.db.lock().await;
-    let store = Store::new(&db);
-    require_permission_for_user(&store, user_id, permission)
-}
 
 // ── Locations CRUD ──────────────────────────────────────────────────
 
