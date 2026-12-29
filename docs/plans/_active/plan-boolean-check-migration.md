@@ -25,7 +25,7 @@ verified slice.
   `users`, `locations`, `terminals`), so rebuilds run under
   `PRAGMA defer_foreign_keys = ON` like the payments/product-type rebuild
   precedents.
-- 32 baselined projection read sites remain after the exact-door slice;
+- 31 baselined projection read sites (26 baseline entries) remain after the exact-door slice;
   85 fail-closed `= 1` SQL reads and the exact helpers already agree with
   the repair ruling below.
 
