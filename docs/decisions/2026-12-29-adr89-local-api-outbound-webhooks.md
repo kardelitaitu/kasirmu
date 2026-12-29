@@ -42,7 +42,9 @@ lowered, canonical workspace pair owed. Residuals: events captured in the
 15 s poll window after an endpoint is disabled can still fan out on
 re-enable (D4 no-backfill needs a watermark migration to close fully);
 the envelope `store_id` can read `"default"` when neither the sale row nor
-a primary location names a store; delete-cancel can leave a stale
+a primary location names a store (receiver-distinguishable binding closed by
+the `X-OZ-Store-Id` amendment below; the body stamp itself is unchanged);
+delete-cancel can leave a stale
 delivery row; only delivered rows prune (30 days) — `dead_letter` /
 `cancelled` retention is unimplemented; delivery latency is poll-bound at
 15 s; daemon boot drain is not live-verified in a stock install; the
@@ -440,7 +442,8 @@ classifier too many (slice 3).
 
 **D6 — Timestamped signing, stable identity, cursor reconciliation.** Each attempt sends
 `POST` with headers `X-OZ-Event` (type), `X-OZ-Event-Id` (stable across attempts),
-`X-OZ-Delivery-Id` (per endpoint), and
+`X-OZ-Delivery-Id` (per endpoint), `X-OZ-Store-Id` (the endpoint's bound store id,
+stable across attempts — amendment below), and
 `X-OZ-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>` — the
 Stripe template the tree already verifies as a receiver
 (`apps/cloud-server/src/webhooks/signatures.rs:23`). The body is the stored canonical
@@ -716,3 +719,34 @@ Funded separately; nothing in v1 blocks on it, and the D2 vocabulary reserves th
 - Numbering assumes the companion LAN-exposure record takes ADR-88. If it lands under a
   different number, this record renumbers and the cross-references above are updated in
   the same commit; the decision content does not depend on the number.
+
+## 8. Amendment (2026-12-30) — `X-OZ-Store-Id` is the authoritative store binding
+
+Residual (2) from final verification: the envelope `store_id` can read
+`"default"`. Investigation confirms there is no clean capture-time fix:
+capture runs inside the store database's mutation transaction and, per D3,
+never reads the endpoint registry — the registry and its per-endpoint store
+binding live in the global DB and cannot join that transaction — and the
+store database's own primary location is the baseline `default` row (name
+and timezone copied onto it, id kept), so the fallback chain
+sale-row store, else primary location, else `default` has no global store
+id to stamp. Rewriting the body at fan-out or send time was rejected: D2
+makes the canonical bytes immutable and byte-identical across attempts, and
+the `(type, entity_id)` dedupe key must not move.
+
+Instead, every attempt now carries **`X-OZ-Store-Id`: the endpoint's bound
+store id** from the registry row, populated at the delivery engine's one
+send call site and emitted by the sender beside `X-OZ-Event-Id` /
+`X-OZ-Delivery-Id`. It is stable across retries of a delivery, present on
+`ping` as on money events (same engine), and authoritative for receiver
+routing and attribution even when the body's `store_id` reads `"default"`;
+when the body stamp is a real store id it names the same store the header
+binds, because fan-out only materialises a store's events (plus its
+`default`-stamped rows) for endpoints bound to that store. A bound store id
+that is empty or not a usable header value — only reachable from a tampered
+registry row, since creation identity-validates it — refuses the send with
+the stable code `invalid_store_id` before any connection, rather than
+panicking the header builder or smuggling a second header. The receiver
+contract is documented in EXTENDING section 7.7. What remains of the
+residual is cosmetic: the signed body's capture-time stamp can still read
+`"default"`, and receivers must route on the header, not the stamp.

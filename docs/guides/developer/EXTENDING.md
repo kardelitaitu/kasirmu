@@ -967,11 +967,16 @@ back through the scoped API.
 `data: {"endpoint_id": "…"}`. `store_id` is the capture-time store
 stamp and can read `default` (the store database's local primary
 row) rather than the global store id the endpoint binds — do not
-route on it; the endpoint/secret that signed the delivery identifies
-the store.
+route on it. The **`X-OZ-Store-Id` header is the authoritative
+store binding**: it carries the endpoint's bound store id on every
+attempt, stable across retries, even when the body's `store_id`
+reads `default`. The body itself never changes between attempts,
+so route and attribute by the header, and dedupe as below.
 
 **Headers and signing.** `X-OZ-Event` (type), `X-OZ-Event-Id`
-(stable across attempts), `X-OZ-Delivery-Id` (per endpoint), and
+(stable across attempts), `X-OZ-Delivery-Id` (per endpoint),
+`X-OZ-Store-Id` (the endpoint's bound store id — the authoritative
+binding, see the envelope note above), and
 `X-OZ-Signature: t=<unix seconds>,v1=<hex>` where `v1` is
 HMAC-SHA256 over `"<t>.<raw body>"` with the endpoint secret,
 re-signed per attempt. Verify in constant time over the **raw**

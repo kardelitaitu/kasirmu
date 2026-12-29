@@ -2668,7 +2668,7 @@
    "path": "docs/decisions/2026-12-29-adr89-local-api-outbound-webhooks.md",
    "class": "claims",
    "title": "ADR-89: Local API outbound webhooks",
-   "lines": 719,
+   "lines": 753,
    "headings": [
     "ADR-89: Local API outbound webhooks",
     "1. Context",
@@ -2677,9 +2677,10 @@
     "4. Alternatives rejected",
     "5. Consequences",
     "6. Slice sequence",
-    "7. Supersession notes"
+    "7. Supersession notes",
+    "8. Amendment (2026-12-30) — X-OZ-Store-Id is the authoritative store binding"
    ],
-   "keywords": "address against already amplop apps attempt audit body cancel cap capture class closed cloud crates create created creation cursor daemon day dead default delivery desktop destination door endpoint envelope event every exactly failure http inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan read receiver record refund registry resume retur rows sale sales seats secret section send sinkronisasi src stock stok store surface sync table toko transaction v1 v2 void"
+   "keywords": "address against already amplop apps attempt audit because body bound cancel cannot cap capture class closed cloud crates create created creation cursor daemon dead default delivery desktop destination door endpoint envelope event every http inventory jeda kasirmu key lan lanjutkan letter log loopback must never operator opname outbox pause payload pending penjualan read receiver record refund registry resume retry retur row sale sales seats secret section send sinkronisasi src stock stok surface sync table toko transaction v1 v2 void"
   },
   {
    "path": "docs/decisions/README.md",
@@ -2749,7 +2750,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 1478,
+   "lines": 1483,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2785,7 +2786,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "address against amplop answer any app audit auth bind both bound cannot carry cashier certificate class client crates created days default delivery envelope error events every full grantable http images invalid kasirmu legacy list listener live loopback memos missing must never opname panel penjualan plan port pos post produk rates reference refund refused register required retur revoked router sales scope scripts secret served settings signed sinkronisasi src stok store tenant toko topology v1 v7 view writes",
+   "keywords": "address against amplop answer any app attempt audit auth bind body both bound cannot carries cashier certificate client crates created days default delivery envelope error events every full grantable http images invalid kasirmu legacy list listener live loopback memos missing must never opname panel penjualan plan port pos post produk rates reference refund refused register required retur revoked router sales scope scripts secret served settings sinkronisasi src stok store tenant toko topology v1 v7 view writes",
    "audited": "2026-12-09"
   },
   {
