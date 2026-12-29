@@ -1,0 +1,166 @@
+//! Pure general-ledger posting contracts and double-entry invariants.
+//! Journal validation runs before persistence; amounts are positive integer minor units.
+
+use thiserror::Error;
+
+/// General-ledger chart-of-accounts class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountType {
+    /// Resources controlled by the business.
+    Asset,
+    /// Obligations owed by the business.
+    Liability,
+    /// Owner residual interest.
+    Equity,
+    /// Ordinary income.
+    Revenue,
+    /// Direct cost of goods sold.
+    CostOfGoodsSold,
+    /// Operating or indirect cost.
+    Expense,
+}
+impl AccountType {
+    /// Return the stable storage key.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Asset => "asset",
+            Self::Liability => "liability",
+            Self::Equity => "equity",
+            Self::Revenue => "revenue",
+            Self::CostOfGoodsSold => "cost_of_goods_sold",
+            Self::Expense => "expense",
+        }
+    }
+}
+
+/// The side of a double-entry line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryDirection {
+    /// Increase the debit side.
+    Debit,
+    /// Increase the credit side.
+    Credit,
+}
+
+/// One positive monetary posting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JournalLine {
+    /// Chart-of-accounts identifier.
+    pub account_id: String,
+    /// ISO currency code.
+    pub currency: String,
+    /// Positive minor-unit amount.
+    pub amount_minor: i64,
+    /// Debit or credit direction.
+    pub direction: EntryDirection,
+}
+
+/// A source event and its complete journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Journal {
+    /// Stable journal identifier.
+    pub id: String,
+    /// Owning tenant identifier.
+    pub tenant_id: String,
+    /// Source event kind for idempotency.
+    pub source_type: String,
+    /// Source event identifier for idempotency.
+    pub source_id: String,
+    /// Human-readable posting explanation.
+    pub description: String,
+    /// Lines that must balance.
+    pub lines: Vec<JournalLine>,
+}
+
+/// Posting-contract violations.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum LedgerError {
+    /// A required journal identity field was blank.
+    #[error("journal {field} must not be empty")]
+    EmptyJournalField {
+        /// Blank field name.
+        field: &'static str,
+    },
+    /// Fewer than two lines were supplied.
+    #[error("journal must contain at least two lines")]
+    TooFewLines,
+    /// A line account was blank.
+    #[error("journal line {index} account_id must not be empty")]
+    EmptyAccountId {
+        /// Zero-based line index.
+        index: usize,
+    },
+    /// A line currency was blank.
+    #[error("journal line {index} currency must not be empty")]
+    EmptyCurrency {
+        /// Zero-based line index.
+        index: usize,
+    },
+    /// A line amount was not positive.
+    #[error("journal line {index} amount must be positive")]
+    NonPositiveAmount {
+        /// Zero-based line index.
+        index: usize,
+    },
+    /// Lines used different currencies.
+    #[error("journal lines must use one currency")]
+    MixedCurrencies,
+    /// Debit and credit totals differed.
+    #[error("journal is unbalanced: debits {debits} != credits {credits}")]
+    Unbalanced {
+        /// Debit total in minor units.
+        debits: i64,
+        /// Credit total in minor units.
+        credits: i64,
+    },
+}
+
+impl Journal {
+    /// Validate identity, line shape, currency, positivity, and balance.
+    pub fn validate(&self) -> Result<(), LedgerError> {
+        for (field, value) in [
+            ("id", &self.id),
+            ("tenant_id", &self.tenant_id),
+            ("source_type", &self.source_type),
+            ("source_id", &self.source_id),
+        ] {
+            if value.trim().is_empty() {
+                return Err(LedgerError::EmptyJournalField { field });
+            }
+        }
+        if self.lines.len() < 2 {
+            return Err(LedgerError::TooFewLines);
+        }
+        let currency = self.lines[0].currency.trim();
+        if currency.is_empty() {
+            return Err(LedgerError::EmptyCurrency { index: 0 });
+        }
+        let (mut debits, mut credits) = (0_i64, 0_i64);
+        for (index, line) in self.lines.iter().enumerate() {
+            if line.account_id.trim().is_empty() {
+                return Err(LedgerError::EmptyAccountId { index });
+            }
+            if line.currency.trim().is_empty() {
+                return Err(LedgerError::EmptyCurrency { index });
+            }
+            if line.currency.trim() != currency {
+                return Err(LedgerError::MixedCurrencies);
+            }
+            if line.amount_minor <= 0 {
+                return Err(LedgerError::NonPositiveAmount { index });
+            }
+            match line.direction {
+                EntryDirection::Debit => debits = debits.saturating_add(line.amount_minor),
+                EntryDirection::Credit => credits = credits.saturating_add(line.amount_minor),
+            }
+        }
+        if debits != credits {
+            return Err(LedgerError::Unbalanced { debits, credits });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod tests;

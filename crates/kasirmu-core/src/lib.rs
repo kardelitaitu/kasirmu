@@ -288,6 +288,8 @@ pub mod loyalty;
 /// Lives in `foundation` since 2026-12-25 (core-ceiling policy E extraction);
 /// re-exported so `kasirmu_core::memo::…` call sites are unchanged.
 pub use foundation::memo;
+/// General ledger posting contracts and double-entry invariants.
+pub mod ledger;
 /// SQL migration definitions embedded at compile time.
 pub mod migrations;
 /// Money and currency primitives (re-exported from `foundation`).
