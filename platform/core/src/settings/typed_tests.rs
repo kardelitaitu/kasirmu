@@ -107,19 +107,57 @@ fn pc2_typed_margins_parseable_values_read_back_unclamped() {
         // the same 0 default as garbage.
         seed(&conn, key, "-5");
         assert_eq!(get(&conn).unwrap(), 0, "{key}: negative margin reads as 0");
-        // The setter still stores the plain decimal, sign included;
-        // the reader is the gate, whichever door planted the value.
-        set(&conn, -3).unwrap();
+        // The setter refuses a negative outright (pinned in
+        // `typed_margin_setters_refuse_negative_and_keep_prior_value`);
+        // the reader fold above remains the gate for a value planted
+        // by any other door.
+        assert!(
+            matches!(
+                set(&conn, -3),
+                Err(PlatformError::Validation { field, .. }) if field == key
+            ),
+            "{key}: negative setter value refuses"
+        );
         assert_eq!(
             raw(&conn, key).as_deref(),
-            Some("-3"),
-            "{key}: setter encoding"
+            Some("-5"),
+            "{key}: refused write leaves the planted row untouched"
+        );
+    }
+}
+
+#[test]
+fn typed_margin_setters_refuse_negative_and_keep_prior_value() {
+    // The reader folds a planted negative to 0, but the setter must not
+    // plant one: a save that returns Ok yet silently never takes
+    // effect (effective margin 0, stored -3) is a silent success, and
+    // every other door refuses negatives — the scoped layout write
+    // path (foundation validate_layout) and the settings card.
+    for (key, get, set) in MARGINS {
+        let conn = fresh();
+        set(&conn, 9).unwrap();
+        let err = set(&conn, -1).expect_err("negative margin must refuse, not store");
+        assert!(
+            matches!(err, PlatformError::Validation { field, .. } if field == key),
+            "{key}: refusal is Validation naming the key, got {err:?}"
+        );
+        assert_eq!(
+            raw(&conn, key).as_deref(),
+            Some("9"),
+            "{key}: refused write keeps the prior stored value"
         );
         assert_eq!(
             get(&conn).unwrap(),
-            0,
-            "{key}: negative setter value reads as 0"
+            9,
+            "{key}: prior margin still effective"
         );
+        set(&conn, 0).unwrap();
+        assert_eq!(
+            raw(&conn, key).as_deref(),
+            Some("0"),
+            "{key}: zero is valid"
+        );
+        assert_eq!(get(&conn).unwrap(), 0, "{key}: zero reads back");
     }
 }
 
@@ -162,17 +200,35 @@ fn pc2_typed_credit_max_limit_garbage_refuses_naming_the_key() {
 }
 
 #[test]
-fn pc2_typed_credit_max_limit_negative_reads_back_unclamped() {
-    // Asymmetry pin: garbage refuses (above), but a negative limit is
-    // parseable and passes through both setter and getter with no
-    // floor check. Whatever a negative ceiling means is decided by
-    // callers, not here.
+fn pc2_typed_credit_max_limit_negative_planted_reads_back_but_setter_refuses() {
+    // A planted negative still reads back unclamped (the checkout
+    // `> 0` gate decides what it means), but this setter must not
+    // plant one: a negative ceiling is no ceiling at checkout, so
+    // admitting it silently disables the credit cap while looking
+    // like a saved limit. The bridge door and `validated_value`
+    // already refuse negatives; this door agrees.
     let conn = fresh();
     seed(&conn, keys::CREDIT_MAX_LIMIT, "-1");
     assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), -1);
-    Settings::set_credit_max_limit(&conn, -250).unwrap();
-    assert_eq!(raw(&conn, keys::CREDIT_MAX_LIMIT).as_deref(), Some("-250"));
-    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), -250);
+    Settings::set_credit_max_limit(&conn, 5000).unwrap();
+    let err = Settings::set_credit_max_limit(&conn, -250)
+        .expect_err("negative credit limit must refuse, not store");
+    assert!(
+        matches!(
+            err,
+            PlatformError::Validation { field, .. } if field == keys::CREDIT_MAX_LIMIT
+        ),
+        "refusal is Validation naming the key, got {err:?}"
+    );
+    assert_eq!(
+        raw(&conn, keys::CREDIT_MAX_LIMIT).as_deref(),
+        Some("5000"),
+        "refused write keeps the prior stored value"
+    );
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 5000);
+    Settings::set_credit_max_limit(&conn, 0).unwrap();
+    assert_eq!(raw(&conn, keys::CREDIT_MAX_LIMIT).as_deref(), Some("0"));
+    assert_eq!(Settings::get_credit_max_limit(&conn).unwrap(), 0);
 }
 
 #[test]
@@ -211,6 +267,38 @@ fn pc2_typed_credit_reminder_interval_defaults_to_24_on_garbage() {
         raw(&conn, keys::CREDIT_REMINDER_INTERVAL).as_deref(),
         Some("12")
     );
+}
+
+#[test]
+fn typed_credit_reminder_setter_refuses_negative_and_keeps_prior_value() {
+    // Same shape as the margins: the reader folds a planted negative
+    // to the 24h default, so admitting one here is a save that
+    // returns Ok and silently does nothing. The settings card
+    // refuses to save a negative interval; this door agrees.
+    let conn = fresh();
+    Settings::set_credit_reminder_interval(&conn, 12).unwrap();
+    let err = Settings::set_credit_reminder_interval(&conn, -1)
+        .expect_err("negative reminder interval must refuse, not store");
+    assert!(
+        matches!(
+            err,
+            PlatformError::Validation { field, .. } if field == keys::CREDIT_REMINDER_INTERVAL
+        ),
+        "refusal is Validation naming the key, got {err:?}"
+    );
+    assert_eq!(
+        raw(&conn, keys::CREDIT_REMINDER_INTERVAL).as_deref(),
+        Some("12"),
+        "refused write keeps the prior stored value"
+    );
+    assert_eq!(Settings::get_credit_reminder_interval(&conn).unwrap(), 12);
+    Settings::set_credit_reminder_interval(&conn, 0).unwrap();
+    assert_eq!(
+        raw(&conn, keys::CREDIT_REMINDER_INTERVAL).as_deref(),
+        Some("0"),
+        "zero is valid"
+    );
+    assert_eq!(Settings::get_credit_reminder_interval(&conn).unwrap(), 0);
 }
 
 // ── Booleans: only the exact string "1" is true ─────────────────────

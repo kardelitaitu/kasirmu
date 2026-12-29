@@ -398,7 +398,7 @@ The website is served from `https://kasir.mu` — with the account portal at `ht
 
 | Route | Body | Idempotency / errors |
 |---|---|---|
-| `POST /api/v1/web/subscription/pause` | `pause_months` 1–3 | 5/hr/tenant; already paused → 200 `paused:false`; none/revoked/expired/other → 409 machine codes; invalid months → 400 `invalid_pause_months`. Pause longer than the remaining period is allowed; resume credits actual elapsed pause. |
+| `POST /api/v1/web/subscription/pause` | `pause_months` 1–3 | 5/hr/tenant; already paused → 200 `paused:false`; none/revoked/expired/other → 409 machine codes; invalid months → 400 `invalid_pause_months`. Pause longer than the remaining period is allowed; resume credits actual elapsed pause. A suspended/revoked tenant → 403 `tenant account is suspended or revoked` before the limiter and months validation (the API-key pause door refuses the same state with the generic 401 `invalid API key`, after body validation and its limiter). |
 | `POST /api/v1/web/subscription/resume` | not read | Latest subscription by `starts_at`; already active → 200 `resumed:false`; 409 `no_subscription`/`subscription_revoked`/`subscription_expired`/`subscription_not_paused`. A suspended/revoked tenant → 403 `tenant account is suspended or revoked` (the API-key resume door refuses the same state with the generic 401 `invalid API key`); resuming never resurrects a frozen subscription. Signed payload is deliberately not returned. |
 
 - **Web OTP endpoints** enforce an **in-handler CORS allowlist** read from `OZ_WEB_ALLOWED_ORIGINS` (Step 6 above); `OZ_CORS_ORIGINS` is merged in, so one value covers the Go and Rust services. Its default already includes `kasir.mu`, `dashboard.kasir.mu`, `admin.kasir.mu` and `http://localhost:4321`, so **no configuration is needed** — just don't set the variable to an empty string, or the allowlist falls back to the default.
@@ -1061,7 +1061,9 @@ transaction commits. Trial-abuse hashes are **retained as salted hashes
 only** (`trial_fraud_hashes`: HMAC-SHA-256 of the email, each claimed device
 fingerprint, and each pair, keyed by a per-install salt; no readable PII),
 so erasure cannot reset the one-trial-per-device lock — a re-claim with the
-same email or device is refused. A tenant who never claimed a trial retains
+same email or device is refused (device spellings are canonicalized
+before hashing, bare 64-hex and `hw_`-prefixed alike; hashes retained
+by earlier erasures under the bare spelling alone do not match). A tenant who never claimed a trial retains
 no hashes. Two further classes are **retained but anonymized** under the
 retention policy (`docs/security/data-residency-and-retention.md` §4; website
 privacy policy §7): license keys (financial audit trail — `activated_by`

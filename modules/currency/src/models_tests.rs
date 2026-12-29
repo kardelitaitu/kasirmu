@@ -256,7 +256,21 @@ fn display_rate_i64_min_does_not_panic() {
         effective_date: "2026-01-01".into(),
         created_at: "2026-01-01T00:00:00.000Z".into(),
     };
-    let s = row.display_rate();
-    assert!(s.starts_with('-'), "negative value must keep its sign: {s}");
-    assert!(!s.contains("NaN"), "no NaN allowed: {s}");
+    // Exact value, not just the sign: i64::MIN / 1_000_000 truncates
+    // toward zero to -9223372036854 with remainder -775808.
+    assert_eq!(row.display_rate(), "-9223372036854.775808");
+}
+
+#[test]
+fn display_rate_i64_max_exact() {
+    let row = ExchangeRateRow {
+        id: "r".into(),
+        from_currency: "USD".into(),
+        to_currency: "EUR".into(),
+        rate_millionths: i64::MAX,
+        source: "manual".into(),
+        effective_date: "2026-01-01".into(),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+    };
+    assert_eq!(row.display_rate(), "9223372036854.775807");
 }

@@ -20,8 +20,9 @@ WHAT IT GRADES
 Production code only; test files and #[cfg(test)] code are exempt.
 
   Rust (crates/, apps/, modules/, platform/, foundation/):
-    every reqwest Client::builder() chain -- qualified, blocking, or a
-    bare Client imported from reqwest (aliases included) -- must set
+    every reqwest Client::builder() chain -- qualified, blocking, a
+    bare Client imported from reqwest, or a name bound to either by a
+    type alias -- must set
     .no_proxy() and .redirect(Policy::none()) in the initial builder
     chain. Hardening added by later statements is not credited: the
     chain is the census-readable shape every current site uses, and a
@@ -41,9 +42,13 @@ Production code only; test files and #[cfg(test)] code are exempt.
     that loses either half is a finding. http.Get/Post/Head/PostForm,
     http.DefaultClient and http.DefaultTransport outside the pins are
     findings: each is a redirect-following, proxy-honouring client
-    with no literal for the census to grade.
+    with no literal for the census to grade. new(http.Client) and a
+    var-declared http.Client are findings anywhere, pins included: a
+    zero-value client follows redirects and honours the environment
+    proxy, and no literal exists for the pin grading to see.
   Website worker (website/worker.ts):
-    every global fetch(...) must carry an inline redirect: 'manual'.
+    every global fetch(...) -- bare, globalThis.fetch or self.fetch,
+    which are the same global -- must carry an inline redirect: 'manual'.
     An options object built elsewhere is not credited, for the same
     census-readability reason as the Rust split chain. Member calls
     (env.ASSETS.fetch, the same-origin static-asset binding) and the
@@ -381,11 +386,15 @@ def rust_test_spans(clean: str) -> list[tuple[int, int]]:
     return spans
 
 
-def reqwest_client_names(clean: str) -> set[str]:
-    """Local names bound to reqwest's Client / ClientBuilder by a use
-    declaration, so a bare `Client::builder()` is graded only when it
-    really is reqwest's and a domain Client::new() is left alone."""
-    names: set[str] = set()
+def reqwest_client_names(clean: str) -> dict[str, str]:
+    """Local names bound to reqwest's Client / ClientBuilder, mapped to
+    which of the two each name is, so a bare `Client::builder()` is
+    graded only when it really is reqwest's and a domain Client::new()
+    is left alone. Two binding forms: a use declaration, and a type
+    alias (`type Http = reqwest::Client;`) -- the alias compiles to
+    the same constructors, so grading only the use form left
+    `Http::new()` invisible to the census (measured 2026-12-29)."""
+    names: dict[str, str] = {}
     for m in re.finditer(r"\buse\s+reqwest(?:::blocking)?::([^;]+);", clean):
         body = m.group(1).strip()
         items = []
@@ -397,7 +406,19 @@ def reqwest_client_names(clean: str) -> set[str]:
             mm = re.match(r"(Client|ClientBuilder)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?$",
                           item)
             if mm:
-                names.add(mm.group(2) or mm.group(1))
+                names[mm.group(2) or mm.group(1)] = mm.group(1)
+    for m in re.finditer(
+            r"\btype\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+            r"reqwest::(?:blocking::)?(Client|ClientBuilder)\s*;",
+            clean):
+        names[m.group(1)] = m.group(2)
+    # An alias of an already-bound name binds the same type.
+    for m in re.finditer(
+            r"\btype\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+            r"([A-Za-z_][A-Za-z0-9_]*)\s*;",
+            clean):
+        if m.group(2) in names:
+            names.setdefault(m.group(1), names[m.group(2)])
     return names
 
 
@@ -521,8 +542,9 @@ def scan_rust_source(src: str, rel: str) -> tuple[list[dict], int]:
             (m.group(1), m.group(2)) in (("Client", "builder"),
                                          ("ClientBuilder", "new")),
             builder_chain(clean, m.end())))
-    # Bare constructors through a reqwest use-declaration.
+    # Bare constructors through a use declaration or a type alias.
     for name in sorted(local_names):
+        kind = local_names[name]
         bare_re = re.compile(
             r"(?<![A-Za-z0-9_:])" + re.escape(name) +
             r"::(builder|new|default)\s*\(\s*\)")
@@ -532,8 +554,8 @@ def scan_rust_source(src: str, rel: str) -> tuple[list[dict], int]:
             record(_rust_ctor_verdict(
                 rel, enclosing(spans, m.start()), line_of(clean, m.start()),
                 f"{name}::{m.group(1)}",
-                m.group(1) == "builder"
-                or (name.endswith("Builder") and m.group(1) == "new"),
+                (kind == "Client" and m.group(1) == "builder")
+                or (kind == "ClientBuilder" and m.group(1) == "new"),
                 builder_chain(clean, m.end())))
     findings.sort(key=lambda f: f["line"])
     return findings, compliant
@@ -577,6 +599,23 @@ def scan_go_source(src: str, rel: str) -> tuple[list[dict], int, int]:
                 line,
                 "the pinned client must keep CheckRedirect returning "
                 "http.ErrUseLastResponse and a transport with Proxy = nil"))
+    # A zero-value client carries no literal for the grading above:
+    # CheckRedirect nil follows redirects, Transport nil is the
+    # proxy-honouring DefaultTransport. Flagged even inside the pins,
+    # whose contract is the graded literal (measured 2026-12-29:
+    # new(http.Client) and var c http.Client both passed unseen).
+    for m in re.finditer(
+            r"\bnew\s*\(\s*http\.Client\s*\)"
+            r"|\bvar\s+[A-Za-z_][A-Za-z0-9_]*"
+            r"(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*\s+http\.Client\b",
+            clean):
+        detail = ("new(http.Client)" if m.group(0).startswith("new")
+                  else "var http.Client")
+        findings.append(finding(
+            rel, "go-zero-value-client", enclosing(spans, m.start()),
+            detail, line_of(clean, m.start()),
+            "a zero-value http.Client follows redirects and honours "
+            "the environment proxy; call outboundClient instead"))
     for m in re.finditer(
             r"\bhttp\.(Get|Post|Head|PostForm|DefaultClient|DefaultTransport)\b",
             clean):
@@ -601,7 +640,13 @@ def scan_worker_source(src: str, rel: str = WORKER_REL) -> tuple[list[dict], int
     clean = strip_ts(src)
     spans = fn_spans(clean, TS_FUNC_RE)
     findings, compliant = [], 0
-    for m in re.finditer(r"(?<![A-Za-z0-9_$.])fetch\s*\(", clean):
+    # globalThis.fetch / self.fetch are the same global fetch, not a
+    # binding member call; the lookbehind still exempts env.ASSETS.fetch
+    # and any x.self.fetch (measured 2026-12-29: both global spellings
+    # passed unseen under the member-call exemption).
+    for m in re.finditer(
+            r"(?<![A-Za-z0-9_$.])(?:(?:globalThis|self)\s*\.\s*)?fetch\s*\(",
+            clean):
         paren = clean.find("(", m.start())
         close = matching(clean, paren)
         args = clean[paren + 1:close]
@@ -818,6 +863,28 @@ def self_test() -> int:
     check("domain Client::new not graded",
           rust("fn c() { WhatsAppClient::new(a, b); Client::new(); }")
           == ([], 0))
+    got, _ = rust("type Http = reqwest::Client;\nfn c() { Http::new(); }")
+    check("type-aliased Client::new caught", len(got) == 1
+          and got[0]["kind"] == "rust-plain-client")
+    got, _ = rust("type Http = reqwest::blocking::Client;\n"
+                  "fn c() { Http::builder().build(); }")
+    check("type-aliased builder caught", len(got) == 1
+          and got[0]["kind"] == "rust-builder-unhardened")
+    check("type-aliased hardened builder passes",
+          rust("type Http = reqwest::Client;\nfn c() { Http::builder()"
+               ".no_proxy().redirect(reqwest::redirect::Policy::none())"
+               ".build(); }") == ([], 1))
+    check("aliased ClientBuilder::new hardened passes",
+          rust("type B = reqwest::ClientBuilder;\nfn c() { B::new()"
+               ".no_proxy().redirect(reqwest::redirect::Policy::none())"
+               ".build(); }") == ([], 1))
+    check("imported ClientBuilder alias hardened passes",
+          rust("use reqwest::ClientBuilder as B;\nfn c() { B::new()"
+               ".no_proxy().redirect(reqwest::redirect::Policy::none())"
+               ".build(); }") == ([], 1))
+    check("domain type alias not graded",
+          rust("type Http = WhatsAppClient;\nfn c() { Http::new(); }")
+          == ([], 0))
     check("comment/string fakes ignored",
           rust("// reqwest::Client::builder().build()\n"
                "const S: &str = \"reqwest::Client::new()\";\n"
@@ -876,6 +943,26 @@ def self_test() -> int:
         "apps/license-server/contact.go")
     check("outboundClient caller counted, not graded",
           got == [] and callers == 1)
+    got, _, _ = scan_go_source(
+        "package main\nfunc f() { c := new(http.Client); _ = c }\n",
+        "apps/license-server/contact.go")
+    check("new(http.Client) caught", len(got) == 1
+          and got[0]["kind"] == "go-zero-value-client")
+    got, _, _ = scan_go_source(
+        "package main\nfunc f() { var c http.Client; _ = c }\n",
+        "apps/license-server/contact.go")
+    check("var http.Client caught", len(got) == 1
+          and got[0]["detail"] == "var http.Client")
+    got, _, _ = scan_go_source(
+        "package main\nfunc outboundClient() { c := new(http.Client);"
+        " _ = c }\n",
+        "apps/license-server/outbound_client.go")
+    check("zero-value client inside pin caught", len(got) == 1
+          and got[0]["kind"] == "go-zero-value-client")
+    got, _, _ = scan_go_source(
+        "package main\nfunc f() { var c *http.Client; _ = c }\n",
+        "apps/license-server/contact.go")
+    check("pointer declaration not graded", got == [])
 
     got, ok = scan_worker_source(
         "async function f() { await fetch(url, { method: 'POST',"
@@ -893,6 +980,17 @@ def self_test() -> int:
         "async function f(env, request) {"
         " return env.ASSETS.fetch(request); }")
     check("ASSETS binding fetch exempt", got == [] and ok == 0)
+    got, _ = scan_worker_source(
+        "async function f() { await globalThis.fetch(url); }")
+    check("globalThis.fetch without manual caught", len(got) == 1
+          and got[0]["detail"] == "redirect=missing")
+    got, _ = scan_worker_source(
+        "async function f() { await self.fetch(url, { method: 'POST' }); }")
+    check("self.fetch without manual caught", len(got) == 1)
+    got, ok = scan_worker_source(
+        "async function f() { await globalThis.fetch(url,"
+        " { redirect: 'manual' }); }")
+    check("globalThis.fetch manual passes", got == [] and ok == 1)
     got, ok = scan_worker_source(
         "export default { async fetch(request: Request, env: Env):"
         " Promise<Response> { return fetch(url, { redirect: \"manual\" }); } }")

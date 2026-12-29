@@ -2881,3 +2881,212 @@ async fn register_terminal_refuses_padded_or_control_fields() {
         .unwrap();
     assert_eq!(list_terminals_scoped(&ctx, &read).await.unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn terminal_write_doors_refuse_a_trashed_but_active_account() {
+    // The terminal write gates check is_active only (authorize_with via
+    // get_user, which never selects deleted_at), and resolve_session's
+    // account revalidation is windowed and SKIPS a token's first
+    // resolve. A trashed-but-active holder of terminals:register /
+    // :edit / :delete whose session was minted before the trash could
+    // therefore register, rename, rebind and delete terminals on first
+    // use. Every terminal door must refuse directly (ping mutates
+    // last-seen, so reads take the same live gate, pinned via list).
+    let tb = TestBridge::new();
+    let register = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_REGISTER)
+        .await;
+    let edit = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_EDIT)
+        .await;
+    let delete = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_DELETE)
+        .await;
+    let read = tb
+        .token_granting(kasirmu_core::permissions::TERMINALS_READ)
+        .await;
+    let ctx = tb.ctx();
+    // Binding targets must exist for the set-binding attempt to be a
+    // real write pre-fix, not an FK refusal masking the gate.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+                 VALUES ('store-pin', 'Pin Store', '', '', 'USD', 'UTC', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+                [],
+            )
+            .unwrap();
+        Store::new(&global)
+            .create_workspace_instance("ws-1", "store-pos", "store-pin", "POS", "", None)
+            .unwrap();
+        // Trash the holders BEFORE any of their tokens is resolved:
+        // first resolve skips revalidation by design.
+        let trashed = global
+            .execute(
+                "UPDATE users SET deleted_at = '2026-07-31T01:00:00.000Z'
+                 WHERE id LIKE 'user-pin-terminals:%'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(trashed, 4, "all four holders trashed, still active");
+    }
+
+    // Register first, while the store is empty: the Free quota (one
+    // terminal) would otherwise refuse it for the wrong reason.
+    let mut results = vec![(
+        "register",
+        register_terminal_scoped(&ctx, &register, slice5_register_args("POS-NEW", "dev-new"))
+            .await
+            .map(|_| ()),
+    )];
+
+    // Seed the row the remaining doors would mutate, with an override
+    // and a profile for the delete doors to destroy pre-fix.
+    let terminal = {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute(
+            "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+             VALUES ('store-pin', 'Pin Store', '', '', 'USD', 'UTC', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+        let store = Store::new(&db);
+        let terminal = Terminal::new("POS-LIVE", "dev-live");
+        store.create_terminal(&terminal).unwrap();
+        store
+            .set_terminal_override(&terminal.id, "kds", true)
+            .unwrap();
+        store
+            .set_terminal_profile(&terminal.id, "counter_pos", None)
+            .unwrap();
+        terminal
+    };
+    set_test_binding_keyring(Box::new(seeded_keyring()));
+    results.extend([
+        (
+            "update",
+            update_terminal_scoped(
+                &ctx,
+                &edit,
+                slice5_update_args(&terminal.id, Some("POS-TRASHED")),
+            )
+            .await
+            .map(|_| ()),
+        ),
+        (
+            "set_override",
+            set_terminal_override_scoped(&ctx, &edit, terminal.id.clone(), "kds".into(), false)
+                .await,
+        ),
+        (
+            "delete_override",
+            delete_terminal_override_scoped(&ctx, &edit, terminal.id.clone(), "kds".into()).await,
+        ),
+        (
+            "set_profile",
+            set_terminal_profile_scoped(
+                &ctx,
+                &edit,
+                SetTerminalProfileArgs {
+                    terminal_id: terminal.id.clone(),
+                    profile_type: "kds_kiosk".into(),
+                    locked_screen: None,
+                },
+            )
+            .await,
+        ),
+        (
+            "delete_profile",
+            delete_terminal_profile_scoped(&ctx, &edit, terminal.id.clone()).await,
+        ),
+        (
+            "set_binding",
+            set_device_binding_scoped(
+                &ctx,
+                &edit,
+                SetDeviceBindingArgs {
+                    terminal_id: terminal.id.clone(),
+                    bound_store_id: "store-pin".into(),
+                    bound_instance_id: "ws-1".into(),
+                },
+            )
+            .await,
+        ),
+        (
+            "clear_binding",
+            clear_device_binding_scoped(&ctx, &edit, terminal.id.clone()).await,
+        ),
+        // Delete last: pre-fix it removes the row the doors above need.
+        (
+            "delete",
+            delete_terminal_scoped(&ctx, &delete, terminal.id.clone()).await,
+        ),
+        ("list", list_terminals_scoped(&ctx, &read).await.map(|_| ())),
+    ]);
+    assert!(
+        results
+            .iter()
+            .all(|(_, r)| matches!(r, Err(BridgeError::PermissionDenied(_)))),
+        "every terminal door must refuse a trashed-but-active account: {results:?}"
+    );
+
+    // Nothing landed: one terminal, original name/override/profile, no
+    // binding for boot to honour. Untrash only the reader to inspect.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET deleted_at = NULL
+                 WHERE id = 'user-pin-terminals:read'",
+                [],
+            )
+            .unwrap();
+    }
+    let listed = list_terminals_scoped(&ctx, &read).await.unwrap();
+    assert_eq!(listed.len(), 1, "the refused register created nothing");
+    assert_eq!(listed[0].name, "POS-LIVE");
+    let overrides = list_terminal_overrides_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap();
+    assert_eq!(overrides.len(), 1);
+    assert!(
+        overrides[0].enabled,
+        "the refused override flip kept kds on"
+    );
+    let profile = get_terminal_profile_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap()
+        .expect("the refused profile delete kept the profile");
+    assert_eq!(profile.profile_type, "counter_pos");
+    let binding = get_device_binding_scoped(&ctx, &read, terminal.id.clone())
+        .await
+        .unwrap();
+    assert!(!binding.bounded, "the refused bind wrote no binding");
+
+    // Control: untrashing the same accounts admits the doors, proving
+    // the fixture, grants and sessions were otherwise live.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET deleted_at = NULL WHERE id LIKE 'user-pin-terminals:%'",
+                [],
+            )
+            .unwrap();
+    }
+    update_terminal_scoped(
+        &ctx,
+        &edit,
+        slice5_update_args(&terminal.id, Some("POS-BACK")),
+    )
+    .await
+    .unwrap();
+    delete_terminal_scoped(&ctx, &delete, terminal.id)
+        .await
+        .unwrap();
+    register_terminal_scoped(&ctx, &register, slice5_register_args("POS-NEW", "dev-new"))
+        .await
+        .unwrap();
+}

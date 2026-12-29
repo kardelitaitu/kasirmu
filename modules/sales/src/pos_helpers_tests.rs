@@ -333,3 +333,77 @@ fn bill_type_defaults() {
     assert_eq!(BILL_TYPE_OPEN_BILL, "open_bill");
     assert_eq!(default_bill_type(), "hold");
 }
+
+#[test]
+fn set_line_course_defaults_hold_and_clearing_course_clears_status() {
+    // Mutation pin: this door had no module test — defaulting a new
+    // course to "fired" and keeping "hold" after clearing the course
+    // both survived. A fired/held status must not outlive its course.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let mut cart = Cart::new(usd());
+    cart.add_line(kasirmu_core::CartLine::new(
+        Sku::new("SKU-1"),
+        1,
+        Money {
+            minor_units: 500,
+            currency: usd(),
+        },
+    ))
+    .unwrap();
+    let (cart_id, line_id) = (cart.id(), cart.lines()[0].id);
+    Store::new(&conn).save_active_cart(&cart, None).unwrap();
+    let course_status = |conn: &rusqlite::Connection| {
+        let loaded = load_cart_or_refuse(&Store::new(conn), &cart_id).unwrap();
+        (
+            loaded.lines()[0].course.clone(),
+            loaded.lines()[0].coursing_status.clone(),
+        )
+    };
+
+    run_set_line_course_unchecked(&conn, &cart_id, &line_id, Some("main"), None).unwrap();
+    assert_eq!(
+        course_status(&conn),
+        (Some("main".to_string()), Some("hold".to_string())),
+        "a newly coursed line waits on hold until fired"
+    );
+
+    run_set_line_course_unchecked(&conn, &cart_id, &line_id, Some("main"), Some("fired")).unwrap();
+    assert_eq!(
+        course_status(&conn),
+        (Some("main".to_string()), Some("fired".to_string()))
+    );
+
+    // Re-coursing without a status keeps the fired state.
+    run_set_line_course_unchecked(&conn, &cart_id, &line_id, Some("dessert"), None).unwrap();
+    assert_eq!(
+        course_status(&conn),
+        (Some("dessert".to_string()), Some("fired".to_string()))
+    );
+
+    // Clearing the course clears the status even when one is sent.
+    run_set_line_course_unchecked(&conn, &cart_id, &line_id, None, Some("fired")).unwrap();
+    assert_eq!(course_status(&conn), (None, None));
+}
+
+#[test]
+fn tax_scope_now_names_the_location_and_a_business_date() {
+    // Mutation pin: blanking the scope's location_id survived — the
+    // scope would price tax for no branch at all.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let scope = tax_scope_now(&Store::new(&conn), "loc-9");
+    assert_eq!(scope.location_id, "loc-9");
+    assert_eq!(scope.as_of.len(), 10, "YYYY-MM-DD: {}", scope.as_of);
+    assert!(
+        scope
+            .as_of
+            .chars()
+            .enumerate()
+            .all(|(i, c)| if i == 4 || i == 7 {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }),
+        "business date shape: {}",
+        scope.as_of
+    );
+}

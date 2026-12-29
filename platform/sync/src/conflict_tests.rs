@@ -2100,3 +2100,60 @@ fn bare_family_name_is_unknown_and_never_resolves() {
         assert_eq!(resolved.winner.payload, local.payload);
     }
 }
+
+/// An envelope carrying top-level fields outside the known slots
+/// (`merge_type`/`local`/`remote`/`extra`/`local_extra`/`remote_extra`)
+/// must not lose them silently on merge. A hybrid envelope that also
+/// carries its own `{sku, delta}` is carrying a third stock fact, and
+/// an unknown key from a newer client may carry facts this build
+/// cannot read: either way the residual fields survive as one side,
+/// so the applier — the authority on malformed shapes — applies the
+/// hybrid delta or refuses the unknown shape visibly, instead of the
+/// merge receipting a union that quietly dropped a movement. This is
+/// the same lose-no-fact rule that preserves a non-array `extra`.
+#[test]
+fn crdt_merge_preserves_unknown_envelope_fields_as_a_side() {
+    // Hybrid: the envelope's own sku/delta is a third fact.
+    let local = stock_item(
+        r#"{"merge_type":"crdt_delta","local":{"sku":"A","delta":1},"remote":{"sku":"B","delta":2},"sku":"C","delta":3}"#,
+    );
+    let remote = stock_item(r#"{"sku":"D","delta":4}"#);
+    let resolved = resolve_stock_crdt(&local, &remote);
+    assert_eq!(
+        merged_delta_set(&resolved.winner.payload),
+        vec![
+            r#"{"delta":1,"sku":"A"}"#.to_string(),
+            r#"{"delta":2,"sku":"B"}"#.to_string(),
+            r#"{"delta":3,"sku":"C"}"#.to_string(),
+            r#"{"delta":4,"sku":"D"}"#.to_string(),
+        ],
+        "the hybrid envelope's own delta must survive the merge: {}",
+        resolved.winner.payload
+    );
+
+    // Unknown key: preserved verbatim as a side for the applier to
+    // judge, in either argument order, and re-merging the result is
+    // absorbed (the residual does not multiply).
+    let local = stock_item(
+        r#"{"merge_type":"crdt_delta","local":{"sku":"A","delta":1},"remote":{"sku":"B","delta":2},"future_deltas":[{"sku":"C","delta":3}]}"#,
+    );
+    let remote = stock_item(r#"{"sku":"D","delta":4}"#);
+    for resolved in [
+        resolve_stock_crdt(&local, &remote),
+        resolve_stock_crdt(&remote, &local),
+    ] {
+        let set = merged_delta_set(&resolved.winner.payload);
+        assert_eq!(set.len(), 4, "{}", resolved.winner.payload);
+        assert!(
+            set.contains(&r#"{"future_deltas":[{"delta":3,"sku":"C"}]}"#.to_string()),
+            "unknown envelope fields must survive as a side: {}",
+            resolved.winner.payload
+        );
+        let again = resolve_stock_crdt(&resolved.winner, &resolved.winner);
+        assert_eq!(
+            merged_delta_set(&again.winner.payload),
+            set,
+            "self-merge of a residual-carrying envelope must be absorbed"
+        );
+    }
+}

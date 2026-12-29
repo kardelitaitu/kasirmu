@@ -21,6 +21,9 @@ use tauri::State;
 use crate::error::AppError;
 use crate::state::AppState;
 
+#[allow(unused_imports)] // sibling customers_tests.rs depends on it
+use kasirmu_core::db::Store;
+
 pub use kasirmu_bridge::customers::{
     CreateCustomerScopedArgs, CustomerDto, CustomerHistoryDto, CustomerLoyaltySummaryDto,
     CustomerSaleSummaryDto, CustomerSearchPage, UpdateCustomerScopedArgs,
@@ -189,3 +192,7 @@ pub async fn get_customer_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "customers_tests.rs"]
+mod tests;

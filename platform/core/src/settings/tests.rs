@@ -1646,14 +1646,14 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // Five typed getters in `typed.rs` read a secret as
 // `decrypt(value).unwrap_or(value)`:
 //
-//   typed.rs:438  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:486  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:580  get_pg_sync_password      -> decrypt_pg_sync_password
-//   typed.rs:739  get_rate_sync_api_key     -> decrypt_rate_api_key
-//   typed.rs:838  get_lan_server_psk        -> decrypt_lan_psk
+//   typed.rs:469  get_sync_api_key          -> decrypt_sync_api_key
+//   typed.rs:517  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:611  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:770  get_rate_sync_api_key     -> decrypt_rate_api_key
+//   typed.rs:869  get_lan_server_psk        -> decrypt_lan_psk
 //
 // (All five moved when `LanPskState` and `Settings::lan_psk_state` landed at
-// typed.rs:67 and :862; the map is by function name so a reader can re-derive
+// typed.rs:67 and :893; the map is by function name so a reader can re-derive
 // it with a grep rather than trusting the numbers.)
 //
 // That `unwrap_or` is load-bearing, not sloppiness. An install whose row

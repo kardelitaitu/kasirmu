@@ -890,3 +890,48 @@ fn create_sale_tx_duplicate_line_id_leaves_no_orphan_header() {
     assert_eq!(count_rows(&conn, "sales"), 0);
     assert_eq!(count_rows(&conn, "sale_lines"), 0);
 }
+
+#[test]
+fn create_sale_roundtrips_every_header_money_column_distinctly() {
+    // Mutation pin: swapping the subtotal/tax, tip/service-charge, or
+    // discount/tip column indices on read all survived — no test set
+    // distinct header values and read them back. Each column carries
+    // a different number so any transposition is visible.
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.discount_percent = 7;
+    sale.discount_label = Some("Senior 7%".to_string());
+    sale.subtotal = Money {
+        minor_units: 1_111,
+        currency: usd(),
+    };
+    sale.tax_total = Money {
+        minor_units: 222,
+        currency: usd(),
+    };
+    sale.tip_minor = 33;
+    sale.service_charge_minor = 44;
+    sale.base_currency = Some("EUR".to_string());
+    sale.base_total_minor = Some(999);
+    sale.tender_rate_millionths = Some(123_456);
+
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+
+    let fetched = SalesRepository::new(&conn)
+        .get_sale(&sale.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fetched.discount_percent, 7);
+    assert_eq!(fetched.discount_label.as_deref(), Some("Senior 7%"));
+    assert_eq!(fetched.subtotal.minor_units, 1_111);
+    assert_eq!(fetched.tax_total.minor_units, 222);
+    assert_eq!(fetched.tip_minor, 33);
+    assert_eq!(fetched.service_charge_minor, 44);
+    assert_eq!(fetched.base_currency.as_deref(), Some("EUR"));
+    assert_eq!(fetched.base_total_minor, Some(999));
+    assert_eq!(fetched.tender_rate_millionths, Some(123_456));
+}

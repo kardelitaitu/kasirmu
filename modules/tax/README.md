@@ -26,6 +26,12 @@ The Tax module owns the tax configuration vertical. It handles tax rate CRUD, pr
 Rounding: `RoundingMode::HalfUp` rounds to nearest, ties toward positive
 infinity, including negative bases; near-`i64::MAX` bases refuse.
 
+`TaxRate::display_rate` is sign-aware: a corrupt stored/wire row carrying a
+negative `rate_bps` displays truthfully (e.g. `-1.50%`) rather than garbling
+through signed division. `TaxRateScope::classify` refuses a present-but-blank
+entity/location id exactly as it refuses the both-set pair; only NULL means
+tenant-global.
+
 ## Currently Owns
 
 - **Backend** — Tax rate CRUD and assignments (`crates/kasirmu-core/src/db/tax.rs`)

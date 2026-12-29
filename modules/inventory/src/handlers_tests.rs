@@ -1720,9 +1720,13 @@ fn handler_deducts_a_bom_ingredient_down_to_exactly_zero() {
     assert_eq!(inventory_qty(&db, "p3"), 0);
     assert_eq!(stock_summary_qty(&db, "p3"), 0);
 
-    // The next cake is a genuine shortage and moves nothing.
+    // The next cake is a genuine shortage and moves nothing. It is a
+    // distinct sale, so it carries its own sale_id — reusing the
+    // first sale's id would (correctly) read as a replay.
+    let mut next_cake = sale_event("CAKE", 1);
+    next_cake.sale_id = "sale-coverage-next".into();
     let err = handler
-        .handle(&sale_event("CAKE", 1))
+        .handle(&next_cake)
         .expect_err("selling past zero ingredient stock must refuse");
     let msg = format!("{err:#}");
     assert!(
@@ -1731,4 +1735,154 @@ fn handler_deducts_a_bom_ingredient_down_to_exactly_zero() {
     );
     assert_eq!(inventory_qty(&db, "p3"), 0);
     assert_eq!(stock_summary_qty(&db, "p3"), 0);
+}
+
+fn stock_summary_qty_at(db: &Arc<Mutex<Connection>>, item_id: &str, location_id: &str) -> i64 {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT qty FROM stock_summary WHERE item_id = ?1 AND location_id = ?2",
+        [item_id, location_id],
+        |x| x.get(0),
+    )
+    .unwrap()
+}
+
+/// Conservation across locations: `stock_summary` is keyed by
+/// (item_id, location_id), so a location-less sale deduction must move
+/// exactly ONE summary row — the canonical default location, the same
+/// rule the sync complete-sale applier follows for a payload with no
+/// location. An unscoped `WHERE item_id = ?` update deducts the sold
+/// quantity from EVERY location row: with 5 at the default and 45 at a
+/// second branch, a 2-unit sale left SUM(stock_summary) at 46 against
+/// `inventory` 48, silently destroying 2 units per extra location (and
+/// driving a thin location negative, as the summary has no qty CHECK).
+/// Both arms share the shape, so both are pinned here.
+#[test]
+fn handler_deducts_stock_summary_at_one_location_only() {
+    const DEFAULT_LOC: &str = "01926b3a-0000-7000-8000-000000000001";
+    const BRANCH_LOC: &str = "01926b3a-0000-7000-8000-000000000002";
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        conn.execute_batch(
+            "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+                ('p1', 'COFFEE', 'Coffee', 350, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p2', 'CAKE', 'Cake', 1000, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+                ('p3', 'FLOUR', 'Flour', 100, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+             INSERT INTO inventory (product_id, qty, updated_at) VALUES
+                ('p1', 50, '2025-01-01T00:00:00.000Z'),
+                ('p2', 5, '2025-01-01T00:00:00.000Z'),
+                ('p3', 50, '2025-01-01T00:00:00.000Z');
+             INSERT INTO stock_summary (item_id, location_id, qty, updated_at) VALUES
+                ('p1', '01926b3a-0000-7000-8000-000000000001', 5, '2025-01-01T00:00:00.000Z'),
+                ('p1', '01926b3a-0000-7000-8000-000000000002', 45, '2025-01-01T00:00:00.000Z'),
+                ('p3', '01926b3a-0000-7000-8000-000000000001', 5, '2025-01-01T00:00:00.000Z'),
+                ('p3', '01926b3a-0000-7000-8000-000000000002', 45, '2025-01-01T00:00:00.000Z');
+             INSERT INTO product_recipes (id, parent_product_id, ingredient_product_id, quantity_required)
+             VALUES ('r1', 'p2', 'p3', 2);",
+        )
+        .unwrap();
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+
+    // Simple arm: 2 coffees off the aggregate and the default row only.
+    handler.handle(&sale_event("COFFEE", 2)).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 48);
+    assert_eq!(stock_summary_qty_at(&db, "p1", DEFAULT_LOC), 3);
+    assert_eq!(
+        stock_summary_qty_at(&db, "p1", BRANCH_LOC),
+        45,
+        "the branch row must not be deducted for a location-less sale"
+    );
+
+    // BOM arm: 2 cakes x 2 flour = 4 off the ingredient, same scoping.
+    // Distinct sale_id: this is a second sale, not a redelivery.
+    let mut cake_sale = sale_event("CAKE", 2);
+    cake_sale.sale_id = "sale-coverage-cake".into();
+    handler.handle(&cake_sale).unwrap();
+    assert_eq!(inventory_qty(&db, "p3"), 46);
+    assert_eq!(stock_summary_qty_at(&db, "p3", DEFAULT_LOC), 1);
+    assert_eq!(
+        stock_summary_qty_at(&db, "p3", BRANCH_LOC),
+        45,
+        "the branch ingredient row must not be deducted either"
+    );
+}
+
+/// Replay dedupe: `SaleCompleted` can be delivered more than once
+/// (retries/recovery — the loyalty earn path documents and guards
+/// exactly this), so the same sale_id handled twice must deduct
+/// ONCE. Without a receipt the second delivery deducts inventory
+/// and the canonical stock_summary row again: one 2-unit sale
+/// leaves 6 of 10, silently destroying 2 units. A DISTINCT sale_id
+/// must still deduct, and a REFUSED sale must not be receipted —
+/// its retry after restock has to settle.
+#[test]
+fn handler_replaying_the_same_sale_deducts_once() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn); // COFFEE p1, inventory 10, summary 10
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    let mut event = sale_event("COFFEE", 2);
+    event.sale_id = "sale-replay-1".into();
+
+    handler.handle(&event).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 8);
+    assert_eq!(stock_summary_qty(&db, "p1"), 8);
+
+    // Exact redelivery: no second deduction on either surface.
+    handler.handle(&event).unwrap();
+    assert_eq!(
+        inventory_qty(&db, "p1"),
+        8,
+        "a replayed SaleCompleted must not deduct inventory twice"
+    );
+    assert_eq!(
+        stock_summary_qty(&db, "p1"),
+        8,
+        "a replayed SaleCompleted must not deduct stock_summary twice"
+    );
+
+    // A distinct sale still deducts.
+    let mut other = sale_event("COFFEE", 3);
+    other.sale_id = "sale-replay-2".into();
+    handler.handle(&other).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 5);
+    assert_eq!(stock_summary_qty(&db, "p1"), 5);
+
+    // A refused sale is not receipted: oversell refuses, then the
+    // same sale_id at a satisfiable quantity settles.
+    let mut refused = sale_event("COFFEE", 99);
+    refused.sale_id = "sale-replay-3".into();
+    assert!(handler.handle(&refused).is_err());
+    refused.line_items[0].qty = 1;
+    handler.handle(&refused).unwrap();
+    assert_eq!(inventory_qty(&db, "p1"), 4);
+    assert_eq!(stock_summary_qty(&db, "p1"), 4);
+}
+
+/// A blank sale_id names no sale, so it cannot carry a dedupe
+/// receipt: keying one on "" would suppress every later blank-id
+/// sale as a redelivery, and deducting without a receipt reopens
+/// the replay hole. Refuse it like the incoherent line identities.
+#[test]
+fn handler_refuses_a_blank_sale_id() {
+    let db = fresh_db();
+    {
+        let conn = db.lock().unwrap();
+        seed_product(&conn);
+    }
+    let handler = InventoryStockHandler::new(db.clone());
+    for bad in ["", " sale-1", "sale-1 ", "sale\u{7}1"] {
+        let mut event = sale_event("COFFEE", 2);
+        event.sale_id = bad.into();
+        assert!(
+            handler.handle(&event).is_err(),
+            "blank/padded/control sale_id {bad:?} must refuse"
+        );
+    }
+    assert_eq!(inventory_qty(&db, "p1"), 10, "nothing may deduct");
+    assert_eq!(stock_summary_qty(&db, "p1"), 10);
 }

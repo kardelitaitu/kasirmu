@@ -269,6 +269,30 @@ pub struct UpdateTerminalResult {
     pub id: String,
 }
 
+/// Terminal-door gate: resolve, permission, then a DIRECT
+/// live-account read. The permission gate checks `is_active` only
+/// and `resolve_session` revalidation is windowed (first resolve
+/// skips), so without this a trashed-but-active holder could
+/// register, rebind or delete terminals -- and ping mutates too,
+/// so reads take the same gate rather than staying windowed.
+async fn require_permission_live(
+    ctx: &BridgeCtx<'_>,
+    token: &str,
+    permission: &str,
+) -> Result<kasirmu_core::session::SessionContext, BridgeError> {
+    let session = ctx.resolve_session(token)?;
+    ctx.require_session_permission(&session, permission).await?;
+    let live: bool = ctx.lock_global().await.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
+        rusqlite::params![session.user_id],
+        |r| r.get(0),
+    )?;
+    if !live {
+        return Err(BridgeError::PermissionDenied("account is not live".into()));
+    }
+    Ok(session)
+}
+
 // ── Read Commands ────────────────────────────────────────────────────
 
 /// List terminals from the store resolved from a session token. ADR #7.
@@ -277,9 +301,7 @@ pub async fn list_terminals_scoped(
     session_token: &str,
 ) -> Result<Vec<TerminalDto>, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -309,9 +331,7 @@ pub async fn get_terminal_scoped(
     id: String,
 ) -> Result<Option<TerminalDto>, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let conn = ctx
@@ -335,9 +355,7 @@ pub async fn ping_terminal_scoped(
     id: String,
 ) -> Result<(), BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
     let conn = ctx
@@ -361,9 +379,7 @@ pub async fn list_terminal_overrides_scoped(
     terminal_id: String,
 ) -> Result<Vec<TerminalFeatureOverride>, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
@@ -386,9 +402,7 @@ pub async fn list_terminal_profiles_scoped(
     session_token: &str,
 ) -> Result<Vec<TerminalProfileDto>, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -408,9 +422,7 @@ pub async fn get_terminal_profile_scoped(
     terminal_id: String,
 ) -> Result<Option<TerminalProfileDto>, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
@@ -434,9 +446,7 @@ pub async fn get_device_binding_scoped(
     terminal_id: String,
 ) -> Result<DeviceBindingDto, BridgeError> {
     // F-017: enforce per-domain permission on this scoped command.
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, permissions::TERMINALS_READ)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_READ).await?;
     validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
@@ -515,9 +525,8 @@ pub async fn register_terminal_scoped(
             .ok_or_else(|| BridgeError::Invalid(format!("{field} blank/padded/control")))?;
     }
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_REGISTER)
-        .await?;
+    let session =
+        require_permission_live(ctx, session_token, permissions::TERMINALS_REGISTER).await?;
 
     let sub = {
         let global_db: tokio::sync::MutexGuard<'_, rusqlite::Connection> = ctx.lock_global().await;
@@ -561,9 +570,7 @@ pub async fn update_terminal_scoped(
 ) -> Result<UpdateTerminalResult, BridgeError> {
     validate_identity("id", &args.id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -611,9 +618,8 @@ pub async fn delete_terminal_scoped(
 ) -> Result<(), BridgeError> {
     validate_identity("id", &id).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_DELETE)
-        .await?;
+    let session =
+        require_permission_live(ctx, session_token, permissions::TERMINALS_DELETE).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -641,9 +647,7 @@ pub async fn set_terminal_override_scoped(
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_identity("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -675,9 +679,7 @@ pub async fn delete_terminal_override_scoped(
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
     validate_identity("feature", &feature).map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -747,9 +749,7 @@ pub async fn set_terminal_profile_scoped(
     validate_identity("profile_type", &args.profile_type)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -782,9 +782,7 @@ pub async fn delete_terminal_profile_scoped(
     validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)
@@ -923,9 +921,7 @@ pub async fn set_device_binding_scoped(
     validate_identity("bound_instance_id", &args.bound_instance_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
     // The bound store is caller-supplied and the signed binding steers
     // boot into it, so it must sit inside the caller's branch scope —
     // the session-store gate above cannot answer for another store.
@@ -1005,9 +1001,7 @@ pub async fn clear_device_binding_scoped(
     validate_identity("terminal_id", &terminal_id)
         .map_err(|e| BridgeError::Invalid(e.to_string()))?;
 
-    let session = ctx.resolve_session(session_token)?;
-    ctx.require_session_permission(&session, kasirmu_core::permissions::TERMINALS_EDIT)
-        .await?;
+    let session = require_permission_live(ctx, session_token, permissions::TERMINALS_EDIT).await?;
     // Clear on the same GLOBAL row `set_device_binding_scoped` writes — the
     // row the boot resolver reads.
     let source = store_registered_terminal(ctx, &session.store_id, &terminal_id)?;

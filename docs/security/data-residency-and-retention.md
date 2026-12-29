@@ -179,7 +179,13 @@ Implemented today:
     HMAC-SHA-256 of the erased email, each claimed device fingerprint, and
     each pair, keyed by a per-install salt — fraud-prevention retention
     with no readable PII, so erasure cannot reset the one-trial-per-device
-    lock. A tenant who never claimed a trial retains no hashes.
+    lock. Device fingerprints are canonicalized before hashing (trim,
+    lowercase, and the bare 64-hex spelling folded to the `hw_`-prefixed
+    form) on both the retention and claim-check sides, so the same device
+    retained under one spelling is refused under the other; hashes
+    retained by earlier erasures under the bare spelling alone cannot be
+    re-keyed and do not match the canonical lookup. A tenant who never
+    claimed a trial retains no hashes.
   - **License keys**: unlinked but kept as the financial audit trail; the
     row is revoked (`status=revoked`, `revoked_at` set, so the public CRL
     carries its hash), provider subscription/order ids are cleared, and

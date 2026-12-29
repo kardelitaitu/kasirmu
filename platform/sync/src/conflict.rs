@@ -211,6 +211,31 @@ fn collect_envelope_deltas(envelope: &Value, deltas: &mut Vec<Value>) {
             push_stock_side(side, deltas);
         }
     }
+    // Any other top-level field is preserved as one residual side
+    // rather than dropped: a hybrid envelope carrying its own
+    // `{sku, delta}` is carrying a further stock fact, and an unknown
+    // key from a newer client may carry facts this build cannot read.
+    // Dropping either lost a movement silently, before any authority
+    // saw it — the same lose-no-fact rule that preserves a non-array
+    // `extra` above. As a side, the hybrid delta reaches the applier
+    // as the plain delta it is, and an unreadable residual reaches it
+    // as a malformed side it refuses visibly. The residual never
+    // carries `merge_type` (a known key), so it cannot re-nest.
+    if let Some(object) = envelope.as_object() {
+        let residual: serde_json::Map<String, Value> = object
+            .iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "merge_type" | "local" | "remote" | "extra" | "local_extra" | "remote_extra"
+                )
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !residual.is_empty() {
+            deltas.push(Value::Object(residual));
+        }
+    }
 }
 
 /// Flatten one payload into the ordered list of leaf stock deltas it carries.

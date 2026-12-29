@@ -362,10 +362,40 @@ where
     w.write_all(b"\n")
 }
 
+/// Every file a bundle may contain: the metadata completeness marker
+/// plus one CSV per report section. Names outside this set in the
+/// destination directory are not the bundle's and survive a re-export.
+const BUNDLE_FILE_NAMES: [&str; 11] = [
+    "metadata.json",
+    "daily_revenue.csv",
+    "weekly_revenue.csv",
+    "monthly_revenue.csv",
+    "top_products.csv",
+    "hourly_heatmap.csv",
+    "category_breakdown.csv",
+    "low_stock_alerts.csv",
+    "category_popularity.csv",
+    "category_forecast.csv",
+    "active_stock_alerts.csv",
+];
+
 /// Write analytics data as CSV files and a metadata.json to the given directory.
 ///
 /// Creates one `.csv` file per report type plus a `metadata.json` file.
-/// Returns the list of file paths written. Existing files are overwritten.
+/// Returns the list of file paths written. Existing bundle files are
+/// overwritten; unrelated files in the directory are preserved.
+///
+/// The bundle is staged complete in a temporary sibling directory
+/// (metadata.json last, as the completeness marker) and swapped into
+/// place by rename, so a failure while writing leaves the previous
+/// bundle at the destination untouched instead of a partial mix of
+/// old and new sections. A destination that is a file, or that holds
+/// a directory squatting on a bundle file name, is refused before
+/// anything is touched. A symlinked destination (or one with no file
+/// name, like `.`) cannot be swapped without replacing the link
+/// itself, so it is staged inside the destination and installed file
+/// by file, marker last; the same in-place install is the fallback
+/// when the destination is writable but its parent is not.
 ///
 /// # Example output
 ///
@@ -386,13 +416,411 @@ pub fn write_analytics_bundle_csv(
     dir: &str,
 ) -> Result<Vec<String>, ExportError> {
     use std::fs;
-    use std::io::BufWriter;
     use std::path::Path;
 
-    let root = Path::new(dir);
+    let requested = Path::new(dir);
+    // Normalize away a trailing separator (and `.` components before
+    // the final name): rename semantics for a trailing slash on a
+    // not-yet-existing destination differ across platforms.
+    let file_name = requested
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    let normalized;
+    let root = match &file_name {
+        Some(name) => {
+            normalized = match requested.parent() {
+                Some(parent) => parent.join(name),
+                None => Path::new(name).to_path_buf(),
+            };
+            &normalized
+        }
+        None => requested,
+    };
+
+    // Preflight, before touching anything: refuse a destination that
+    // is not a directory, and a directory squatting on a bundle file
+    // name (replacing it would delete a tree this export does not own).
+    let mut dest_exists = false;
+    let mut dest_is_symlink = false;
+    match fs::symlink_metadata(root) {
+        Ok(md) if md.file_type().is_symlink() => {
+            dest_exists = true;
+            dest_is_symlink = true;
+        }
+        Ok(md) if md.is_dir() => dest_exists = true,
+        Ok(_) => {
+            return Err(ExportError::Internal(format!(
+                "failed to create export directory {dir}: path exists and is not a directory"
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(ExportError::Internal(format!(
+                "failed to create export directory {dir}: {e}"
+            )));
+        }
+    }
+    if dest_exists {
+        for name in BUNDLE_FILE_NAMES {
+            if let Ok(md) = fs::symlink_metadata(root.join(name))
+                && md.is_dir()
+            {
+                return Err(ExportError::Internal(format!(
+                    "export path {name} in {dir} is a directory; refusing to replace it"
+                )));
+            }
+        }
+    }
+
+    let Some(file_name) = file_name else {
+        return install_bundle_in_place(bundle, root, dir);
+    };
+    if dest_is_symlink {
+        return install_bundle_in_place(bundle, root, dir);
+    }
+
+    let parent = match root.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent).map_err(|e| {
+        ExportError::Internal(format!("failed to create export directory {dir}: {e}"))
+    })?;
+    // Stage beside the destination so the swap renames stay on one
+    // filesystem. If the parent refuses staging but the destination
+    // itself is writable, fall back to staging inside it.
+    let staging = match create_unique_bundle_dir(parent, &file_name, "staging") {
+        Ok(path) => path,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            return install_bundle_in_place(bundle, root, dir);
+        }
+        Err(e) => {
+            return Err(ExportError::Internal(format!(
+                "failed to create export staging directory in {}: {e}",
+                parent.display()
+            )));
+        }
+    };
+    let names = match write_bundle_into(bundle, &staging) {
+        Ok(names) => names,
+        Err(e) => {
+            let _ = remove_bundle_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    // Preserve the destination directory's permissions across the
+    // swap. The staging directory additionally gets owner-write so
+    // unrelated entries can be carried into it even when the
+    // destination directory itself is read-only; the exact mode is
+    // restored once the swap completes.
+    #[cfg(unix)]
+    let dest_permissions = match fs::metadata(root) {
+        Ok(md) => {
+            let permissions = md.permissions();
+            let staging_permissions = with_owner_write(&permissions);
+            if let Err(e) = fs::set_permissions(&staging, staging_permissions) {
+                let _ = remove_bundle_dir_all(&staging);
+                return Err(ExportError::Internal(format!(
+                    "failed to set export directory permissions for {dir}: {e}"
+                )));
+            }
+            Some(permissions)
+        }
+        Err(_) => None,
+    };
+    swap_staged_bundle(&staging, root, parent, &file_name)?;
+    #[cfg(unix)]
+    if let Some(permissions) = dest_permissions {
+        fs::set_permissions(root, permissions).map_err(|e| {
+            ExportError::Internal(format!(
+                "export bundle installed in {dir}; failed to restore                  destination directory permissions: {e}"
+            ))
+        })?;
+    }
+    Ok(names
+        .iter()
+        .map(|name| root.join(name).to_string_lossy().into_owned())
+        .collect())
+}
+
+/// Swap a staged bundle into place: previous destination aside,
+/// staged bundle in, unrelated entries carried over, old bundle
+/// deleted. The crash window is the gap between the two renames —
+/// the destination is briefly absent and the previous bundle sits at
+/// the aside path — after the second rename the new bundle is
+/// complete at the destination. No fsync is performed, so power-loss
+/// durability is unchanged from the previous in-place writer.
+fn swap_staged_bundle(
+    staging: &std::path::Path,
+    root: &std::path::Path,
+    parent: &std::path::Path,
+    file_name: &str,
+) -> Result<(), ExportError> {
+    use std::fs;
+
+    match fs::symlink_metadata(root) {
+        // Fresh destination: one rename, the bundle appears complete.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return fs::rename(staging, root).map_err(|e| {
+                let _ = remove_bundle_dir_all(staging);
+                ExportError::Internal(format!(
+                    "failed to install export bundle at {}: {e}",
+                    root.display()
+                ))
+            });
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let _ = remove_bundle_dir_all(staging);
+            return Err(ExportError::Internal(format!(
+                "failed to install export bundle at {}: {e}",
+                root.display()
+            )));
+        }
+    }
+
+    let aside = unique_bundle_path(parent, file_name, "previous");
+    if let Err(e) = fs::rename(root, &aside) {
+        let _ = remove_bundle_dir_all(staging);
+        return Err(ExportError::Internal(format!(
+            "failed to move previous export directory {} aside: {e}",
+            root.display()
+        )));
+    }
+    if let Err(e) = fs::rename(staging, root) {
+        // Roll the previous bundle back into place.
+        return Err(match fs::rename(&aside, root) {
+            Ok(()) => {
+                let _ = remove_bundle_dir_all(staging);
+                ExportError::Internal(format!(
+                    "failed to install export bundle at {}: {e}",
+                    root.display()
+                ))
+            }
+            Err(rollback) => ExportError::Internal(format!(
+                "failed to install export bundle at {}: {e}; previous bundle \
+                 preserved at {} (rollback failed: {rollback})",
+                root.display(),
+                aside.display()
+            )),
+        });
+    }
+
+    // The new bundle is installed. Carry over entries that are not
+    // bundle files, then delete the old bundle. Any failure here
+    // leaves the aside directory in place and names it, so nothing
+    // is silently lost. Renaming entries out of the aside directory
+    // needs owner-write on it even when the destination directory
+    // mode was read-only.
+    #[cfg(unix)]
+    if let Ok(md) = fs::metadata(&aside) {
+        let _ = fs::set_permissions(&aside, with_owner_write(&md.permissions()));
+    }
+    let preserved = |detail: String| {
+        ExportError::Internal(format!(
+            "export bundle installed at {}; {detail}; previous directory \
+             preserved at {}",
+            root.display(),
+            aside.display()
+        ))
+    };
+    match fs::symlink_metadata(&aside) {
+        Ok(md) if md.is_dir() => {
+            let entries = fs::read_dir(&aside)
+                .map_err(|e| preserved(format!("failed to read previous directory: {e}")))?;
+            for entry in entries {
+                let entry = entry
+                    .map_err(|e| preserved(format!("failed to read previous directory: {e}")))?;
+                let name = entry.file_name();
+                if BUNDLE_FILE_NAMES
+                    .iter()
+                    .any(|bundle_name| *bundle_name == name.to_string_lossy())
+                {
+                    continue;
+                }
+                let target = root.join(&name);
+                if fs::symlink_metadata(&target).is_ok() {
+                    return Err(preserved(format!(
+                        "unrelated entry {} also exists in the new bundle",
+                        name.to_string_lossy()
+                    )));
+                }
+                fs::rename(entry.path(), &target).map_err(|e| {
+                    preserved(format!(
+                        "failed to preserve unrelated entry {}: {e}",
+                        name.to_string_lossy()
+                    ))
+                })?;
+            }
+            remove_bundle_dir_all(&aside)
+                .map_err(|e| preserved(format!("failed to remove previous bundle: {e}")))
+        }
+        // The destination changed under us into a file or symlink:
+        // remove the link/file itself, never follow it.
+        Ok(_) => fs::remove_file(&aside)
+            .map_err(|e| preserved(format!("failed to remove previous bundle: {e}"))),
+        Err(e) => Err(preserved(format!(
+            "previous directory vanished before cleanup: {e}"
+        ))),
+    }
+}
+
+/// Stage inside the destination and install file by file, for
+/// destinations that cannot be directory-swapped (symlink, no file
+/// name, unwritable parent). A failure while staging still leaves
+/// the previous bundle untouched; a failure mid-install leaves
+/// partial sections with no metadata marker, as the previous
+/// in-place writer did.
+fn install_bundle_in_place(
+    bundle: &AnalyticsBundle,
+    root: &std::path::Path,
+    dir: &str,
+) -> Result<Vec<String>, ExportError> {
+    use std::fs;
+
     fs::create_dir_all(root).map_err(|e| {
         ExportError::Internal(format!("failed to create export directory {dir}: {e}"))
     })?;
+    let staging = create_unique_bundle_dir(root, "bundle", "staging").map_err(|e| {
+        ExportError::Internal(format!(
+            "failed to create export staging directory in {dir}: {e}"
+        ))
+    })?;
+    let names = match write_bundle_into(bundle, &staging) {
+        Ok(names) => names,
+        Err(e) => {
+            let _ = remove_bundle_dir_all(&staging);
+            return Err(e);
+        }
+    };
+    // Marker last; remove the previous marker first so a refused
+    // install leaves no completeness marker beside partial sections.
+    let install = (|| -> Result<(), ExportError> {
+        remove_stale_bundle_file(&root.join("metadata.json"), "metadata.json")?;
+        for name in names.iter().skip(1) {
+            fs::rename(staging.join(name), root.join(name)).map_err(|e| {
+                ExportError::Internal(format!("failed to install {name} in {dir}: {e}"))
+            })?;
+        }
+        for name in BUNDLE_FILE_NAMES.iter().skip(1) {
+            if !names.iter().any(|written| written == name) {
+                remove_stale_bundle_file(&root.join(name), name)?;
+            }
+        }
+        fs::rename(staging.join("metadata.json"), root.join("metadata.json"))
+            .map_err(|e| ExportError::Internal(format!("failed to write metadata.json: {e}")))?;
+        Ok(())
+    })();
+    let cleanup = remove_bundle_dir_all(&staging);
+    match (install, cleanup) {
+        (Ok(()), Ok(())) => Ok(names
+            .iter()
+            .map(|name| root.join(name).to_string_lossy().into_owned())
+            .collect()),
+        (Ok(()), Err(e)) => Err(ExportError::Internal(format!(
+            "export bundle installed in {dir}; failed to remove staging \
+             directory {}: {e}",
+            staging.display()
+        ))),
+        (Err(e), _) => Err(e),
+    }
+}
+
+/// A collision-resistant sibling path for staging/aside directories.
+fn unique_bundle_path(parent: &std::path::Path, base: &str, kind: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    // Keep the component well under filename length limits even when
+    // the destination directory name is long.
+    let base: String = base.chars().take(64).collect();
+    let mut candidate = parent.to_path_buf();
+    for _ in 0..64 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        candidate = parent.join(format!(
+            ".{base}.kasirmu-export-{kind}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        if matches!(
+            std::fs::symlink_metadata(&candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound
+        ) {
+            break;
+        }
+    }
+    candidate
+}
+
+/// Create a unique staging directory under `parent`.
+fn create_unique_bundle_dir(
+    parent: &std::path::Path,
+    base: &str,
+    kind: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    // create_dir, not create_dir_all: AlreadyExists is the
+    // uniqueness check that makes allocation atomic, and both
+    // callers have already created the parent directory.
+    for _ in 0..16 {
+        let candidate = unique_bundle_path(parent, base, kind);
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate a unique export staging directory",
+    ))
+}
+
+/// The given permissions with only the owner-write bit added; every
+/// other bit (group/other, setuid/setgid/sticky) is preserved
+/// exactly, so a read-only destination directory can be carried
+/// through the swap and restored to its exact mode afterwards.
+/// `Permissions::set_readonly(false)` is not a substitute: on Unix
+/// it adds write for group and other as well (`0o222`), which would
+/// widen the destination directory's mode.
+#[cfg(unix)]
+fn with_owner_write(permissions: &std::fs::Permissions) -> std::fs::Permissions {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut permissions = permissions.clone();
+    permissions.set_mode(permissions.mode() | 0o200); // skipcq: RS-E1013 -- existing mode plus the octal owner-write bit only
+    permissions
+}
+
+/// Remove a staging/aside directory tree. The top directory may
+/// carry a read-only destination mode, so owner-write is restored
+/// first (unix); nested entries are bundle files or carried-over
+/// entries' remains, never followed symlinks.
+fn remove_bundle_dir_all(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Ok(md) = std::fs::metadata(path) {
+        let _ = std::fs::set_permissions(path, with_owner_write(&md.permissions()));
+    }
+    std::fs::remove_dir_all(path)
+}
+
+/// Stage a complete bundle in an existing empty directory, returning
+/// the file names written, metadata first. metadata.json is written
+/// last: it is the bundle's completeness marker, so a staged
+/// directory holding it beside the section CSVs is a complete export.
+fn write_bundle_into(
+    bundle: &AnalyticsBundle,
+    root: &std::path::Path,
+) -> Result<Vec<String>, ExportError> {
+    use std::fs;
+    use std::io::BufWriter;
 
     let mut files: Vec<String> = Vec::new();
 
@@ -401,50 +829,15 @@ pub fn write_analytics_bundle_csv(
         let file = fs::File::create(&path)
             .map_err(|e| ExportError::Internal(format!("failed to create {name}: {e}")))?;
         let writer = BufWriter::new(file);
-        let path_str = path.to_string_lossy().to_string();
-        Ok((writer, path_str))
+        Ok((writer, name.to_string()))
     };
 
-    // metadata.json is the bundle's completeness marker, so it is
-    // written LAST: a directory holding metadata.json beside the
-    // section CSVs is a complete export. Remove any previous marker
-    // up front, so a refused export leaves no marker a directory
-    // reader could trust beside partial or stale sections.
+    // Serialize the marker up front so a serialization failure
+    // refuses before any section is staged; it is written last,
+    // after every section (see below).
     let meta_json = serde_json::to_string_pretty(&bundle.metadata)
         .map_err(|e| ExportError::Internal(format!("failed to serialize metadata: {e}")))?;
     let meta_path = root.join("metadata.json");
-    remove_stale_bundle_file(&meta_path, "metadata.json")?;
-
-    // A re-export into the same directory overwrites non-empty
-    // sections in place, but an empty section writes nothing — so
-    // remove the previous export's file for every empty section, or
-    // its stale rows would sit beside the fresh metadata.json and
-    // read as part of this bundle.
-    for (name, is_empty) in [
-        ("daily_revenue.csv", bundle.daily_revenue.is_empty()),
-        ("weekly_revenue.csv", bundle.weekly_revenue.is_empty()),
-        ("monthly_revenue.csv", bundle.monthly_revenue.is_empty()),
-        ("top_products.csv", bundle.top_products.is_empty()),
-        ("hourly_heatmap.csv", bundle.hourly_heatmap.is_empty()),
-        (
-            "category_breakdown.csv",
-            bundle.category_breakdown.is_empty(),
-        ),
-        ("low_stock_alerts.csv", bundle.low_stock_alerts.is_empty()),
-        (
-            "category_popularity.csv",
-            bundle.category_popularity.is_empty(),
-        ),
-        ("category_forecast.csv", bundle.category_forecast.is_empty()),
-        (
-            "active_stock_alerts.csv",
-            bundle.active_stock_alerts.is_empty(),
-        ),
-    ] {
-        if is_empty {
-            remove_stale_bundle_file(&root.join(name), name)?;
-        }
-    }
 
     // One CSV per non-empty report section. Rows stream into the
     // BufWriter one at a time (O-L04: no unbounded accumulation);
@@ -452,7 +845,7 @@ pub fn write_analytics_bundle_csv(
     // a failed write in any section refuses the whole export instead
     // of listing a truncated file as complete.
     if !bundle.daily_revenue.is_empty() {
-        let (mut w, path_str) = create_writer("daily_revenue.csv")?;
+        let (mut w, file_name) = create_writer("daily_revenue.csv")?;
         write_csv_section(
             &mut w,
             b"date,total_minor,currency,sale_count\n",
@@ -465,11 +858,11 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     if !bundle.weekly_revenue.is_empty() {
-        let (mut w, path_str) = create_writer("weekly_revenue.csv")?;
+        let (mut w, file_name) = create_writer("weekly_revenue.csv")?;
         write_csv_section(
             &mut w,
             b"week_start,total_minor,currency,sale_count\n",
@@ -482,11 +875,11 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     if !bundle.monthly_revenue.is_empty() {
-        let (mut w, path_str) = create_writer("monthly_revenue.csv")?;
+        let (mut w, file_name) = create_writer("monthly_revenue.csv")?;
         write_csv_section(
             &mut w,
             b"month,total_minor,currency,sale_count\n",
@@ -499,11 +892,11 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     if !bundle.top_products.is_empty() {
-        let (mut w, path_str) = create_writer("top_products.csv")?;
+        let (mut w, file_name) = create_writer("top_products.csv")?;
         write_csv_section(
             &mut w,
             b"currency,sku,name,total_qty,total_minor\n",
@@ -517,11 +910,11 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     if !bundle.hourly_heatmap.is_empty() {
-        let (mut w, path_str) = create_writer("hourly_heatmap.csv")?;
+        let (mut w, file_name) = create_writer("hourly_heatmap.csv")?;
         write_csv_section(
             &mut w,
             b"currency,day_of_week,hour,total_minor,sale_count\n",
@@ -535,11 +928,11 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     if !bundle.category_breakdown.is_empty() {
-        let (mut w, path_str) = create_writer("category_breakdown.csv")?;
+        let (mut w, file_name) = create_writer("category_breakdown.csv")?;
         write_csv_section(
             &mut w,
             b"currency,category_name,total_minor,sale_count,percentage\n",
@@ -553,11 +946,11 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     if !bundle.low_stock_alerts.is_empty() {
-        let (mut w, path_str) = create_writer("low_stock_alerts.csv")?;
+        let (mut w, file_name) = create_writer("low_stock_alerts.csv")?;
         write_csv_section(
             &mut w,
             b"product_id,sku,name,current_qty,threshold\n",
@@ -571,12 +964,12 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     // Category popularity (one row per top product, category context repeated)
     if !bundle.category_popularity.is_empty() {
-        let (mut w, path_str) = create_writer("category_popularity.csv")?;
+        let (mut w, file_name) = create_writer("category_popularity.csv")?;
         let rows: Vec<Vec<String>> = bundle
             .category_popularity
             .iter()
@@ -602,12 +995,12 @@ pub fn write_analytics_bundle_csv(
             b"category_id,category_name,product_count,mean_score,catalog_ratio,rank,sku,product_name,popularity_score,percentile\n",
             rows,
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     // Category demand forecast
     if !bundle.category_forecast.is_empty() {
-        let (mut w, path_str) = create_writer("category_forecast.csv")?;
+        let (mut w, file_name) = create_writer("category_forecast.csv")?;
         write_csv_section(
             &mut w,
             b"category_id,category_name,forecast_units,trend_per_period,recent_avg_units\n",
@@ -621,11 +1014,11 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
     if !bundle.active_stock_alerts.is_empty() {
-        let (mut w, path_str) = create_writer("active_stock_alerts.csv")?;
+        let (mut w, file_name) = create_writer("active_stock_alerts.csv")?;
         write_csv_section(
             &mut w,
             b"id,threshold_id,product_id,location_id,current_qty,threshold,status,triggered_at,product_sku,product_name\n",
@@ -644,14 +1037,14 @@ pub fn write_analytics_bundle_csv(
                 ]
             }),
         )?;
-        files.push(path_str);
+        files.push(file_name);
     }
 
-    // Completeness marker last (see above); returned first to keep
-    // the established file-list order.
+    // Completeness marker last; returned first to keep the
+    // established file-list order.
     fs::write(&meta_path, meta_json)
         .map_err(|e| ExportError::Internal(format!("failed to write metadata.json: {e}")))?;
-    files.insert(0, meta_path.to_string_lossy().to_string());
+    files.insert(0, "metadata.json".to_string());
 
     Ok(files)
 }

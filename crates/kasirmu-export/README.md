@@ -33,6 +33,16 @@ custom-report SQL builder, and the `Store` inherent methods.
 
 ## Invariants
 
+- `write_analytics_bundle_csv` stages the complete bundle in a temporary
+  sibling directory and swaps it into place by rename, `metadata.json` last
+  as the completeness marker: a failed write leaves the previous bundle
+  untouched, a re-export removes stale CSVs for now-empty sections,
+  unrelated files in the destination survive, and a destination that is a
+  file — or holds a directory on a bundle file name — is refused before
+  anything is touched. A symlinked or `.` destination (or a writable
+  destination under an unwritable parent) installs file by file instead,
+  marker last. No fsync is performed.
+
 - SMTP and cloud-export secrets are sealed at rest via `kasirmu-crypto`;
   a supplied secret is never stored in the clear and an encrypt failure
   fails closed (F-029).

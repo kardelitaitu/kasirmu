@@ -233,7 +233,14 @@ impl InventoryStockHandler {
                 update_stmt.query_row(params![qty, now, &product_id], |r| r.get(0));
             match new_qty {
                 Ok(q) if q >= 0 => {
-                    tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3", params![qty, now, &product_id]).ok();
+                    // Scope to the canonical default location: the sale
+                    // event carries no location, and stock_summary is
+                    // keyed by (item_id, location_id), so an item-only
+                    // update would deduct from every location row and
+                    // break SUM(stock_summary) = inventory. This is the
+                    // same location-less rule the sync complete-sale
+                    // applier follows.
+                    tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![qty, now, &product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID]).ok();
                     info!(
                         sku,
                         qty = -qty,
@@ -306,7 +313,8 @@ impl InventoryStockHandler {
                     });
                 match new_qty {
                     Ok(q) if q >= 0 => {
-                        tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3", params![deduct_qty, now, &ingredient_product_id]).ok();
+                        // Canonical-location scoping as in the simple arm.
+                        tx.execute("UPDATE stock_summary SET qty = qty - ?1, updated_at = ?2 WHERE item_id = ?3 AND location_id = ?4", params![deduct_qty, now, &ingredient_product_id, kasirmu_core::inventory::CANONICAL_DEFAULT_LOCATION_UUID]).ok();
                         info!(
                             sku = ingredient_sku.as_deref().unwrap_or(""),
                             qty = -deduct_qty,
@@ -341,11 +349,53 @@ impl EventHandler<SaleCompleted> for InventoryStockHandler {
     }
 
     fn handle(&self, event: &SaleCompleted) -> ModuleResult {
+        // The sale_id is the dedupe identity (below), so it must name
+        // a sale: blank, padded, or control-bearing ids are minted by
+        // no producer, and keying a receipt on one would suppress
+        // every later sale sharing that spelling as a redelivery.
+        // Refuse like the incoherent line identities in handle_line.
+        let sale_id = &event.sale_id;
+        if sale_id.trim().is_empty()
+            || sale_id.trim() != sale_id
+            || sale_id.chars().any(char::is_control)
+        {
+            return Err(anyhow::anyhow!(
+                "inventory handler: sale_id must not be empty, whitespace-padded, or contain control characters"
+            ));
+        }
         let mut conn = self
             .db
             .lock()
             .map_err(|e| anyhow::anyhow!("inventory handler: db lock failed: {e}"))?;
         let tx = conn.transaction()?;
+
+        // Replay dedupe, before any deduction: SaleCompleted can be
+        // delivered more than once (retries/recovery — the loyalty
+        // earn path guards the same delivery), and an unguarded
+        // second delivery deducts inventory and stock_summary
+        // again. The receipt rides the effect-receipt ledger
+        // (sync_applied_items.effect_key, UNIQUE) under this
+        // handler's own namespace — deliberately NOT the sync
+        // applier's `sale:<id>:deduct`, whose suppression would
+        // also skip that arm's ledger movements. Inserted inside
+        // the deduction transaction, so a refused sale rolls its
+        // receipt back with the deduction and a retry can settle,
+        // while a committed deduction and its receipt land or
+        // vanish together. 0 rows inserted means this sale already
+        // deducted: settle as a no-op.
+        let effect_key = format!("inventory-handler:sale:{sale_id}:deduct");
+        let inserted = tx.execute(
+            "INSERT OR IGNORE INTO sync_applied_items (item_id, action, effect_key) \
+             VALUES (?1, 'inventory.sale_completed', ?1)",
+            rusqlite::params![effect_key],
+        )?;
+        if inserted == 0 {
+            info!(
+                sale_id,
+                "inventory handler: SaleCompleted replay ignored — stock already deducted"
+            );
+            return Ok(());
+        }
 
         for line in &event.line_items {
             if let Err(e) = self.handle_line(&tx, &line.sku, line.qty) {

@@ -62,6 +62,16 @@ store is per-process in memory, so revocation and the cap bind only the
 process that holds the session — a restart drops sessions rather than
 reviving them.
 
+**Amendment 2026-12-29 — exchange-code hardening.** Pending codes are
+now stored keyed by SHA-256 of the code, never plaintext (`4f58ced60`,
+closing the historical LSE-3 observation), and codes minted by
+`exchange-issue` are bound to the originating session, dying with its
+logout, rotation, or expiry inside the 30-second TTL; Google-OAuth codes
+remain unbound bearer codes. Consume validates before burning
+(`14dba165f`): no refusal spends a code, only the successful atomic take
+does. The bearer residual above therefore now applies in full only to
+the OAuth-minted code.
+
 ### 1.2 Email is already the account root, not merely one method
 
 `tenants` **is** the account record (`pb_schema.json:306`): `email` (unique —

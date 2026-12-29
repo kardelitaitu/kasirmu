@@ -19,16 +19,12 @@
 //! `Store` and has no session to scope against - retiring it is a separate decision, not
 //! a gate migration.
 //!
-//! Two doors carry no gate at all, and that is deliberate, not an omission:
-//!  * get_user_preferences_scoped only resolves the session (the shell never gated it);
-//!  * the six global-DB readers (get_receipt_settings, get_store_settings,
-//!    get_credit_settings, get_hardware_settings, get_setting, gateway_status) carry no
-//!    gate at all. No gate is invented here.
-//!
-//! set_user_preferences_scoped is in the same position — it resolves a session and writes
-//! through the store db WITHOUT a gate, keyed on the session user alone, so no caller
-//! can name another user's rows. What bounds it is the batch cap in
-//! kasirmu_core::UserPreferences::set_batch (count, key, value and total bytes).
+//! Two doors carry no permission gate, deliberately: get/set_user_preferences_scoped resolve
+//! the session, re-read the holder on the live roster (global identity DB), then read/write
+//! the store db keyed on the session user alone (no caller can name another user's rows;
+//! UserPreferences::set_batch caps writes). The six global-DB readers (get_receipt_settings,
+//! get_store_settings, get_credit_settings, get_hardware_settings, get_setting,
+//! gateway_status) carry no gate at all. No gate is invented here.
 //!
 //! get_hardware_settings and get_hardware_settings_scoped take the profile directory
 //! as base_dir: BridgeCtx carries the app CACHE dir, which is a different directory
@@ -39,7 +35,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use kasirmu_core::permissions;
-use kasirmu_core::{Settings, UserPreferences};
+use kasirmu_core::{CoreError, Settings, UserPreferences};
 // `settings_tests.rs` reaches these through `use super::*` to pin the
 // SMTP-secret exemption, the ingest policy, the tracked-write type and the
 // `Store` façade directly; the library build gets them via `settings::core`
@@ -463,22 +459,33 @@ pub async fn get_hardware_settings_scoped(
     get_hardware_settings(ctx, base_dir).await
 }
 
-/// Get user preferences resolved from a session token. ADR #7.
-/// Uses session.user_id for the preference lookup. The shell gated nothing here but
-/// the session, so nothing here is gated beyond the session either.
+/// Own-preferences seam: direct live-roster read (revalidation is windowed), then store DB.
+async fn own_prefs<T>(
+    ctx: &BridgeCtx<'_>,
+    token: &str,
+    f: impl FnOnce(&rusqlite::Connection, &str) -> Result<T, CoreError>,
+) -> Result<T, BridgeError> {
+    let s = ctx.resolve_session(token)?;
+    let sql = "SELECT COUNT(*) FROM users WHERE id=?1 AND deleted_at IS NULL AND is_active=1";
+    let global = ctx.lock_global().await;
+    let live: i64 = global.query_row(sql, [&s.user_id], |r| r.get(0))?;
+    drop(global); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    if live == 0 {
+        return Err(BridgeError::InvalidSession);
+    }
+    let open = ctx.db_manager.open_store(&s.store_id);
+    let conn = open.map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
+    let locked = conn.lock();
+    let db = locked.map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
+    Ok(f(&db, &s.user_id)?)
+}
+
+/// Get user preferences for the live session holder. ADR #7.
 pub async fn get_user_preferences_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
 ) -> Result<HashMap<String, String>, BridgeError> {
-    let session = ctx.resolve_session(session_token)?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    Ok(UserPreferences::get_all(&db, &session.user_id)?)
+    own_prefs(ctx, session_token, UserPreferences::get_all).await
 }
 
 /// Read a single setting value by key.
@@ -880,23 +887,17 @@ pub async fn set_hardware_settings_scoped(
     Ok(())
 }
 
-/// Set user preferences resolved from a session token. ADR #7.
-/// Uses `session.user_id` for the preference write.
+/// Set user preferences for the live session holder. ADR #7.
 pub async fn set_user_preferences_scoped(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
     prefs: Vec<UserPrefEntry>,
 ) -> Result<(), BridgeError> {
-    let session = ctx.resolve_session(session_token)?;
-    let conn = ctx
-        .db_manager
-        .open_store(&session.store_id)
-        .map_err(|e| BridgeError::Internal(format!("opening store db: {e}")))?;
-    let db = conn
-        .lock()
-        .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
     let pairs: Vec<(String, String)> = prefs.into_iter().map(|e| (e.key, e.value)).collect();
-    Ok(UserPreferences::set_batch(&db, &session.user_id, &pairs)?)
+    own_prefs(ctx, session_token, |db, u| {
+        UserPreferences::set_batch(db, u, &pairs)
+    })
+    .await
 }
 
 /// **Deprecated — use `set_setting_scoped` (ADR #7).**

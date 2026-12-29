@@ -13,8 +13,7 @@
 //! exactly the same code path as a product photo. This module owns only the
 //! permission rule and the reference write.
 //!
-//! The media root is INJECTED (`BridgeCtx::media_cache_dir`), never resolved
-//! here, so the on-disk layout is byte-identical to the product images'.
+//! The media root is INJECTED (`BridgeCtx::media_cache_dir`), never resolved here.
 //!
 //! `users.avatar` is an IDENTITY column, so all three bodies read and write
 //! the GLOBAL identity DB (`BridgeCtx::lock_global`) — the same connection
@@ -61,22 +60,24 @@ async fn require_avatar_write(
     if session.user_id != user_id {
         enforce_staff_scope_policy(&Store::new(&db), &session.user_id, Some(user_id), None)?;
     }
-    // The target must be on the live roster, on BOTH arms: a trashed
-    // account answers NotFound here exactly as `update_staff_scoped`
-    // answers it (its write carries `deleted_at IS NULL`), so neither a
-    // manager nor a pre-trash session can keep writing the tombstoned
-    // identity row -- a photo set while trashed would surface on restore,
-    // and a clear would destroy the hash the restore should keep. Checked
-    // in the gate, before the ingest, for the same ordering reason the
-    // permission check lives here. A merely deactivated target stays
-    // writable, as it stays editable through `update_staff_scoped`.
-    let live_sql = "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL)";
-    let live: bool = db.query_row(live_sql, [user_id], |row| row.get(0))?;
-    let not_found = || CoreError::NotFound {
-        entity: "user",
-        id: user_id.into(),
-    };
-    live.then_some(()).ok_or_else(|| not_found().into())
+    // Target on the live roster on BOTH arms: trashed answers NotFound as in
+    // `update_staff_scoped`, so no pre-trash session writes the tombstoned row
+    // (a set would surface on restore; a clear would destroy its hash). A
+    // merely deactivated target stays writable/editable. The HOLDER must be
+    // live too (not trashed, still active, as in own_prefs), checked pre-ingest.
+    let sql = "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND deleted_at IS NULL),\
+               EXISTS(SELECT 1 FROM users WHERE id=?2 AND deleted_at IS NULL AND is_active=1)";
+    match db.query_row(sql, [user_id, &session.user_id], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })? {
+        (false, _) => Err(CoreError::NotFound {
+            entity: "user",
+            id: user_id.into(),
+        }
+        .into()),
+        (_, false) => Err(BridgeError::InvalidSession),
+        _ => Ok(()),
+    }
 }
 
 /// Set `user_id`'s avatar from the image at `source_path`.
@@ -157,14 +158,10 @@ pub async fn clear_avatar_scoped(
 
 /// Read the SESSION user's own avatar hash.
 ///
-/// No permission beyond a valid session, and no `user_id` parameter — the
-/// subject is the caller, so there is no id to forge. This is why it is not
-/// `get_staff_profile_scoped`: that read requires `staff:read`, which a
-/// cashier does not hold, and it would fail closed on an undecryptable
-/// sensitive column that has nothing to do with a photo.
-///
-/// Returns `None` when no photo is set, which the renderer shows as the
-/// initials fallback.
+/// No permission beyond a valid live session, and no `user_id` parameter —
+/// the subject is the caller, so there is no id to forge (unlike
+/// `get_staff_profile_scoped`, which requires `staff:read`). Returns `None`
+/// when no photo is set: the renderer's initials fallback.
 ///
 /// # Errors
 ///
@@ -175,11 +172,13 @@ pub async fn get_own_avatar_scoped(
     session_token: &str,
 ) -> Result<Option<String>, BridgeError> {
     let session = ctx.resolve_session(session_token)?;
-
     let db = ctx.lock_global().await;
-    Store::new(&db)
-        .get_user_avatar(&session.user_id)
-        .map_err(Into::into)
+    // Dead holder (trashed/deactivated since minting) reads nothing, as own_prefs.
+    let sql = "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND deleted_at IS NULL \
+               AND is_active=1),(SELECT avatar FROM users WHERE id=?1)";
+    let (live, avatar): (bool, Option<String>) =
+        db.query_row(sql, [&session.user_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    live.then_some(avatar).ok_or(BridgeError::InvalidSession)
 }
 
 #[cfg(test)]

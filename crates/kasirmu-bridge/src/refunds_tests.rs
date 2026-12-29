@@ -552,3 +552,134 @@ async fn s34a_poisoned_store_lock_is_internal_for_every_refund_door() {
         );
     }
 }
+
+// ── live-roster gate: trashed-but-active holders ───────────────────
+
+/// Trashing sets `deleted_at` but leaves `is_active = 1`; the
+/// permission gate checks `is_active` only and `resolve_session`
+/// revalidation skips a token's first resolve. A trashed cashier
+/// holding `sales:refund` / `sales:process` could therefore refund
+/// money (and list/look up sales) on first use. Every refund door
+/// must refuse directly, persist nothing, and admit the same holder
+/// once restored live; a deactivated holder refuses too.
+#[tokio::test]
+async fn refund_doors_refuse_trashed_but_active_and_deactivated_holders() {
+    use kasirmu_core::permissions;
+
+    let bridge = TestBridge::new();
+    let refund_token = bridge.token_granting(permissions::SALES_REFUND).await;
+    let process_token = bridge.token_granting(permissions::SALES_PROCESS).await;
+    {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let guard = conn.lock().unwrap();
+        seed_completed_sale(&guard);
+        Store::new(&guard)
+            .save_receipt_barcode("sale-1", "BC-LIVE-GATE")
+            .expect("seed barcode");
+    }
+    let ctx = bridge.ctx();
+    let args = ProcessRefundScopedArgs {
+        sale_id: "sale-1".into(),
+        reason: "live gate probe".into(),
+        note: None,
+        lines: vec![RefundLineArg {
+            qty: 2,
+            ..slice10_line("USD", 700)
+        }],
+    };
+    let refund_rows = |bridge: &TestBridge| -> i64 {
+        let conn = bridge.db_manager().open_store("store-pin").unwrap();
+        let guard = conn.lock().unwrap();
+        guard
+            .query_row("SELECT COUNT(*) FROM refunds", [], |r| r.get(0))
+            .unwrap()
+    };
+
+    // Trash both holders BEFORE any token is resolved: first resolve
+    // skips revalidation by design, so only a direct live read refuses.
+    {
+        let global = ctx.lock_global().await;
+        let trashed = global
+            .execute(
+                "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z' \
+                 WHERE id LIKE 'user-pin-sales:%' AND is_active = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(trashed, 2, "both holders trashed, still active");
+    }
+    for (door, result) in [
+        (
+            "process_refund",
+            process_refund_scoped(&ctx, &refund_token, &args)
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "list_refunds",
+            list_refunds_scoped(&ctx, &process_token, "sale-1")
+                .await
+                .map(|_| ()),
+        ),
+        (
+            "lookup_sale_by_receipt_barcode",
+            lookup_sale_by_receipt_barcode_scoped(&ctx, &process_token, "BC-LIVE-GATE")
+                .await
+                .map(|_| ()),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(BridgeError::PermissionDenied(_))),
+            "{door} must refuse a trashed-but-active holder: {result:?}"
+        );
+    }
+    assert_eq!(refund_rows(&bridge), 0, "no refund may persist");
+
+    // Deactivated (restored from trash, is_active = 0) also refuses.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET deleted_at = NULL, is_active = 0 \
+                 WHERE id LIKE 'user-pin-sales:%'",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        process_refund_scoped(&ctx, &refund_token, &args).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert_eq!(refund_rows(&bridge), 0, "no refund may persist");
+
+    // Live control: the same holders, restored, refund/list/look up.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET is_active = 1 WHERE id LIKE 'user-pin-sales:%'",
+                [],
+            )
+            .unwrap();
+    }
+    let done = process_refund_scoped(&ctx, &refund_token, &args)
+        .await
+        .expect("live holder refunds");
+    assert_eq!(done.total_minor, 700);
+    assert_eq!(refund_rows(&bridge), 1);
+    assert_eq!(
+        list_refunds_scoped(&ctx, &process_token, "sale-1")
+            .await
+            .expect("live holder lists")
+            .len(),
+        1
+    );
+    assert_eq!(
+        lookup_sale_by_receipt_barcode_scoped(&ctx, &process_token, "BC-LIVE-GATE")
+            .await
+            .expect("live holder looks up")
+            .expect("sale present")
+            .id,
+        "sale-1"
+    );
+}

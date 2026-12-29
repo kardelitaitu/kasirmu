@@ -254,3 +254,95 @@ async fn s35e_void_scoped_poisoned_store_lock_is_internal() {
         "poisoned lock must refuse Internal naming the arm: {err:?}"
     );
 }
+
+// ── live-roster gate: trashed-but-active holder ────────────────────
+
+/// Trashing sets `deleted_at` but leaves `is_active = 1`; the
+/// permission gate checks `is_active` only and `resolve_session`
+/// revalidation skips a token's first resolve. A trashed cashier
+/// holding `sales:void` could therefore void a sale (restoring stock)
+/// on first use. The door must refuse directly, leave the sale and
+/// audit log untouched, and admit the same holder once restored
+/// live; a deactivated holder refuses too.
+#[tokio::test]
+async fn void_door_refuses_trashed_but_active_and_deactivated_holder() {
+    let tb = TestBridge::new();
+    let token = tb
+        .token_granting(kasirmu_core::permissions::SALES_VOID)
+        .await;
+    low15_seed_sale(&tb, "live-gate-sale", "active");
+    let ctx = tb.ctx();
+    let args = VoidSaleScopedArgs {
+        sale_id: "live-gate-sale".into(),
+        reason: "live gate probe".into(),
+    };
+    let audit_rows = |tb: &TestBridge| -> i64 {
+        let conn = tb.db_manager().open_store("store-pin").unwrap();
+        let db = conn.lock().unwrap();
+        db.query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE action = 'sale.void' \
+             AND target_id = 'live-gate-sale'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+
+    // Trash the holder BEFORE the token is resolved: first resolve
+    // skips revalidation by design, so only a direct live read refuses.
+    {
+        let global = ctx.lock_global().await;
+        let trashed = global
+            .execute(
+                "UPDATE users SET deleted_at = '2026-12-29T00:00:00.000Z' \
+                 WHERE id = 'user-pin-sales:void' AND is_active = 1",
+                [],
+            )
+            .unwrap();
+        assert_eq!(trashed, 1, "holder trashed, still active");
+    }
+    let err = void_sale_scoped(&ctx, &token, &args)
+        .await
+        .expect_err("trashed-but-active holder must not void");
+    assert!(
+        matches!(err, BridgeError::PermissionDenied(_)),
+        "got {err:?}"
+    );
+    assert_eq!(low15_sale_status(&tb, "live-gate-sale"), "active");
+    assert_eq!(audit_rows(&tb), 0, "no void audit row may persist");
+
+    // Deactivated (restored from trash, is_active = 0) also refuses.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET deleted_at = NULL, is_active = 0 \
+                 WHERE id = 'user-pin-sales:void'",
+                [],
+            )
+            .unwrap();
+    }
+    assert!(matches!(
+        void_sale_scoped(&ctx, &token, &args).await,
+        Err(BridgeError::PermissionDenied(_))
+    ));
+    assert_eq!(low15_sale_status(&tb, "live-gate-sale"), "active");
+    assert_eq!(audit_rows(&tb), 0);
+
+    // Live control: the same holder, restored, voids.
+    {
+        let global = ctx.lock_global().await;
+        global
+            .execute(
+                "UPDATE users SET is_active = 1 WHERE id = 'user-pin-sales:void'",
+                [],
+            )
+            .unwrap();
+    }
+    let sale = void_sale_scoped(&ctx, &token, &args)
+        .await
+        .expect("live holder voids");
+    assert_eq!(sale.status, kasirmu_core::SaleStatus::Voided);
+    assert_eq!(low15_sale_status(&tb, "live-gate-sale"), "voided");
+    assert_eq!(audit_rows(&tb), 1);
+}

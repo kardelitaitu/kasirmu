@@ -757,7 +757,10 @@ impl Settings {
     /// Producer evidence (2026-12-25): the typed local doors emit exact
     /// keys, a real terminal id, canonical currency codes (the
     /// store-settings door parses `Currency` before writing), a
-    /// non-negative integer `credit.max_limit`, and
+    /// non-negative integer `credit.max_limit`, receipt margins and
+    /// credit reminder interval (whose readers fold a planted negative
+    /// or garbage to 0/24h, so admitting one is a save that silently
+    /// never takes effect), and
     /// `half_up`/`truncate` for `tax.rounding_mode` (validating
     /// setter). Spelling variants those producers can emit (padded /
     /// lower-case currency, padded integer) canonicalise rather than
@@ -810,7 +813,12 @@ impl Settings {
                 .parse::<foundation::Currency>()
                 .map(|c| c.to_string())
                 .map_err(|_| invalid("an ISO-4217 code")),
-            crate::settings::keys::CREDIT_MAX_LIMIT => {
+            crate::settings::keys::CREDIT_MAX_LIMIT
+            | crate::settings::keys::RECEIPT_MARGIN_TOP
+            | crate::settings::keys::RECEIPT_MARGIN_BOTTOM
+            | crate::settings::keys::RECEIPT_MARGIN_LEFT
+            | crate::settings::keys::RECEIPT_MARGIN_RIGHT
+            | crate::settings::keys::CREDIT_REMINDER_INTERVAL => {
                 let limit: i64 = value
                     .trim()
                     .parse()

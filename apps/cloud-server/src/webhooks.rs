@@ -51,7 +51,9 @@ next: none | perf: N/A
 //!    sync cycle finalizes the pending sale
 
 mod midtrans;
+mod refund_gate;
 mod signatures;
+mod square;
 
 use axum::{
     Router, extract::State, http::StatusCode, middleware, response::Response, routing::post,
@@ -71,6 +73,7 @@ use crate::CloudServerState;
 #[cfg(test)]
 use crate::midtrans_ledger::LedgerDb;
 use midtrans::midtrans_webhook_handler;
+use square::square_webhook_handler;
 // `midtrans_gross_to_minor` now lives in `webhooks::midtrans`. The name is reached
 // only from `webhooks_tests.rs` (six assertions), through `use super::*;`; no
 // non-test code in this file names it.
@@ -78,7 +81,9 @@ use midtrans::midtrans_webhook_handler;
 use midtrans::MidtransNotification;
 #[cfg(test)]
 use midtrans::midtrans_gross_to_minor;
-use signatures::{verify_square_signature, verify_stripe_signature};
+#[cfg(test)]
+use signatures::verify_square_signature;
+use signatures::verify_stripe_signature;
 // `decode_base64` is named only by `webhooks_tests.rs`, through `use super::*;`.
 #[cfg(test)]
 use signatures::decode_base64;
@@ -135,38 +140,6 @@ struct StripeEvent {
 struct StripeEventData {
     /// The object that triggered the event.
     object: serde_json::Value,
-}
-
-/// Square webhook event payload (minimal).
-#[derive(serde::Deserialize, Debug)]
-struct SquareEvent {
-    /// Merchant ID
-    #[allow(dead_code)]
-    merchant_id: String,
-    /// Event type (e.g. `payment.updated`, `payment.created`).
-    r#type: String,
-    /// Event ID
-    event_id: String,
-    /// Event creation time (RFC 3339) — the freshness input. Square sends
-    /// no timestamp header; `created_at` rides inside the signed body.
-    #[serde(default)]
-    #[allow(dead_code)]
-    created_at: Option<String>,
-    /// Event data
-    data: SquareEventData,
-}
-
-#[derive(serde::Deserialize, Debug)]
-struct SquareEventData {
-    /// The object type that triggered the event.
-    #[serde(rename = "type")]
-    #[allow(dead_code)]
-    object_type: String,
-    /// Object ID (the payment/charge ID).
-    id: String,
-    /// The full object (`object.payment` carries status + amount_money).
-    #[serde(default)]
-    object: Option<serde_json::Value>,
 }
 
 /// Extract the payment intent ID from a Stripe event object.
@@ -717,6 +690,18 @@ async fn stripe_webhook_handler(
     let object = &event.data.object;
     let paid_status = stripe_paid_status(&event.r#type);
     let object_status = object.get("status").and_then(|v| v.as_str());
+    // A refund event is terminal for its payment intent, recorded
+    // before the ignore below: delivery order is not guaranteed, and
+    // a delayed gross `payment_intent.succeeded` carries no refund
+    // fields for the amount gate to net against. Without the marker
+    // that delayed event finalizes a sale whose money went back --
+    // the Stripe twin of a recorded Midtrans refund blocking a
+    // delayed settlement.
+    if event.r#type == "charge.refunded"
+        && let Some(payment_id) = extract_stripe_payment_id(object)
+    {
+        refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
+    }
     if paid_status.is_none() || object_status != paid_status {
         tracing::debug!(
             event_type = %event.r#type,
@@ -739,10 +724,20 @@ async fn stripe_webhook_handler(
         )
     })?;
 
-    // 8. Look up the sale (and its owner tenant) by gateway_reference,
-    //    then cross-check the event amount/currency against the payment
-    //    row we issued. A paid event for a different amount or currency
-    //    is not payment for this sale.
+    // 8. A payment intent already proved refunded never finalizes,
+    //    however clean this delayed delivery reads.
+    if refund_gate::stripe_refund_terminal_recorded(&state, &payment_id).await? {
+        tracing::warn!(
+            payment_id,
+            "stripe paid event for a refunded payment intent — not finalizing"
+        );
+        record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
+        return Ok(refund_gate::refunded_ignore(&event.id, &event.r#type));
+    }
+    // Look up the sale (and its owner tenant) by gateway_reference,
+    // then cross-check the event amount/currency against the payment
+    // row we issued. A paid event for a different amount or currency
+    // is not payment for this sale.
     let (sale_id, tenant_id, expected_minor, expected_currency) =
         lookup_sale_by_gateway_reference(&state, &payment_id).await?;
     // The paid amount is the money actually collected, never the
@@ -755,7 +750,7 @@ async fn stripe_webhook_handler(
     // the full sale. A missing collected-amount field reads as no
     // amount and falls into the mismatch arm below, never as the
     // authorised amount.
-    let event_amount = if event.r#type == "charge.captured" {
+    let gross_amount = if event.r#type == "charge.captured" {
         match object.get("captured").and_then(|v| v.as_bool()) {
             Some(true) => object.get("amount_captured").and_then(|v| v.as_i64()),
             _ => None,
@@ -763,10 +758,24 @@ async fn stripe_webhook_handler(
     } else {
         object.get("amount_received").and_then(|v| v.as_i64())
     };
+    // Net of refunds (see `refund_gate`): a signed charge can arrive
+    // already refunded, and gross must not finalize the full sale.
+    let event_amount = gross_amount
+        .zip(refund_gate::stripe_refunded_amount(object))
+        .and_then(|(gross, refunded)| gross.checked_sub(refunded));
     let event_currency = object.get("currency").and_then(|v| v.as_str());
     if event_amount != Some(expected_minor)
         || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
     {
+        // Refund evidence on this event is terminal for the payment
+        // intent even though this delivery is already blocked: a
+        // delayed gross PaymentIntent event carries no refund fields
+        // and must not finalize what this event just proved refunded.
+        // Unreadable refund state (`None`) counts as evidence; an
+        // explicit zero does not.
+        if refund_gate::stripe_refunded_amount(object) != Some(0) {
+            refund_gate::record_stripe_refund_terminal(&state, &payment_id).await?;
+        }
         tracing::warn!(
             payment_id,
             sale_id,
@@ -790,160 +799,6 @@ async fn stripe_webhook_handler(
 
     tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "stripe webhook processed");
     record_event_processed(&state, &event.id, "stripe", Some(&event.r#type)).await?;
-
-    Ok(axum::Json(serde_json::json!({
-        "status": "accepted",
-        "sale_id": sale_id,
-        "event_type": event.r#type,
-    })))
-}
-
-/// `POST /api/webhooks/square` — receive Square payment events.
-async fn square_webhook_handler(
-    State(state): State<CloudServerState>,
-    headers: axum::http::HeaderMap,
-    body_bytes: axum::body::Bytes,
-) -> Result<axum::Json<serde_json::Value>, (StatusCode, String)> {
-    // 1. Extract Square signature header
-    let signature_header = headers
-        .get("x-square-hmacsha256-signature")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                "missing x-square-hmacsha256-signature header".into(),
-            )
-        })?;
-
-    // 2. Peek at the event created_at for the freshness check. Square
-    //    sends no timestamp header; created_at is inside the signed body,
-    //    so a forged value fails the signature below.
-    let created_at = serde_json::from_slice::<serde_json::Value>(&body_bytes)
-        .ok()
-        .and_then(|v| {
-            v.get("created_at")
-                .and_then(|c| c.as_str())
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "missing event created_at".into()))?;
-
-    // 3. Read the webhook signature key from state (loaded from env at startup)
-    let secret = state
-        .square_webhook_signature_key
-        .as_deref()
-        .ok_or_else(|| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "SQUARE_WEBHOOK_SIGNATURE_KEY not configured".into(),
-            )
-        })?;
-
-    // 4. Read the webhook URL from state (loaded from env at startup)
-    let webhook_url = state.square_webhook_url.as_deref().ok_or_else(|| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "SQUARE_WEBHOOK_URL not configured".into(),
-        )
-    })?;
-
-    // 5. Verify signature
-    if !verify_square_signature(
-        &body_bytes,
-        signature_header,
-        webhook_url,
-        secret,
-        &created_at,
-    ) {
-        return Err((StatusCode::UNAUTHORIZED, "invalid webhook signature".into()));
-    }
-
-    // 6. Parse event
-    let event: SquareEvent = serde_json::from_slice(&body_bytes)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid event body: {e}")))?;
-
-    // 6a. Blank identities refuse before dedup or side effects (the
-    // Stripe twin above): a blank event id would burn the shared ""
-    // dedup key, and a blank payment id is a malformed delivery, not
-    // a missing sale the provider should keep retrying.
-    if event.event_id.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "missing event id".into()));
-    }
-    if event.data.id.trim().is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "missing payment id".into()));
-    }
-
-    // 6b. Idempotency: skip already-processed events
-    if square_event_already_processed(&state, &event.event_id).await? {
-        tracing::debug!(event_id = %event.event_id, event_type = %event.r#type, "square webhook already processed — skipping");
-        return Ok(axum::Json(serde_json::json!({
-            "status": "already_processed",
-            "event_id": event.event_id,
-            "event_type": event.r#type,
-        })));
-    }
-
-    // Square uses payment IDs (not pi_xxx prefix). Use the data.id directly.
-    let payment_id = event.data.id.clone();
-
-    // 7. Paid gate: only a payment event whose payment object is COMPLETED
-    //    may finalise. PENDING/FAILED/CANCELED and every other event type
-    //    are recorded and ignored with 200.
-    let payment = event.data.object.as_ref().and_then(|o| o.get("payment"));
-    let payment_status = payment
-        .and_then(|p| p.get("status"))
-        .and_then(|v| v.as_str());
-    let is_payment_event = matches!(event.r#type.as_str(), "payment.created" | "payment.updated");
-    if !is_payment_event || payment_status != Some("COMPLETED") {
-        tracing::debug!(
-            event_type = %event.r#type,
-            payment_status,
-            "square non-completed payment event ignored"
-        );
-        record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
-        return Ok(axum::Json(serde_json::json!({
-            "status": "ignored",
-            "event_id": event.event_id,
-            "event_type": event.r#type,
-        })));
-    }
-
-    // 8. Look up the sale (and its owner tenant) by gateway_reference and
-    //    cross-check amount/currency against the issued payment row.
-    let (sale_id, tenant_id, expected_minor, expected_currency) =
-        lookup_sale_by_gateway_reference(&state, &payment_id).await?;
-    let amount_money = payment.and_then(|p| p.get("amount_money"));
-    let event_amount = amount_money
-        .and_then(|a| a.get("amount"))
-        .and_then(|v| v.as_i64());
-    let event_currency = amount_money
-        .and_then(|a| a.get("currency"))
-        .and_then(|v| v.as_str());
-    if event_amount != Some(expected_minor)
-        || !event_currency.is_some_and(|c| c.eq_ignore_ascii_case(&expected_currency))
-    {
-        tracing::warn!(
-            payment_id,
-            sale_id,
-            event_amount,
-            expected_minor,
-            event_currency,
-            expected_currency,
-            "square completed payment amount/currency mismatch — not finalizing"
-        );
-        record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
-        return Ok(axum::Json(serde_json::json!({
-            "status": "ignored",
-            "event_id": event.event_id,
-            "event_type": event.r#type,
-            "reason": "amount_currency_mismatch",
-        })));
-    }
-
-    // 9. Queue a finalize_sale action under the sale's tenant
-    enqueue_finalize_sale(&state, &sale_id, &tenant_id).await?;
-
-    tracing::info!(payment_id, sale_id, tenant_id, event_type = %event.r#type, "square webhook processed");
-    record_event_processed(&state, &event.event_id, "square", Some(&event.r#type)).await?;
 
     Ok(axum::Json(serde_json::json!({
         "status": "accepted",

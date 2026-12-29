@@ -130,3 +130,7 @@ pub async fn record_crash_report(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "health_tests.rs"]
+mod tests;

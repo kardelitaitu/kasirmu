@@ -192,28 +192,17 @@ fn require_store_access(
     user_id: &str,
     store_id: &str,
 ) -> Result<(), BridgeError> {
-    let has_access_rows: bool = conn.query_row(
-        "SELECT COUNT(*) > 0 FROM user_location_access WHERE user_id = ?1",
-        rusqlite::params![user_id],
-        |row| row.get(0),
+    let (has_access_rows, allowed): (bool, bool) = conn.query_row(
+        "SELECT COUNT(*) > 0, COALESCE(MAX(location_id = ?2), 0) \
+         FROM user_location_access WHERE user_id = ?1",
+        rusqlite::params![user_id, store_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if has_access_rows {
-        let allowed: bool = conn.query_row(
-            "SELECT COUNT(*) > 0 FROM user_location_access \
-             WHERE user_id = ?1 AND location_id = ?2",
-            rusqlite::params![user_id, store_id],
-            |row| row.get(0),
-        )?;
-        if !allowed {
-            tracing::warn!(
-                user_id = %user_id,
-                store_id = %store_id,
-                "workspace listing denied — store outside the caller access"
-            );
-            return Err(BridgeError::PermissionDenied(
-                "store is outside the caller access".into(),
-            ));
-        }
+    if has_access_rows && !allowed {
+        tracing::warn!(user_id = %user_id, store_id = %store_id, "workspace listing denied");
+        return Err(BridgeError::PermissionDenied(
+            "store is outside the caller access".into(),
+        ));
     }
     Ok(())
 }
@@ -276,14 +265,18 @@ fn require_instance_row_scope(
 }
 
 /// The caller's assignment from the global identity DB (write doors).
+/// The account must be live: the permission gate checks `is_active`
+/// only, so a trashed-but-active admin would otherwise rename/archive.
 async fn caller_assignment(
     ctx: &BridgeCtx<'_>,
     user_id: &str,
 ) -> Result<Option<Assignment>, BridgeError> {
-    Ok(Store::new(&*ctx.lock_global().await).assignment_for_user(user_id)?)
+    let global = ctx.lock_global().await;
+    live_role_id(&Store::new(&global), user_id)?;
+    Ok(Store::new(&global).assignment_for_user(user_id)?)
 }
 
-/// Live account-row role for a session (missing/inactive/trashed refused):
+/// Live account-row role (missing/inactive/trashed refused):
 /// listings must not key on the cached session role_id a demotion leaves
 /// stale, and `get_user` never selects `deleted_at`, so query raw.
 fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError> {
@@ -292,7 +285,7 @@ fn live_role_id(store: &Store<'_>, user_id: &str) -> Result<String, BridgeError>
         rusqlite::params![user_id],
         |r| r.get(0),
     ))?
-    .ok_or_else(|| BridgeError::PermissionDenied("session account is not live".into()))
+    .ok_or_else(|| BridgeError::PermissionDenied("account is not live".into()))
 }
 
 /// Load the tenant subscription: clock-rollback validated and signature
@@ -348,11 +341,7 @@ pub async fn list_workspaces(
         let user = store.get_user(&user_id)?.ok_or_else(|| {
             BridgeError::PermissionDenied("picker session user no longer exists".into())
         })?;
-        if !user.is_active {
-            return Err(BridgeError::PermissionDenied(
-                "picker session user is inactive".into(),
-            ));
-        }
+        live_role_id(&store, &user_id)?;
         let role = store
             .get_role(&user.role_id)?
             .ok_or_else(|| BridgeError::Internal(format!("role {} not found", user.role_id)))?;
@@ -459,7 +448,7 @@ pub async fn list_workspace_screens(
     // Resolve the REAL user and require live access to the named store,
     // mirroring `list_workspaces` step 2. The picker has not chosen an
     // instance yet, so the store-level question is asked directly: the account
-    // must exist and be active, and when it carries `user_location_access`
+    // must be live (not trashed/deactivated), and when it carries `user_location_access`
     // rows at all the named store must be among them — the same fail-closed
     // rule `verify_instance_access` applies to a session.
     {
@@ -468,11 +457,7 @@ pub async fn list_workspace_screens(
         let user = store.get_user(&user_id)?.ok_or_else(|| {
             BridgeError::PermissionDenied("picker session user no longer exists".into())
         })?;
-        if !user.is_active {
-            return Err(BridgeError::PermissionDenied(
-                "picker session user is inactive".into(),
-            ));
-        }
+        live_role_id(&store, &user_id)?;
         require_store_access(&db, &user.id, &store_id)?;
     }
 
@@ -604,6 +589,7 @@ pub async fn create_workspace_instance_scoped(
         let global = ctx.lock_global().await;
         let sub = load_subscription(&global, true)?;
         let assignment = Store::new(&global).assignment_for_user(&session.user_id)?;
+        live_role_id(&Store::new(&global), &session.user_id)?;
         (sub, assignment)
     };
     require_write_scope(&assignment, &req.store_id, &req.type_key)?;
@@ -759,6 +745,9 @@ async fn authorize_remediation_target(
 ) -> Result<(), BridgeError> {
     let global_db = ctx.lock_global().await;
     let global_store = Store::new(&global_db);
+    // Live-account check: the permission gate checks is_active only,
+    // so a trashed-but-active admin would otherwise recover/suspend.
+    live_role_id(&global_store, &session.user_id)?;
     ctx.require_user_permission_scoped(
         &global_store,
         &session.user_id,
@@ -893,13 +882,16 @@ async fn authorize_workspace_target_user(
 ) -> Result<(), BridgeError> {
     let global = ctx.lock_global().await;
     let store = Store::new(&global);
+    // Live-account check, as in authorize_remediation_target: the
+    // STAFF_READ/UPDATE gates check is_active only, never deleted_at.
+    live_role_id(&store, &session.user_id)?;
     let reach = crate::staff::caller_staff_reach(&store, &session.user_id)?;
-    if !crate::staff::staff_within_reach(&store, &reach, target_user_id)? {
-        return Err(BridgeError::PermissionDenied(
-            "target user is outside your staff scope".into(),
-        ));
+    if crate::staff::staff_within_reach(&store, &reach, target_user_id)? {
+        return Ok(());
     }
-    Ok(())
+    Err(BridgeError::PermissionDenied(
+        "target user is outside your staff scope".into(),
+    ))
 }
 
 /// Replace all instance assignments for a user. Caller permission from session. ADR #7.
@@ -1087,6 +1079,8 @@ pub async fn list_all_workspaces_scoped(
     let session = ctx.resolve_session(session_token)?;
     ctx.require_session_permission(&session, permissions::STAFF_READ)
         .await?;
+    // Live-account check: STAFF_READ checks is_active only.
+    live_role_id(&Store::new(&*ctx.lock_global().await), &session.user_id)?;
     let conn = ctx
         .db_manager
         .open_store(&session.store_id)

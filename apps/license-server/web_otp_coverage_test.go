@@ -79,10 +79,6 @@ func TestGenerateOtpCode_RandFailureAndRejectionSampling(t *testing.T) {
 	if _, _, err := issueWebSession("tenant-x"); !errors.Is(err, errRandDown) {
 		t.Errorf("issueWebSession with a dead CSPRNG: err = %v", err)
 	}
-	now := time.Now()
-	if _, _, err := issueWebSessionContinuing("tenant-x", now, now.Add(time.Hour)); !errors.Is(err, errRandDown) {
-		t.Errorf("issueWebSessionContinuing with a dead CSPRNG: err = %v", err)
-	}
 
 	// Rejection sampling: a draw at/above 16,000,000 must be redrawn, not
 	// folded by modulo (that is the bias the sampler exists to avoid).

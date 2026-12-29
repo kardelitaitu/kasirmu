@@ -958,12 +958,26 @@ pub async fn create_session(
     let (derived_type_key, derived_terminal_id) = {
         let db = ctx.lock_global().await;
         let store = Store::new(&db);
-        if !store.verify_instance_access(
-            &args.role_id,
-            &args.user_id,
-            &args.instance_id,
-            &args.store_id,
-        )? {
+        // Live roster row: trashing sets deleted_at but leaves
+        // is_active = 1, and get_user never selects deleted_at, so
+        // instance access alone let a trashed ticket holder mint a
+        // session. Folded into the same uniform denial below, so a
+        // dead account reads identically to no access.
+        let live: bool = db
+            .query_row(
+                "SELECT COUNT(*) > 0 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1",
+                rusqlite::params![verified_user_id],
+                |row| row.get(0),
+            )
+            .map_err(kasirmu_core::CoreError::from)?;
+        if !live
+            || !store.verify_instance_access(
+                &args.role_id,
+                &args.user_id,
+                &args.instance_id,
+                &args.store_id,
+            )?
+        {
             tracing::warn!(
                 user_id = %args.user_id,
                 role_id = %args.role_id,
@@ -1556,6 +1570,29 @@ pub async fn verify_pin(
     Ok(valid)
 }
 
+/// Is `user_id` still on the live roster (not trashed, still active)?
+///
+/// The direct row read the sync session doors need: `resolve_session`'s
+/// revalidation is windowed and skips a token's first resolve, so minting
+/// or extending on the token alone launders a dead account's session.
+/// `try_lock` only; a busy/failing DB fails OPEN (backstop posture).
+fn account_is_live(ctx: &BridgeCtx<'_>, user_id: &str) -> bool {
+    let Ok(db) = ctx.db.try_lock() else {
+        return true;
+    };
+    let live = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
+            rusqlite::params![user_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(true);
+    if !live {
+        tracing::warn!(user_id = %user_id, "account is no longer on the live roster");
+    }
+    live
+}
+
 /// Mint a fresh picker ticket for a caller who already holds a valid session token.
 ///
 /// Verbatim port of the `refresh_picker_ticket` command body. Used when the UI
@@ -1580,12 +1617,10 @@ pub async fn verify_pin(
 /// bearer credential for the pre-session workspace picker. The ticket itself
 /// carries no account state, so nothing downstream can re-check it.
 ///
-/// The check is done here with `try_lock` rather than by making the fn async.
 /// The grant is a *downgrade* of an existing session, not an authentication,
-/// so a busy identity DB must not become a new failure mode (the same
-/// fail-open posture `revalidate_account` takes). Failing open here is not a
-/// hole: the ticket only reaches the picker, and `create_session` re-derives
-/// the caller's live authority from the database on the next step.
+/// so a busy identity DB must not become a new failure mode: failing open
+/// (see `account_is_live`) is not a hole, as the ticket only reaches the
+/// picker and `create_session` re-derives live authority on the next step.
 ///
 /// # Errors
 ///
@@ -1604,22 +1639,8 @@ pub fn refresh_picker_ticket(
     // resolve_session's account check is skipped on the first resolve of a
     // token (it only starts the window) and is a 30s-cached backstop after
     // that, so confirm liveness against the row itself.
-    if let Ok(db) = ctx.db.try_lock() {
-        let live = db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM users \
-                 WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
-                rusqlite::params![session.user_id],
-                |row| row.get::<_, bool>(0),
-            )
-            .unwrap_or(true); // fail open on a read error: see the doc above
-        if !live {
-            tracing::warn!(
-                user_id = %session.user_id,
-                "picker ticket refresh denied — account is no longer on the live roster"
-            );
-            return Err(BridgeError::InvalidSession);
-        }
+    if !account_is_live(ctx, &session.user_id) {
+        return Err(BridgeError::InvalidSession);
     }
 
     let now_ts = now_or_refuse("cannot read the system clock; refusing to mint a picker ticket")?;

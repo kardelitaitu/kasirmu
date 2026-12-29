@@ -419,3 +419,50 @@ func TestAutoResumeScanner_ResumesPastPauseWindow(t *testing.T) {
 	}
 	_ = se
 }
+
+// ── Bug: non-active tenant must not pause ───────────────────────────
+// Resume (both arms) refuses a suspended/revoked tenant, but pause did
+// not check tenant status at all: a frozen tenant could pause an active
+// subscription, freezing the paid period and banking expiry credit that
+// a later resume (once reactivated) would pay out. Mirror resume: the
+// API-key arm answers the same uniform 401 as an unknown key.
+func TestPauseSubscription_RefusesNonActiveTenant(t *testing.T) {
+	for _, tc := range []struct{ tenantID, tenantStatus string }{
+		{"pausesusp000001", "suspended"},
+		{"pauserevok00001", "revoked"},
+	} {
+		resetRateLimiters()
+		app, se := setupDirectApp(t)
+		seedTenant(t, app, tc.tenantID, "pause-nonactive-key-"+tc.tenantID, tc.tenantStatus)
+		seedSubscriptionForPause(t, app, tc.tenantID, "plus", "active")
+
+		rec := servePost(t, se, "/api/v1/license/pause",
+			"Bearer pause-nonactive-key-"+tc.tenantID, nil, `{"pause_months":1}`)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s tenant pause: got %d, want 401: %s", tc.tenantStatus, rec.Code, rec.Body.String())
+		}
+		sub := webResumeSub(t, app, tc.tenantID)
+		if sub.GetString("status") != "active" {
+			t.Errorf("%s tenant: subscription status = %q, want still active", tc.tenantStatus, sub.GetString("status"))
+		}
+		if !sub.GetDateTime("paused_at").IsZero() || !sub.GetDateTime("paused_until").IsZero() {
+			t.Errorf("%s tenant: pause fields set by refused pause: paused_at=%v paused_until=%v",
+				tc.tenantStatus, sub.GetDateTime("paused_at"), sub.GetDateTime("paused_until"))
+		}
+		app.Cleanup()
+	}
+
+	// Active control still pauses.
+	resetRateLimiters()
+	app, se := setupDirectApp(t)
+	defer app.Cleanup()
+	seedTenant(t, app, "pauseactive0001", "pause-active-key-0001", "active")
+	seedSubscriptionForPause(t, app, "pauseactive0001", "plus", "active")
+	rec := servePost(t, se, "/api/v1/license/pause", "Bearer pause-active-key-0001", nil, `{"pause_months":1}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active tenant pause: got %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if got := webResumeSub(t, app, "pauseactive0001").GetString("status"); got != "paused" {
+		t.Errorf("active tenant: subscription status = %q, want paused", got)
+	}
+}

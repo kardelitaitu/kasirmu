@@ -53,16 +53,13 @@ pub async fn void_sale_scoped(
     args: &VoidSaleScopedArgs,
 ) -> Result<kasirmu_core::Sale, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SALES_VOID)
+    ctx.require_permission_live(&session, permissions::SALES_VOID)
         .await?;
 
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-
-    let sale = store.void_sale(&args.sale_id, &session.user_id, &args.reason)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let sale = Store::new(&db).void_sale(&args.sale_id, &session.user_id, &args.reason)?;
 
     tracing::info!(sale_id = %args.sale_id, reason = %args.reason, "sale voided (scoped)");
     Ok(sale)

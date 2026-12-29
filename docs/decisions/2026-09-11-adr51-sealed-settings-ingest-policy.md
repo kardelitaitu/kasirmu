@@ -54,6 +54,16 @@ typed refusal is `Ok(false)`, writes nothing, and does not advance
 the stored stamp; `TrustedLocal` is unchanged and hazard keys still
 refuse at `admits` first, keeping that ordering.
 
+**Amendment 2026-12-29 (typed-value key set) (`595799896`).**
+`Settings::validated_value` refuses a negative or non-integer value — and
+canonicalises padded/`+`-signed spellings — for `credit.max_limit`, the
+four `receipt.margin_*` keys, and `credit.reminder_interval`, the keys
+whose readers fold a planted negative to a default (0 mm / 24 h) or, for
+the credit ceiling, would read it as no limit. The typed setters refuse
+negatives outright and write nothing; the margin/reminder readers fold a
+stored negative to their default, while a planted negative
+`credit.max_limit` still reads back and only the write doors refuse it.
+
 ## Context
 
 Settings rows reach the `settings` table from four lanes: the app itself, the `.ozpkg` package lane (CLI

@@ -122,20 +122,16 @@ pub fn process_refund_unchecked(
             let currency: kasirmu_core::Currency = l.currency.parse().map_err(|_| {
                 BridgeError::Invalid(format!("invalid currency code: {}", l.currency))
             })?;
-            let unit_price = Money {
-                minor_units: l.unit_price_minor,
-                currency,
-            };
-            let line_total = Money {
-                minor_units: l.line_total_minor,
+            let money = |minor_units| Money {
+                minor_units,
                 currency,
             };
             Ok(RefundLine::new(
                 &l.sale_line_id,
                 &l.sku,
                 l.qty,
-                unit_price,
-                line_total,
+                money(l.unit_price_minor),
+                money(l.line_total_minor),
             ))
         })
         .collect::<Result<Vec<_>, BridgeError>>()?;
@@ -195,7 +191,7 @@ pub async fn process_refund_scoped(
     args: &ProcessRefundScopedArgs,
 ) -> Result<ProcessRefundResult, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SALES_REFUND)
+    ctx.require_permission_live(&session, permissions::SALES_REFUND)
         .await?;
 
     let db = conn
@@ -228,16 +224,12 @@ pub async fn lookup_sale_by_receipt_barcode_scoped(
     barcode: &str,
 ) -> Result<Option<Sale>, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SALES_PROCESS)
+    ctx.require_permission_live(&session, permissions::SALES_PROCESS)
         .await?;
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-
-    let sale = store.lookup_sale_by_receipt_barcode(barcode)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(sale)
+    Ok(Store::new(&db).lookup_sale_by_receipt_barcode(barcode)?)
 }
 
 /// List all refunds for a sale from the store resolved from a session token.
@@ -257,16 +249,12 @@ pub async fn list_refunds_scoped(
     sale_id: &str,
 ) -> Result<Vec<Refund>, BridgeError> {
     let (session, conn) = ctx.resolve_scope(session_token)?;
-    ctx.require_session_permission(&session, permissions::SALES_PROCESS)
+    ctx.require_permission_live(&session, permissions::SALES_PROCESS)
         .await?;
     let db = conn
         .lock()
         .map_err(|e| BridgeError::Internal(format!("store db lock: {e}")))?;
-    let store = Store::new(&db);
-
-    let refunds = store.list_refunds_for_sale(sale_id)?;
-    drop(db); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
-    Ok(refunds)
+    Ok(Store::new(&db).list_refunds_for_sale(sale_id)?)
 }
 
 #[cfg(test)]

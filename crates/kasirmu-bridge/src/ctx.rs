@@ -614,6 +614,23 @@ impl<'a> BridgeCtx<'a> {
         )
     }
 
+    /// [`Self::require_session_permission`] plus a DIRECT live-roster
+    /// read for money/stock doors: that gate checks `is_active` only
+    /// and `resolve_session` revalidation is windowed (first resolve
+    /// skips), so without this a trashed-but-active holder could act.
+    pub async fn require_permission_live(
+        &self,
+        session: &SessionContext,
+        required: &str,
+    ) -> Result<(), BridgeError> {
+        self.require_session_permission(session, required).await?;
+        let live: bool = self.lock_global().await.query_row(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id = ?1 AND deleted_at IS NULL AND is_active = 1)",
+            rusqlite::params![session.user_id], |r| r.get(0))?;
+        live.then_some(())
+            .ok_or_else(|| BridgeError::PermissionDenied("account is not live".into()))
+    }
+
     /// Look up the user by `user_id`, load their role, and verify the role
     /// has the given permission, over a caller-built [`Store`].
     ///

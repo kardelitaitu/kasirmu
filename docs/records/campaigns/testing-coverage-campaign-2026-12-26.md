@@ -16943,3 +16943,72 @@ apps/desktop-tauri/src/commands/receivables.rs ranked 0/106 with a COMMITTED 344
 A full-lib baseline is worth its ten minutes: it separates "a suite is missing" from "a suite exists and is not mounted", and the second class is a one-line manifest fix rather than a test-writing project. Two lanes hitting the same manifest line in the same hour is also the shared-tree reality - check git log for the path before assuming the diff is yours.
 
 Commit: docs(testing): record the desktop-lib coverage baseline.
+## Round 307 - the desktop customer doors, 43 tablet cases ported plus the two Wave-B helpers
+
+Goal round 44. customers.rs was 0/105 on the new desktop-lib baseline while the tablet suite (943 lines, 13 tokio door cases + 30 unit pins) sat mounted and green. The desktop file is the Wave-B extraction shape: seven doors plus two helpers kept with allow(dead_code) for exactly the sibling tests this round supplies.
+
+### The port
+
+customers_tests.rs copied unchanged, the tail mount appended, and one import added to the shim: use kasirmu_core::db::Store (allow(unused_imports), sibling reason) - the tablet file reaches Store through super::* because its own production file imports it; the desktop Wave-B file does not. 43/43 green first build after that.
+
+### The two helpers the tablet never called
+
+Porting alone measured 80/105: require_customer_permission (lines 35-48) and validate_customer_fields (50-63) stayed dark because the tablet door tests only reach them THROUGH successful/denied commands, and the allow path never fails validation. Three new cases close them directly: each bad field named by its own error (name/email/phone), a clean triple plus the optional-None path, and the permission helper against the global identity DB (owner holds customers:view, an unknown permission is refused, an unknown user is refused).
+
+### Measured
+
+apps/desktop-tauri/src/commands/customers.rs 0/105 (0.0%) -> 98/105 (93.3%), 46/46 green. Report /Volumes/External/kasirmu-tmp/cust44b.json. The seven remaining dark lines (69, 95, 109, 123, 142, 164, 182) are the per-door decorator/signature lines, the same residue every ported shim shows.
+
+### Lessons
+
+1. A Wave-B file keeps helpers alive ONLY for its sibling tests - porting its suite is what makes those helpers reachable at all, and their direct cases are where the last 18 lines live.
+2. The 0.0% rows in the new baseline are mostly hand-written extraction shims, not generated ones; they compile against bridge DTOs and can need exactly one import to port.
+3. Porting 43 cases stays inside the roundtrip budget when the suite's fixtures use the same AppState/for_test_with_conn shape as the shell - no fixture redesign was needed.
+
+Commit: test(coverage): port the customer doors and their two extraction helpers.
+## Round 308 - the desktop health doors, and the AppHandle wall
+
+Goal round 45. health.rs was 0/90 on the desktop-lib baseline. The tablet suite is NOT portable wholesale: it pins tablet-local helpers (get_build_fingerprint, resolve_persistent_device_id, clamped_memory_pressure) that the desktop shell delegates to kasirmu_bridge::health instead. The port kept the three sections that are shell-independent - ping, version, the VersionInfo DTO pins - plus the scoped_state_with_session fixture and both version_scoped cases, then added direct cases for the host probes.
+
+### What landed
+
+Nine cases: ping_returns_pong, version_has_populated_fields, three VersionInfo pins, version_scoped for a live session and for an unknown session, device_and_local_ip_probes_answer_with_non_empty_strings (both host probes must answer non-blank - a blank device id cannot bind a terminal), and storage_health_probes_the_state_db_directory (total or available bytes must be non-zero).
+
+### The AppHandle wall
+
+Two doors stay dark and CANNOT be driven from MockRuntime: export_diagnostics (:96-115) and record_crash_report (:124-132) both take the concrete tauri::AppHandle (the Wry runtime), so a mock app's AppHandle<MockRuntime> does not satisfy the signature. That is 21 of the 38 remaining dark lines; the rest (40, 81, 92, 116, 118-121, 127-129, 131-132) are decorator/signature lines. 52/90 (57.8%) is therefore the reachable ceiling for this file without changing the production signatures.
+
+### Measured
+
+apps/desktop-tauri/src/commands/health.rs 0/90 (0.0%) -> 52/90 (57.8%), 9/9 green. Report /Volumes/External/kasirmu-tmp/health45.json.
+
+### Lesson
+
+A tablet suite is not a portable unit: filter its tests by which helpers they reference before copying, or the port spends its budget deleting device-specific fixtures. And check the command signature for a concrete AppHandle BEFORE planning AppHandle-taking doors - the mock runtime cannot reach them, so the only honest move is to record the boundary.
+
+Commit: test(coverage): port the portable health doors and probe the host reads.
+## Round 309 - the seven fiscal doors, driven through their gates
+
+Goal round 46. fiscal.rs was 0/92. The tablet suite is NOT a door suite at all: its five cases exercise a LOCAL run_upsert copy against a raw connection (a leftover from before the bodies moved to kasirmu_bridge::fiscal), so porting it would have covered none of the seven commands. It was used only for the store-level truth it pins (upsert never touches the counter; a reconfiguration must not gap the series; an unknown reset_period is a typed refusal) and the doors were driven fresh.
+
+### What landed
+
+Four cases over the flow_state fixture (store db opened through StoreDatabaseManager, provisioned baseline rebuilt, owner and a sales:view-only lite role seeded):
+
+1. upsert -> get -> list -> list_for_entity all report one and the same series, and an unconfigured kind reads None. Proves the four reads resolve the SAME store the write resolved.
+2. reconfiguration keeps the live counter (41 after a raw UPDATE) while prefix/padding/reset move; an unknown reset_period is refused with the message naming reset_period; negative padding is a typed core error.
+3. list_fiscal_schemes is sorted by (legal entity, scheme code) and an unknown token is InvalidSession.
+4. gates: the lite role (sales:view only) is PermissionDenied on all five settings-gated doors AND on issue_tax_invoice (sales:process), while get_sale_statutory_number answers None for sales:view.
+
+### Traps
+
+- The global db roles table is (id, name, description, permissions) — there is NO code column and the JSON column is named permissions, not permissions_json. A store-db shaped INSERT fails with "table roles has no column named code".
+- A template pass dropped the escaped quotes in the permissions JSON again (the round-38 lesson recurring): the file must carry '["sales:view"]' with the backslashes literally present.
+- issue_tax_invoice needs sales:process, not sales:view — the first version of the gate test expected a typed core error and got PermissionDenied. Only get_sale_statutory_number is reachable for a sales:view role.
+- Heterogeneous Ok types cannot share one [result, ...] array for matches!; assert each door separately.
+
+### Measured
+
+apps/desktop-tauri/src/commands/fiscal.rs 0/92 (0.0%) -> 85/92 (92.4%), 4/4 green. The seven dark lines are the per-door decorator/signature lines 27, 53, 74, 90, 114, 129, 145. Report /Volumes/External/kasirmu-tmp/fiscal46.json.
+
+Commit: test(coverage): drive the seven fiscal doors through their gates.

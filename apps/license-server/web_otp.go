@@ -551,7 +551,7 @@ func webSessionTTL() time.Duration {
 }
 
 // randRead is the CSPRNG seam for the token/code minters in this file,
-// web_oauth_google.go, and desktop_link_google.go. Production never
+// web_exchange.go, web_oauth_google.go, and desktop_link_google.go. Production never
 // reassigns it; tests stub it to prove a dead entropy source fails the
 // mint instead of issuing a predictable credential.
 var randRead = rand.Read
@@ -590,16 +590,10 @@ func issueWebSession(tenantID string) (token string, expiresAt time.Time, err er
 	return token, expiresAt, nil
 }
 
-// issueWebSessionContinuing mints a successor token for an existing login
-// (one-time exchange), inheriting its creation time and absolute deadline.
-func issueWebSessionContinuing(tenantID string, createdAt, absoluteExpiresAt time.Time) (token string, expiresAt time.Time, err error) {
-	token, err = generateWebToken()
-	if err != nil {
-		return "", time.Time{}, fmt.Errorf("crypto/rand.Read failed: %w", err)
-	}
-	expiresAt = webOtpStore.createSessionContinuing(hashWebToken(token), tenantID, createdAt, absoluteExpiresAt)
-	return token, expiresAt, nil
-}
+// The one-time exchange successor is deliberately NOT minted through a
+// combined helper: exchange-consume generates the token first
+// (generateWebToken) and stores it only after the atomic code take
+// (createSessionContinuing), so an entropy failure cannot burn a code.
 
 // webSessionResponse is the success body shared by verify-otp and login:
 // the token plus the tenant/license/subscription summaries the dashboard

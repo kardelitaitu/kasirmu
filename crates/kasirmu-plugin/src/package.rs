@@ -175,6 +175,104 @@ fn last_component(path: &str) -> &str {
     }
 }
 
+/// Parse `manifest.json` refusing duplicate object keys at any depth.
+///
+/// `serde_json::Value` keeps only the last copy of a repeated key, so
+/// a manifest carrying two `id` (or nested permission) fields would
+/// validate as one plugin here while a reviewer, signer, or
+/// first-wins JSON reader sees another — the same ambiguous-identity
+/// hole the entry-name refusals close, reopened inside the manifest
+/// body. The same key name in different objects stays legal.
+fn parse_manifest(data: &[u8]) -> Result<Value, serde_json::Error> {
+    struct StrictValue(Value);
+
+    impl<'de> serde::Deserialize<'de> for StrictValue {
+        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct StrictVisitor;
+
+            impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+                type Value = StrictValue;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON value without duplicate object keys")
+                }
+
+                fn visit_bool<E>(self, v: bool) -> Result<StrictValue, E> {
+                    Ok(StrictValue(Value::Bool(v)))
+                }
+
+                fn visit_i64<E>(self, v: i64) -> Result<StrictValue, E> {
+                    Ok(StrictValue(Value::Number(v.into())))
+                }
+
+                fn visit_u64<E>(self, v: u64) -> Result<StrictValue, E> {
+                    Ok(StrictValue(Value::Number(v.into())))
+                }
+
+                fn visit_f64<E>(self, v: f64) -> Result<StrictValue, E>
+                where
+                    E: serde::de::Error,
+                {
+                    serde_json::Number::from_f64(v)
+                        .map(|n| StrictValue(Value::Number(n)))
+                        .ok_or_else(|| E::custom("invalid manifest number"))
+                }
+
+                fn visit_str<E>(self, v: &str) -> Result<StrictValue, E> {
+                    Ok(StrictValue(Value::String(v.to_owned())))
+                }
+
+                fn visit_string<E>(self, v: String) -> Result<StrictValue, E> {
+                    Ok(StrictValue(Value::String(v)))
+                }
+
+                fn visit_none<E>(self) -> Result<StrictValue, E> {
+                    Ok(StrictValue(Value::Null))
+                }
+
+                fn visit_unit<E>(self) -> Result<StrictValue, E> {
+                    Ok(StrictValue(Value::Null))
+                }
+
+                fn visit_seq<A>(self, mut seq: A) -> Result<StrictValue, A::Error>
+                where
+                    A: serde::de::SeqAccess<'de>,
+                {
+                    let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                    while let Some(item) = seq.next_element::<StrictValue>()? {
+                        items.push(item.0);
+                    }
+                    Ok(StrictValue(Value::Array(items)))
+                }
+
+                fn visit_map<A>(self, mut map: A) -> Result<StrictValue, A::Error>
+                where
+                    A: serde::de::MapAccess<'de>,
+                {
+                    let mut object = serde_json::Map::with_capacity(map.size_hint().unwrap_or(0));
+                    while let Some(key) = map.next_key::<String>()? {
+                        if object.contains_key(&key) {
+                            return Err(serde::de::Error::custom(format!(
+                                "duplicate key '{key}' in manifest.json"
+                            )));
+                        }
+                        let value = map.next_value::<StrictValue>()?;
+                        object.insert(key, value.0);
+                    }
+                    Ok(StrictValue(Value::Object(object)))
+                }
+            }
+
+            deserializer.deserialize_any(StrictVisitor)
+        }
+    }
+
+    serde_json::from_slice::<StrictValue>(data).map(|v| v.0)
+}
+
 /// The recognised entry types inside an `.kasirpkg` archive.
 #[derive(Debug, Clone, PartialEq)]
 pub enum KasirpkEntry {
@@ -479,7 +577,7 @@ impl KasirpkArchive {
 
             let entry = if filename == "manifest.json" {
                 manifest_found = true;
-                let value: Value = serde_json::from_slice(&data)
+                let value: Value = parse_manifest(&data)
                     .map_err(|e| PluginError::Archive(format!("invalid manifest.json: {e}")))?;
                 parsed_manifest = Some(value.clone());
                 KasirpkEntry::Manifest(value)

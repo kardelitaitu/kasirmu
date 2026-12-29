@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within, fireEvent, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { renderWithFluentSync } from '@/__tests__/test-utils/render';
+import { withFluent } from '@/i18n/test-utils';
 import { ToastProvider } from '@/components/Toast';
 import shiftsFtl from '@/locales/shifts.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
@@ -22,7 +23,9 @@ const {
   mockGetShiftReport,
   mockCreateCashPayout,
   mockGetShiftExpectedCash,
+  workspaceState,
 } = vi.hoisted(() => ({
+  workspaceState: { token: 'tok-1' },
   mockListShifts: vi.fn(),
   mockGetActiveShift: vi.fn(),
   mockOpenShift: vi.fn(),
@@ -46,7 +49,7 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ session: { user_id: 'user-1', display_name: 'Cashier', role_name: 'cashier' } }),
 }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok-1' }),
+  useWorkspace: () => ({ sessionToken: workspaceState.token }),
 }));
 vi.mock('@/contexts/CurrencyContext', () => ({
   useCurrency: () => ({ currency: 'IDR', setCurrency: vi.fn(), loading: false }),
@@ -109,6 +112,7 @@ const modalCloseButton = (root: HTMLElement) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  workspaceState.token = TOKEN;
   mockListShifts.mockResolvedValue([]);
   mockGetActiveShift.mockResolvedValue(null);
   mockOpenShift.mockResolvedValue(activeShift);
@@ -129,6 +133,49 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Open shift' });
     return { user, dialog };
   }
+
+  it('ignores a superseded load that answers after a session switch', async () => {
+    // A store/cashier switch changes the session token while the first load
+    // is still in flight, so a second load starts. If the slower FIRST load
+    // lands last it must not resurrect the previous session's active shift:
+    // the card's Payout/Close actions would then act on a shift that does
+    // not belong to the signed-in session. Same stale-read class the POS
+    // shift hook guards with its sequence ref.
+    let resolveFirstList: ((v: unknown) => void) | undefined;
+    let resolveFirstActive: ((v: unknown) => void) | undefined;
+    mockListShifts.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirstList = resolve; }),
+    );
+    mockGetActiveShift.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveFirstActive = resolve; }),
+    );
+
+    const result = renderScreen();
+    await waitFor(() => {
+      expect(mockGetActiveShift).toHaveBeenCalledWith(TOKEN);
+    });
+
+    // Session switches; the new session has no open shift.
+    workspaceState.token = 'tok-2';
+    result.rerender(
+      withFluent(
+        <ToastProvider><ShiftManagementScreen /></ToastProvider>,
+        shiftsFtl,
+        sharedFtl,
+      ),
+    );
+    expect(await screen.findByText('No active shift')).toBeTruthy();
+    expect(mockGetActiveShift).toHaveBeenCalledWith('tok-2');
+
+    // The superseded first load finally answers, carrying an open shift.
+    await act(async () => {
+      resolveFirstList?.([activeShift]);
+      resolveFirstActive?.(activeShift);
+    });
+
+    expect(screen.getByText('No active shift')).toBeTruthy();
+    expect(screen.queryByText('Active Shift')).toBeNull();
+  });
 
   it('opens a shift with the typed float and re-reads the screen', async () => {
     const { user, dialog } = await openOpenDialog();
@@ -380,7 +427,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
 
     // Escape is the focus trap's own onEscape callback, a different handler
     // from the X and Cancel buttons above.
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Open shift' })).not.toBeInTheDocument();
@@ -411,7 +458,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Record cash payout' })).not.toBeInTheDocument();
     });
 
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Record cash payout' })).not.toBeInTheDocument();
@@ -441,7 +488,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Close shift' })).not.toBeInTheDocument();
     });
 
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Close shift' })).not.toBeInTheDocument();
@@ -473,7 +520,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Shift details' })).not.toBeInTheDocument();
     });
 
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Shift details' })).not.toBeInTheDocument();

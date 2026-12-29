@@ -80,6 +80,14 @@ object QrisNotificationParser {
         '\u00AD', '\u200B', '\u200C', '\u200D', '\u2060', '\uFEFF'
     )
 
+    // Currency token immediately before a figure, stripped before
+    // the balance/fee clause check in isNonPaymentFigure: the dot
+    // in "Rp." is part of the currency spelling, not a clause
+    // boundary between a label and its figure.
+    private val TRAILING_CURRENCY_REGEX = Regex(
+        """\b(?:rp\.?|idr)[\s\p{Z}]*$"""
+    )
+
     private val SENDER_REGEX = Regex(
         """\bdari\s+([A-Za-z0-9\s.\-_]+?)(?:\s+(?:telah|berhasil|pada|sebesar|\d{2}/\d{2})|[.,;|]|\s*$)""",
         RegexOption.IGNORE_CASE
@@ -372,6 +380,13 @@ object QrisNotificationParser {
      * first shifts indices wherever a character lowercases to a
      * different length (U+0130 becomes two characters), which hid
      * the label from the figure it belonged to.
+     *
+     * Punctuation between a label and its figure does not sever
+     * them either: the dot in "Saldo Rp. 50.000" belongs to the
+     * currency spelling, and "Saldo akhir, Rp 50.000" (or a label
+     * line above the amount) is apposition, not a new clause.
+     * Only a full stop with clause text after it -- a label in its
+     * own earlier sentence -- still bounds the clause.
      */
     private fun isNonPaymentFigure(
         text: String,
@@ -384,11 +399,15 @@ object QrisNotificationParser {
         val before = text.substring(segStart, span.first).lowercase()
         val after = text.substring(span.last + 1, segEnd).lowercase()
 
-        val clause = before.split('.', ',', ';', '|', '\n').last()
+        val clauseSource = before.replace(TRAILING_CURRENCY_REGEX, "")
+            .trimEnd { it.isWhitespace() || it in ",;|" }
+        val clause = clauseSource.split('.', ',', ';', '|', '\n').last()
             .replace("saldo masuk", " ")
         if (NON_PAYMENT_LABELS.any { clause.contains(it) }) return true
 
-        val afterTrimmed = after.trimStart(' ', ':', '-')
+        val afterTrimmed = after.trimStart {
+            it.isWhitespace() || it in ":,-;|"
+        }
         if (afterTrimmed.startsWith("saldo masuk")) return false
         for (label in NON_PAYMENT_LABELS) {
             if (afterTrimmed.startsWith(label)) {
