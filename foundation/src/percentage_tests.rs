@@ -195,6 +195,18 @@ fn complement_apply_to_zero_amount() {
     assert_eq!(result.minor_units, 0);
 }
 
+#[test]
+fn complement_apply_to_preserves_currency() {
+    // Twin of apply_to_preserves_currency: a complement that rewrapped
+    // the result in a default currency survived mutation testing,
+    // because every other complement test uses USD.
+    let jpy: Currency = "JPY".parse().unwrap();
+    let m = Money::from_major(100, jpy).unwrap();
+    let result = Percentage::new(10).unwrap().complement_apply_to(m).unwrap();
+    assert_eq!(result.minor_units, 90);
+    assert_eq!(result.currency, jpy);
+}
+
 // ── zero / hundred / default ─────────────────────────────────
 
 #[test]
