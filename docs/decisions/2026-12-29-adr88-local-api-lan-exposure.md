@@ -2,7 +2,7 @@
 num: 88
 area: api
 title: "ADR-88: Local API LAN exposure — a keys-only TLS listener beside loopback, never a widened loopback"
-status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; implementation landed through Slice 6 plus Slice 8 verification on 2026-12-29/30 — Slice 2 `MountSurface`/keys-only Lan surface/`lan_spec`, Slice 3 TLS identity with sealed key and fingerprint pairing, Slice 4 keys-only TLS listener, Slice 5 per-peer rate limiting, peer/surface audit and the 16-in-64 handshake cap, Slice 6 desktop lifecycle (boot auto-start independent of loopback, store-switch/secret-rotation restart), Settings LAN panel with fingerprint/PEM export and rotate re-pair confirm, and the per-request D10 tier gate; LAN mode is user-reachable and documented in EXTENDING §7.8 (Slice 8 docs landing), stays default-off; Slice 8 verification landed 2026-12-30 (`28928c227` anchor/leaf identity, `2c6500ed8` recipe E2E); remaining is Slice 7 discovery (optional, not landed) — slice sequence in §6
+status: ACCEPTED (2026-12-29) — the owner queued ADR-87 Phase 3 (LAN exposure) on 2026-12-29; the defaults in this record were presented to the owner without objection the same day; implementation landed through Slice 6 plus Slice 8 verification on 2026-12-29/30 — Slice 2 `MountSurface`/keys-only Lan surface/`lan_spec`, Slice 3 TLS identity with sealed key and fingerprint pairing, Slice 4 keys-only TLS listener, Slice 5 per-peer rate limiting, peer/surface audit and the 16-in-64 handshake cap, Slice 6 desktop lifecycle (boot auto-start independent of loopback, store-switch/secret-rotation restart), Settings LAN panel with fingerprint/PEM export and rotate re-pair confirm, and the per-request D10 tier gate; LAN mode is user-reachable and documented in EXTENDING §7.8 (Slice 8 docs landing), stays default-off; Slice 8 verification landed 2026-12-30 (`28928c227` anchor/leaf identity, `2c6500ed8` recipe E2E); Slice 7 discovery landed 2026-12-30 — opt-in `local_api.lan_discovery_enabled` (default off, independent of `lan_enabled`), advertising `_kasirmu-api._tcp` only while the LAN listener runs, TXT exactly `v=1` and `fp=` plus the first 16 hex characters of the SHA-256 fingerprint, neutral instance name with no store/terminal/role/key material, advertiser failure non-fatal with the error shown in status, and discovery explicitly not authentication (clients still verify the pinned fingerprint/PEM) — slice sequence in §6
 ---
 
 # ADR-88: Local API LAN exposure
@@ -22,8 +22,19 @@ pathlen-0 self-signed anchor signing one leaf (exported PEM and
 fingerprint are the anchor's, the anchor key is never persisted, the
 leaf carries the bind/`kasirmu.local` SANs; legacy single-block rows
 still load/serve with rotation as the remedy), and the integrator
-recipes were run verbatim end to end. Remaining: Slice 7 discovery
-(optional, separable, not landed — no mDNS advertiser exists yet).
+recipes were run verbatim end to end. Slice 7 discovery landed
+2026-12-30: the opt-in `local_api.lan_discovery_enabled` toggle
+(default off, independent of `lan_enabled`, so enabling LAN never
+silently starts broadcasting) advertises `_kasirmu-api._tcp` only
+while the LAN listener is running, under a neutral instance name
+with no store, terminal, role, or key material. The TXT record
+carries exactly `v=1` and `fp=` followed by the first 16 hex
+characters of the anchor SHA-256 fingerprint. Advertiser failure
+is non-fatal — the listener keeps serving and status shows the
+discovery error. Discovery is a convenience for finding the
+register after a DHCP move, not authentication: any device on the
+segment can advertise the same service type, so clients must still
+verify TLS against the pinned fingerprint or exported PEM.
 Final verification (2026-12-30, clean external worktree at `bdf1c2511`):
 `kasirmu-api` nextest 826 passed / 5 skipped, `kasirmu-local-api` nextest
 218 passed / 0 skipped, desktop `local_api`/`webhook` scoped nextest 89/89
@@ -36,7 +47,7 @@ twice each: `kasirmu-api` 93.55% / 93.68% lines against floor 92.6 (the
 twice identical against floor 93.3, rising to 90.33% with the desktop
 suite included — the floor is not met on these measures, was not lowered,
 and the canonical workspace coverage pair remains owed (desktop compile
-break above, plus load). Residuals: Slice 7 discovery unlanded; identities
+break above, plus load). Residuals: identities
 generated before the anchor/leaf fix need rotation before recipe pairing
 works; the Settings LAN panel is visually unverified; an
 `await_audit_writers` counter leak can hang plain `cargo test` in
@@ -552,7 +563,8 @@ unreachable until Slice 4 — no slice ships a half-open listener.
    advertiser, version + fingerprint-prefix TXT only (D8). Test strategy: TXT payload
    asserted field-by-field (nothing else broadcast), toggle independence from
    `lan_enabled`, advertiser stops on disable/shutdown. May slip a release without
-   blocking Slices 1–6/8. 2–4 h.
+   blocking Slices 1–6/8. 2–4 h. **Landed 2026-12-30** (see the status note above;
+   documented in EXTENDING §7.8).
 8. **Verification and docs.** Full end-to-end verification in the ADR-87 style (real
    mount, real store, accounting read + scoped write over LAN TLS, refusal taxonomy,
    revocation/rotation/downgrade), EXTENDING recipes for curl/Python/Node with proper

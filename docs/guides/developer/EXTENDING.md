@@ -75,8 +75,10 @@ deployment, by design:
   literal (default port 3100), named `kasir_…` keys only, with
   fingerprint/PEM pairing, per-peer rate limiting, and the D10 tier
   gate. It auto-starts on boot when left enabled, independently of
-  the loopback server. mDNS discovery is not implemented yet, so
-  clients build against the entered IP address. **Local outbound
+  the loopback server. Opt-in mDNS discovery (§7.8) can advertise
+  the listener while it runs, but it is a finding aid only, never
+  authentication — clients still pair against the fingerprint/PEM,
+  and the entered IP address remains the reliable path. **Local outbound
   webhooks are contract-first** (ADR-89): for
   webhooks, the registry, transactional capture, delivery engine,
   and desktop delivery daemon have landed and §7.7 documents the
@@ -1246,13 +1248,69 @@ automatically when the URL uses one of those names, so do not
 override `Host`, and do not front the listener with a reverse proxy
 under some other name: it will answer `400 invalid_host`. The bind
 IP is the primary address: it is in the certificate, and it needs
-no name resolution. `kasirmu.local` is also in the certificate, but
-nothing in the app resolves or advertises that name for you —
-**mDNS discovery is not implemented yet** (ADR-88 Slice 7 is
-optional and has not landed), so `kasirmu.local` only works if the
-client's own mDNS stack or hosts file resolves it to the register.
-Build against the IP; treat the name as a convenience where your
-network already provides it.
+no name resolution. `kasirmu.local` is also in the certificate;
+whether that name resolves depends on the client's own mDNS stack
+or hosts file. Opt-in discovery (next subsection) advertises the
+service, but neither the name nor the advertisement is an
+authentication input. Build against the IP where you can; treat
+discovery and the name as conveniences for finding the register
+again after its address moves.
+
+#### Discovery (mDNS, opt-in)
+
+Discovery exists for one job: finding the register again after a
+DHCP move changed its address. It is **off by default** and has
+its **own toggle**, independent of LAN access itself — the setting
+is `local_api.lan_discovery_enabled`, separate from
+`local_api.lan_enabled`. Turning LAN access on never silently
+starts broadcasting, and turning discovery on does not start the
+LAN listener: the advertisement exists **only while the LAN
+listener is actually running**, and stops when it stops or when
+discovery is turned off. Enable it in the same Settings → System →
+**Local API** → **LAN access** panel, after LAN access itself is
+enabled and paired as above. It does not relax bind validation: if
+DHCP moves the register off the entered address, LAN access still
+fails closed until the operator updates the address (above), so a
+DHCP reservation remains the right fix and discovery the fallback
+for finding the register afterwards.
+
+While running, the app advertises the service type
+`_kasirmu-api._tcp` under a neutral instance name — no store name,
+terminal id, role, or key material is broadcast. The TXT record
+carries exactly two entries:
+
+| TXT key | Value | Meaning |
+|---|---|---|
+| `v` | `1` | Discovery protocol version. Ignore advertisements with a version you do not understand. |
+| `fp` | First 16 hex characters of the anchor certificate's SHA-256 fingerprint | Recognition hint only: enough for a client that already pinned the full fingerprint to spot its register (compare hex digits, ignoring the grouping separators Settings displays), not a trust root. |
+
+Browse for it from the integration host:
+
+```bash
+# macOS: browse, then resolve the instance it prints (Ctrl-C to stop)
+dns-sd -B _kasirmu-api._tcp local.
+dns-sd -L "<instance name>" _kasirmu-api._tcp local.
+
+# Linux (avahi-utils): browse and resolve in one pass
+avahi-browse -rt _kasirmu-api._tcp
+```
+
+**Discovery is not authentication.** Any device on the segment can
+advertise `_kasirmu-api._tcp`, copy a TXT record — the `fp` prefix
+is broadcast, so it proves nothing — and answer at the advertised
+address. Use discovery only to learn a *candidate* address and
+port, then connect exactly as in the pairing paragraph above:
+verify TLS against the pinned fingerprint / exported PEM, and stop
+on any mismatch. Never let a discovered advertisement, its
+instance name, or its `fp` value substitute for that verification,
+and never send a `kasir_…` key to an endpoint whose certificate
+you have not verified against the pin.
+
+If the advertiser itself fails to start or publish, that failure
+is **non-fatal**: the LAN listener keeps serving on the entered
+address, and Settings status shows the discovery error. Treat it
+as a discovery-only fault — integrations using the entered IP are
+unaffected.
 
 **Rotation, store switch, and what breaks.** Rotating the
 **certificate** in Settings (behind a confirm that says every LAN
@@ -1424,8 +1482,8 @@ Documented so scripts don't build on sand:
    (see §2.2). API writes are audited into the served store's
    `audit_log`. Loopback is the default bind; LAN exposure is the
    separate keys-only TLS listener of ADR-88 (not the `lan_server`
-   PSK channel), documented in §7.8 — but with no mDNS discovery
-   yet, so clients need the entered IP address.
+   PSK channel), documented in §7.8, with opt-in mDNS discovery
+   that is a finding aid only, never authentication.
 2. **Reserved tags without paths** — Orders/Reports/Customers/
    Notifications/Analytics appear in the spec's tag list but declare no
    operations.
@@ -1434,13 +1492,16 @@ Documented so scripts don't build on sand:
    the push commits (a crash in that window loses the fan-out, not the
    data); no per-endpoint delivery history UI yet (outbox rows are the
    record).
-4. **LAN discovery is not available yet** (ADR-88/89, updated
-   2026-12-30).
-   LAN mode itself is live and documented in §7.8 — listener, TLS
-   identity, rate limiting, tier gate, desktop lifecycle and
-   Settings panel have landed — but the optional mDNS advertiser
-   (ADR-88 Slice 7) has not, so there is no discovery to build
-   against; use the entered IP address. Local webhooks deliver:
+4. **LAN discovery is a finding aid, not authentication**
+   (ADR-88/89, updated 2026-12-30).
+   The opt-in mDNS advertiser (ADR-88 Slice 7) has landed:
+   `local_api.lan_discovery_enabled` defaults off, is independent
+   of `lan_enabled`, advertises `_kasirmu-api._tcp` only while the
+   LAN listener runs, and broadcasts exactly `v=1` plus an `fp`
+   fingerprint prefix under a neutral instance name (§7.8). Any
+   segment device can advertise the same type, so clients must
+   still verify the pinned fingerprint/PEM; the entered IP address
+   remains the reliable path. Local webhooks deliver:
    the desktop daemon drains on boot and polls every 15 s, and
    the IPC ping door sends a real signed `ping` — §7.7 is the
    receiver contract, and polling (§7.6) remains the
