@@ -539,3 +539,53 @@ async fn registered_wrappers_read_with_settings_read_and_mutate_with_settings_ed
         other => panic!("both paths must refuse identically, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn boot_refuses_an_enabled_config_with_no_stored_bind() {
+    // RefuseConfig: enabled intent persisted with no bind address. Boot must
+    // surface the refusal (which names Settings) instead of attempting a
+    // listener. NOTE the tier-refusal sibling arm is NOT reachable here: the
+    // debug build's entitlement shim promotes the seeded Free row to a tier
+    // with LAN access (testing::seeded_row_reaches_a_paid_tier), so a
+    // NoAccess boot decision only happens in release.
+    let (app, scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        lan_doors::persist_lan_settings(&db, true, None, 3100).unwrap();
+    }
+    {
+        let _op = state.local_api_op.lock().await;
+        boot_start_lan(&state, scratch.path().join("images")).await;
+    }
+    let recorded = state.local_api_lan_last_error.lock().await.clone();
+    let recorded = recorded.expect("a config refusal must be surfaced, not swallowed");
+    assert!(
+        recorded.to_lowercase().contains("bind") && recorded.contains("Settings"),
+        "refusal should name the missing bind and where to fix it: {recorded}"
+    );
+    assert!(
+        state.local_api_lan.lock().await.is_none(),
+        "nothing started"
+    );
+}
+
+#[tokio::test]
+async fn boot_turns_an_unreadable_settings_row_into_a_surfaced_error() {
+    // read_lan_settings parses stored strings; a corrupt value must not take
+    // boot down. It lands in last_error and returns.
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        // read_lan_settings parses defensively (a bad bool is simply off, a
+        // bad port falls back), so the only way it fails is a DB error: drop
+        // the table Settings::get reads.
+        let db = state.db.lock().await;
+        db.execute_batch("DROP TABLE settings").unwrap();
+    }
+    let _op = state.local_api_op.lock().await;
+    boot_start_lan(&state, std::path::PathBuf::from("/nonexistent")).await;
+    let recorded = state.local_api_lan_last_error.lock().await.clone();
+    assert!(recorded.is_some(), "an unreadable row must be surfaced");
+    assert!(state.local_api_lan.lock().await.is_none());
+}
