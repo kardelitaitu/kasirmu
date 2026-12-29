@@ -365,25 +365,27 @@ fn check_invocation_deadline(state: &Arc<Mutex<InvocationState>>) -> mlua::Resul
 
 /// Byte length of a value the string library would coerce to a
 /// string (strings and numbers), or `None` for values the real
-/// function refuses instantly with a type error.
-fn coercible_string_len(value: &mlua::Value) -> Option<usize> {
-    match value {
-        mlua::Value::String(s) => Some(s.as_bytes().len()),
-        mlua::Value::Integer(i) => Some(i.to_string().len()),
-        mlua::Value::Number(f) => Some(f.to_string().len()),
-        _ => None,
-    }
+/// function refuses instantly with a type error. The coercion is
+/// Lua's own (`coerce_string`), not Rust formatting: Lua renders
+/// `1e308` as `"1e+308"` (6 bytes) where Rust prints 309 digits,
+/// so measuring with Rust formatting refused legitimate pattern
+/// calls on numeric subjects, and a numeric pattern's real bytes
+/// (quantifier characters included) were never what the estimate
+/// counted.
+fn coercible_string_len(lua: &mlua::Lua, value: &mlua::Value) -> Option<usize> {
+    lua.coerce_string(value.clone())
+        .ok()
+        .flatten()
+        .map(|s| s.as_bytes().len())
 }
 
 /// Bytes of a coercible pattern argument; see
 /// [`coercible_string_len`].
-fn coercible_string_bytes(value: &mlua::Value) -> Option<Vec<u8>> {
-    match value {
-        mlua::Value::String(s) => Some(s.as_bytes().to_vec()),
-        mlua::Value::Integer(i) => Some(i.to_string().into_bytes()),
-        mlua::Value::Number(f) => Some(f.to_string().into_bytes()),
-        _ => None,
-    }
+fn coercible_string_bytes(lua: &mlua::Lua, value: &mlua::Value) -> Option<Vec<u8>> {
+    lua.coerce_string(value.clone())
+        .ok()
+        .flatten()
+        .map(|s| s.as_bytes().to_vec())
 }
 
 /// Wrap the four pattern functions in the real `string` table with
@@ -416,8 +418,8 @@ fn install_pattern_guards(
                 move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
                     check_invocation_deadline(&state)?;
                     if let (Some(subject_len), Some(pattern)) = (
-                        args.first().and_then(coercible_string_len),
-                        args.get(1).and_then(coercible_string_bytes),
+                        args.first().and_then(|v| coercible_string_len(lua, v)),
+                        args.get(1).and_then(|v| coercible_string_bytes(lua, v)),
                     ) {
                         // `string.find(s, p, init, plain)`: any truthy
                         // fourth argument makes it a literal search.
@@ -638,15 +640,18 @@ fn install_deadline_guards(
 const MAX_MOVE_RANGE: i128 = 1_000_000;
 
 /// Integer value of an argument the table library would accept
-/// as an index (integers, and floats with an integral value), or
-/// `None` for values the real function refuses instantly with a
-/// type error.
-fn coercible_integer(value: &mlua::Value) -> Option<i128> {
-    match value {
-        mlua::Value::Integer(i) => Some(i128::from(*i)),
-        mlua::Value::Number(f) if f.is_finite() && f.fract() == 0.0 => Some(*f as i128),
-        _ => None,
-    }
+/// as an index, or `None` for values the real function refuses
+/// instantly with a type error. The coercion is Lua's own
+/// (`coerce_integer`): integers, integral floats, AND strings
+/// that parse as integers (`"10000000"`, `"1e7"`, `"0x989680"`).
+/// Reading only the numeric forms left the move range guard
+/// blind to string indices — `table.move(t, "1", "10000000", 2)`
+/// ran the same unbounded C loop the guard exists to refuse.
+fn coercible_integer(lua: &mlua::Lua, value: &mlua::Value) -> Option<i128> {
+    lua.coerce_integer(value.clone())
+        .ok()
+        .flatten()
+        .map(i128::from)
 }
 
 /// Wrap `table.move` in the real `table` library with a range
@@ -670,11 +675,11 @@ fn install_move_guard(
     let state = Arc::clone(state);
     let wrapper = lua
         .create_function(
-            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+            move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
                 check_invocation_deadline(&state)?;
                 if let (Some(first), Some(last)) = (
-                    args.get(1).and_then(coercible_integer),
-                    args.get(2).and_then(coercible_integer),
+                    args.get(1).and_then(|v| coercible_integer(lua, v)),
+                    args.get(2).and_then(|v| coercible_integer(lua, v)),
                 ) && last - first + 1 > MAX_MOVE_RANGE
                 {
                     return Err(mlua::Error::RuntimeError(format!(

@@ -3089,3 +3089,206 @@ fn shadowed_dangerous_globals_grant_no_capability_and_failed_load_restores_contr
         mlua::Value::Nil
     ));
 }
+
+// ── Mutation-hunt pins (Coding Agent #3, 2026-12-29) ────────────────
+// Each pin below kills a mutant that survived the scoped suite:
+// a boundary or arm the existing tests executed without asserting.
+
+/// Frontier patterns, a `]`-first set, and `?` quantifiers each add
+/// matcher work the estimate must count; a call estimating exactly
+/// the budget is admitted, one step over refuses. A numeric subject
+/// is measured as Lua coerces it (`1e308` -> `"1e+308"`, 6 bytes),
+/// not as Rust formats the float (309 digits), which refused
+/// legitimate pattern calls on number subjects.
+#[test]
+fn mutation_pin_pattern_estimate_frontier_set_optional_and_exact_budget() {
+    // `%f[set]` counts one subject factor: 21 + 9 scan.
+    assert_eq!(pattern_work_estimate(20, br"^%f[%a]%a", false), 21 + 9);
+    // `[]*]` is a set of `]` and `*`; the `+` after it quantifies
+    // the set: 21 + 7 scan.
+    assert_eq!(pattern_work_estimate(20, br"^[]*]+$", false), 21 + 7);
+    // Each `?` quantifies its item: 21^3 + 8 scan.
+    assert_eq!(
+        pattern_work_estimate(20, br"^a?b?c?$", false),
+        21 * 21 * 21 + 8
+    );
+    // Exactly at budget admitted, one subject byte over refused:
+    // anchored, one quantifier, work = (subject + 1) + 4.
+    assert!(check_pattern_budget(3_999_995, br"^a*$", false).is_ok());
+    assert!(check_pattern_budget(3_999_996, br"^a*$", false).is_err());
+
+    let lua = runtime();
+    let result = lua.load_str("assert(string.match(1e308, '^.*.*.*x') == nil)");
+    assert!(
+        result.is_ok(),
+        "numeric subject must be measured as Lua coerces it: {result:?}"
+    );
+}
+
+/// A two-element sort has real comparison work (not the `n < 2`
+/// zero), and a sort estimating exactly the budget is admitted
+/// while one string byte more refuses.
+#[test]
+fn mutation_pin_sort_estimate_two_elements_and_exact_budget() {
+    // 2 * 1 comparisons, overhead 256 + 10 string bytes.
+    assert_eq!(sort_work_estimate(2, 10), 2 * 266);
+
+    // 1024 entries: 1024 * 10 comparisons; per-comparison cost
+    // 256 + 49_744 = 50_000 lands exactly on MAX_SORT_WORK.
+    let lua = runtime();
+    for (len, admitted) in [(49_744usize, true), (49_745, false)] {
+        let table = lua.inner().create_table().unwrap();
+        let filler = lua.inner().create_string(vec![b'a'; len]).unwrap();
+        for i in 1..=1024 {
+            table.set(i, filler.clone()).unwrap();
+        }
+        let verdict = check_sort_budget(&table, None);
+        assert_eq!(
+            verdict.is_ok(),
+            admitted,
+            "string length {len} admitted must be {admitted}: {verdict:?}"
+        );
+    }
+}
+
+/// A move of exactly the range budget is admitted and one element
+/// more refuses. Index arguments Lua coerces from strings are
+/// measured by the guard too: `table.move(t, "1", "10000000", 2)`
+/// is the same unbounded C loop as the integer form, so a guard
+/// reading only integer/float arguments is a sandbox bypass.
+#[test]
+fn mutation_pin_move_range_exact_budget_and_string_indices() {
+    let lua = runtime();
+    let at_cap = lua.load_str("local t = {} table.move(t, 1, 1000000, 2)");
+    assert!(at_cap.is_ok(), "move at the range cap must run: {at_cap:?}");
+    for script in [
+        "local t = {} table.move(t, 1, 1000001, 2)",
+        "local t = {} table.move(t, '1', '10000000', 2)",
+        "local t = {} table.move(t, 1, '1e7', 2)",
+        "local t = {} table.move(t, 1, '0x989680', 2)",
+    ] {
+        let result = lua.load_str(script);
+        let err = result.expect_err(&format!("over-budget move must refuse: {script}"));
+        assert!(
+            err.to_string().contains("move refused"),
+            "refusal must name itself for {script}, got: {err}"
+        );
+    }
+    // Legitimate string indices still move.
+    let legit = lua.load_str(
+        "local t = {10, 20, 30} table.move(t, '1', '3', 2) \
+         assert(t[2] == 10 and t[4] == 30)",
+    );
+    assert!(
+        legit.is_ok(),
+        "legitimate string-index move must work: {legit:?}"
+    );
+}
+
+/// The 10 MiB memory cap binds on its own: one C call allocating
+/// past it refuses within a handful of instructions, so the error
+/// cannot be the instruction limit in disguise (the older
+/// allocation-loop test trips the instruction cap first and passes
+/// even with a 100 MiB cap). An allocation inside the cap runs.
+#[test]
+fn mutation_pin_memory_cap_binds_before_instruction_limit() {
+    let lua = runtime();
+    let result = lua.load_str("local s = string.rep('x', 11000000) assert(#s > 0)");
+    assert!(
+        result.is_err(),
+        "allocating past the 10 MiB cap must refuse, got {result:?}"
+    );
+    let lua = runtime();
+    let result = lua.load_str("local s = string.rep('x', 5000000) assert(#s == 5000000)");
+    assert!(
+        result.is_ok(),
+        "allocation inside the cap must run: {result:?}"
+    );
+}
+
+/// The deadline hook fires at its interval inside a finite loop:
+/// a zero-budget hook whose loop stays far under the instruction
+/// limit still aborts, instead of completing because the counting
+/// hook never fired. The `gmatch` iterator door likewise checks
+/// the deadline on each step, including an iterator created
+/// during load and first stepped inside a hook.
+#[test]
+fn mutation_pin_hook_deadline_fires_within_finite_loop_and_gmatch_step() {
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "function validate_order(_, _, _) \
+           local s = 0 for i = 1, 5000 do s = s + i end \
+           if s > 0 then return {} end return {} end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "zero-budget finite loop must abort at the deadline, got {result:?}"
+    );
+
+    let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
+    lua.load_str(
+        "words = string.gmatch('a b c', '%a') \
+         function validate_order(_, _, _) return { words() } end",
+    )
+    .unwrap();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_err(),
+        "gmatch step past the hook deadline must abort, got {result:?}"
+    );
+}
+
+/// MONEY-05 float hand-off on the tax and validation doors (global
+/// and per-env twins): qty, unit price, and total arrive as Lua
+/// floats so plugin arithmetic cannot wrap as integer math. The
+/// lines table already had an overflow pin; these scalar doors
+/// executed without any type assertion.
+#[test]
+fn mutation_pin_money_handoff_is_float_for_tax_and_validate() {
+    let lua = runtime();
+    lua.load_str(
+        "function calc_line_tax(_, qty, unit_price_minor, _) \
+           assert(math.type(qty) == 'float', 'qty must be a float') \
+           assert(math.type(unit_price_minor) == 'float', 'price must be a float') \
+           return { rate_bps = 500, is_inclusive = false } end \
+         function validate_order(_, total_minor, _) \
+           assert(math.type(total_minor) == 'float', 'total must be a float') \
+           return {} end",
+    )
+    .unwrap();
+    assert_eq!(
+        lua.calc_line_tax("ANY", 2, 500, "USD")
+            .unwrap()
+            .unwrap()
+            .rate_bps,
+        500
+    );
+    assert!(lua.validate_order(&[], 1000, "USD").unwrap().is_empty());
+
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        "function calc_line_tax(_, qty, unit_price_minor, _) \
+           assert(math.type(qty) == 'float', 'env qty must be a float') \
+           assert(math.type(unit_price_minor) == 'float', 'env price must be a float') \
+           return { rate_bps = 250, is_inclusive = true } end \
+         function validate_order(_, total_minor, _) \
+           assert(math.type(total_minor) == 'float', 'env total must be a float') \
+           return {} end",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        lua.calc_line_tax_in_env(&env, "ANY", 2, 500, "USD")
+            .unwrap()
+            .unwrap()
+            .rate_bps,
+        250
+    );
+    assert!(
+        lua.validate_order_in_env(&env, &[], 1000, "USD")
+            .unwrap()
+            .is_empty()
+    );
+}
