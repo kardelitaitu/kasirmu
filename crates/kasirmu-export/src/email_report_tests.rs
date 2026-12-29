@@ -1,6 +1,7 @@
 use super::*;
 use crate::rows::{
-    CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, TopProductRow,
+    CategoryBreakdownRow, DailyRevenueRow, HourlyHeatmapRow, LowStockAlert, StockAlertEvent,
+    TopProductRow,
 };
 use crate::test_support::FakeSettings;
 use crate::{AnalyticsBundle, ExportMetadata, SettingsStore};
@@ -1034,6 +1035,65 @@ fn report_email_low_stock_alerts_text() {
     assert!(email.text_body.contains("WIDGET"));
     assert!(email.text_body.contains("2 in stock"));
     assert!(email.text_body.contains("threshold: 10"));
+}
+
+// ── Active Stock Alerts section ──────────────────────────────────────────────
+//
+// The low_stock_alerts checkbox governs two bundle sections (see
+// filter_analytics_bundle in email_sender.rs): low_stock_alerts and
+// active_stock_alerts. The builder must render both, or a checked section
+// silently never reaches the recipient.
+
+fn active_alert_bundle() -> AnalyticsBundle {
+    let mut bundle = minimal_bundle();
+    bundle.active_stock_alerts = vec![StockAlertEvent {
+        id: "alert-1".into(),
+        threshold_id: "thr-1".into(),
+        product_id: "p1".into(),
+        location_id: "loc-1".into(),
+        current_qty: 3,
+        threshold: 7,
+        status: "acknowledged".into(),
+        triggered_at: "2026-12-29T08:30:00Z".into(),
+        acknowledged_at: Some("2026-12-29T09:00:00Z".into()),
+        resolved_at: None,
+        acknowledged_by: Some("u1".into()),
+        product_sku: "GADGET-9".into(),
+        product_name: "Gadget <Nine>".into(),
+    }];
+    bundle
+}
+
+#[test]
+fn report_email_active_stock_alerts_html() {
+    let email = ReportEmailBuilder::build(&active_alert_bundle(), "Store", "today");
+    assert!(email.html_body.contains("Active Stock Alerts"));
+    assert!(email.html_body.contains("GADGET-9"));
+    // User-controlled name is escaped, never raw markup.
+    assert!(email.html_body.contains("Gadget &lt;Nine&gt;"));
+    assert!(!email.html_body.contains("Gadget <Nine>"));
+    assert!(email.html_body.contains("acknowledged"));
+    assert!(email.html_body.contains("2026-12-29T08:30:00Z"));
+}
+
+#[test]
+fn report_email_active_stock_alerts_text() {
+    let email = ReportEmailBuilder::build(&active_alert_bundle(), "Store", "today");
+    assert!(email.text_body.contains("ACTIVE STOCK ALERTS"));
+    assert!(email.text_body.contains("GADGET-9"));
+    assert!(email.text_body.contains("Gadget <Nine>"));
+    assert!(email.text_body.contains("acknowledged"));
+    assert!(email.text_body.contains("3 in stock"));
+    assert!(email.text_body.contains("threshold: 7"));
+    assert!(email.text_body.contains("2026-12-29T08:30:00Z"));
+}
+
+#[test]
+fn report_email_empty_active_stock_no_section() {
+    let bundle = minimal_bundle();
+    let email = ReportEmailBuilder::build(&bundle, "Store", "today");
+    assert!(!email.html_body.contains("Active Stock"));
+    assert!(!email.text_body.contains("ACTIVE STOCK"));
 }
 
 #[test]
