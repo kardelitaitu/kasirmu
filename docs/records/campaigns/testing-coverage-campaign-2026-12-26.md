@@ -17510,3 +17510,25 @@ A draft authz suite was written before noticing that commands/authz.rs already h
 /Volumes/External/kasirmu-tmp/scale65.json.
 
 Commit: test(coverage): drive the weight-scale doors.
+
+## Round 329 - the void-sale shim (three tests, a whole door at 91.7%)
+
+Goal round 66. commands/void.rs was 0/12: the door resolves the session store, enforces sales:void and delegates to Store::void_sale, which flips the status, restores stock and writes the audit row in one transaction. No desktop test had ever called it (the bridge's own void_tests.rs is a crate-local suite).
+
+### What landed: 0/12 -> 11/12 (91.7%), 3/3 green
+
+1. Voiding an ACTIVE sale succeeds and the status moves out of active; the SECOND call on the same sale is refused with "only active sales can be voided (current: ...)" - and the stored row proves the first void is the one that stuck.
+2. A reports:view-only role is PermissionDenied (sales:void), a ghost token is InvalidSession, and an unknown sale id fails for the SALE (never as InvalidSession, which would mean the session was lost).
+3. A sale already in 'refunded' is refused with the same status message BEFORE any write, and the row is still 'refunded' afterwards - the refusal does not leave a half-voided sale.
+
+The 1 remaining dark line is the #[tauri::command] decorator.
+
+### Trap: void applies to ACTIVE sales, not completed ones
+
+The first draft seeded the sale at 'completed' (the obvious "sold, now undo" reading) and the door answered Validation "only active sales can be voided (current: completed)". A sale is voided while it is still active on the till; the completed/refunded states are past the void window. The test seeds 'active' and then asserts the exact refusal text for the lock states.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/void65.json.
+
+Commit: test(coverage): drive the void-sale door and its three refusals.
