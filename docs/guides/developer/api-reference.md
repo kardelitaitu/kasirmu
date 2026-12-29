@@ -824,7 +824,7 @@ compiled cold-boot market profile.
 - **`list_roles_scoped`** [D+T] — List roles. Caller identity is resolved from the session token.
 - **`list_staff_scoped`** [D+T] — List staff members. Caller identity is resolved from the session token.
 - **`update_role_scoped`** [D+T] — Re-name, re-describe, or re-grant an authored role. Editing re-points every holder, so the grant set is validated against the.
-- **`update_staff_scoped`** [D+T] — Update a staff member. Caller identity is resolved from the session token.
+- **`update_staff_scoped`** [D+T] — Update a staff member. Caller identity is resolved from the session token. Reactivating an inactive member (stored `is_active` exactly 0) walks the same in-transaction staff quota gate as creating one — the census counts `is_active = 1`, non-trashed, owner-excluded rows, so deactivate → create → reactivate cannot exceed the tier cap. A stored `is_active` outside {0, 1} is refused `Validation` on `is_active` by the pre-update projection read and the row is left untouched; it is never read as already-active, so it cannot slip past the quota census.
 
 - **`delete_staff_scoped`** [D+T] — Move a staff member to the trash (the soft delete, 90-day retention window).
 - **`list_role_trash_scoped`** [D+T] — The role trash, newest first. Runs the 90-day purge sweep before listing.
