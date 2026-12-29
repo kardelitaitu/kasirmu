@@ -2,13 +2,25 @@
 num: 87
 area: api
 title: "ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network"
-status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; implementation slices follow, none claimed done
+status: ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist, D1 sales/refunds lists, D2 stock snapshot (see implementation note)
 ---
 
 # ADR-87: The local API becomes a scoped integration surface
 
 **Status:** ACCEPTED (2026-12-29) — the owner approved the Phase 1 + Phase 2 plan and its
-defaults on 2026-12-29. This record is that decision; no slice below is claimed implemented.
+defaults on 2026-12-29. This record is that decision. Implementation note
+(2026-12-29): landed the same day — D7 three keys (`098ce5937`, registry 101
+keys / 17 sensitive, in no staff preset; `products:upload_images` also in the
+API terminal preset), D6 `WRITE_KEY_MAP` census 21 = 9 grantable + 1
+read-class + 1 terminal channel + 10 admin-only (`4bdaeabe9`), D8 mint
+allowlist (`2f5b65908`), D1 sales/refunds lists with both-engine indexes
+(`b68abaf4a`, `c566d8078`, OpenAPI `4adc04705`), and D2 stock snapshot
+(`146a3f675`, OpenAPI `48d972d95`; `inventory:view`, carried by the
+`dashboard` preset and mintable). Not yet landed: D3 daily summary /
+`SCOPE_LOCAL`, D4/D5 named API keys, the remaining Phase-2 items (scope
+replacing the install-secret admin factor — master-data grantable routes
+still stack `X-Admin-Key` meanwhile — integration presets, image batch-path
+reconciliation, `x-required-permissions`), and Phase 3.
 **Date:** 2026-12-29
 **Owner:** the owner (ruling); API/local-api lanes own enforcement
 **Related:** ADR-75 (legacy token full access is loopback-only; this record decides its §5
@@ -65,11 +77,12 @@ router registers the batch handler at `POST /api/v1/images`
 ## 2. Decision — Phase 1: read integration and named API keys
 
 **D1 — Sales and refunds lists.** `GET /api/v1/sales` and `GET /api/v1/refunds`, both-scope
-(SQLite and Postgres twins), gated by `sales:view` and marked PII. Query: `since`/`until` on
-`updated_at` as `[since, until)`, status filter, limit clamped `1..=500`, and an opaque keyset
-cursor over `(updated_at, id)` — never OFFSET, never a bare sale id, because a row's
-`updated_at` can move between pages. Lines for a page come from one batched query. A
-`(tenant_id, updated_at, id)` index lands on both engines. The contract is documented as
+(SQLite and Postgres twins), gated by `sales:view` and marked PII. Query: `since`/`until` as
+`[since, until)` — sales on `updated_at`, refunds on `created_at` (append-only,
+no status; a `status` parameter is refused) — status filter on sales, limit
+clamped `1..=500`, and an opaque keyset cursor over `(timestamp, id)` — never OFFSET, never a bare sale id, because a row's
+`updated_at` can move between pages. Lines for a page come from one batched query. Indexes land on both engines: `sales(tenant_id, updated_at, id)` and
+`refunds(tenant_id, created_at, id)`. The contract is documented as
 at-least-once with overlap re-read: `updated_at` is app-maintained with no trigger and some
 writers do not bump it, so integrators restart each poll slightly before their watermark and
 upsert by `id`. No free-tier history cap applies to the API list; reading one's own data is
@@ -150,8 +163,11 @@ semantics. Existing registry keys for some of these (`staff:create`, `settings:e
 `topology:write`, `terminals:register`) exist for in-app roles and are explicitly **not**
 reused as API scopes.
 
-**D8 — Mint is an allowlist, presets name the integrations.** Mint accepts only keys in the
-read map or the grantable write map; wildcards stay rejected and pinned. Presets:
+**D8 — Mint is an allowlist, presets name the integrations.** Mint accepts only
+read-map keys except `topology:write`, grantable or read-class write-map keys,
+and the pending-read exceptions `reports:view` / `analytics:view` /
+`audit:view` until their routes land (17 distinct keys once D2 landed);
+wildcards stay rejected and pinned, and refusal names the rejected keys. Presets:
 `accounting` (sales/refunds/stock/daily reads, PII-bearing and labelled so),
 `inventory-sync`, `catalog-sync`, and `ecommerce-sync` — the last deliberately without
 `sales:view`, so an order-push key cannot bulk-read customer data unless the operator adds

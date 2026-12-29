@@ -93,7 +93,7 @@ Unified registry for architectural decisions (ADRs), audits, verifications, meas
 | 84 | security | [ADR-84: Unified threat model - actors, boundaries, and the controls that hold each one](../decisions/2026-12-26-adr84-unified-threat-model.md) | ACCEPTED (2026-12-26) - records the posture implemented across the 2026-12-26 audit waves; open questions marked |
 | 85 | security | [ADR-85: LAN trust model - the PSK is the shop boundary, identity inside it is asserted](../decisions/2026-12-26-adr85-lan-trust-model.md) | ACCEPTED (2026-12-26) - G2 ruling; v1 removed and loopback PSK required by owner ruling 2026-12-26; per-terminal identity open |
 | 86 | security | [ADR-86: TLS and transport policy - no silent downgrade, anywhere](../decisions/2026-12-26-adr86-tls-transport-policy.md) | ACCEPTED (2026-12-26) - records implemented posture; open questions marked |
-| 87 | api | [ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network](../decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md) | ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; implementation slices follow, none claimed done |
+| 87 | api | [ADR-87: The local API becomes a scoped integration surface — keys and write scopes before network](../decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md) | ACCEPTED (2026-12-29) — owner approved the Phase 1 + Phase 2 plan and defaults; slices landed 2026-12-29: D7 keys, D6 WRITE_KEY_MAP, D8 mint allowlist, D1 sales/refunds lists, D2 stock snapshot (see implementation note) |
 
 ### Research Notes
 

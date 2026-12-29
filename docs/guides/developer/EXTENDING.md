@@ -147,18 +147,21 @@ subset when it is wired):
 | DELETE | `/api/v1/exchange-rates/{id}` | — | **operator** |
 | GET | `/api/v1/tenants/me/plan` | `plan:read` | — |
 | POST | `/api/v1/users` | — | **operator** |
-| POST | `/api/v1/sales` | — | any valid token (terminals sell) |
+| POST | `/api/v1/sales` | — | scoped: `sales:process` + `sales:override_price` (§5.2) |
+| GET | `/api/v1/sales` | `sales:view` (PII-marked) | — keyset list, §6 |
 | GET | `/api/v1/sales/{id}` | `sales:view` (PII-marked) | — |
-| PATCH | `/api/v1/sales/{id}/status` | — | any valid token |
-| PUT | `/api/v1/images` | — | any valid token (raw WebP ≤ 32 KB) |
-| POST | `/api/v1/images` | — | any valid token (batch: ≤ 16 files / 512 KB, length-prefixed frames) |
+| GET | `/api/v1/refunds` | `sales:view` (PII-marked) | — keyset list, §6 |
+| PATCH | `/api/v1/sales/{id}/status` | — | scoped: `sales:status_update` (§5.2) |
+| GET | `/api/v1/inventory/stock` | `inventory:view` | — stock snapshot, §6 |
+| PUT | `/api/v1/images` | — | scoped: `products:upload_images` (raw WebP ≤ 32 KB) |
+| POST | `/api/v1/images` | — | scoped: `products:upload_images` (batch: ≤ 16 files / 512 KB, length-prefixed frames) |
 | GET | `/api/v1/images:pack?hashes=…` | `products:read` | ≤ 64 files / 2 MB, binary frames |
 | GET | `/api/v1/images:missing?hashes=…` | `products:read` | set-difference helper |
 | GET | `/api/v1/images/{hash16}` | `products:read` | immutable WebP, `Cache-Control: max-age=31536000, immutable` |
-| POST | `/api/v1/memos/sync` | — | **operator-adjacent**: `require_tenant_write` — desktop pushes its COMPLETE memo state, server reconciles by upsert + delete-by-omission. `tenant_id` comes from the claims, never the body, so a terminal token cannot spoof another tenant |
+| POST | `/api/v1/memos/sync` | — | **admin-only for scoped tokens** (§5.2); legacy/operator path: `require_tenant_write` — desktop pushes its COMPLETE memo state, server reconciles by upsert + delete-by-omission. `tenant_id` comes from the claims, never the body, so a terminal token cannot spoof another tenant |
 | GET | `/api/v1/memos/active?terminal_id=` | any valid token | the memos a terminal should currently display, same DTO shape as the desktop command so the banner consumes one type on every surface |
 | POST | `/api/v1/memos/{memo_id}/ack` | — | **terminal tokens only** — an admin-minted token has no terminal identity and cannot ack |
-| POST | `/api/v1/topology/plan` | — | any valid token, **but the tenant must be Pro or above** — validates a desired-state graph and returns a diff preview (`created`/`updated`/`archived`/`type_changed`) without writing. 403 `plan_gate_exceeded` below Pro; 400 `branch_mismatch` when the graph's own branch profile disagrees with `branch_id`; 400 `invalid_topology` from `validate_semantic_json`; 503 `kill_switch_active` when an admin has disabled topology web authoring; 500 `rollout_control_check_failed` when the kill switch setting cannot be read — an unreadable brake refuses, it is not treated as released |
+| POST | `/api/v1/topology/plan` | — | scoped: `topology:read` (read-class POST, §5.2), **and the tenant must be Pro or above** — validates a desired-state graph and returns a diff preview (`created`/`updated`/`archived`/`type_changed`) without writing. 403 `plan_gate_exceeded` below Pro; 400 `branch_mismatch` when the graph's own branch profile disagrees with `branch_id`; 400 `invalid_topology` from `validate_semantic_json`; 503 `kill_switch_active` when an admin has disabled topology web authoring; 500 `rollout_control_check_failed` when the kill switch setting cannot be read — an unreadable brake refuses, it is not treated as released |
 | POST | `/api/v1/topology/publish` | — | same Pro+ gate; appends an **HMAC-SHA256-signed** revision (`key_id` + `signature` in the response) in one transaction with an immutable audit row. **Optimistic concurrency**: a stale `base_revision` is a 409 `topology_revision_conflict` carrying `current_revision`, not a silent overwrite. Optional step-up auth via `X-Step-Up-PIN` or `step_up_pin`; a blank PIN is 401 `invalid_step_up_pin`. 500 `rollout_control_check_failed` when the kill switch setting cannot be read — same refusal-as-released rule |
 | GET | `/api/v1/topology/revisions/pull` | `topology:write` (not `topology:read`) | terminal replication watermark: `branch_id` plus optional `since_revision` and `limit` (clamped 1–100, default 50), ordered by ascending revision. Returns an **empty list** while shadow mode is active — terminals do not apply revisions in that phase. 500 `rollout_control_check_failed` when the shadow-mode setting cannot be read — an unreadable flag never hands revisions out. A revision row that cannot be decoded answers 500 `database_error` rather than being dropped: a skipped row would sit behind the terminal's advanced watermark forever |
 
@@ -242,7 +245,7 @@ Cloud-only additions (not part of the `kasirmu-api` crate):
 > settlement notification itself carries identical signed fields and remains
 > a fail-closed, operator-reconcilable residual.
 >
-> The OpenAPI spec also declares tag groups (Inventory, Orders, Reports,
+> The OpenAPI spec also declares tag groups (Orders, Reports,
 > Customers, Notifications, Analytics) with **no paths behind them** —
 > forward-looking labels, not endpoints. Do not code against them.
 
@@ -261,8 +264,13 @@ curl -X POST https://<server>/api/v1/tokens \
 
 - `OZ_ADMIN_KEY` unset ⇒ endpoint is open (dev mode only).
 - Optional `read_preset` (`terminal` | `dashboard` | `audit`) or explicit
-  `read_permissions` (wins over preset). Unknown values → 422
-  `unknown_preset` / `unknown_permission`.
+  `read_permissions` (wins over preset). The explicit list is an allowlist
+  (ADR-87 D8): only read-map keys (except `topology:write`), grantable or
+  read-class write keys (§5.2), and the pending-read exceptions
+  `reports:view` / `analytics:view` / `audit:view` mint — 17 distinct keys
+  today. Wildcards and other registered in-app keys are refused. Unknown
+  values → 422 `unknown_preset` / `unknown_permission`, the latter naming
+  the refused keys in a `rejected` array.
 - Omit both ⇒ legacy **full-read** token (grandfathered, §5.1).
 - Optional `tenant_id` must be 1–64 bytes of `[A-Za-z0-9_-]`; invalid values return HTTP 400 `invalid_tenant`.
 
@@ -339,11 +347,14 @@ claim keeps full read (legacy).
 | `categories:read` | categories list |
 | `reference:read` | exchange-rates reads |
 | `plan:read` | `GET /api/v1/tenants/me/plan` |
-| `sales:view` | `GET /api/v1/sales/{id}` (PII-marked) |
+| `sales:view` | `GET /api/v1/sales`, `GET /api/v1/sales/{id}`, `GET /api/v1/refunds` (PII-marked) |
+| `inventory:view` | `GET /api/v1/inventory/stock` |
 | `reports:view`, `analytics:view`, `audit:view` | registered keys used by the `dashboard`/`audit` presets — **no REST routes consume them yet** |
 
-Presets: `terminal` = products+categories+reference+plan reads ·
-`dashboard` = products+reports+analytics · `audit` = audit+reports.
+Presets: `terminal` = products+categories+reference+plan reads plus
+`products:upload_images` · `dashboard` = products+inventory+reports+analytics ·
+`audit` = audit+reports. A scoped refusal is 403 `insufficient_scope` with a
+`required` array naming the missing keys.
 Escape hatch `OZ_TERMINAL_READ_TIER=full` restores legacy terminal reads —
 deprecated, removal after one release cycle.
 
@@ -358,8 +369,25 @@ header (when configured), and reject terminal-scoped tokens outright
 - `POST /api/v1/users`
 
 Denials: 401 `invalid_admin_key` · 403 `insufficient_scope`.
-**Sales are exempt by design** — a terminal token can create sales and move
-sale status; that is the device's job.
+
+Scoped tokens are additionally gated by `WRITE_KEY_MAP` (ADR-87 D6/D7),
+which classifies all 21 mutating operations: 9 grantable, 1 read-class
+(`POST /api/v1/topology/plan`, `topology:read`), 1 terminal channel
+(`POST /api/v1/memos/{memo_id}/ack`), and 10 admin-only (tokens, terminals,
+revoke, tenant plan, settings, users, topology publish, memo sync — a
+scoped token is refused there whatever it claims). Grantable writes need
+every listed key by exact membership — wildcards never satisfy a write —
+and refusal is 403 `insufficient_scope` with `required` naming the missing
+keys (empty for admin-only or unmapped routes, fail-closed): products
+create `products:create`, stock adjust `inventory:adjust`, tax/exchange
+rates `reference:write`, sale create `sales:process` + `sales:override_price`,
+sale status `sales:status_update`, images `products:upload_images`. The
+three new keys are in no staff preset. Interim: scope does not yet replace
+the admin factor — the master-data grantable routes above still also
+require `X-Admin-Key` and refuse terminal-scoped tokens, and
+`initial_stock > 0` does not yet additionally require `inventory:adjust`;
+that replacement is a later ADR-87 slice. Legacy unscoped tokens keep
+their existing behaviour.
 
 ## 6. Wire conventions
 
@@ -370,14 +398,30 @@ sale status; that is the device's job.
 - **Rates:** tax in basis points (`rate_bps`, 1000 = 10 %). Exchange rates
   in 6-decimal fixed point (`rate_millionths`, 16000000 = 16.0).
 - **Timestamps** ISO-8601 / RFC-3339. **IDs** UUID v7 strings.
-- **Errors are currently flat:** `{"error": "machine_readable_or_message"}`.
+- **Errors are currently flat:** `{"error": "machine_readable_or_message"}`,
+  with `required` on scope refusals and `rejected` on mint refusals (§4.1/§5).
   The spec declares a target `ErrorEnvelope`
   (`{"error":{"code","message","details"}}`) but the `kasirmu-api` handlers all
   emit the flat form today — treat the flat string as the live contract and
   match on the stable codes seen in §4.3/§5.2.
-- **No pagination yet.** List endpoints return flat arrays. The
-  `limit`/`offset`/`sort`/`q` parameters and `PaginatedResponse` envelope in
-  the OpenAPI components are forward-declared, not wired.
+- **Pagination is keyset, per endpoint.** `GET /api/v1/sales` and
+  `GET /api/v1/refunds` take `since`/`until` as `[since, until)` (sales on
+  `updated_at`, refunds on `created_at`), `limit` (default 100, clamped
+  `1..=500`), and an opaque `after` cursor freezing `(timestamp, id)`;
+  sales also take a `status` comma-list of raw stored values (refunds
+  refuse `status`). The envelope is `{sales|refunds, has_more, next_after}`,
+  sale status is the raw stored string, and delivery is at-least-once:
+  overlap the watermark and upsert by `id`. `GET /api/v1/inventory/stock`
+  lists every tenant product (inactive and untracked included) in sku
+  order with a plain last-sku `after` cursor, the same limit clamp, an
+  optional `location_id` that narrows only the per-location breakdown
+  (unknown id → empty breakdowns, not 404), and a
+  `{stock, has_more, next_after, as_of}` envelope; `stock_qty` sums all
+  locations (inactive included and flagged), falls back to the legacy
+  quantity when no location rows exist, and is `null` when untracked.
+  Products page by plain last-sku cursor too. Other list endpoints still
+  return flat arrays; the `PaginatedResponse` component is forward-declared,
+  not wired.
 - **CORS** is an allowlist (`OZ_CORS_ORIGINS`; defaults to the website +
   Tauri origins). Empty ⇒ deny all cross-origin; `"*"` ⇒ dev opt-in.
 - **Security headers** on every response: `nosniff`, `X-Frame-Options: DENY`,
@@ -578,7 +622,7 @@ Documented so scripts don't build on sand:
    (see §2.2). API writes are audited into the served store's
    `audit_log`. Loopback-only: LAN exposure would need the
    `lan_server` PSK pattern first (§2.1).
-2. **Reserved tags without paths** — Inventory/Orders/Reports/Customers/
+2. **Reserved tags without paths** — Orders/Reports/Customers/
    Notifications/Analytics appear in the spec's tag list but declare no
    operations.
 3. **Webhook v1 limits** (cloud, §7.4) — events fire on the sync-push

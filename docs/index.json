@@ -2635,7 +2635,7 @@
    "path": "docs/decisions/2026-12-29-adr87-local-api-scoped-integration-surface.md",
    "class": "claims",
    "title": "ADR-87: The local API becomes a scoped integration surface",
-   "lines": 230,
+   "lines": 246,
    "headings": [
     "ADR-87: The local API becomes a scoped integration surface",
     "1. Context",
@@ -2645,7 +2645,7 @@
     "5. Consequences",
     "6. Slice sequence"
    ],
-   "keywords": "admin both cloud crates credential daily existing grantable image images install inventory kasirmu list mint never opname permissions post preset push refund refunds retur route routes sales scope sinkronisasi src stock stok store sync tenant terminal tokens toko v1"
+   "keywords": "admin both cloud crates credential daily grantable image images install inventory kasirmu list mint never opname permissions post preset push refund refunds retur routes sales scope sinkronisasi src status stock stok store sync tenant terminal tokens toko v1 view"
   },
   {
    "path": "docs/decisions/README.md",
@@ -2715,7 +2715,7 @@
    "path": "docs/guides/developer/EXTENDING.md",
    "class": "claims",
    "title": "Extending kasir.mu — Scripting & Integration Guide",
-   "lines": 626,
+   "lines": 670,
    "headings": [
     "Extending kasir.mu — Scripting & Integration Guide",
     "1. Which surface do I use?",
@@ -2744,7 +2744,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "against amount amplop any app audit auth both cannot cashier crates created default delivery desktop dev dispute envelope events every exchange full http invalid inventory json kasirmu list live memos money never openapi opname partial payment pembayaran penjualan plan pos post products produk push rates reference refund register retur returns revision router row sales scope scripts secret served settings settlement signed sinkronisasi square src state status stok store sync table tauri tenant toko topology v1 v7 valid without",
+   "keywords": "adr against amount amplop app audit auth both cannot cashier crates created default delivery desktop dev dispute envelope events every exchange full http images invalid inventory json kasirmu legacy limit list live memos missing never openapi opname payment pembayaran penjualan plan pos post products produk push rates reference refund register retur returns revision router row sales scope scoped scripts secret served settings signed sinkronisasi src status stok store sync table tauri tenant toko topology v1 v7 view",
    "audited": "2026-12-09"
   },
   {
