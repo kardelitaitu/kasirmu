@@ -692,9 +692,42 @@ async fn pg_integration_email_loop_reads_postgres() {
         .expect("already-sent tenant must short-circuit before SMTP");
 
     // A tenant with no scoped or bare config is skipped, not errored.
+    // The bare SMTP/schedule rows seeded above are every tenant's
+    // effective config via bare-key fallback, so they must go first:
+    // with them present this call inherited the enabled 08:00 UTC
+    // schedule and attempted a real SMTP send inside the scheduler's
+    // 2-minute window (the 2026-12-29 Coverage Floors failure).
+    {
+        let client = pool.get().await.unwrap();
+        for key in [SMTP_CONFIG_SETTINGS_KEY, REPORT_SCHEDULE_SETTINGS_KEY] {
+            client
+                .execute("DELETE FROM settings WHERE key = $1", &[&key])
+                .await
+                .unwrap();
+        }
+    }
+    assert!(
+        get_smtp_config_pg(&pool, "no-such-tenant")
+            .await
+            .unwrap()
+            .is_none(),
+        "an unconfigured tenant must resolve no SMTP config"
+    );
+    assert!(
+        get_report_schedule_pg(&pool, "no-such-tenant")
+            .await
+            .unwrap()
+            .is_none(),
+        "an unconfigured tenant must resolve no report schedule"
+    );
     try_send_scheduled_for_tenant_pg(&pool, "no-such-tenant")
         .await
         .expect("tenant without config must be skipped cleanly");
+    assert_eq!(
+        sent_reports_count(&pool, "no-such-tenant").await,
+        0,
+        "a skipped tenant must claim no report period"
+    );
 
     // ── Cleanup ────────────────────────────────────────────────────
     // The throwaway database is dropped wholesale; row-level deletes are

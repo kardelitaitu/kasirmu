@@ -379,3 +379,135 @@ fn percentage_partition_smoke() {
         assert_eq!(taken + left, 100, "pct {pct}: {taken} + {left}");
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Split-refund allocation conservation: however a sale line's
+    /// booked value is claimed across a sequence of partial refunds
+    /// (cumulative refunded qty never exceeding the sold qty, the
+    /// gate both callers enforce), claiming up to
+    /// `refund_line_claim_ceiling` each time can never book more
+    /// than `booked + 1` in total. The single minor unit of
+    /// tolerance belongs to the whole sequence: a per-refund-only
+    /// ceiling lets ten one-unit refunds of a 10-over-10 line book
+    /// 20, which is the money-creation shape this pins shut.
+    /// A negative booked value (legacy/corrupt row) conserves
+    /// against zero, so its sequence cap is the bare tolerance.
+    #[test]
+    fn refund_claim_sequence_conserves_booked_value(
+        // Small booked values and greedy claims are where a
+        // per-refund tolerance harvests the most, so the strategy
+        // is weighted there rather than spread over large amounts
+        // whose pro-rata share dwarfs the tolerance.
+        booked in prop_oneof![
+            3 => -100_i64..=200,
+            1 => -1_000_i64..=1_000_000,
+        ],
+        sold_qty in 1_i64..=50,
+        splits in prop::collection::vec(
+            (1_i64..=5, prop_oneof![3 => Just(100_i64), 1 => 0_i64..=100]),
+            0..=16,
+        ),
+    ) {
+        let cap = i128::from(booked.max(0)) + 1;
+        let mut refunded_qty: i64 = 0;
+        let mut prior_claimed: i64 = 0;
+        for (qty, claim_pct) in splits {
+            if refunded_qty + qty > sold_qty {
+                continue;
+            }
+            refunded_qty += qty;
+            let ceiling =
+                refund_line_claim_ceiling(booked, sold_qty, qty, prior_claimed);
+            // Callers refuse claims above `ceiling.max(0)`; claiming
+            // any fraction of that bound (100 = greedy worst case)
+            // must keep the running total inside the sequence cap.
+            let claim = ceiling.max(0) * i128::from(claim_pct) / 100;
+            prop_assert!(claim >= 0, "claim never negative: {claim}");
+            prior_claimed += i64::try_from(claim).unwrap();
+            prop_assert!(
+                i128::from(prior_claimed) <= cap,
+                "cumulative {prior_claimed} exceeds booked+1 cap {cap} \
+                 (booked {booked}, sold {sold_qty})"
+            );
+        }
+    }
+
+    /// Both ceiling arms bind exactly, and neither can be exceeded:
+    /// the ceiling is the tighter of the per-refund pro-rata share
+    /// plus one and the cumulative remainder, it never rises as
+    /// prior claims grow, and it falls by at most the prior growth.
+    /// A full-quantity first refund is allowed exactly `booked + 1`
+    /// — the legitimate booked value plus the one tolerance unit,
+    /// never two.
+    #[test]
+    fn refund_claim_ceiling_arms_bind_exactly(
+        booked in 0_i64..=1_000_000,
+        sold_qty in 1_i64..=50,
+        refund_qty in 1_i64..=50,
+        prior in 0_i64..=1_100_000,
+        prior_growth in 0_i64..=10_000,
+    ) {
+        prop_assume!(refund_qty <= sold_qty);
+        let ceiling = refund_line_claim_ceiling(booked, sold_qty, refund_qty, prior);
+        let per_refund =
+            i128::from(booked) * i128::from(refund_qty) / i128::from(sold_qty) + 1;
+        let cumulative = i128::from(booked) + 1 - i128::from(prior);
+        prop_assert_eq!(ceiling, per_refund.min(cumulative), "tighter arm wins");
+        prop_assert!(ceiling <= per_refund, "per-refund arm: {ceiling} > {per_refund}");
+        prop_assert!(ceiling <= cumulative, "cumulative arm: {ceiling} > {cumulative}");
+
+        let later = refund_line_claim_ceiling(
+            booked,
+            sold_qty,
+            refund_qty,
+            prior + prior_growth,
+        );
+        prop_assert!(later <= ceiling, "ceiling never rises with prior claims");
+        prop_assert!(
+            later >= ceiling - i128::from(prior_growth),
+            "ceiling falls by at most the prior growth"
+        );
+
+        let full = refund_line_claim_ceiling(booked, sold_qty, sold_qty, 0);
+        prop_assert_eq!(full, i128::from(booked) + 1, "full refund: booked + 1 exactly");
+    }
+
+    /// Exhausted or corrupt inputs refuse positive claims instead of
+    /// minting them: once prior claims reach the sequence cap the
+    /// ceiling is non-positive (callers compare against
+    /// `ceiling.max(0)`, so only a zero claim passes), and the
+    /// `i64` extremes neither panic nor wrap — `i64::MAX` booked
+    /// ceilings at `MAX + 1` in `i128`, `i64::MIN` booked conserves
+    /// against zero like any negative booked value.
+    #[test]
+    fn refund_claim_ceiling_exhaustion_and_extremes(
+        booked in -1_000_i64..=1_000_000,
+        sold_qty in 1_i64..=50,
+        refund_qty in 1_i64..=50,
+        excess in 0_i64..=10_000,
+    ) {
+        prop_assume!(refund_qty <= sold_qty);
+        let cap = booked.max(0) + 1;
+        let exhausted =
+            refund_line_claim_ceiling(booked, sold_qty, refund_qty, cap + excess);
+        prop_assert!(exhausted <= 0, "exhausted ceiling must refuse: {exhausted}");
+        prop_assert_eq!(exhausted.max(0), 0, "no positive claim past the cap");
+
+        prop_assert_eq!(
+            refund_line_claim_ceiling(i64::MAX, 1, 1, 0),
+            i128::from(i64::MAX) + 1,
+            "MAX booked ceilings at MAX + 1 without wrapping"
+        );
+        prop_assert_eq!(
+            refund_line_claim_ceiling(i64::MIN, 1, 1, 0),
+            1,
+            "MIN booked conserves against zero"
+        );
+        prop_assert!(
+            refund_line_claim_ceiling(i64::MAX, i64::MAX, i64::MAX, i64::MAX) <= 1,
+            "extreme prior claims leave at most the tolerance"
+        );
+    }
+}

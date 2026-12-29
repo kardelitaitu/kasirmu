@@ -514,25 +514,17 @@ impl Store<'_> {
                   OR (location_id IS NULL AND legal_entity_id = ?2)
                   OR (location_id IS NULL AND legal_entity_id IS NULL) )",
         )?;
-        let candidates = stmt
-            .query_map(params![location_id, legal_entity_id], |row| {
-                Ok(TaxRateCandidate {
-                    rate: TaxRate {
-                        id: row.get("id")?,
-                        name: row.get("name")?,
-                        rate_bps: row.get("rate_bps")?,
-                        is_default: row.get("is_default")?,
-                        is_inclusive: row.get("is_inclusive")?,
-                        created_at: row.get("created_at")?,
-                        updated_at: row.get("updated_at")?,
-                    },
-                    legal_entity_id: row.get("legal_entity_id")?,
-                    location_id: row.get("location_id")?,
-                    effective_from: row.get("effective_from")?,
-                    effective_to: row.get("effective_to")?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = stmt.query(params![location_id, legal_entity_id])?;
+        let mut candidates = Vec::new();
+        while let Some(row) = rows.next()? {
+            candidates.push(TaxRateCandidate {
+                rate: super::rates::tax_rate_from_row(row)?,
+                legal_entity_id: row.get("legal_entity_id")?,
+                location_id: row.get("location_id")?,
+                effective_from: row.get("effective_from")?,
+                effective_to: row.get("effective_to")?,
+            });
+        }
 
         for tier in [
             ScopeTier::Location,

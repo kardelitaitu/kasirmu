@@ -35,6 +35,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::exact_stored_is_active as exact;
 use super::staff::{TRASH_RETENTION_DAYS, TrashedRole};
 
 use crate::error::CoreError;
@@ -513,25 +514,26 @@ impl Store<'_> {
              LIMIT ?2"
         ))?;
         let rows = stmt.query_map(params![role_id, bounded], |row| {
-            Ok(RoleHolder {
-                user_id: row.get(0)?,
-                username: row.get(1)?,
-                display_name: row.get(2)?,
-                is_active: row.get(3)?,
-                has_assignment: row.get(4)?,
-                scope_mode: row.get(5)?,
-                scope_type: row.get(6)?,
-                scope_id: row.get(7)?,
-                branch_scope: row.get(8)?,
-                workspace_scope: row.get(9)?,
-                branch_count: row.get(10)?,
-                workspace_count: row.get(11)?,
-            })
+            let is_active: i64 = row.get(3)?;
+            Ok((
+                RoleHolder {
+                    user_id: row.get(0)?,
+                    username: row.get(1)?,
+                    display_name: row.get(2)?,
+                    is_active: is_active == 1,
+                    has_assignment: row.get(4)?,
+                    scope_mode: row.get(5)?,
+                    scope_type: row.get(6)?,
+                    scope_id: row.get(7)?,
+                    branch_scope: row.get(8)?,
+                    workspace_scope: row.get(9)?,
+                    branch_count: row.get(10)?,
+                    workspace_count: row.get(11)?,
+                },
+                is_active,
+            ))
         })?;
-        let mut holders = Vec::new();
-        for row in rows {
-            holders.push(row?);
-        }
+        let holders = rows.map(|r| exact(r?)).collect::<Result<Vec<_>, _>>()?;
         Ok((holders, total))
     }
 

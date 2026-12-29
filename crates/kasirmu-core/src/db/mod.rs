@@ -53,7 +53,6 @@ use std::sync::Arc;
 use crate::Money;
 use crate::cache::Cache;
 use crate::error::CoreError;
-use crate::money::Currency;
 
 /// Audit log queries (read / write).
 pub mod analytics;
@@ -661,11 +660,30 @@ pub(crate) fn row_currency(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::C
     })
 }
 
-/// Build a [`crate::Product`] from a `rusqlite::Row`. All `products` columns
-/// must be present in the result set.
-pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<crate::Product> {
+/// Exact booleans only: no schema CHECK on `is_active`, so a stored value
+/// outside {0, 1} is legacy/imported/mirrored material — refuse it here
+/// instead of reporting a 2 / -1 row as active and sellable.
+pub(crate) fn exact_bool(field: &'static str, value: i64) -> Result<bool, CoreError> {
+    let message = format!("0 or 1, got {value}");
+    matches!(value, 0 | 1)
+        .then_some(value == 1)
+        .ok_or(CoreError::Validation { field, message })
+}
+
+pub(crate) fn exact_stored_is_active<T>((value, is_active): (T, i64)) -> Result<T, CoreError> {
+    exact_bool("is_active", is_active).map(|_| value)
+}
+
+/// Both product booleans exact, like checkout's `track_serial` lookups.
+pub(crate) fn exact_stored_product<T>((v, a, t): (T, i64, i64)) -> Result<T, CoreError> {
+    exact_bool("track_serial", t)?;
+    exact_stored_is_active((v, a))
+}
+
+/// Build a [`crate::Product`] plus raw `is_active`/`track_serial` for
+/// [`exact_stored_product`]; all `products` columns must be present.
+pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<(crate::Product, i64, i64)> {
     let sku_str: String = row.get("sku")?;
-    let cur_str: String = row.get("currency")?;
     let barcode_raw: Option<String> = row.get("barcode")?;
     // Use Option<String> for nullable column — reads NULL as None
     // rather than swallowing errors via .ok().
@@ -679,35 +697,24 @@ pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<crate::Pro
         &sku_str,
         "db::row_to_product",
     );
-    Ok(crate::Product {
+    let (is_active, track_serial): (i64, i64) = (row.get("is_active")?, row.get("track_serial")?);
+    let product = crate::Product {
         id: row.get("id")?,
         sku: crate::Sku::new(sku_str),
         name: row.get("name")?,
         price: Money {
             minor_units: row.get("price_minor")?,
-            currency: cur_str.parse::<Currency>().map_err(|e| {
-                rusqlite::Error::ToSqlConversionFailure(
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
-                )
-            })?,
+            currency: row_currency(row)?,
         },
         category_id: row.get("category_id")?,
         barcode: barcode_raw.and_then(|s| foundation::Barcode::new(&s).ok()),
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
         price_updated_at: row.get("price_updated_at")?,
-        // Every column the `products` table declares NOT NULL ... DEFAULT is read
-        // with `?`, not `unwrap_or`. rusqlite maps NULL to `None` for an
-        // `Option<T>` target and to the target's own type otherwise, so the
-        // `.unwrap_or(..)` forms bought nothing for a NULL — they only ever
-        // fired on a real error (a missing column, a type mismatch, a corrupt
-        // page) and replaced it with a plausible default. That is the worst
-        // shape in this family: `row_to_product` maps EVERY product in every
-        // listing, so one bad read would have produced a product silently
-        // carrying `cost_minor: 0` or `is_active: false` rather than an error.
-        // The nullable TEXT columns likewise need no help — `Option<String>`
-        // already reads NULL as `None`, which the comment above already says.
-        track_serial: row.get::<_, i64>("track_serial")? != 0,
+        // NOT NULL ... DEFAULT columns read with `?`, never `unwrap_or`:
+        // a default only ever fired on a real read error and invented a
+        // plausible product (cost 0, inactive) for every listing.
+        track_serial: track_serial == 1,
         product_type,
         version: row.get("version")?,
         cost_minor: row.get("cost_minor")?,
@@ -715,10 +722,11 @@ pub(crate) fn row_to_product(row: &rusqlite::Row) -> rusqlite::Result<crate::Pro
         rack_location: row.get("rack_location")?,
         notes: row.get("notes")?,
         unit: row.get("unit")?,
-        is_active: row.get::<_, i64>("is_active")? != 0,
+        is_active: is_active == 1,
         default_supplier_id: row.get("default_supplier_id")?,
         image_hash: row.get("image_hash")?,
-    })
+    };
+    Ok((product, is_active, track_serial))
 }
 
 #[cfg(test)]

@@ -30,6 +30,19 @@ pub struct TaxRepository<'a> {
     ns: NamespacedStore<'a>,
 }
 
+/// Project a stored boolean column exactly: only 0/1 are booleans.
+/// Anything else (no schema CHECK stops a corrupt or foreign writer
+/// storing 2/-1) refuses instead of projecting as true via `!= 0` —
+/// `is_inclusive` decides whether tax is extracted from or added to
+/// the price, so a silent true would reprice sales.
+fn exact_bool(field: &'static str, value: i64) -> Result<bool, TaxError> {
+    match value {
+        0 => Ok(false),
+        1 => Ok(true),
+        bad => Err(TaxError::validation(field, format!("0 or 1, got {bad}"))),
+    }
+}
+
 impl<'a> TaxRepository<'a> {
     /// Create a new `TaxRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -50,17 +63,17 @@ impl<'a> TaxRepository<'a> {
     /// contract test `modules/tax/tests/boundary_contract.rs` pins this
     /// parity.
     pub fn get_tax_rate(&self, id: &str) -> Result<Option<TaxRate>, TaxError> {
-        let rows = self.ns.own().query(
+        let rows = self.ns.own().query_try(
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at
              FROM tax_rates WHERE id = ?1 AND is_active = 1",
             rusqlite::params![id],
-            |row| {
+            |row| -> Result<TaxRate, TaxError> {
                 Ok(TaxRate {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     rate_bps: row.get(2)?,
-                    is_default: row.get::<_, i64>(3)? != 0,
-                    is_inclusive: row.get::<_, i64>(4)? != 0,
+                    is_default: exact_bool("is_default", row.get(3)?)?,
+                    is_inclusive: exact_bool("is_inclusive", row.get(4)?)?,
                     created_at: row.get(5)?,
                     updated_at: row.get(6)?,
                 })
@@ -77,17 +90,17 @@ impl<'a> TaxRepository<'a> {
     /// boundary only ever see assignable rates. The cross-layer contract
     /// test `modules/tax/tests/boundary_contract.rs` pins this parity.
     pub fn list_tax_rates(&self) -> Result<Vec<TaxRate>, TaxError> {
-        let rows = self.ns.own().query(
+        let rows = self.ns.own().query_try(
             "SELECT id, name, rate_bps, is_default, is_inclusive, created_at, updated_at
              FROM tax_rates WHERE is_active = 1 ORDER BY name",
             [],
-            |row| {
+            |row| -> Result<TaxRate, TaxError> {
                 Ok(TaxRate {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     rate_bps: row.get(2)?,
-                    is_default: row.get::<_, i64>(3)? != 0,
-                    is_inclusive: row.get::<_, i64>(4)? != 0,
+                    is_default: exact_bool("is_default", row.get(3)?)?,
+                    is_inclusive: exact_bool("is_inclusive", row.get(4)?)?,
                     created_at: row.get(5)?,
                     updated_at: row.get(6)?,
                 })

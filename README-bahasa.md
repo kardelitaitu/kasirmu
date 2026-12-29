@@ -106,7 +106,7 @@ tidak pernah terhalang.
 ## Teknis
 
 <p align="center">
-  <img src="./assets/engineering-stack.svg" width="920" alt="Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 13.000+ tes, batas cakupan, dan gate CI">
+  <img src="./assets/engineering-stack.svg" width="920" alt="Stack teknis: shell Tauri v2, React + TypeScript, inti Rust, SQLite di perangkat, sinkronisasi PostgreSQL — dijaga 18.000+ tes, batas cakupan, dan gate CI">
 </p>
 
 Inti native Rust dan shell Tauri v2, frontend React/TypeScript, SQLite di
@@ -115,9 +115,11 @@ lisensi Go. Detail arsitektur, perintah, dan angka terverifikasi ada di
 [`README-technical.md`](./README-technical.md) dan
 [`docs/architecture/`](./docs/architecture/) (Bahasa Inggris).
 
-- **13.000+ fungsi tes Rust** dan **900+ berkas tes frontend**, dengan batas
-  bawah cakupan per-crate yang ditegakkan di CI
-  ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json)).
+- **18.000+ fungsi tes Rust** dan **1.000+ berkas tes frontend**, dengan
+  batas bawah cakupan yang ditegakkan di CI: per-crate untuk Rust
+  ([`scripts/coverage-floors.json`](./scripts/coverage-floors.json)) dan
+  per-berkas (95%) serta total (96%) untuk server lisensi Go
+  ([`scripts/go-coverage-floors.json`](./scripts/go-coverage-floors.json)).
 - **Mesin aturan Lua** untuk harga, happy hour, dan pajak lokal, dimuat
   saat aplikasi dimulai dari `plugins/`; perubahan berkas ditolak hingga
   aplikasi dimulai ulang, tidak pernah diterapkan langsung.

@@ -256,6 +256,32 @@ fn event_station_scope_only_matches_kds_lines() {
 }
 
 #[test]
+fn whitespace_prefixed_kds_line_keeps_its_station_scope() {
+    // Twin parity with `LanEvent::parse` (client.rs), which trims the
+    // wire line before the tag-prefix check: a whitespace-prefixed
+    // scoped KDS line is still received as a typed KDS event, so the
+    // delivery filter must read the same scope instead of failing
+    // open to every station.
+    let scoped = scoped_line(&["grill"]);
+    for padded in [format!(" {scoped}"), format!("\t{scoped} \r")] {
+        assert_eq!(
+            event_station_scope(&padded),
+            Some(vec!["grill".to_string()]),
+            "padded line {padded:?} lost its station scope"
+        );
+        assert!(should_deliver(Some(&grill_sub()), &padded));
+        let fry_only = PeerSubscription {
+            device_id: Some("kds-fry".into()),
+            station_ids: vec!["fry".into()],
+        };
+        assert!(
+            !should_deliver(Some(&fry_only), &padded),
+            "padded grill ticket must not reach the fry station"
+        );
+    }
+}
+
+#[test]
 fn unparsable_kds_line_fails_open() {
     // Correct prefix, broken JSON: the predicate must return None so the
     // caller delivers (fail-open) rather than silently dropping.

@@ -425,6 +425,178 @@ fn line_bump_with_blank_or_unknown_scope_moves_nothing() {
     assert_eq!(line_status(&db), "pending");
 }
 
+fn ready_event(kds_order_id: &str) -> crate::lan_server::KdsSyncEvent {
+    crate::lan_server::KdsSyncEvent::OrderReady(crate::lan_server::KdsOrderReady {
+        kds_order_id: kds_order_id.to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        stations: Vec::new(),
+        display_number: Some(7),
+        ready_at: Some("2026-12-28T09:20:00Z".to_string()),
+        bumped_by: None,
+        occurred_at: "2026-12-28T09:20:00Z".to_string(),
+    })
+}
+
+#[test]
+fn order_ready_marks_a_preparing_ticket_ready() {
+    // The OrderReady arm is the one uplink arm with no desktop pin:
+    // bump and recall are covered above, so a regression here (wrong
+    // target status, dropped arm) would strand every peer-readied
+    // ticket in preparing on this board with no test noticing.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    db.execute_batch("UPDATE kds_orders SET status = 'preparing';")
+        .unwrap();
+    apply_uplink_kds_event(&db, &ready_event("kds-line-recall"));
+    assert_eq!(ticket_status(&db), "ready");
+    // A replayed ready (peer reconnect re-sending its last event) is
+    // absorbed by the forward-only machine, not an error or a reset.
+    apply_uplink_kds_event(&db, &ready_event("kds-line-recall"));
+    assert_eq!(ticket_status(&db), "ready");
+}
+
+#[test]
+fn order_ready_does_not_unserve_a_served_ticket() {
+    // A late or replayed ready arriving after the ticket was served
+    // must not pull it back to the pass: served is terminal for the
+    // forward machine, and only an explicit recall may reopen it.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &ready_event("kds-line-recall"));
+    assert_eq!(ticket_status(&db), "served");
+}
+
+#[test]
+fn order_ready_for_an_unknown_ticket_creates_and_moves_nothing() {
+    // A ready naming a ticket this board never ingested (another
+    // store's ticket, a pruned row) must not fabricate a row or move
+    // an unrelated ticket; the arm absorbs the refusal.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    db.execute_batch("UPDATE kds_orders SET status = 'preparing';")
+        .unwrap();
+    apply_uplink_kds_event(&db, &ready_event("kds-ghost"));
+    assert_eq!(ticket_status(&db), "preparing");
+    assert!(
+        kasirmu_core::db::Store::new(&db)
+            .get_kds_order("kds-ghost")
+            .unwrap()
+            .is_none(),
+        "a ready for an unknown ticket must not create it"
+    );
+}
+
+fn placed_event(kds_order_id: &str) -> crate::lan_server::KdsSyncEvent {
+    // A placed payload that disagrees with the seeded ticket on every
+    // field it carries (display number, dish, qty, priority): if the
+    // desktop arm ever ingested it, the assertions below would see it.
+    crate::lan_server::KdsSyncEvent::OrderPlaced(crate::lan_server::KdsOrderPlaced {
+        kds_order_id: kds_order_id.to_string(),
+        sale_id: "sale-line-recall".to_string(),
+        store_id: None,
+        stations: vec!["grill".to_string()],
+        display_number: Some(99),
+        table_number: Some("T9".to_string()),
+        ticket_prefix: String::default(),
+        items: vec![kasirmu_core::kds::KdsLineItem {
+            id: "kds-line-recall-line".to_string(),
+            kds_order_id: kds_order_id.to_string(),
+            sku: "SOUP".to_string(),
+            display_name: "Soup".to_string(),
+            qty: 3,
+            course: None,
+            modifiers: Vec::new(),
+            line_position: 0,
+            item_status: "pending".to_string(),
+            started_at: None,
+            ready_at: None,
+            served_at: None,
+            created_at: "2026-12-28T09:00:00Z".to_string(),
+        }],
+        notes: "echo".to_string(),
+        priority: true,
+        occurred_at: "2026-12-28T09:00:00Z".to_string(),
+    })
+}
+
+#[test]
+fn order_placed_echo_never_resets_or_overwrites_the_local_ticket() {
+    // The desktop is the ticket origin: its own OrderPlaced comes back
+    // over the uplink (peer rebroadcast, reconnect replay) and the arm
+    // is a deliberate no-op, with the queue snapshot rebuilt from the
+    // local database instead. Ingesting the echo the way the mobile
+    // twin does would reset a worked ticket to pending and overwrite
+    // its lines with the payload's frozen copy, at every status.
+    for status in ["pending", "preparing", "ready", "served"] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        db.execute(
+            "UPDATE kds_orders SET status = ?1 WHERE id = 'kds-line-recall'",
+            [status],
+        )
+        .unwrap();
+        apply_uplink_kds_event(&db, &placed_event("kds-line-recall"));
+        // Replay is absorbed the same way.
+        apply_uplink_kds_event(&db, &placed_event("kds-line-recall"));
+        let ticket = kasirmu_core::db::Store::new(&db)
+            .get_kds_order("kds-line-recall")
+            .unwrap()
+            .expect("seeded ticket");
+        assert_eq!(ticket.status, status, "placed echo moved a {status} ticket");
+        assert_eq!(ticket.items_summary, "Steak", "{status}");
+        assert_eq!(ticket.item_count, 1, "{status}");
+        assert_eq!(ticket.display_number, Some(7), "{status}");
+        assert!(!ticket.priority, "{status}");
+        let line = kasirmu_core::db::Store::new(&db)
+            .get_kds_order_lines("kds-line-recall")
+            .unwrap()
+            .pop()
+            .expect("seeded line");
+        assert_eq!(line.display_name, "Steak", "{status}");
+        assert_eq!(line.qty, 1, "{status}");
+        assert_eq!(line.item_status, "served", "{status}");
+    }
+}
+
+#[test]
+fn order_placed_for_an_unknown_ticket_creates_nothing() {
+    // A placed naming a ticket this desktop never originated (another
+    // store's ticket rebroadcast over the LAN) must not fabricate a
+    // local row from the wire payload, nor disturb a local ticket.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_line(&db);
+    apply_uplink_kds_event(&db, &placed_event("kds-ghost"));
+    assert!(
+        kasirmu_core::db::Store::new(&db)
+            .get_kds_order("kds-ghost")
+            .unwrap()
+            .is_none(),
+        "a placed for an unknown ticket must not create it on the desktop"
+    );
+    assert_eq!(ticket_status(&db), "pending");
+    assert_eq!(line_status(&db), "pending");
+}
+
+#[test]
+fn stale_order_ready_after_a_recall_re_readies_the_ticket_hazard() {
+    // HAZARD PIN, not desired behaviour: the OrderReady arm ignores
+    // `occurred_at`, so a ready generated before a recall but delivered
+    // after it (offline peer replaying on reconnect) moves the recalled
+    // ticket straight back to ready, undoing the operator's recall.
+    // The honest fix is a shared core stamp guard mirroring
+    // `apply_remote_kds_recall_at` for the forward arm, so both LAN
+    // twins refuse stale readies the same way; a desktop-only guard
+    // would diverge them. When that lands, flip this assertion to
+    // "preparing" and drop the hazard name.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    apply_uplink_kds_event(&db, &recalled_event(None));
+    assert_eq!(ticket_status(&db), "preparing");
+    // ready_event occurred at 09:20, before the 10:00 recall above.
+    apply_uplink_kds_event(&db, &ready_event("kds-line-recall"));
+    assert_eq!(ticket_status(&db), "ready");
+}
+
 fn cached_ticket() -> crate::lan_server::KdsQueueTicket {
     let db = kasirmu_core::migrations::fresh_db();
     seed_served_ticket(&db);

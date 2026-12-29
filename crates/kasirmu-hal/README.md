@@ -89,6 +89,7 @@ All printer drivers share a single ESC/POS module at `drivers::escpos`:
 - `escpos::CUT_FULL` / `CUT_PARTIAL` — cut command bytes
 - `escpos::ALIGN_CENTER`, `BOLD_ON`, `BOLD_OFF` — formatting constants
 - Receipt formatting lives in `drivers::receipt`: `format_sales_receipt()` builds a full ESC/POS buffer from structured `SalesReceipt` + `ReceiptConfig` data.
+- `drivers::receipt::format_kasbon_settlement_slip()` builds the Kasbon settlement slip the same way. On both slips the date/`#number` line is padded so the number ends exactly on the paper margin (32 cells on Narrow, 48 on Standard) when it fits; the gap saturates at zero when date and number together exceed the width.
 
 ## Registry
 

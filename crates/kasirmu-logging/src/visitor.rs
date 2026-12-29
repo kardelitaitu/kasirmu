@@ -38,10 +38,19 @@ pub struct MessageVisitor<'a>(
 /// is accepted deliberately: redacting a count is a cosmetic loss,
 /// printing a token is a leak, and the segment rule stays predictable.
 /// (`shipping` does not match: segments, not substrings.)
+///
+/// An `api`/`private` segment followed by a `key` segment also
+/// redacts, wherever the pair sits: `apiKey`, `api_key_enc` (a real
+/// field name in this repo), `my_private_key` and `private_key_id`
+/// are the same credential as the exact `api_key`/`private_key`
+/// spellings. Acronym-led camelCase segments at the acronym's end
+/// (`APIToken` is `API` + `Token`, `PINCode` is `PIN` + `Code`), and
+/// a numbered field (`password1`) matches its unnumbered segment.
 fn is_credential_field(name: &str) -> bool {
     const SEGMENTS: &[&str] = &[
         "password",
         "passwd",
+        "passphrase",
         "secret",
         "token",
         "apikey",
@@ -50,32 +59,46 @@ fn is_credential_field(name: &str) -> bool {
         "credentials",
         "pin",
     ];
-    // Split on `_` and on a lowercase/digit -> uppercase hump, so the
-    // camelCase spellings JSON APIs use segment like the snake_case
-    // ones: `accessToken` is `access` + `Token`, not one unknown word
-    // that slips past the list above.
+    // Split on `_`/`-`/`.` and on camelCase humps, so the camelCase
+    // spellings JSON APIs use segment like the snake_case ones:
+    // `accessToken` is `access` + `Token`, not one unknown word that
+    // slips past the list above. An uppercase run ending in a
+    // lowercase letter splits before its last uppercase letter, so
+    // `APIToken` is `API` + `Token` rather than one unknown word.
+    let chars: Vec<char> = name.chars().collect();
     let mut segment = String::new();
     let mut segments: Vec<String> = Vec::new();
-    let mut previous_was_lower_or_digit = false;
-    for ch in name.chars() {
-        if ch == '_' {
-            segments.push(std::mem::take(&mut segment));
-            previous_was_lower_or_digit = false;
-        } else {
-            if ch.is_ascii_uppercase() && previous_was_lower_or_digit {
-                segments.push(std::mem::take(&mut segment));
-            }
-            segment.push(ch.to_ascii_lowercase());
-            previous_was_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+    for (index, &ch) in chars.iter().enumerate() {
+        if ch == '_' || ch == '-' || ch == '.' {
+            let completed = std::mem::take(&mut segment);
+            segments.push(completed);
+            continue;
         }
+        let previous = index.checked_sub(1).map(|prev| chars[prev]);
+        let next = chars.get(index + 1).copied();
+        let hump = ch.is_ascii_uppercase()
+            && previous.is_some_and(|prev| prev.is_ascii_lowercase() || prev.is_ascii_digit());
+        let acronym_end = ch.is_ascii_uppercase()
+            && previous.is_some_and(|prev| prev.is_ascii_uppercase())
+            && next.is_some_and(|next| next.is_ascii_lowercase());
+        if (hump || acronym_end) && !segment.is_empty() {
+            let completed = std::mem::take(&mut segment);
+            segments.push(completed);
+        }
+        segment.push(ch.to_ascii_lowercase());
     }
     segments.push(segment);
+    // A numbered credential field (`password1`) is still a credential;
+    // trailing digits are not part of the segment's identity.
+    fn unnumbered(segment: &str) -> &str {
+        segment.trim_end_matches(|c: char| c.is_ascii_digit())
+    }
     segments
         .iter()
-        .any(|segment| SEGMENTS.contains(&segment.as_str()))
-        || name.eq_ignore_ascii_case("api_key")
-        || name.eq_ignore_ascii_case("private_key")
-        || name.eq_ignore_ascii_case("privateKey")
+        .any(|segment| SEGMENTS.contains(&unnumbered(segment)))
+        || segments
+            .windows(2)
+            .any(|pair| (pair[0] == "api" || pair[0] == "private") && unnumbered(&pair[1]) == "key")
 }
 
 /// Append `value` with control characters escaped (`\n`, `\r`, `\t`,

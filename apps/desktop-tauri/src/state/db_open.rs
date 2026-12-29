@@ -166,3 +166,7 @@ pub(crate) fn sqlite_header_uses_wal(path: &std::path::Path) -> bool {
     }
     header[18] == 2 && header[19] == 2
 }
+
+#[cfg(test)]
+#[path = "db_open_tests.rs"]
+mod tests;

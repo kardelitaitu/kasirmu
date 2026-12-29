@@ -343,3 +343,64 @@ fn duplicate_config_keys_are_refused_rather_than_last_wins() {
         )
         .expect("same key in sibling objects is legal");
 }
+
+/// Stored `is_active` outside {0, 1} (no schema CHECK) must refuse on
+/// get/list, never project active: `list_active_payment_gateways` gates
+/// on `= 1`, so a 2 / -1 row read as enabled with decrypted credentials
+/// through get/list while the active door excluded it.
+#[test]
+fn non_boolean_gateway_is_active_refuses_on_get_and_list() {
+    let conn = fresh();
+    let store = Store::new(&conn);
+    store
+        .upsert_payment_gateway(
+            "default",
+            &UpsertPaymentGateway {
+                name: "midtrans".into(),
+                is_active: true,
+                config_json: r#"{"serverKey":"secret"}"#.into(),
+            },
+            "2026-10-01T10:00:00Z",
+        )
+        .unwrap();
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE payment_gateways SET is_active = ?1",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        for err in [
+            store
+                .get_payment_gateway("default", "midtrans")
+                .unwrap_err(),
+            store.list_payment_gateways("default").unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+                "stored is_active={bad} must refuse, got {err:?}"
+            );
+        }
+        assert_eq!(
+            store.list_active_payment_gateways("default").unwrap(),
+            Vec::new()
+        );
+    }
+    conn.execute("UPDATE payment_gateways SET is_active = 0", [])
+        .unwrap();
+    assert!(
+        !store
+            .get_payment_gateway("default", "midtrans")
+            .unwrap()
+            .unwrap()
+            .is_active
+    );
+    conn.execute("UPDATE payment_gateways SET is_active = 1", [])
+        .unwrap();
+    assert!(
+        store
+            .get_payment_gateway("default", "midtrans")
+            .unwrap()
+            .unwrap()
+            .is_active
+    );
+}

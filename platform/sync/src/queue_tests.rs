@@ -1493,6 +1493,74 @@ fn apply_push_conflict_far_future_server_stamp_preserves_and_quarantines() {
     );
 }
 
+/// A push-conflict server item whose `created_at` is not a producer
+/// timestamp at all must not resolve either. The far-future gate
+/// above only refuses stamps it can parse, so a garbage stamp that
+/// sorts after every real one (`zzzz...`, a month-99 spelling) won
+/// the created-at LWW fallback and marked the local row resolved
+/// behind a winner no clock ever minted — the local change was
+/// dropped without ever being pushed. An empty stamp on a
+/// version-LWW winner is the same drift one shape over: the gate
+/// sits before dispatch, whichever field would have decided.
+/// Preserve-and-quarantine, mirroring the far-future gate.
+#[test]
+fn apply_push_conflict_garbage_server_stamp_preserves_and_quarantines() {
+    for (action, local_payload, server_payload, created_at) in [
+        (
+            "sale.create",
+            r#"{"total":100}"#,
+            r#"{"total":100}"#,
+            "zzzz-not-a-timestamp",
+        ),
+        (
+            "sale.create",
+            r#"{"total":100}"#,
+            r#"{"total":100}"#,
+            "9999-99-99T99:99:99.999Z",
+        ),
+        (
+            "product.update",
+            r#"{"version":5,"name":"Local"}"#,
+            r#"{"version":99,"name":"Server"}"#,
+            "",
+        ),
+    ] {
+        let store_conn = migrations::fresh_db();
+        let store = setup_store(&store_conn);
+        let queue = SyncQueue::new();
+        let local = store.enqueue_offline(action, local_payload).unwrap();
+        let mut server_item = OfflineQueueItem::new(action, server_payload);
+        server_item.id = "server-garbage-stamp".into();
+        server_item.created_at = created_at.into();
+
+        queue
+            .apply_push_conflict(&store, &local, &server_item)
+            .unwrap();
+
+        let all = store.list_all_offline().unwrap();
+        assert_eq!(all.len(), 1, "{action} garbage stamp {created_at:?}");
+        assert_eq!(
+            all[0].status,
+            OfflineQueueStatus::Pending,
+            "{action} garbage stamp {created_at:?}: local item must stay pending"
+        );
+        assert!(
+            store
+                .is_remote_failure_dead_lettered("server-garbage-stamp")
+                .unwrap(),
+            "{action} garbage stamp {created_at:?}: server item must dead-letter"
+        );
+        let failures = store.list_remote_failures().unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].payload, server_payload);
+        assert!(
+            failures[0].last_error.contains("created_at"),
+            "the quarantine reason must name the stamp, got: {}",
+            failures[0].last_error
+        );
+    }
+}
+
 /// SYNC-CONFLICT-TENANT-GATE-01: a push-conflict server item naming a
 /// DIFFERENT tenant than the local item it conflicts with must never
 /// resolve. The pull lanes quarantine tenant mismatches, but the
@@ -5611,6 +5679,74 @@ fn a_remote_refund_line_money_above_the_sold_line_ceiling_is_refused() {
         inventory_qty(&store, "COFFEE"),
         49,
         "a refused refund must not credit stock"
+    );
+}
+
+/// Twin of the originator cumulative line-value conservation
+/// (`foundation::money::refund_line_claim_ceiling`, core split-refund
+/// fix): the +1 minor unit of rounding tolerance belongs to the whole
+/// refund sequence, not to each split. The sale line booked 1000 over
+/// 10 units, so each one-unit split may claim 101 under the per-refund
+/// pro-rata ceiling while its header total stays 100 — ten splits
+/// would book 1010 of line value against 1000 sold, and neither the
+/// cumulative header cap (1000 of 1000) nor the quantity cap (10 of
+/// 10) ever fires. The tenth split must refuse: only 92 of tolerance
+/// remains after nine claims of 101.
+#[test]
+fn split_remote_refunds_cannot_harvest_the_line_tolerance_per_split() {
+    let store_conn = migrations::fresh_db();
+    let store = setup_store(&store_conn);
+    seed_product_and_inventory(&store);
+    seed_refundable_sale(&store, "sale-split-line-value", 10);
+    deduct_one_coffee(&store);
+    let queue = SyncQueue::new();
+
+    let split_payload = |n: i64| {
+        format!(
+            concat!(
+                "{{\"id\":\"refund-split-{n}\",\"sale_id\":\"sale-split-line-value\",",
+                "\"total_minor\":100,\"currency\":\"USD\",\"reason\":\"damaged\",",
+                "\"note\":\"\",\"processed_by\":\"user-1\",",
+                "\"created_at\":\"2026-01-02T00:00:00.000Z\",\"lines\":[",
+                "{{\"id\":\"rl-split-{n}\",\"sale_line_id\":\"sl-1\",",
+                "\"sku\":\"COFFEE\",\"qty\":1,\"unit_minor\":101,",
+                "\"line_minor\":101,\"currency\":\"USD\",",
+                "\"created_at\":\"2026-01-02T00:00:00.000Z\"}}]}}"
+            ),
+            n = n
+        )
+    };
+    for n in 1..=9 {
+        let remote = OfflineQueueItem::new("refund_sale", split_payload(n));
+        queue
+            .apply_remote_atomic_full(&store, &remote)
+            .unwrap_or_else(|e| panic!("split refund {n} within tolerance must apply: {e:?}"));
+    }
+    let remote = OfflineQueueItem::new("refund_sale", split_payload(10));
+    let err = queue
+        .apply_remote_atomic_full(&store, &remote)
+        .expect_err("the tenth split harvests the tolerance again and must refuse");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.line_minor"),
+        "expected Validation on refund_line.line_minor, got {err:?}"
+    );
+    assert_eq!(refunds_row_count(&store, "refund-split-10"), 0);
+    let claimed: i64 = store
+        .conn()
+        .query_row(
+            "SELECT COALESCE(SUM(line_minor), 0) FROM refund_lines",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        claimed, 909,
+        "only the nine in-tolerance splits book line value"
+    );
+    assert_eq!(
+        inventory_qty(&store, "COFFEE"),
+        58,
+        "a refused split must not credit stock (49 after sale, +9 splits)"
     );
 }
 

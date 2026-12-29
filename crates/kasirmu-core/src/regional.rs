@@ -87,10 +87,9 @@ pub fn load_active_market_profile(
     // ── 3. Enabled payment rails (entity → location precedence) ──────────
     let mut stmt = conn
         .prepare(
-            "SELECT lpm.rail_code, lpm.scope_type
+            "SELECT lpm.rail_code, lpm.is_enabled
              FROM local_payment_methods lpm
-             WHERE lpm.is_enabled = 1
-               AND (
+             WHERE (
                  (lpm.scope_type = 'legal_entity' AND lpm.scope_id = ?1)
                  OR (lpm.scope_type = 'location'   AND lpm.scope_id = ?2)
                )
@@ -106,21 +105,21 @@ pub fn load_active_market_profile(
     // and the tender UI treats a SHORT whitelist as authoritative. Propagate
     // the error so a corrupt page/type mismatch cannot silently withhold a
     // configured tender.
-    let rails: Vec<String> = stmt
+    let rails: Vec<(String, i64)> = stmt
         .query_map(rusqlite::params![legal_entity_id, location_id], |row| {
-            row.get(0)
+            Ok((row.get(0)?, row.get(1)?))
         })
         .map_err(crate::CoreError::Db)?
-        .collect::<Result<Vec<String>, _>>()
+        .collect::<Result<Vec<(String, i64)>, _>>()
         .map_err(crate::CoreError::Db)?;
 
-    // Deduplicate while preserving location-wins-over-entity order:
-    // location rows come first (ORDER BY scope_type), so the first occurrence
-    // of a rail_code is the authoritative one.
+    // Location rows come first, so the first occurrence of a rail_code is
+    // authoritative: a location disable (or non-boolean) must not fall
+    // through to the entity enable, matching the checkout surface.
     let mut seen = std::collections::HashSet::new();
     let enabled_payment_rails: Vec<String> = rails
         .into_iter()
-        .filter(|code| seen.insert(code.clone()))
+        .filter_map(|(code, enabled)| (seen.insert(code.clone()) && enabled == 1).then_some(code))
         .collect();
 
     Ok(ActiveMarketProfile {

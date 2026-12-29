@@ -657,7 +657,11 @@ pub(crate) struct LocationDeletedPayload {
     pub(crate) updated_at: Option<String>,
 }
 
-/// Accept `true`/`false` and the SQLite 0/1 spelling of a boolean flag.
+/// Accept `true`/`false` and the exact SQLite 0/1 spelling of a
+/// boolean flag. Sync ingest refuses any other integer by name
+/// (`is_primary`, the one field using this door): a peer sending 2/-1
+/// is corrupt or speaking a newer contract, and silently coercing it
+/// to true would materialize a primary flag the producer never set.
 fn bool_or_int_option<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: Deserializer<'de>,
@@ -668,12 +672,15 @@ where
         Bool(bool),
         Int(i64),
     }
-    Ok(
-        Option::<BoolOrInt>::deserialize(deserializer)?.map(|v| match v {
-            BoolOrInt::Bool(b) => b,
-            BoolOrInt::Int(n) => n != 0,
-        }),
-    )
+    match Option::<BoolOrInt>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(BoolOrInt::Bool(b)) => Ok(Some(b)),
+        Some(BoolOrInt::Int(0)) => Ok(Some(false)),
+        Some(BoolOrInt::Int(1)) => Ok(Some(true)),
+        Some(BoolOrInt::Int(n)) => Err(serde::de::Error::custom(format!(
+            "is_primary: expected boolean 0 or 1, got {n}"
+        ))),
+    }
 }
 
 /// Why a location payload cannot be materialized. Like

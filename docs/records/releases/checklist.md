@@ -42,7 +42,11 @@
 >    fails before building unless `ANDROID_KEYSTORE_BASE64`,
 >    `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and verifies the
 >    built APK with `apksigner` (a debug certificate fails too). Only a
->    `workflow_dispatch` compile check may build unsigned.
+>    `workflow_dispatch` compile check may build unsigned from this
+>    workflow; the separate manual `desktop-package-dev.yml` unsigned
+>    desktop installers and Android debug APK may be published only to
+>    the labelled rolling `dev-builds` prerelease, never to a versioned
+>    release (ADR-79 amendment 2026-12-29).
 >
 > The build/sign/publish path itself **cannot be verified without a real tag
 > push**, so treat the first release after any change to this file as a dry run.

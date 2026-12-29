@@ -810,3 +810,43 @@ fn a_claim_for_a_second_document_kind_does_not_return_the_first_kind_number() {
         ),
     }
 }
+
+/// A stored fiscal-scheme `is_active` outside {0, 1} must refuse on the
+/// list door, never read as active: the column has no schema CHECK, so
+/// a legacy/imported 2 / -1 row used to project as `is_active: true`
+/// through `list_fiscal_schemes`' `!= 0`, and consumers filter by
+/// `is_active` per their own contract.
+#[test]
+fn non_boolean_fiscal_scheme_is_active_refuses_on_list_door() {
+    let store_db = migrations::fresh_db();
+    let store = store(&store_db);
+    seed_entity(&store, "ent-1");
+    for bad in [2_i64, -1] {
+        seed_scheme(
+            &store,
+            &format!("scheme-{bad}"),
+            "ent-1",
+            &format!("code-{bad}"),
+            bad,
+        );
+        let err = store.list_fiscal_schemes().unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} list must refuse, got {err:?}"
+        );
+        store
+            .conn
+            .execute(
+                "DELETE FROM fiscal_schemes WHERE id = ?1",
+                params![format!("scheme-{bad}")],
+            )
+            .unwrap();
+    }
+    // Exact booleans still project, both ways.
+    seed_scheme(&store, "scheme-on", "ent-1", "code-on", 1);
+    seed_scheme(&store, "scheme-off", "ent-1", "code-off", 0);
+    let schemes = store.list_fiscal_schemes().unwrap();
+    assert_eq!(schemes.len(), 2);
+    assert!(schemes.iter().any(|s| s.id == "scheme-on" && s.is_active));
+    assert!(schemes.iter().any(|s| s.id == "scheme-off" && !s.is_active));
+}

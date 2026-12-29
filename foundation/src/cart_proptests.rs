@@ -52,6 +52,56 @@ fn build_cart(lines: &[(i64, i64, Option<i64>)]) -> (Cart, i64) {
     (cart, i64::try_from(subtotal).unwrap())
 }
 
+/// One generated line at i64 scale: quantities and prices reach past
+/// `i64::MAX / 2`, so a single line total — let alone a many-line
+/// subtotal — routinely crosses the representable boundary. The small
+/// `line_strategy` above never leaves the comfortable middle, where
+/// checked arithmetic and saturating arithmetic are indistinguishable.
+fn large_line_strategy() -> impl Strategy<Value = (i64, i64, Option<i64>)> {
+    (
+        prop_oneof![1_i64..=20, 1_i64..=1_000_000, (i64::MAX / 2)..=i64::MAX,],
+        prop_oneof![
+            0_i64..=100_000,
+            0_i64..=1_000_000_000_000,
+            (i64::MAX / 2)..=i64::MAX,
+        ],
+        prop::option::of(prop_oneof![0_i64..=100_000, (i64::MAX / 2)..=i64::MAX,]),
+    )
+}
+
+/// Build a cart from large lines, returning the exact subtotal in
+/// `i128`, or `None` when even `i128` cannot hold it (which still
+/// proves the subtotal exceeds `i64::MAX`, every term being
+/// non-negative).
+fn build_large_cart(lines: &[(i64, i64, Option<i64>)]) -> (Cart, Option<i128>) {
+    let mut cart = Cart::new(usd());
+    let mut subtotal: Option<i128> = Some(0);
+    for (i, &(qty, price, overridden)) in lines.iter().enumerate() {
+        let mut line = CartLine::new(
+            Sku::new(format!("SKU-{i}")),
+            qty,
+            Money {
+                minor_units: price,
+                currency: usd(),
+            },
+        );
+        if let Some(overridden) = overridden {
+            line.set_overridden_price(Money {
+                minor_units: overridden,
+                currency: usd(),
+            })
+            .unwrap();
+        }
+        subtotal = subtotal.and_then(|acc| {
+            i128::from(qty)
+                .checked_mul(i128::from(overridden.unwrap_or(price)))
+                .and_then(|term| acc.checked_add(term))
+        });
+        cart.add_line(line).unwrap();
+    }
+    (cart, subtotal)
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
@@ -126,5 +176,84 @@ proptest! {
         prop_assert_eq!(total + discount, subtotal, "conservation");
         prop_assert!(discount >= 0, "discount never negative: {discount}");
         prop_assert_eq!(total, cart.total().unwrap().minor_units, "negative fixed is no fixed");
+    }
+
+    /// Conservation at i64 scale: however large the lines, quantity
+    /// times price, line count, percentage and fixed discount, the
+    /// cart either refuses BOTH figures (`None` total and `None`
+    /// discount — never one saturated, wrapped or floored figure
+    /// beside a refused one) when the exact subtotal exceeds
+    /// `i64::MAX`, or reports a payable and discount that rebuild
+    /// the subtotal exactly, stay inside `[0, subtotal]`, and match
+    /// the percent-first, fixed-capped derivation in `i128`. A
+    /// discount must never resurrect an overflowing subtotal into a
+    /// plausible payable: refusal happens at the subtotal, before
+    /// any discount is applied.
+    #[test]
+    fn large_magnitude_cart_conserves_or_refuses_wholly(
+        lines in prop::collection::vec(large_line_strategy(), 0..=16),
+        percent in 0_u8..=100,
+        fixed in any::<i64>(),
+    ) {
+        let (mut cart, subtotal) = build_large_cart(&lines);
+        cart.set_discount(Percentage::new(percent).unwrap(), None);
+        // The setter clamps a negative fixed discount to zero.
+        cart.set_fixed_discount(fixed, None);
+
+        match subtotal {
+            Some(subtotal) if subtotal <= i128::from(i64::MAX) => {
+                let total = cart.total().unwrap().minor_units;
+                let discount = cart.discount_amount().unwrap().minor_units;
+
+                prop_assert_eq!(
+                    i128::from(total) + i128::from(discount),
+                    subtotal,
+                    "conservation at scale"
+                );
+                prop_assert!(
+                    (0..=subtotal).contains(&i128::from(total)),
+                    "payable in range: {total}"
+                );
+                prop_assert!(
+                    (0..=subtotal).contains(&i128::from(discount)),
+                    "discount in range: {discount}"
+                );
+
+                let discounted = subtotal * i128::from(100 - percent) / 100;
+                let fixed_effective = i128::from(fixed.max(0));
+                let expected = discounted - fixed_effective.min(discounted);
+                prop_assert_eq!(i128::from(total), expected, "percent-first, fixed capped");
+            }
+            _ => {
+                prop_assert_eq!(cart.total(), None, "overflowing subtotal refuses total");
+                prop_assert_eq!(
+                    cart.discount_amount(),
+                    None,
+                    "overflowing subtotal refuses discount"
+                );
+            }
+        }
+    }
+
+    /// Line grouping stays presentation, not money, at the overflow
+    /// boundary too: splitting a huge line in two (each half perhaps
+    /// representable alone, their sum not) yields exactly the merged
+    /// line's payable and discount — both figures, or both refusals.
+    #[test]
+    fn splitting_a_large_line_never_moves_the_payable(
+        qty_a in prop_oneof![1_i64..=20, 1_i64..=(i64::MAX / 2)],
+        qty_b in prop_oneof![1_i64..=20, 1_i64..=(i64::MAX / 2)],
+        price in prop_oneof![0_i64..=100_000, (i64::MAX / 2)..=i64::MAX],
+        percent in 0_u8..=100,
+        fixed in any::<i64>(),
+    ) {
+        let (mut split, _) = build_large_cart(&[(qty_a, price, None), (qty_b, price, None)]);
+        let (mut merged, _) = build_large_cart(&[(qty_a + qty_b, price, None)]);
+        for cart in [&mut split, &mut merged] {
+            cart.set_discount(Percentage::new(percent).unwrap(), None);
+            cart.set_fixed_discount(fixed, None);
+        }
+        prop_assert_eq!(split.total(), merged.total());
+        prop_assert_eq!(split.discount_amount(), merged.discount_amount());
     }
 }

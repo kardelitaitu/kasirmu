@@ -244,6 +244,24 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
 
   const handleConfirmCloseShift = useCallback(async () => {
     if (!activeShift) return;
+    // Re-run the click-time guard at CONFIRM time. The modal can sit open
+    // while the world changes behind it: the barcode scanner stays enabled
+    // with no modal condition, so a scan during counted-cash entry puts a
+    // line in the cart, and a tab can become outstanding (hasOpenTabRef
+    // flips) while the dialog is up. Without this re-check, timing alone
+    // reached the close the click guard exists to refuse — a shift closed
+    // over an unsold cart or an unreconciled tab. Same messages as the
+    // click path; the modal stays open so the operator can clear the
+    // cart/tab and confirm again.
+    if (lines.length > 0) {
+      setCloseShiftError(l10nRef.current.getString('pos-close-shift-cart-error'));
+      return;
+    }
+    const openTab = hasOpenTabRef ? hasOpenTabRef.current : hasOpenTab;
+    if (openTab) {
+      setCloseShiftError(l10nRef.current.getString('pos-close-shift-open-tab-error'));
+      return;
+    }
     // MONEY-02 + MONEY-05: exact decimal parse scaled to currency exponent
     const balance = closingBalance.trim() === '' ? null : parseBalanceInput(closingBalance, currency);
     if (balance === null || balance < 0) return;
@@ -260,7 +278,7 @@ export function usePosShifts({ sessionToken, userId, lines, l10nRef, currency = 
     } finally {
       setClosingShift(false);
     }
-  }, [activeShift, closingBalance, shiftNotes, sessionToken, l10nRef, currency]); // l10n via ref - stable dep, see above
+  }, [activeShift, lines, hasOpenTab, hasOpenTabRef, closingBalance, shiftNotes, sessionToken, l10nRef, currency]); // l10n via ref - stable dep, see above
 
   const handleOpenShiftClick = useCallback(() => {
     setOpeningBalance('');

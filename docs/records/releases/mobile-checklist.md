@@ -15,7 +15,7 @@
 
 - [ ] **APK builds without errors**
   - Trigger: GitHub Actions **Android Build** workflow (`android.yml` — ✅ LIVE, runs on a `v*`
-    tag or `workflow_dispatch`; no PR trigger by design). On a `v*` tag the G7.2 pilot signing gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate. Only a `workflow_dispatch` compile check may produce an unsigned APK, and it must not be distributed.
+    tag or `workflow_dispatch`; no PR trigger by design). On a `v*` tag the G7.2 pilot signing gate fails before building unless `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` are all set, and the built APK must pass `apksigner verify` without a debug certificate. Only a `workflow_dispatch` compile check may produce an unsigned APK from this workflow, and it must not be distributed; the separate manual `desktop-package-dev.yml` debug APK may appear only on the labelled `dev-builds` prerelease (ADR-79 amendment 2026-12-29) and is never a pilot APK.
   - Download the APK artifact
 - [ ] **APK is signed**
   - `apksigner verify --print-certs kasirmu-v<v>-universal-release.apk`

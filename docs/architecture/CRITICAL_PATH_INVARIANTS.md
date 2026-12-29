@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:174`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:192`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -82,7 +82,7 @@ construction — that path is meant to succeed.
 
 **Enforced by construction** rather than by a runtime check: `Sale::from_cart`
 derives the header from the lines, so the two cannot disagree unless a caller
-mutates a `Sale` directly — which the negative-value guards then catch. At persistence, `insert_sale_line` (`crates/kasirmu-core/src/db/sales.rs:259`) files every line under the header sale id and ignores the caller-claimed `line.sale_id`, so a foreign line claim can neither strip the own header of its lines (void/refund bounds) nor mint quantity under another sale.
+mutates a `Sale` directly — which the negative-value guards then catch. Currency is guarded the same way: a line whose unit or overridden price currency differs from the cart's (or whose overridden currency differs from its unit currency) — reachable only past the add-line door, via serde or direct mutation — makes `CartLine::total`, `Cart::total`, and `Cart::discount_amount` return `None` in every profile, never a debug panic and never a total laundered through an override in the cart currency. At persistence, `insert_sale_line` (`crates/kasirmu-core/src/db/sales.rs:259`) files every line under the header sale id and ignores the caller-claimed `line.sale_id`, so a foreign line claim can neither strip the own header of its lines (void/refund bounds) nor mint quantity under another sale.
 
 **Enforced by:**
 - `foundation/src/cart_tests.rs:849` — `cart_with_multiple_lines_total`
@@ -90,6 +90,9 @@ mutates a `Sale` directly — which the negative-value guards then catch. At per
 - `foundation/src/cart_tests.rs:97` — `total_overflow_returns_none` (the sum is checked, not wrapping)
 - `foundation/src/cart_tests.rs:389` — `cart_line_total_fails_closed_on_negative_price_from_serde`
 - `foundation/src/cart_tests.rs:421` — `cart_total_and_discount_fail_closed_on_negative_price_line`
+- `foundation/src/cart_tests.rs:432` — `cart_totals_fail_closed_on_currency_mismatch_from_serde`
+- `foundation/src/cart_tests.rs:667` — `cart_total_fails_closed_on_line_currency_mismatch`
+- `foundation/src/cart_tests.rs:688` — `cart_discount_amount_fails_closed_on_line_currency_mismatch`
 - `foundation/src/cart_tests.rs:464` — `zero_price_is_a_legitimate_comped_line`
 - `crates/kasirmu-core/src/db/sales_tests.rs:340` — `create_sale_rejects_negative_line_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:351` — `create_sale_rejects_negative_total`
@@ -109,9 +112,9 @@ check-then-act window is closed):
 
 | Bound | Where | Rejects |
 |---|---|---|
-| Cumulative MONEY (cash/debt split) | `crates/kasirmu-core/src/db/refunds.rs:297` (guard) / `:304` (message) | `refund total X would pay out Y in cash, but sale Z collected ...; kasbon can only be cancelled` |
-| Cumulative QUANTITY | `crates/kasirmu-core/src/db/refunds.rs:437` (guard) / `:441` (message) | `refund qty X exceeds refundable quantity Y for line L` |
-| Per-line MONEY | `crates/kasirmu-core/src/db/refunds.rs:515` (guard) / `:519` (message) | `refund line total X exceeds the Y minor units refundable` |
+| Cumulative MONEY (cash/debt split) | `crates/kasirmu-core/src/db/refunds.rs:298` (guard) / `:305` (message) | `refund total X would pay out Y in cash, but sale Z collected ...; kasbon can only be cancelled` |
+| Cumulative QUANTITY | `crates/kasirmu-core/src/db/refunds.rs:439` (guard) / `:443` (message) | `refund qty X exceeds refundable quantity Y for line L` |
+| Per-line MONEY (cumulative across split refunds) | `crates/kasirmu-core/src/db/refunds.rs:513` (guard) / `:517` (message) | `refund line total X exceeds the Y minor units refundable for line L … (… Z already claimed)` |
 
 The quantity bound exists because the money bound bounds VALUE, never UNITS: a
 cheap enough refund can be repeated for units forever while the running money
@@ -122,23 +125,25 @@ defaulting to `0`, so an unreadable ledger refuses the refund instead of
 admitting an unbounded one.
 
 The quantity bound also depends on filing: `create_refund` stores every line
-under the header `refund.id` (`crates/kasirmu-core/src/db/refunds.rs:550`),
+under the header `refund.id` (`crates/kasirmu-core/src/db/refunds.rs:546`),
 never the caller-claimed `line.refund_id`, because the cumulative-qty SUM
 reaches lines only through the header join — a line filed under a foreign
 refund would be invisible to it and repeat refunds could exceed sold quantity.
 
+The per-line money bound is cumulative, not per refund: `refund_line_claim_ceiling` (`foundation/src/money.rs:61`) caps one refund's claimed line value at the lesser of the pro-rata share of the booked line value (`booked × refund_qty / sold_qty`, floored at zero, plus one minor unit of division tolerance) and `booked + 1 − prior_claimed`, where `prior_claimed` is the value already claimed against that sale line by earlier refunds in the same currency (stored currency spelling trimmed and case-folded, `qty > 0` lines only, the refund under construction excluded). The one-unit tolerance therefore belongs to the whole split-refund sequence, not to each split — ten one-unit refunds of a line booked at 10 over 10 units cannot book 20 — and the final refund absorbs the residual. A zero claim is never refused by this bound, even when prior claims already exceed the booked value. The prior-claimed read fails closed like the quantity read.
+
 **Enforced by:**
+- `crates/kasirmu-core/src/db/refunds_tests.rs:4582` — `split_refunds_conserve_cumulative_line_value`
+- `crates/kasirmu-core/src/db/refunds_tests.rs:4629` — `cumulative_line_tolerance_is_granted_once_and_residual_is_claimable`
+- `foundation/src/money_proptests.rs:398` — `refund_claim_sequence_conserves_booked_value`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:194` — `create_refund_rejects_over_refund`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:481` — `over_refund_guard_fails_closed_when_cumulative_sum_unreadable`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:688` — `refund_qty_exceeds_original_deduction_fails`
 - `crates/kasirmu-core/src/db/refunds_tests.rs:4482` — `refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound`
 - `platform/sync/tests/adversarial_paths.rs` — `two_locations_cannot_refund_more_than_was_sold`
+- `platform/sync/src/queue_tests.rs:5696` — `split_remote_refunds_cannot_harvest_the_line_tolerance_per_split`
 
-**Scope note.** `platform/sync` deliberately does NOT re-derive these bounds when
-replaying a refund (`platform/sync/src/queue/appliers_refund.rs:132-138`, the
-`apply_refund_with_sale_in_tx` docstring): a partially-replicated
-history would reject legitimate items. The bound is the originator's, and the
-converged pair must not compound it — which is what the adversarial test asserts.
+**Scope note.** `platform/sync` re-derives all three bounds when replaying a refund whose sale and sale line are present locally (`apply_refund_with_sale_in_tx`, `platform/sync/src/queue/appliers_refund.rs`), using the same shared `refund_line_claim_ceiling` helper, so a split-refund sequence is refused at the same split on every terminal. A refund whose sale line is absent locally is not verifiable per-line and remains bounded by the cumulative header money cap alone.
 
 **PG filing.** Cloud materialization stamps every line with its own header id — `sale_lines.sale_id` from the sale header (`crates/kasirmu-api/src/pg/sales.rs:344`), `refund_lines.refund_id` from the refund header (`crates/kasirmu-api/src/pg/sales.rs:488`) — and ignores the caller-claimed `line.sale_id` / `line.refund_id` rather than refusing. A line filed under a foreign header would evade its own refund bounds and mint foreign refundable quantity; re-stamping keeps every line inside the bounds above, the cloud twin of the core filing rule.
 

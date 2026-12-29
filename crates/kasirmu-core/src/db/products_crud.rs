@@ -101,7 +101,9 @@ impl Store<'_> {
              LIMIT ?1 OFFSET ?2",
         )?;
         let rows = stmt.query_map(params![limit, offset], row_to_product_with_details)?;
-        let mut products: Vec<ProductWithDetails> = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut products = rows
+            .map(|r| exact_stored_product(r?))
+            .collect::<Result<Vec<_>, _>>()?;
         self.attach_images(&mut products)?;
         self.attach_recipe_stock(&mut products)?;
         Ok(products)
@@ -141,7 +143,9 @@ impl Store<'_> {
              ORDER BY p.name",
         )?;
         let rows = stmt.query_map(params![store_id], row_to_product_with_details)?;
-        let mut products: Vec<ProductWithDetails> = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut products = rows
+            .map(|r| exact_stored_product(r?))
+            .collect::<Result<Vec<_>, _>>()?;
         self.attach_images(&mut products)?;
         self.attach_recipe_stock(&mut products)?;
         Ok(products)
@@ -171,7 +175,9 @@ impl Store<'_> {
              ORDER BY p.name",
         )?;
         let rows = stmt.query_map([], row_to_product_with_details)?;
-        let mut products: Vec<ProductWithDetails> = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut products = rows
+            .map(|r| exact_stored_product(r?))
+            .collect::<Result<Vec<_>, _>>()?;
         self.attach_images(&mut products)?;
         Ok(products)
     }
@@ -204,7 +210,7 @@ impl Store<'_> {
              ORDER BY p.name",
         )?;
         let rows = stmt.query_map(params![location_id], row_to_product_with_details)?;
-        rows.map(|r| Ok(r?)).collect()
+        rows.map(|r| exact_stored_product(r?)).collect()
     }
 
     /// Look up a single product by SKU, including category and stock.
@@ -238,7 +244,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![sku], row_to_product_with_details);
         let mut product = match result {
-            Ok(p) => Some(p),
+            Ok(p) => Some(exact_stored_product(p)?),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(e.into()),
         };
@@ -284,7 +290,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![barcode.trim()], row_to_product_with_details);
         let mut product = match result {
-            Ok(p) => Some(p),
+            Ok(p) => Some(exact_stored_product(p)?),
             Err(rusqlite::Error::QueryReturnedNoRows) => None,
             Err(e) => return Err(e.into()),
         };
@@ -462,27 +468,10 @@ impl Store<'_> {
         let result = tx.execute(
             "INSERT INTO products (id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at, price_updated_at, track_serial, product_type, version, cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-            params![
-                id,
-                sku.trim(),
-                name.trim(),
-                price.minor_units,
-                cur_str,
-                category_id,
-                barcode,
-                now,
-                now,
-                now,
-                0i32,
-                product_type,
-                attrs.cost_minor,
-                attrs.brand,
-                attrs.rack_location,
-                attrs.notes,
-                attrs.unit,
-                i64::from(attrs.is_active),
-                attrs.default_supplier_id,
-            ],
+            params![id, sku.trim(), name.trim(), price.minor_units, cur_str, category_id,
+                barcode, now, now, now, 0i32, product_type, attrs.cost_minor, attrs.brand,
+                attrs.rack_location, attrs.notes, attrs.unit, i64::from(attrs.is_active),
+                attrs.default_supplier_id],
         );
 
         match result {
@@ -955,7 +944,7 @@ impl Store<'_> {
                 "SELECT id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at, price_updated_at, track_serial, product_type, version, cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id, popularity_score, image_hash
                  FROM products WHERE sku = ?1",
             )?;
-            stmt.query_row(params![sku], row_to_product)?
+            exact_stored_product(stmt.query_row(params![sku], row_to_product)?)?
         };
 
         // CLI-PRODUCT-TYPE-SWITCH-STOCK-01: reconcile stock rows with the new
@@ -1100,7 +1089,7 @@ impl Store<'_> {
         )?;
         let result = stmt.query_row(params![barcode.trim()], row_to_product);
         match result {
-            Ok(p) => Ok(Some(p)),
+            Ok(p) => Ok(Some(exact_stored_product(p)?)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -1153,8 +1142,7 @@ impl Store<'_> {
             .prepare("SELECT track_serial FROM products WHERE sku = ?1")?;
         let mut rows = stmt.query(params![sku])?;
         if let Some(row) = rows.next()? {
-            let track: i64 = row.get(0)?;
-            Ok(Some(track != 0))
+            Ok(Some(super::super::exact_bool("track_serial", row.get(0)?)?))
         } else {
             Ok(None)
         }
@@ -1190,8 +1178,7 @@ impl Store<'_> {
             let mut rows = stmt.query(params)?;
             while let Some(row) = rows.next()? {
                 let sku: String = row.get(0)?;
-                let track: i64 = row.get(1)?;
-                result.insert(sku, track != 0);
+                result.insert(sku, super::super::exact_bool("track_serial", row.get(1)?)?);
             }
         }
         Ok(result)

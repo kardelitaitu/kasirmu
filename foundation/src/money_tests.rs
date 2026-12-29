@@ -1138,3 +1138,26 @@ fn try_from_minor_preserves_exact_amount_and_currency() {
     assert!(Money::try_from_minor(MAX_MINOR_UNITS + 1, idr).is_none());
     assert!(Money::try_from_minor(-MAX_MINOR_UNITS - 1, idr).is_none());
 }
+
+#[test]
+fn refund_claim_ceiling_never_divides_by_a_corrupt_sold_qty() {
+    // Survivor: weakening the sold_qty guard from max(1) to max(0)
+    // passed every test, because the proptest strategies only draw
+    // sold_qty >= 1. A corrupt/legacy line with sold_qty 0 (or
+    // negative) must not panic the refund path with a division by
+    // zero, and the ceiling must stay inside booked + 1 so the guard
+    // can never mint refund value.
+    use crate::money::refund_line_claim_ceiling;
+    for sold_qty in [0, -1, -50] {
+        assert_eq!(
+            refund_line_claim_ceiling(100, sold_qty, 1, 0),
+            101,
+            "sold_qty {sold_qty} conserves against booked + 1"
+        );
+        assert_eq!(
+            refund_line_claim_ceiling(100, sold_qty, 1, 101),
+            0,
+            "sold_qty {sold_qty} with the cap already claimed refuses"
+        );
+    }
+}

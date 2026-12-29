@@ -51,6 +51,10 @@ let _ = kasirmu_logging::try_init_with_file_or_stdout(log_dir.as_deref(), "kasir
 kasirmu_logging::init();                                        // panics if stdout is unusable
 ```
 
+### Credential redaction in `MessageVisitor`
+
+`MessageVisitor` (public, but with no production caller today — the initialisers format through `tracing-subscriber`'s fmt layer) prints credential-shaped field names as `[REDACTED]`. Matching is by segment, never substring (`shipping` and `secretary` do not redact): the name is split on `_`/`-`/`.` and camelCase humps, acronym-led names split at the acronym's end (`APIToken` is `API` + `Token`, `PINCode` is `PIN` + `Code`), and trailing digits are ignored (`password1` redacts). A segment of `password`, `passwd`, `passphrase`, `secret`, `token`, `apikey`, `authorization`, `credential`, `credentials`, or `pin` redacts, as does an `api`/`private` segment followed by a `key` segment wherever the pair sits (`apiKey`, `api_key_enc`, `my_private_key`, `private_key_id`). The rule deliberately over-redacts: `token_count` redacts too, because redacting a count is cosmetic and printing a token is a leak.
+
 ### Retention
 
 The rolling appender rotates **hourly**, and a background retainer deletes files past

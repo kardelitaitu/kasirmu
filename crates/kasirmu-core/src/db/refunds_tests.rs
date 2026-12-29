@@ -1373,7 +1373,7 @@ fn create_refund_spend_reversal_floors_at_zero() {
 //   2. The sync path refuses it too, for a different reason. When a refund
 //      arrives for a sale this terminal does not have, the applier takes
 //      `credit_refund_effect_without_sale`
-//      (`platform/sync/src/queue/appliers_refund.rs:655`), which credits STOCK
+//      (`platform/sync/src/queue/appliers_refund.rs:682`), which credits STOCK
 //      only — its own doc comment says loyalty and customer spend "have nothing
 //      to attach to, and this arm never fabricates a sale row".
 //
@@ -4523,4 +4523,134 @@ fn refund_line_filed_under_a_foreign_refund_still_counts_against_the_qty_bound()
         10,
         "no second stock credit may mint units past the 10 sold"
     );
+}
+
+// ── Cumulative per-line money conservation ──────────────────────────
+//
+// The per-refund ceiling above grants its one-minor-unit rounding
+// tolerance on EVERY refund. Split one line into many small refunds,
+// each claiming ceiling = floor(booked * qty / sold) + 1, and the
+// tolerance is harvested once per split: a line booked at 10 minor
+// units over 10 units refunds 2 per unit, 20 in total, in
+// refund_lines — double the value the line ever held, while the
+// header bound stays satisfied by pricing each header at its claim
+// against a sale whose other value keeps the cash ceiling away.
+// Conservation must hold over the SEQUENCE, not per refund: the sum
+// of refund_lines.line_minor for one sale line may exceed its booked
+// value by at most the single tolerance unit, however the refund is
+// split. The final refund absorbs the residual.
+
+fn seed_conservation_sale(conn: &Connection, booked: i64, sold_qty: i64) {
+    conn.execute_batch(&format!(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at) VALUES
+            ('cons-p1', 'CONS', 'Conservation', 1, 'USD', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         INSERT INTO sales (id, total_minor, currency, line_count, status, created_at, updated_at,
+                            deduction_locations) VALUES
+            ('cons-sale-1', 1000000, 'USD', 1, 'completed', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);
+         INSERT INTO sale_lines (id, sale_id, sku, qty, unit_minor, line_minor, currency, line_position) VALUES
+            ('cons-sl-1', 'cons-sale-1', 'CONS', {sold_qty}, 1, {booked}, 'USD', 1);"
+    ))
+    .unwrap();
+}
+
+fn conservation_refund(qty: i64, claimed: i64) -> Refund {
+    let line = RefundLine::new("cons-sl-1", "CONS", qty, price(1), price(claimed));
+    Refund::new(
+        "cons-sale-1",
+        price(claimed),
+        "split claim",
+        "",
+        "user-1",
+        vec![line],
+    )
+}
+
+fn cumulative_line_value(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COALESCE(SUM(line_minor), 0) FROM refund_lines WHERE sale_line_id = 'cons-sl-1'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Exhaustive split table: for each (booked, sold) pair, refund one
+/// unit at a time always claiming the per-refund ceiling maximum.
+/// Every accepted prefix must conserve (cumulative <= booked + 1),
+/// and the sequence must end by refusal or by exhausting the sold
+/// quantity — never by quietly booking more than the line held.
+#[test]
+fn split_refunds_conserve_cumulative_line_value() {
+    for (booked, sold_qty) in [
+        (10_i64, 10_i64),
+        (100, 100),
+        (101, 3),
+        (2400, 3),
+        (1, 7),
+        (0, 4),
+    ] {
+        let conn = fresh();
+        seed_conservation_sale(&conn, booked, sold_qty);
+        let s = store(&conn);
+        let per_refund_ceiling = booked / sold_qty + 1;
+        let mut accepted = 0_i64;
+        loop {
+            match s.create_refund(&conservation_refund(1, per_refund_ceiling)) {
+                Ok(()) => {
+                    accepted += 1;
+                    assert!(
+                        cumulative_line_value(&conn) <= booked + 1,
+                        "booked {booked} over {sold_qty} units: cumulative {} exceeds booked + 1 after {accepted} split refunds",
+                        cumulative_line_value(&conn)
+                    );
+                    assert!(accepted <= sold_qty, "quantity bound must also hold");
+                    if accepted == sold_qty {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    assert!(
+                        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.line_total"),
+                        "booked {booked} over {sold_qty}: split sequence must end on the line-value bound, got: {err:?}"
+                    );
+                    break;
+                }
+            }
+        }
+        assert!(accepted >= 1, "the first split refund is legitimate");
+    }
+}
+
+/// The single tolerance unit is still available exactly once across
+/// the whole sequence, and the residual is claimable: booked 10 over
+/// 10 units accepts five claims of 2, refuses a sixth 2 (would book
+/// 12), then accepts 1 (books 11 = booked + tolerance) and refuses
+/// any further positive claim. Stock follows accepted units only.
+#[test]
+fn cumulative_line_tolerance_is_granted_once_and_residual_is_claimable() {
+    let conn = fresh();
+    seed_conservation_sale(&conn, 10, 10);
+    let s = store(&conn);
+
+    for _ in 0..5 {
+        s.create_refund(&conservation_refund(1, 2)).unwrap();
+    }
+    assert_eq!(cumulative_line_value(&conn), 10);
+
+    let err = s.create_refund(&conservation_refund(1, 2)).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.line_total"),
+        "a sixth claim of 2 would book 12 against a line that held 10, got: {err:?}"
+    );
+    assert_eq!(cumulative_line_value(&conn), 10, "refusal persists nothing");
+    assert_eq!(get_stock_at(&conn, "CONS", DEFAULT_LOC), 5);
+
+    s.create_refund(&conservation_refund(1, 1)).unwrap();
+    assert_eq!(cumulative_line_value(&conn), 11);
+    let err = s.create_refund(&conservation_refund(1, 1)).unwrap_err();
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == "refund_line.line_total"),
+        "the tolerance is spent; a further positive claim must refuse, got: {err:?}"
+    );
+    assert_eq!(get_stock_at(&conn, "CONS", DEFAULT_LOC), 6);
 }

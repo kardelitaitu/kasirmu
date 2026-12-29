@@ -629,6 +629,39 @@ describe('useKdsOffline', () => {
       expect(result.current.cachedOrders).toBeNull();
     });
 
+    it('treats a far-future last-sync stamp as expired (skewed writer clock)', () => {
+      // A stamp 48h ahead gives a negative age, which a one-sided
+      // `age > TTL` check never expires: the snapshot would be restored
+      // as fresh for as long as the skew lasts (and beyond, until real
+      // time catches up past stamp + TTL).
+      seedLocalStorage(LS_CACHED_ORDERS, [makeOrder({ id: 'o-1', status: 'ready' })]);
+      seedLocalStorage(LS_LAST_SYNC, new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString());
+      const { result } = renderHook(() => useKdsOffline());
+      expect(result.current.cachedOrders).toBeNull();
+    });
+
+    it('tolerates small future clock skew on the last-sync stamp', () => {
+      const order = makeOrder({ id: 'o-1' });
+      seedLocalStorage(LS_CACHED_ORDERS, [order]);
+      seedLocalStorage(LS_LAST_SYNC, new Date(Date.now() + 2 * 60 * 1000).toISOString());
+      const { result } = renderHook(() => useKdsOffline());
+      expect(result.current.cachedOrders).toEqual([order]);
+    });
+
+    it('expires a snapshot whose last-sync stamp is beyond the skew window', () => {
+      seedLocalStorage(LS_CACHED_ORDERS, [makeOrder({ id: 'o-1' })]);
+      seedLocalStorage(LS_LAST_SYNC, new Date(Date.now() + 6 * 60 * 1000).toISOString());
+      const { result } = renderHook(() => useKdsOffline());
+      expect(result.current.cachedOrders).toBeNull();
+    });
+
+    it('treats an unparseable last-sync stamp as expired (freshness unprovable)', () => {
+      seedLocalStorage(LS_CACHED_ORDERS, [makeOrder({ id: 'o-1' })]);
+      seedLocalStorage(LS_LAST_SYNC, 'not-a-timestamp');
+      const { result } = renderHook(() => useKdsOffline());
+      expect(result.current.cachedOrders).toBeNull();
+    });
+
     it('isolates cache and queue per store scope', async () => {
       // Store A seeds a cache + queue.
       seedLocalStorage('kds-cached-orders:store-a', [makeOrder({ id: 'a-1' })]);

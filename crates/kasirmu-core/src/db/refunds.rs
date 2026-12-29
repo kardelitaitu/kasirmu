@@ -27,6 +27,7 @@ use crate::audit::AuditEntry;
 use crate::error::CoreError;
 use crate::money::Currency;
 use crate::{Money, Refund, RefundLine};
+use foundation::money::refund_line_claim_ceiling;
 
 use super::Store;
 use super::row_currency;
@@ -421,11 +422,12 @@ impl Store<'_> {
                     ),
                 });
             }
-            let already_refunded_qty = Self::refunded_qty_for_sale_line_in_tx(
+            let (already_refunded_qty, prior_claimed) = Self::refunded_qty_for_sale_line_in_tx(
                 &tx,
                 &refund.sale_id,
                 sale_line_id,
                 &refund.id,
+                &cur_str,
             )?;
             let after_qty =
                 already_refunded_qty
@@ -501,23 +503,19 @@ impl Store<'_> {
             // codebase always recomputes - hold_cart (kasirmu-bridge/src/pos.rs
             // :621-630) and base_total_minor (:1446) still trust caller money.
             let claimed = claimed_value[sale_line_id];
-            let numerator = i128::from(line_minor)
-                .checked_mul(i128::from(*qty))
-                .ok_or_else(|| CoreError::Validation {
-                    field: "refund_line.line_total",
-                    message: "refund line total overflow".into(),
-                })?;
-            // sale_lines.qty has CHECK (qty > 0); max(1) keeps this division
-            // infallible without relying on the constraint, and i128 keeps it
-            // exact - no float anywhere on money.
-            let ratio = numerator / i128::from(sold_qty).max(1);
-            let ceiling = ratio.max(0) + 1;
-            if i128::from(claimed) > ceiling {
+            // sale_lines.qty has CHECK (qty > 0); the ceiling helper
+            // keeps the division infallible without relying on it.
+            // Its cumulative arm is what stops split refunds from
+            // harvesting the one-unit tolerance once per split (see
+            // foundation::money::refund_line_claim_ceiling); the
+            // prior-claimed read above fails CLOSED like the qty read.
+            let cap = refund_line_claim_ceiling(line_minor, sold_qty, *qty, prior_claimed);
+            if i128::from(claimed) > cap.max(0) {
                 return Err(CoreError::Validation {
                     field: "refund_line.line_total",
                     message: format!(
-                        "refund line total {} exceeds the {} minor units refundable for line {} of sale {} (line booked {}, {} units sold, {} refunded)",
-                        claimed, ceiling, sale_line_id, refund.sale_id, line_minor, sold_qty, qty
+                        "refund line total {claimed} exceeds the {cap} minor units refundable for line {sale_line_id} of sale {} (line booked {line_minor}, {sold_qty} units sold, {qty} refunded, {prior_claimed} already claimed)",
+                        refund.sale_id
                     ),
                 });
             }
@@ -851,20 +849,24 @@ impl Store<'_> {
         Ok(out)
     }
 
+    /// Prior refunded (quantity, claimed line value in `currency`)
+    /// for one sale line, excluding the refund under construction.
+    /// Spelling variants of the currency are the same money, as in
+    /// the header SUM; the read fails CLOSED like the money read.
     fn refunded_qty_for_sale_line_in_tx(
         tx: &rusqlite::Transaction<'_>,
         sale_id: &str,
         sale_line_id: &str,
         exclude_refund_id: &str,
-    ) -> Result<i64, CoreError> {
+        currency: &str,
+    ) -> Result<(i64, i64), CoreError> {
         tx.query_row(
-            "SELECT COALESCE(SUM(rl.qty), 0)
-             FROM refund_lines rl
+            "SELECT COALESCE(SUM(rl.qty), 0), COALESCE(SUM(CASE WHEN UPPER(TRIM(rl.currency)) = ?4
+                    THEN rl.line_minor ELSE 0 END), 0) FROM refund_lines rl
              JOIN refunds r ON r.id = rl.refund_id
-             WHERE r.sale_id = ?1 AND rl.sale_line_id = ?2 AND rl.qty > 0
-               AND r.id <> ?3",
-            params![sale_id, sale_line_id, exclude_refund_id],
-            |row| row.get(0),
+             WHERE r.sale_id = ?1 AND rl.sale_line_id = ?2 AND rl.qty > 0 AND r.id <> ?3",
+            params![sale_id, sale_line_id, exclude_refund_id, currency],
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(CoreError::Db)
     }

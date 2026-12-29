@@ -232,3 +232,7 @@ pub(crate) fn load_topology_data(conn: &Connection) -> Result<Option<TopologyDat
         None => Ok(None),
     }
 }
+
+#[cfg(test)]
+#[path = "persistence_tests.rs"]
+mod tests;

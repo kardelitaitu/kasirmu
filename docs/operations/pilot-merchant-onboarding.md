@@ -30,7 +30,7 @@
   - the PB1 rate table: `StatutoryTaxCategory` (`foundation/src/regional.rs:675-677`)
   - recipe depletion feeding auto-86: `in_stock` (`crates/kasirmu-core/src/db/products.rs:83-84`)
   - supervisor override for 86'd items: `isManager` (`ui/src/features/sales/hooks/usePosCartActions.ts:74`)
-  - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:23`)
+  - the 60-second tab lease: `TAB_LEASE_DURATION_MS` (`ui/src/features/sales/hooks/useTabLeases.ts:26`)
   - durability: `journal_mode` (`crates/kasirmu-core/src/migrations.rs:685`). -->
 
 > Operational manual for the 10–20 pilot merchant onboarding campaign in Indonesia (Retail & F&B / Restaurant Dining).
@@ -49,7 +49,7 @@ The Pilot Merchant program prepares kasir.mu for live production deployment acro
 [ Step 1: Device Link ] ──→ [ Step 2: Store Profile ] ──→ [ Step 3: Tax Preset ] ──→ [ Step 4: Hardware Check ] ──→ [ Step 5: First Sale ]
 ```
 
-**Install (ADR-79 D-PLATFORM target shape; v0.0.43 published state):** v0.0.43 publishes only an unsigned, not-notarized macOS arm64 DMG (+checksum) — Gatekeeper will warn; signing/notarization (G7.2) is a future pilot-entry gate, not met by this release. No Windows installer and no Android APK are attached to v0.0.43; do not promise those downloads until signed builds are published. Android remains sideload/closed-track only (G7.3 — not Play Store, not phone-first). Linux builds exist for developers/operators and are **not** pilot installs — do not onboard a merchant on Linux. No iOS/iPad build exists for the pilot (G7.1); do not promise one. The `kasir` CLI is internal-only (D-CLI) and is never a merchant download.
+**Install (ADR-79 D-PLATFORM target shape; v0.0.43 published state):** v0.0.43 publishes only an unsigned, not-notarized macOS arm64 DMG (+checksum) — Gatekeeper will warn; signing/notarization (G7.2) is a future pilot-entry gate, not met by this release. No Windows installer and no Android APK are attached to v0.0.43; do not promise those downloads until signed builds are published. Unsigned desktop installers and the Android debug APK on the rolling `dev-builds` prerelease are internal test builds only (ADR-79 amendment 2026-12-29) — never onboard a merchant from them; they do not satisfy G7.2/G7.3. Android remains sideload/closed-track only (G7.3 — not Play Store, not phone-first). Linux builds exist for developers/operators and are **not** pilot installs — do not onboard a merchant on Linux. No iOS/iPad build exists for the pilot (G7.1); do not promise one. The `kasir` CLI is internal-only (D-CLI) and is never a merchant download.
 
 ### Step 1: Device Authentication & Provisioning
 - **Desktop (Windows / macOS / Linux):** One-click Google Authentication via browser handshake (`ProvisioningFlow.tsx`).
@@ -101,7 +101,7 @@ Preset, tax-preset, and feature slugs are exact-match: padded or control-bearing
 - When a server tablet opens Table 4 to add drinks, an optimistic tab lease (`tabs:changed`) is broadcast over LAN P2P.
 - If the cashier counter opens Table 4 simultaneously to tender, a prominent yellow conflict banner alerts:
   > *"Floor Tablet is currently editing this tab"* with an emergency **Take Over** button.
-- Leases automatically expire after 60 seconds of inactivity to prevent deadlocks.
+- A lease this terminal claims expires after 60 seconds (`TAB_LEASE_DURATION_MS`). A peer's LAN lease runs on its wire TTL instead: a missing, zero, or invalid TTL defaults to 5 minutes and anything longer is clamped to 10 minutes, counted from when this terminal receives the frame — a peer with a wrong clock cannot mint a near-permanent lock. Only the terminal holding a lease can release it: a release frame from any other terminal is ignored, so a stale or foreign release never clears the holder's conflict banner.
 
 ### 3.3 Recipe Inventory & Automated "86 / Habis" Badging
 - Composite dishes (e.g. *Nasi Goreng Spesial*) automatically deplete component raw ingredients (*Beras*, *Telur*) from the kitchen storage ledger.

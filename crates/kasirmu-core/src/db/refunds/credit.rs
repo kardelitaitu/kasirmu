@@ -126,22 +126,24 @@ impl Store<'_> {
             // still outstanding against what was deducted here. Without
             // the sum, two refunds that each fit inside total_deducted
             // credit more stock than the line ever sold.
-            let already_credited = Self::refunded_qty_for_sale_line_in_tx(
+            let (already_credited, _) = Self::refunded_qty_for_sale_line_in_tx(
                 tx,
                 &refund.sale_id,
                 &refund_line.sale_line_id,
                 &refund.id,
-            )?
-            .checked_add(
-                credited_this_call
-                    .get(refund_line.sale_line_id.as_str())
-                    .copied()
-                    .unwrap_or(0),
-            )
-            .ok_or_else(|| CoreError::Validation {
-                field: "refund_line.qty",
-                message: "refund quantity overflow".into(),
-            })?;
+                "", // claimed value unused on the credit path
+            )?;
+            let already_credited = already_credited
+                .checked_add(
+                    credited_this_call
+                        .get(refund_line.sale_line_id.as_str())
+                        .copied()
+                        .unwrap_or(0),
+                )
+                .ok_or_else(|| CoreError::Validation {
+                    field: "refund_line.qty",
+                    message: "refund quantity overflow".into(),
+                })?;
             // checked_add, not +: a quantity near i64::MAX must be rejected,
             // not wrapped. A wrapping add underflows to a negative number in
             // release, the comparison passes, and stock is credited for a
@@ -421,11 +423,12 @@ impl Store<'_> {
                 &refund.sale_id,
                 &refund_line.sale_line_id,
             )?;
-            let already_credited = Self::refunded_qty_for_sale_line_in_tx(
+            let (already_credited, _) = Self::refunded_qty_for_sale_line_in_tx(
                 tx,
                 &refund.sale_id,
                 &refund_line.sale_line_id,
                 &refund.id,
+                "", // claimed value unused on the credit path
             )?;
             let credit_after = already_credited
                 .checked_add(refund_line.qty)

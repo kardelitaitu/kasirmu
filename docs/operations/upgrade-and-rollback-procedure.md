@@ -10,7 +10,7 @@ This document specifies the standard operating procedure for upgrading kasir.mu 
 
 ## 1. Cryptographic Signature & Manifest Verification
 
-All automated updates and release installers are signed with an Ed25519 Minisign key before distribution. The public key is embedded at `apps/desktop-tauri/tauri.conf.json` under `plugins.updater.pubkey`.
+All automated updates and versioned/pilot release installers are signed with an Ed25519 Minisign key before distribution. The rolling `dev-builds` prerelease is the sole exception (ADR-79 amendment 2026-12-29): its unsigned desktop installers and Android debug APK carry no updater manifest, are internal test builds only, and are outside this procedure. The public key is embedded at `apps/desktop-tauri/tauri.conf.json` under `plugins.updater.pubkey`.
 
 ### 1.1 Local & Pipeline Self-Test
 

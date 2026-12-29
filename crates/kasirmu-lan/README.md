@@ -38,6 +38,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
 
 - KDS `device_id` and each `station_id` must be exact minted identities. Blank, padded, interior-whitespace, or control-character values are dropped, never trimmed into a binding or station scope; a dropped device id binds nothing and shares no replay queue. CRDT tenant comparison treats blank stamps as unstamped and trims surrounding whitespace before comparing.
 
+- **Station-scoped KDS delivery does not fail open on padding.** A station-scoped peer receives a scoped `kds.*` event only when its station id or device id matches the event's `stations`; an empty `stations` list is broadcast-intent, and legacy/unparsable lines still fail open to every peer. Surrounding whitespace on the wire line does not lose the scope: `event_station_scope` trims the line before the tag-prefix check, mirroring `LanEvent::parse`, so a whitespace-padded grill ticket is never delivered to the fry station.
 - **KDS ingress is vetted whole-ticket.** The tablet refuses a placed
   ticket with no items, any line `qty < 1`, quantities overflowing i64, a
   line whose `kds_order_id` names another ticket, two lines sharing

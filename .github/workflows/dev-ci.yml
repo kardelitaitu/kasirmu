@@ -1965,6 +1965,14 @@ jobs:
         run: python3 scripts/verify/verify-holder-liveness.py
       - name: Holder liveness self-test
         run: python3 scripts/verify/verify-holder-liveness.py --self-test
+      # Boolean-reads census (Boolean B): boolean columns in the final
+      # migrated schema (PG twin parity) plus != 0 / bool-get
+      # projection sites outside the exact helper; baseline
+      # shrink-only and a stale entry fails.
+      - name: Boolean reads
+        run: python3 scripts/verify/verify-boolean-reads.py
+      - name: Boolean reads self-test
+        run: python3 scripts/verify/verify-boolean-reads.py --self-test
       # R36-11: release.yml was renamed to .bak with an empty commit message and
       # nothing noticed that tagging had stopped producing installers. A workflow
       # that never runs cannot report its own breakage, so this validates the

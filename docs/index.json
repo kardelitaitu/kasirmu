@@ -1,7 +1,7 @@
 {
  "_generated_by": "scripts/dev/generate-docs-index.mjs",
  "_note": "GENERATED — never hand-edit. Regenerate: node scripts/dev/generate-docs-index.mjs",
- "count": 1040,
+ "count": 1041,
  "docs": [
   {
    "path": "docs/README.md",
@@ -34,7 +34,7 @@
    "path": "docs/architecture/CRITICAL_PATH_INVARIANTS.md",
    "class": "claims",
    "title": "Critical-path invariants",
-   "lines": 211,
+   "lines": 216,
    "headings": [
     "Critical-path invariants",
     "1. Stock never goes below zero (where the location forbids it)",
@@ -44,7 +44,7 @@
     "5. Minted identities are never trimmed into another identity",
     "What this document is not"
    ],
-   "keywords": "adjust because bound caller cart check conditional core crates enforced every exists fails foundation guard header inventory kasirmu lines lokasi named negative opname pair penjualan platform products produk qty quantity rejects retur sales sinkronisasi src still stok summary tests",
+   "keywords": "adjust bound cart claim claimed closed core crates cumulative currency every exists fails foundation guard header inventory kasirmu lines lokasi money negative opname penjualan platform products produk qty quantity retur sales sinkronisasi split src still stok summary tests unit",
    "audited": "2026-10-19"
   },
   {
@@ -2039,7 +2039,7 @@
    "path": "docs/decisions/2026-09-21-adr58-online-licence-heartbeat-and-revocation.md",
    "class": "claims",
    "title": "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
-   "lines": 1445,
+   "lines": 1447,
    "headings": [
     "ADR #58: Pre-Expiry Re-Authentication, Manual Revocation, and the Locked State",
     "1. Context",
@@ -2086,7 +2086,7 @@
     "5. Non-Goals",
     "Amendment 2026-10-04 — a clock that cannot be read must not authorise anyone"
    ],
-   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every expires false features field free gate gated grace inside kasirmu keeps kuota langganan ledger license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships side sinkronisasi src still subscription sync terminal test tier till tsx v1 verification window without wrong",
+   "keywords": "admin amplop any arm auth because below bindings call canceled change client code command core crates create data earlier envelope every exactly expires false features field free gate gated grace inside kasirmu keeps kuota langganan ledger license licensesettings lisensi lock machines makes merchant nothing offline paid path pencabutan quota rather reason recorded revision ride row runs section set ships sinkronisasi src still subscription sync terminal test tier tsx v1 verification window without written wrong",
    "audited": "2026-10-11"
   },
   {
@@ -2860,7 +2860,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (3 names)"
    ],
-   "keywords": "account active adr any apps bindings blank both caller cancel card cashier check count create deactivated delete desktop device dinamis directly door every gift instance jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi listed live lokasi loyalitas missing must name nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status still stock stok store stored table tauri tenant token toko trashed update user variant windowed workspace write",
+   "keywords": "account active adr any apps bindings blank both caller cancel cannot card cashier check count create deactivated delete desktop device dinamis directly door every gift holder jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live lokasi loyalitas missing name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted produk quota read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped server session set sinkronisasi specta status stock stok store stored table tenant token toko trashed update user validation variant windowed workspace write",
    "audited": "2026-10-11"
   },
   {
@@ -3545,14 +3545,14 @@
     "Cost Assumptions",
     "Revenue Assumptions"
    ],
-   "keywords": "add admin adoption adr analytics annual audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
+   "keywords": "activation add admin adoption adr analytics audit both bundle cap cards cashier checkout client code contract count cta custom daily dashboard data default email end enforce every expected field gudang harga history idr jeda karyawan kasir kds kuota langganan lanjutkan licence license lisensi list location lokasi loyalitas loyalty max midtrans multi order paddle page path pause paying pelanggan pembayaran pengguna plan pos price products produk qris rather resume row sales screen server sinkronisasi src staff tenant terminal test unlimited until untuk usd v1 warehouse webhook",
    "audited": "2026-12-09"
   },
   {
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 97,
+   "lines": 105,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -3566,9 +3566,10 @@
     "Tables and reservations",
     "Tablet Usage",
     "Language",
-    "Session Lock"
+    "Session Lock",
+    "Terminal status"
    ],
-   "keywords": "available bill buttons cannot card cart cashier change discount diskon enter label lanjutkan left min name number open party pembayaran pengguna penjualan pin produk read receipt red refund resume retry retur saved screen section select service size stored struk tab table tap urgent",
+   "keywords": "again available bill board buttons cannot cashier clock counts device enter future heartbeat lanjutkan last min minutes name number open party pembayaran pengguna penjualan produk read receipt refund resume retur saved screen section select size struk tab table tap ticket time urgent",
    "audited": "2026-10-11"
   },
   {
@@ -3833,7 +3834,7 @@
    "path": "docs/operations/agent-gates.md",
    "class": "claims",
    "title": "Agent Ops Handbook",
-   "lines": 3587,
+   "lines": 3589,
    "headings": [
     "Agent Ops Handbook",
     "Which section to read when a gate surprises you",
@@ -3969,7 +3970,7 @@
    "path": "docs/operations/ci-pipeline.md",
    "class": "claims",
    "title": "CI Pipeline Documentation",
-   "lines": 580,
+   "lines": 581,
    "headings": [
     "CI Pipeline Documentation",
     "Job Matrix",
@@ -4176,7 +4177,7 @@
     "4.1 Shift Closure & Cash Drawer Reconciliation",
     "4.2 Power Cut & Dirty Shutdown Recovery Protocol"
    ],
-   "keywords": "account active anchored android apps asia automatically btn build cart cli code confirm crates destination dmg features free kasirmu merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt retail row seed select sideload sideloading src stock stok struk tables text toko v0",
+   "keywords": "account android apps btn builds cannot cart cli code confirm crates desktop destination dmg features free kasirmu lease merge offline open opname pajak pembayaran penjualan ppn printing provisionable rate receipt release retail row seed select sideload sideloading src stock stok struk tables text toko v0",
    "audited": "2026-12-08"
   },
   {
@@ -4404,6 +4405,24 @@
    ],
    "keywords": "acceptance active backlog command file files manager never owner records review root specs todo token written",
    "audited": "2026-12-08"
+  },
+  {
+   "path": "docs/plans/_active/plan-boolean-check-migration.md",
+   "class": "in-flight",
+   "title": "Boolean B: CHECK migration slice design",
+   "lines": 119,
+   "headings": [
+    "Boolean B: CHECK migration slice design",
+    "Census facts the design rests on",
+    "Repair ruling (already approved)",
+    "SQLite slice",
+    "PostgreSQL parity",
+    "Sync ingest",
+    "Slice 4: re-bank",
+    "Risks"
+   ],
+   "keywords": "column exact final foreign gate generator indexes keys log name pending priority rebuild rows sinkronisasi table tables",
+   "token": "plan"
   },
   {
    "path": "docs/plans/_active/plan-cli-production-readiness.md",
@@ -16341,7 +16360,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 17488,
+   "lines": 17772,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16691,9 +16710,22 @@
     "Round 324 - the Specta bindings guard, and an honest app-lib baseline",
     "Round 325 - the KDS routing shim",
     "Round 326 - the currency doors: the unscoped half was never called",
-    "Round 327 - the topology revision adapters (a whole file at 100%)"
+    "Round 327 - the topology revision adapters (a whole file at 100%)",
+    "Round 328 - the weight-scale shim (and a false alarm worth recording)",
+    "Round 329 - the void-sale shim (three tests, a whole door at 91.7%)",
+    "Round 330 - sync bootstrap: the retry budget, the legacy pairing id and the rollback",
+    "Round 331 - the ADR #47 resource gate on the session choke point",
+    "Round 332 - the store-database opener: the retry loop and both failure wordings",
+    "Round 333 - the LAN setup helpers that take a plain connection",
+    "Round 334 - the promotions apply/read doors",
+    "Round 335 - the reports scope adapter",
+    "Round 336 - the two sync probe doors, and a metric correction",
+    "Round 337 - the error seam: BridgeError and CoreError into AppError",
+    "Round 338 - the topology persistence adapters",
+    "Round 339 - the boot lock's Unusable arm",
+    "Round 340 - the promotion APPLY success path (behaviour, not line count)"
    ],
-   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather real retur return sinkronisasi src still stok struk tmp toko v1 void"
+   "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran penjualan printing produk rather real retur return sinkronisasi src still stok struk tmp toko v1"
   },
   {
    "path": "docs/records/findings/2026-10-23-guide-pairing-one-sided.md",
@@ -19317,7 +19349,7 @@
    "path": "docs/records/releases/checklist.md",
    "class": "records",
    "title": "Release Checklist — kasir.mu",
-   "lines": 199,
+   "lines": 203,
    "headings": [
     "Release Checklist — kasir.mu",
     "Pre-Release",
@@ -20227,7 +20259,7 @@
    "path": "docs/security/data-residency-and-retention.md",
    "class": "claims",
    "title": "Data Residency & Retention Policy — kasir.mu",
-   "lines": 259,
+   "lines": 268,
    "headings": [
     "Data Residency & Retention Policy — kasir.mu",
     "1. Where data lives (deployment topology)",

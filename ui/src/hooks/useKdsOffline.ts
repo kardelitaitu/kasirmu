@@ -47,6 +47,33 @@ const BACKOFF_JITTER = 0.3;
  */
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 
+/**
+ * OFF-07: tolerated future clock skew on the last-sync stamp. A stamp
+ * further ahead than this is untrustworthy (skewed writer clock), not
+ * fresh: its negative age would pass a one-sided `age > CACHE_TTL_MS`
+ * check until real time caught up past stamp + TTL, restoring stale
+ * orders as fresh indefinitely. Same 5-minute skew tolerance as the
+ * terminal heartbeat window (`terminalFreshness`), kept local because
+ * the retention window here is the 24h TTL, not the heartbeat threshold.
+ */
+export const CACHE_FUTURE_SKEW_MS = 5 * 60 * 1000; // 5m
+
+/**
+ * OFF-07: whether a cached snapshot's last-sync stamp proves it fresh.
+ * Expired when older than `CACHE_TTL_MS`, when stamped further than
+ * `CACHE_FUTURE_SKEW_MS` in the future, or when the stamp is present
+ * but unparseable (freshness unprovable). A missing stamp is legacy
+ * state and is not treated as expired here. Exported for testing.
+ */
+export function cacheSnapshotExpired(
+  lastSync: string | null,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!lastSync) return false;
+  const ageMs = nowMs - new Date(lastSync).getTime();
+  return Number.isNaN(ageMs) || ageMs > CACHE_TTL_MS || ageMs < -CACHE_FUTURE_SKEW_MS;
+}
+
 /** Build the store-scoped localStorage key. */
 /** Build the store-scoped localStorage key. Exported for testing. */
 export function scopedKey(prefix: string, scope: string | undefined): string {
@@ -233,6 +260,77 @@ export function applyProjections(
   });
 }
 
+/**
+ * OFF-05: record one failed retry attempt — bump the retry counter (and
+ * replace `lastError` when the attempt threw), then dead-letter the action
+ * once it exhausts `MAX_RETRY_ATTEMPTS`, otherwise keep it queued.
+ */
+function recordRetryFailure(
+  action: PendingKdsAction,
+  kept: PendingKdsAction[],
+  dead: DeadLetterKdsAction[],
+  lastError?: string,
+): void {
+  const next = {
+    ...action,
+    retryCount: action.retryCount + 1,
+    ...(lastError !== undefined ? { lastError } : {}),
+    nextAttemptAt: nextAttemptAt(action.retryCount + 1),
+  };
+  if (next.retryCount >= MAX_RETRY_ATTEMPTS) {
+    dead.push({
+      ...next,
+      deadLetterAt: new Date().toISOString(),
+    });
+  } else {
+    kept.push(next);
+  }
+}
+
+/**
+ * OFF-05: one retry pass over the scoped queue. Actions still inside their
+ * backoff window are kept untouched; the rest are executed in order and
+ * classified as succeeded, kept for another attempt, or dead-lettered.
+ */
+async function retryScopedActions(
+  scoped: PendingKdsAction[],
+  executeFn: (action: PendingKdsAction) => Promise<boolean>,
+  now: number,
+): Promise<{
+  successes: number;
+  kept: PendingKdsAction[];
+  dead: DeadLetterKdsAction[];
+}> {
+  let successes = 0;
+  const kept: PendingKdsAction[] = [];
+  const dead: DeadLetterKdsAction[] = [];
+
+  for (const action of scoped) {
+    // OFF-05: skip actions whose backoff window has not elapsed.
+    if (action.nextAttemptAt && new Date(action.nextAttemptAt).getTime() > now) {
+      kept.push(action);
+      continue;
+    }
+    try {
+      const ok = await executeFn(action);
+      if (ok) {
+        successes++;
+      } else {
+        recordRetryFailure(action, kept, dead);
+      }
+    } catch (e) {
+      recordRetryFailure(
+        action,
+        kept,
+        dead,
+        e instanceof Error ? e.message : 'Retry failed',
+      );
+    }
+  }
+
+  return { successes, kept, dead };
+}
+
 // ── Hook ─────────────────────────────────────────────────────────────
 
 /**
@@ -257,13 +355,11 @@ export function useKdsOffline(storeId?: string): UseKdsOfflineReturn {
 
   const [online, setOnline] = useState(true);
   const [cachedOrders, setCachedOrders] = useState<KdsOrder[] | null>(() => {
-    // OFF-07: expiry — an old snapshot is not returned as if it were fresh.
+    // OFF-07: expiry — an old (or untrustworthily future-stamped)
+    // snapshot is not returned as if it were fresh.
     const lastSync = readLS<string | null>(syncKey, null);
-    if (lastSync) {
-      const age = Date.now() - new Date(lastSync).getTime();
-      if (!Number.isNaN(age) && age > CACHE_TTL_MS) {
-        return null;
-      }
+    if (cacheSnapshotExpired(lastSync)) {
+      return null;
     }
     return readLS<KdsOrder[] | null>(cachedKey, null);
   });
@@ -454,59 +550,17 @@ export function useKdsOffline(storeId?: string): UseKdsOfflineReturn {
       if (queue.length === 0) return 0;
 
       // OFF-07: never replay actions from another store scope.
-      const scoped = storeId ? queue.filter((a) => !a.storeId || a.storeId === storeId) : queue;
+      const scoped = scopedActions(queue, storeId);
       if (scoped.length === 0) {
         saveQueue([]);
         return 0;
       }
 
-      const now = Date.now();
-      let successes = 0;
-      const kept: PendingKdsAction[] = [];
-      const dead: DeadLetterKdsAction[] = [];
-
-      for (const action of scoped) {
-        // OFF-05: skip actions whose backoff window has not elapsed.
-        if (action.nextAttemptAt && new Date(action.nextAttemptAt).getTime() > now) {
-          kept.push(action);
-          continue;
-        }
-        try {
-          const ok = await executeFn(action);
-          if (ok) {
-            successes++;
-          } else {
-            const next = {
-              ...action,
-              retryCount: action.retryCount + 1,
-              nextAttemptAt: nextAttemptAt(action.retryCount + 1),
-            };
-            if (next.retryCount >= MAX_RETRY_ATTEMPTS) {
-              dead.push({
-                ...next,
-                deadLetterAt: new Date().toISOString(),
-              });
-            } else {
-              kept.push(next);
-            }
-          }
-        } catch (e) {
-          const next = {
-            ...action,
-            retryCount: action.retryCount + 1,
-            lastError: e instanceof Error ? e.message : 'Retry failed',
-            nextAttemptAt: nextAttemptAt(action.retryCount + 1),
-          };
-          if (next.retryCount >= MAX_RETRY_ATTEMPTS) {
-            dead.push({
-              ...next,
-              deadLetterAt: new Date().toISOString(),
-            });
-          } else {
-            kept.push(next);
-          }
-        }
-      }
+      const { successes, kept, dead } = await retryScopedActions(
+        scoped,
+        executeFn,
+        Date.now(),
+      );
 
       saveQueue(kept);
       if (dead.length > 0) {

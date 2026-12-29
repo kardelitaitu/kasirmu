@@ -33,3 +33,7 @@ pub async fn void_sale_scoped(
         .await
         .map_err(Into::into)
 }
+
+#[cfg(test)]
+#[path = "void_tests.rs"]
+mod tests;

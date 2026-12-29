@@ -206,7 +206,12 @@ impl From<rusqlite::Error> for AppError {
 
 impl From<platform_core::error::PlatformError> for AppError {
     fn from(e: platform_core::error::PlatformError) -> Self {
-        Self::Internal(e.to_string())
+        // Route through CoreError (as CurrencyError does above) so a
+        // platform Validation refusal keeps its validation subKind
+        // instead of being relabelled an internal fault, and other
+        // platform failures keep the platform subKind.
+        let core: kasirmu_core::CoreError = e.into();
+        core.into()
     }
 }
 

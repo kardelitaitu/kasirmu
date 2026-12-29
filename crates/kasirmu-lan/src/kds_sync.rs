@@ -376,6 +376,11 @@ pub(crate) fn subscription_from_wire(
 /// means "no opinion": the caller delivers the line to every peer, so
 /// filtering always fails open.
 pub fn event_station_scope(line: &str) -> Option<Vec<String>> {
+    // Trim first, mirroring `LanEvent::parse`: the receiver treats a
+    // whitespace-padded KDS line as a typed event, so the delivery
+    // filter must read the same scope rather than failing open to
+    // every station.
+    let line = line.trim();
     if !line.starts_with(KDS_EVENT_TAG_PREFIX) {
         return None;
     }

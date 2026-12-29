@@ -189,24 +189,23 @@ impl Store<'_> {
             "SELECT id, name, type, description, is_active, created_at, updated_at \
              FROM inventory_locations ORDER BY name ASC",
         )?;
-        let rows = stmt.query_map([], |row| {
+        stmt.query_map([], |row| {
             let active_int: i64 = row.get(4)?;
-            Ok(InventoryLocation {
-                id: row.get(0)?,
-                name: row.get(1)?,
-                location_type: row.get(2)?,
-                description: row.get(3)?,
-                is_active: active_int == 1,
-                created_at: row.get(5)?,
-                updated_at: row.get(6)?,
-            })
-        })?;
-
-        let mut locs = Vec::new();
-        for r in rows {
-            locs.push(r?);
-        }
-        Ok(locs)
+            Ok((
+                InventoryLocation {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    location_type: row.get(2)?,
+                    description: row.get(3)?,
+                    is_active: active_int == 1,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                },
+                active_int,
+            ))
+        })?
+        .map(|r| super::exact_stored_is_active(r?))
+        .collect()
     }
 
     /// Update an existing inventory location's details.
@@ -304,7 +303,7 @@ impl Store<'_> {
             }
             Err(e) => return Err(CoreError::Db(e)),
         };
-        if active == 0 {
+        if !super::exact_bool("is_active", active)? {
             return Err(CoreError::Validation {
                 field: "location",
                 message: "location is already inactive".into(),

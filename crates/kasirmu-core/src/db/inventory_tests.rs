@@ -2483,3 +2483,58 @@ fn set_workspace_inventory_locations_refuses_inexact_identities_and_keeps_bindin
     assert!(!after[0].0.is_empty(), "empty binding id must mint");
     assert_eq!(after[0].1, loc_b);
 }
+
+/// Stored location `is_active` outside {0, 1} (no schema CHECK): list
+/// projected it inactive (`== 1`, like quota/name-unique) while
+/// deactivate treated it as active (only `== 0` refused). Both doors
+/// must refuse the corrupt value instead of disagreeing.
+#[test]
+fn non_boolean_location_is_active_refuses_on_list_and_deactivate() {
+    let conn = fresh();
+    let s = store(&conn);
+    let id = s
+        .create_inventory_location("Back Room", "store", "")
+        .unwrap();
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE inventory_locations SET is_active = ?1 WHERE id = ?2",
+            rusqlite::params![bad, id],
+        )
+        .unwrap();
+        for err in [
+            s.list_inventory_locations().unwrap_err(),
+            s.deactivate_inventory_location(&id).unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+                "stored is_active={bad} must refuse, got {err:?}"
+            );
+        }
+        let stored: i64 = conn
+            .query_row(
+                "SELECT is_active FROM inventory_locations WHERE id = ?1",
+                rusqlite::params![id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refused deactivate must not rewrite the row");
+    }
+    conn.execute(
+        "UPDATE inventory_locations SET is_active = 1 WHERE id = ?1",
+        rusqlite::params![id],
+    )
+    .unwrap();
+    assert!(
+        s.list_inventory_locations()
+            .unwrap()
+            .iter()
+            .any(|l| l.id == id && l.is_active)
+    );
+    s.deactivate_inventory_location(&id).unwrap();
+    assert!(
+        s.list_inventory_locations()
+            .unwrap()
+            .iter()
+            .any(|l| l.id == id && !l.is_active)
+    );
+}

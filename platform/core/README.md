@@ -37,6 +37,7 @@ path is always spelled out.
 - **Auth fails closed.** A malformed or placeholder hash returns `Ok(false)`. RBAC
   grants are fail-closed too: a malformed grant denies.
 - **Settings decrypt fails closed** on ciphertext-shaped input.
+- **Identity replication carries auth state whole.** `ensure_session_user_in_store` copies the user and its role from the global identity DB into a store DB in one transaction, including `deleted_at`/`purged_at` for both rows, refreshed on every re-mint: a trashed holder or role replicates trashed and does not authorize in the store DB, and a global restore clears the stamps again.
 - `#![deny(unsafe_code)]` at the crate root.
 - Known layout debt: `manager`, `migrations`, `pool`, `terminal_profile` and `auth`
   still carry inline test modules instead of sibling `*_tests.rs` files.

@@ -1455,3 +1455,35 @@ fn resolve_import_role_names_both_ids_when_the_fallback_is_missing() {
         "the error must name the package role and the missing fallback: {message}"
     );
 }
+
+/// A holder whose stored `users.is_active` is outside {0, 1} (no schema
+/// CHECK) must refuse on `role_holders`, never read active: liveness
+/// gates use `is_active = 1`, so the holder list disagreed with login.
+#[test]
+fn non_boolean_holder_is_active_refuses_on_role_holders() {
+    let conn = fresh();
+    store(&conn).seed_default_roles().unwrap();
+    insert_authored_role(&conn, "[]");
+    insert_user_with_role(&conn, "holder", AUTHORED);
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE users SET is_active = ?1 WHERE id = 'holder'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = store(&conn).role_holders(AUTHORED, 50).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} must refuse, got {err:?}"
+        );
+    }
+    conn.execute("UPDATE users SET is_active = 0 WHERE id = 'holder'", [])
+        .unwrap();
+    let (holders, _) = store(&conn).role_holders(AUTHORED, 50).unwrap();
+    assert_eq!(holders.len(), 1);
+    assert!(!holders[0].is_active);
+    conn.execute("UPDATE users SET is_active = 1 WHERE id = 'holder'", [])
+        .unwrap();
+    let (holders, _) = store(&conn).role_holders(AUTHORED, 50).unwrap();
+    assert!(holders[0].is_active);
+}

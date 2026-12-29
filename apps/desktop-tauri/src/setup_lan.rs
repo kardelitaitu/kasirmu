@@ -1138,3 +1138,7 @@ fn apply_kds_snapshot_rebuild(
 #[cfg(test)]
 #[path = "setup_lan_tests.rs"]
 mod setup_lan_tests;
+
+#[cfg(test)]
+#[path = "setup_lan_db_tests.rs"]
+mod db_tests;

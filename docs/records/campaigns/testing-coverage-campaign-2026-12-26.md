@@ -17485,3 +17485,287 @@ Goal round 64. A refreshed full app-lib sweep (7874/9922 = 79.4%) surfaced one f
 /Volumes/External/kasirmu-tmp/rev63.json; refreshed baseline /Volumes/External/kasirmu-tmp/full63.json (7874/9922 = 79.4%, up from 77.9% at round 61).
 
 Commit: test(coverage): drive the topology revision adapters.
+
+## Round 328 - the weight-scale shim (and a false alarm worth recording)
+
+Goal round 65. commands/scale.rs was 0/22: two doors over kasirmu_bridge::scale, never called by any desktop test.
+
+### What landed: 0/22 -> 20/22 (90.9%), 2/2 green
+
+1. An EMPTY HAL register is a defined state, not an error: read answers Ok(None) and the device snapshot answers an empty Vec. That distinction (absence vs failure) is the module's documented invariant, and it is exactly what a register terminal renders as "no scale".
+2. Both doors refuse a session whose role has neither sales:process nor inventory:view, and an unknown token is InvalidSession.
+
+The 2 remaining dark lines are the two #[tauri::command] decorators.
+
+### The false alarm - check the mount before "fixing" it
+
+A refreshed sweep listed commands/qris_auto.rs at 0.0%, and a 183-line qris_auto_tests.rs existed next to it with NO mount inside qris_auto.rs, so this round started by "restoring" that mount. Two failures in a row proved the suite was already live: it is mounted by commands/mod.rs:102-103 as a SIBLING module (mod qris_auto_tests), so its use super::qris_auto:: imports are correct at that depth - and the file was committed by d6a0067ca AFTER the sweep that reported 0%. The mount and import edits were reverted. Lesson: a 0.0% reading is only evidence of a missing suite if a fresh grep for the mount (including commands/mod.rs) and a fresh test run both agree; the ranking file carries a timestamp, not a guarantee.
+
+### Also reverted, same reason
+
+A draft authz suite was written before noticing that commands/authz.rs already has a 398-line committed suite (mounted at the file tail). Writing the new file OVERWROTE the tracked one; it was restored with git checkout immediately, the accidental second mount removed, and no test was committed. The 25 lines that read dark in authz.rs are the TauriEventSink::emit line, bridge_ctx and the From impl - not the gates the suite covers.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/scale65.json.
+
+Commit: test(coverage): drive the weight-scale doors.
+
+## Round 329 - the void-sale shim (three tests, a whole door at 91.7%)
+
+Goal round 66. commands/void.rs was 0/12: the door resolves the session store, enforces sales:void and delegates to Store::void_sale, which flips the status, restores stock and writes the audit row in one transaction. No desktop test had ever called it (the bridge's own void_tests.rs is a crate-local suite).
+
+### What landed: 0/12 -> 11/12 (91.7%), 3/3 green
+
+1. Voiding an ACTIVE sale succeeds and the status moves out of active; the SECOND call on the same sale is refused with "only active sales can be voided (current: ...)" - and the stored row proves the first void is the one that stuck.
+2. A reports:view-only role is PermissionDenied (sales:void), a ghost token is InvalidSession, and an unknown sale id fails for the SALE (never as InvalidSession, which would mean the session was lost).
+3. A sale already in 'refunded' is refused with the same status message BEFORE any write, and the row is still 'refunded' afterwards - the refusal does not leave a half-voided sale.
+
+The 1 remaining dark line is the #[tauri::command] decorator.
+
+### Trap: void applies to ACTIVE sales, not completed ones
+
+The first draft seeded the sale at 'completed' (the obvious "sold, now undo" reading) and the door answered Validation "only active sales can be voided (current: completed)". A sale is voided while it is still active on the till; the completed/refunded states are past the void window. The test seeds 'active' and then asserts the exact refusal text for the lock states.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/void65.json.
+
+Commit: test(coverage): drive the void-sale door and its three refusals.
+
+## Round 330 - sync bootstrap: the retry budget, the legacy pairing id and the rollback
+
+Goal round 67. sync_bootstrap.rs measured 146/187 (78.1%); its suite already drove the pairing/minting happy path against loopback servers, but three contracts were unpinned: what an unreachable server leaves behind, that the legacy pairing id is stable across launches, and that a failed provision rolls back.
+
+### What landed: 146/187 -> 161/187 (86.1%), 15/15 green (+3 cases, +13 lines)
+
+1. An unreachable server (port 1, refused instantly) spends the whole retry budget (3 attempts, 2s apart) and persists NOTHING: no URL, sync still disabled, no key. An install whose dev server is simply not running must be left untouched rather than pointed at nothing.
+2. The legacy pairing id is a 32-hex simple UUID, and the SECOND call re-reads the persisted value instead of minting a new one - a fresh id every launch would orphan every earlier recipient row.
+3. A settings write that cannot land (settings table dropped) fails loudly, and the transaction is dropped/rolled back rather than committed, so a half-provisioned install cannot survive the error.
+
+### Traps
+
+- auto_provision_local_sync_with_url and legacy_pairing_id take Arc<tokio::sync::Mutex<Connection>>, not the std Mutex the rest of the fixtures use.
+- A failed unchecked/rusqlite transaction is rolled back on DROP, so the assertion is is_autocommit() == true afterwards, not false - my first draft assumed an open transaction would linger.
+- The retry case costs ~4s of wall clock (two sleeps between three attempts); that is the budget, not a flake.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/sb66b.json.
+
+Commit: test(coverage): pin the sync bootstrap retry, pairing-id and rollback contracts.
+
+## Round 331 - the ADR #47 resource gate on the session choke point
+
+Goal round 68. commands/authz.rs had 20 dark lines in require_permission_for_session_resource - the hierarchical-resource variant of the session gate - which no test had ever called, even though the file already had an 11-case suite for the permission variants.
+
+### What landed: the resource gate driven from both sides (2 cases, 11/11 green)
+
+1. A legacy user with NO assignment row passes the resource gate for any scope (ruling 5: no assignment is not scope-restricted), while an unregistered permission key is still denied for the same owner through the same adapter - so the coverage check does not weaken the permission check.
+2. A manager scoped to Location "loc-a" passes for loc-a and is REFUSED loc-b with PermissionDenied whose message names the reason ("resource loc-b out of scope for user ..."). The fixture creates the scoped row through Store::set_assignment with AssignmentSpec { scope_mode: Scoped, scope_type: Location, scope_id: loc-a }.
+
+### Where the remaining dark lives (and why it is not a gap in this gate)
+
+The rest of the file's dark lines are TauriEventSink::emit (needs a real AppHandle), the map_gate_error non-denial arm, bridge_ctx's field-by-field binding and the BridgeError -> AppError From impl. All four are exercised by OTHER modules' suites during a full run (the filtered authz run alone reads 60/113 because it never builds a bridge context); they read dark only in a per-file run.
+
+### Traps
+
+- Role ids and NAMES collide with the seeded presets: inserting ('role-manager', 'Manager', ...) fails UNIQUE(roles.name) because the preset already owns "Manager". Use a distinct name and id.
+- Store::set_assignment takes the scope as AssignmentSpec; a Location scope needs scope_id Some("loc-a"), while Organization requires None (the pair rule rejects the other combination).
+- permissions::REPORTS_VIEW is the registered constant; the gate denies unregistered keys even for the owner.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/authz67.json (authz filter).
+
+Commit: test(coverage): drive the ADR 47 resource gate from both sides.
+
+## Round 332 - the store-database opener: the retry loop and both failure wordings
+
+Goal round 69. A refreshed full sweep (8011/9922 = 80.7%) put state/db_open.rs at 52/77 (67.5%): the one AppState seam that touches no state - it opens one path, retries past a stale -shm mapping, and converts the failing step into the message an operator reads when the till will not boot - had never been called by a test.
+
+### What landed: 52/77 -> 72/77 (93.5%), 5/5 green
+
+1. shm_path_for appends the literal "-shm" to the FULL file name, built on OsString: "x.db.db" stays "x.db.db-shm" and a non-UTF-8 name keeps its bytes (a to_str() collapse used to delete an unrelated -shm).
+2. A fresh path opens in WAL with foreign_keys ON; the SECOND open sees the WAL header and skips the journal-mode transition.
+3. A path that is a DIRECTORY is CANTOPEN, the recoverable code: the opener spends all 8 attempts deleting a sidecar that cannot exist and reports "after 8 attempts".
+4. A blocked -wal sidecar (a directory occupying its path) forces CANTOPEN from the WRITE-LOCK probe specifically, which is what selects the operator-facing wording: "not writable by this process ... another kasir.mu instance is already running ... (8 attempts with stale -shm cleanup)".
+5. A corrupt file fails on the FIRST attempt with no retry budget, because NOTADATABASE is not CANTOPEN.
+
+### Traps (each one corrected a draft)
+
+- A read-only FILE does not fail the open: WAL writes go to the -wal sidecar, so BEGIN IMMEDIATE still succeeds. The writability wording needs the SIDECAR to be un-creatable, not the db file.
+- A held write lock gives SQLITE_BUSY, not CANTOPEN, so it returns the terse ""taking the write lock on" ... database is locked" message rather than the long wording - which is correct but not the arm under test.
+- sqlite reports "attempt to write a readonly database" with a code that is also not CANTOPEN, so an unwritable DIRECTORY (with a WAL db) still takes the terse path.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/dbopen68b.json (file), /Volumes/External/kasirmu-tmp/full68b.json (sweep).
+
+Commit: test(coverage): drive the store-database opener and its failure wordings.
+
+## Round 333 - the LAN setup helpers that take a plain connection
+
+Goal round 70. setup_lan.rs reads 55% because its configure(&mut tauri::App) is one long Wry-runtime function - but four of the helpers it drives take only a Connection or a cache lock, and none of them had a test: resolve_lan_bind_addr, unix_now_secs, collect_kds_tickets, apply_uplink_kds_event and apply_kds_snapshot_rebuild.
+
+### What landed: 353/642 -> 366/642 (55.0% -> 57.0%), 5/5 green (new setup_lan_db_tests.rs, tail-mounted as mod db_tests)
+
+1. resolve_lan_bind_addr fails closed: an external literal is honoured ONLY with an operator PSK, loopback is always allowed, "localhost" is normalised, and unparseable values ("", "example.com", "10.0.0.1:9180", "::zzz") fall back to 127.0.0.1:9180 rather than widening the listener.
+2. unix_now_secs is a plausible epoch (2020..2100), which catches a 0 or a microsecond duration before it reaches a lease comparison.
+3. collect_kds_tickets answers an EMPTY queue with Ok(vec![]), not an error.
+4. Every replicated KDS event is absorbed without panicking on unknown rows: a line bump whose line is not on the named ticket is refused before any write; a ready for an unknown ticket is a replay, not a fault; a LINE-scoped recall is refused rather than escalated to whole-ticket; a whole-ticket recall on an unknown ticket warns; placement carries no receiving-side state.
+5. A snapshot rebuild is published ONLY when every store answered: an empty per_store read keeps the previous snapshot, a partial Err keeps it, and a complete rebuild with a genuinely empty queue IS published.
+
+### Traps
+
+- kasirmu_lan does not export kds_sync as a module; the event structs are re-exported at the crate root.
+- KdsOrderPlaced's store_id is Option<String> and ticket_prefix is a plain String (not Option).
+
+### Remaining
+
+The 276 dark lines are configure() itself plus the PSK/pin material paths that need an App or a keyring; the pure helpers around them are now covered.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/lan69.json.
+
+Commit: test(coverage): drive the LAN bind, KDS-event and snapshot-rebuild helpers.
+
+## Round 334 - the promotions apply/read doors
+
+Goal round 70 (second slice). commands/promotions.rs measured 61/89 (68.5%) after the earlier port: the seven CRUD/gate doors were covered, but apply_promotion_scoped and get_sale_promotions_scoped had never been called - 17 dark lines.
+
+### What landed: 61/89 -> 72/89 (80.9%), 10/10 green (+2 cases)
+
+1. The apply door reaches the ENGINE for an unknown sale/promotion pair: the error is the engine's validation, NOT InvalidSession, so the adapter's session resolution, permission check and store open all ran. The read door answers an EMPTY list for a sale with no applications.
+2. The apply gate: a cashier (sales:view only) is PermissionDenied on promotions:apply, and a ghost token is InvalidSession.
+
+The 17 remaining dark lines are the apply SUCCESS path (needs a promotion row whose rules a sale satisfies - a fixture belonging to the core promotions suite, already covered there at the engine level) and the #[tauri::command] decorators.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/prom70.json.
+
+Commit: test(coverage): drive the promotion apply and sale-application doors.
+
+## Round 335 - the reports scope adapter
+
+Goal round 70 (third slice). commands/reports.rs measured 387/423 (91.5%): the 25 one-line doors were already driven by a single provisioned-fixture case, but resolve_report_scope - the AppError adapter the doors share - had never been called directly (its allow(dead_code) note says the sibling tests assert on its signature, and none did).
+
+### What landed: 387/423 -> 398/423 (94.1%), 3/3 green (+1 case, +11 lines)
+
+1. A permitted session gets the SESSION store's connection (a store table answers on the returned Arc), not the global db.
+2. The permission ARGUMENT is honoured as given: a key the role does not hold (settings:edit) is PermissionDenied through the same adapter, so the adapter cannot be reused with an unchecked permission.
+3. A ghost token is InvalidSession.
+
+Everything left in the file is the #[tauri::command] decorators.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/rep70.json.
+
+Commit: test(coverage): drive the reports scope adapter.
+
+## Round 336 - the two sync probe doors, and a metric correction
+
+Goal round 71. commands/sync.rs measured 156/193 (80.8%). Its doors were already driven, but the two PROBE doors - test_sync_connection (pre-session pill) and test_sync_connection_scoped - had never run.
+
+### What landed: 156/193 -> 175/193 (90.7%), 11/11 green (+2 cases, +19 lines)
+
+1. Both probes answer a REFUSED target without hanging: with the saved URL pinned to http://127.0.0.1:1 the unscoped door (no session at all) and the scoped twin both answer a PingResult with ok false and a non-empty status line.
+2. The scoped probe enforces sync:manage BEFORE any egress: a reports:view session is PermissionDenied, a ghost token is InvalidSession.
+
+The 18 remaining lines are 14 #[tauri::command] decorators, the PG daemon stop-grace error arm (unreachable in-process: stop() only reports false when a worker fails to exit inside its grace period) and the pg_sync_start "already running" arm's sibling lines.
+
+### The first draft measured this machine, not the door
+
+The original case asserted "a fresh install has nothing listening on the local default" and FAILED with PingResult { ok: true, status: "Connected (1056ms)" } - because a developer's dev server was serving 127.0.0.1:3099 on this host. An assertion that depends on the absence of someone else's process is not a test of the door; the fixture now PINS both the global and the store settings to a refused port, so the refusal is deterministic.
+
+### METRIC CORRECTION - the "dark line" counts in earlier rounds were inflated
+
+Several rounds' narrative quoted dark-line counts dumped from raw llvm segments. A segment list includes region boundaries and gap regions whose count is 0 inside otherwise-covered lines, so those counts overstate the uncovered set by roughly 2-3x: authz.rs was described as having 25 dark lines when its honest uncovered-line count is 8. The per-file PERCENTAGES in this log are unaffected - they came from summary.lines throughout - but the prose line counts were not. From this round the honest measure is: a line is covered if ANY counted segment on it has count > 0.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/sync71b.json.
+
+Commit: test(coverage): drive the two sync probe doors.
+
+## Round 337 - the error seam: BridgeError and CoreError into AppError
+
+Goal round 72. authz.rs's remaining reachable dark was the conversion seam every bridge answer crosses: impl From<BridgeError> for AppError (24 lines, all arms) and map_gate_error (the CoreError adapter the permission gate returns through).
+
+### What landed: two cases, 13/13 green (authz filter 60 -> 82 covered lines)
+
+1. Every BridgeError variant maps to its OWN AppError variant: Core{..} keeps sub_kind and message, Invalid/PermissionDenied/Internal keep their text, InvalidSession stays a unit, Hardware keeps sub_kind, and TopologyValidation keeps all five fields (code, node_id, wire_id, port_id, message) - a variant that silently fell into the wildcard would turn a typed refusal into a generic Internal at the UI.
+2. map_gate_error preserves the core reason: PermissionDenied keeps its message, and a CoreError::Validation and CoreError::NotFound keep their typed sub-discriminators (AppError::Core { sub_kind, .. }) rather than being flattened.
+
+### Measurement note (honest)
+
+The authz FILTERED run reads 82/113 (72.6%) after this slice; it was 60/113 before. The file's full-run figure is higher because bridge_ctx and TauriEventSink::emit are exercised by other modules' suites - a per-file run cannot see them. Do not compare the filtered number with the full-sweep percentage.
+
+### Traps
+
+- map_gate_error takes a CoreError, not a BridgeError (the gate resolves through the core path).
+- CoreError::NotFound and ::Conflict are STRUCT variants (entity, id / entity, field, ..), and both map to AppError::Core { sub_kind }, NOT to AppError::Invalid or Internal - my first two drafts assumed flattening and the failures printed the real shape.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/authz72.json (filtered).
+
+Commit: test(coverage): pin the bridge and core error seams.
+
+## Round 338 - the topology persistence adapters
+
+Goal round 73. commands/topology/persistence.rs measured 101/113 (89.4%); the six dark lines were the boot-time recovery adapter, which app_setup calls at startup and no test had ever entered.
+
+### What landed: 2/2 green, the adapter's 6 lines covered
+
+1. The startup recovery answers cleanly on an install with NO journal - its contract is "recover or report", never "fail the boot because there was nothing to do".
+2. The store-scoped recovery answers the same for a store with nothing pending, and topology_setting_key distinguishes the unscoped key from a branch key (each branch keys its own graph).
+
+### Measurement note
+
+A FILTERED run of this module reads 26/113 because the file's other adapters are driven by the topology command suites, not by this file's own tests; the full-sweep figure will read ~107/113. Filtered and full-run numbers are not comparable and are not mixed in this log.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/pers73.json (filtered).
+
+Commit: test(coverage): drive the topology persistence adapters.
+
+## Round 339 - the boot lock's Unusable arm
+
+Goal round 74. recovery.rs measured 140/159; the ClaimError::Unusable arm (and the FileLockError::Unusable arm behind it) had never run, because every existing case contended a lock that could be HELD.
+
+### What landed: 20/20 green (+1 case), recovery.rs 142/159
+
+1. With a DIRECTORY occupying the lock path, the exclusive lock fails Unusable rather than Held: the boot path REFUSES with a reason naming the lock, leaves the live database untouched ("Live Store" still answers) and leaves the request file on disk for a later boot. Promoting while another boot might be mid-restore is exactly what the lock exists to prevent, so a lock that cannot even be taken must refuse, not proceed.
+
+### Verified total
+
+A full app-lib sweep at this HEAD reads 8113/9923 = 81.76%, up from 80.7% at round 332 and 77.9% at round 61 - and no suite regressed (every run in this log that names a count was green).
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/rec73.json (recovery filter), /Volumes/External/kasirmu-tmp/full73.json (sweep).
+
+Commit: test(coverage): refuse the restore when the boot lock cannot be taken.
+
+## Round 340 - the promotion APPLY success path (behaviour, not line count)
+
+Goal round 75. After round 334 the promotions file read 72/89 filtered; the earlier note assumed the remaining lines were the apply success path. Measuring again shows the filtered count does NOT move for this case - the desktop adapter's lines were already covered by the refusal arm, and the remaining shortfall is decorators. The test was kept anyway because it pins a contract nothing else did.
+
+### What landed: 11/11 green
+
+1. A real sale (2x COFFEE 350 + 1x BAGEL 450 = 1150) and a real 10% percentage rule created through Store, then apply_promotion_scoped through the door: the returned application carries discount_minor 115, and get_sale_promotions_scoped reads exactly one row for that promotion. This is the session -> store -> engine -> DTO wiring end to end; the engine's own arithmetic is covered in core.
+
+### Honest measurement note
+
+Filtered promotions coverage stays 72/89 (80.9%). This round is BEHAVIOURAL coverage - it would catch a wiring regression (wrong store, wrong argument order, DTO field dropped) that the refusal arms cannot - but it does not move the line number, and it is recorded as such rather than counted as a gain.
+
+### Measured
+
+/Volumes/External/kasirmu-tmp/prom75.json.
+
+Commit: test(coverage): drive the promotion apply success path.

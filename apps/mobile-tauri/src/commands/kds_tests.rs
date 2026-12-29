@@ -230,7 +230,7 @@ async fn create_kds_order_from_sale_tags_the_session_store() {
 async fn get_kds_order_returns_none_for_another_instances_ticket() {
     let (mut state, _dir) = kds_state();
     mint_session(&mut state, "tok", "user-owner", "role-owner");
-    {
+    let other_id = {
         // A ticket explicitly targeted at a DIFFERENT display.
         let store_db = state.db_manager.open_store("store-a").unwrap();
         let db = store_db.lock().unwrap();
@@ -248,11 +248,12 @@ async fn get_kds_order_returns_none_for_another_instances_ticket() {
             },
             Some("kds-other"),
         )
-        .unwrap();
-    }
+        .unwrap()
+        .id
+    };
     let app = mock_app(state);
 
-    let result = get_kds_order_scoped("tok".into(), "o1".into(), app.state())
+    let result = get_kds_order_scoped("tok".into(), other_id.clone(), app.state())
         .await
         .unwrap();
     assert!(
@@ -692,4 +693,743 @@ async fn owner_reads_lines_and_advances_one_through_the_tablet_doors() {
         .await
         .unwrap();
     assert_eq!(reread[0].item_status, "preparing", "the bump persisted");
+}
+
+// ── update_kds_order_items_scoped gates ─────────────────────────────
+//
+// The door delegates to the bridge (kds:update gate, instance
+// visibility, then core replacement), so these pin the tablet wiring:
+// a swapped view/update gate, a holder-liveness bypass, or an
+// existence oracle for another display's ticket would otherwise pass
+// this file while rewriting what the kitchen prepares.
+
+fn update_items_input(
+    id: &str,
+    items_summary: &str,
+    item_count: i64,
+    line_items: Option<Vec<kasirmu_core::CreateKdsLineItemInput>>,
+) -> kasirmu_core::UpdateKdsOrderItemsInput {
+    kasirmu_core::UpdateKdsOrderItemsInput {
+        id: id.into(),
+        items_summary: items_summary.into(),
+        item_count,
+        line_items,
+    }
+}
+
+fn ticket_summary_count(state: &AppState, order_id: &str) -> (String, i64) {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    db.query_row(
+        "SELECT items_summary, item_count FROM kds_orders WHERE id = ?1",
+        [order_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn update_order_items_rejects_bogus_and_blank_tokens() {
+    let (state, _dir) = kds_state();
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    for token in ["bad-token", "", "   "] {
+        let result = update_kds_order_items_scoped(
+            token.into(),
+            update_items_input(&order_id, "Burger, Fries", 2, None),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::InvalidSession)),
+            "{token:?}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &order_id),
+        before,
+        "a refused update persists nothing"
+    );
+}
+
+#[tokio::test]
+async fn update_order_items_requires_update_not_view() {
+    // kds:view reads the queue but must not rewrite a ticket's items;
+    // that is kds:update work. A gate swap fails the denial below.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "tok", "user-viewer", "role-view");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    let listed = list_kds_orders_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1, "the viewer really can read the queue");
+
+    let result = update_kds_order_items_scoped(
+        "tok".into(),
+        update_items_input(&order_id, "Burger, Fries", 2, None),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &order_id),
+        before,
+        "a refused update persists nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_update_order_items() {
+    // Both holders carry the owner role, so the denial must come from
+    // holder liveness, not grants. The trashed holder is still
+    // is_active = 1: an is_active-only gate would let a removed holder
+    // keep rewriting kitchen tickets.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let result = update_kds_order_items_scoped(
+            token.into(),
+            update_items_input(&order_id, "Burger, Fries", 2, None),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{token}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_summary_count(&st, &order_id), before);
+}
+
+#[tokio::test]
+async fn update_order_items_unknown_and_other_instance_are_not_found() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    // A real ticket targeted at a DIFFERENT display: updating it must
+    // answer the same NotFound kind as an id that does not exist at
+    // all (no existence oracle, ADR #7), and its items must not move.
+    let other_order_id = {
+        let store_db = state.db_manager.open_store("store-a").unwrap();
+        let db = store_db.lock().unwrap();
+        let s = Store::new(&db);
+        s.create_kds_order_routed(
+            kasirmu_core::CreateKdsOrderInput {
+                sale_id: "sale-kds-t1".into(),
+                store_id: Some("store-a".into()),
+                items_summary: "Burger".into(),
+                item_count: 1,
+                kitchen_zone: Some("grill".into()),
+                notes: String::default(),
+                table_number: None,
+                priority: false,
+            },
+            Some("kds-other"),
+        )
+        .unwrap()
+        .id
+    };
+    let before = ticket_summary_count(&state, &other_order_id);
+    let app = mock_app(state);
+
+    for order_id in ["order-nope", other_order_id.as_str()] {
+        let result = update_kds_order_items_scoped(
+            "tok".into(),
+            update_items_input(order_id, "Burger, Fries", 2, None),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "{order_id}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &other_order_id),
+        before,
+        "another display's ticket must not be rewritten"
+    );
+}
+
+#[tokio::test]
+async fn owner_updates_order_items_and_the_replacement_persists() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    // Structured replacement: summary/count are re-derived from the
+    // lines, so the summary/count inputs below are deliberately not
+    // the values that must land.
+    let updated = update_kds_order_items_scoped(
+        "tok".into(),
+        update_items_input(
+            &order_id,
+            "ignored",
+            99,
+            Some(vec![
+                kasirmu_core::CreateKdsLineItemInput {
+                    sku: "BURGER".into(),
+                    display_name: "Burger".into(),
+                    qty: 2,
+                    course: Some("main".into()),
+                    modifiers: vec![],
+                },
+                kasirmu_core::CreateKdsLineItemInput {
+                    sku: "FRIES".into(),
+                    display_name: "Fries".into(),
+                    qty: 1,
+                    course: Some("side".into()),
+                    modifiers: vec![],
+                },
+            ]),
+        ),
+        app.state(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.id, order_id);
+    assert_eq!(updated.items_summary, "Burger x2, Fries");
+    assert_eq!(updated.item_count, 3);
+
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_summary_count(&st, &order_id),
+        ("Burger x2, Fries".to_string(), 3),
+        "the derived summary/count persisted, not just returned"
+    );
+    let lines = get_kds_order_lines_scoped("tok".into(), order_id, app.state())
+        .await
+        .unwrap();
+    assert_eq!(lines.len(), 2, "the original line was replaced");
+    assert!(lines.iter().all(|line| line.item_status == "pending"));
+}
+
+#[tokio::test]
+async fn update_order_items_rejects_invalid_input_and_persists_nothing() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let (order_id, line_id) = seed_ticket_with_line(&state);
+    let before = ticket_summary_count(&state, &order_id);
+    let app = mock_app(state);
+
+    // Empty structured replacement, blank legacy summary, and a
+    // non-positive legacy count are each refused as Validation —
+    // none may blank or zero the ticket the kitchen is working from.
+    for input in [
+        update_items_input(&order_id, "Burger", 1, Some(vec![])),
+        update_items_input(&order_id, "   ", 1, None),
+        update_items_input(&order_id, "Burger", 0, None),
+        update_items_input(&order_id, "Burger", -2, None),
+    ] {
+        let result = update_kds_order_items_scoped("tok".into(), input, app.state()).await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::Validation,
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+        let st = app.state::<AppState>();
+        assert_eq!(ticket_summary_count(&st, &order_id), before);
+        assert_eq!(
+            line_status(&st, &line_id),
+            "pending",
+            "the existing line survives a refused replacement"
+        );
+    }
+}
+
+// ── print_kds_chit_scoped gates ─────────────────────────────────────
+//
+// The door delegates to the bridge (kds:update gate, instance
+// visibility, then the printer registry), and until now no tablet
+// test drove it: a swapped view/update gate, a holder-liveness
+// bypass, or an existence oracle for another display's ticket would
+// have passed this file while firing kitchen chits. The test state's
+// driver registry is empty and no runtime plan is seeded, so an
+// authorized print of a visible ticket is the honest no-printer
+// `Ok(false)` skip — no hardware, network, or printer is touched.
+// Printing to a real/mock printer is bridge-pinned; it is unverified
+// through this tablet door by design.
+
+fn ticket_status(state: &AppState, order_id: &str) -> String {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    db.query_row(
+        "SELECT status FROM kds_orders WHERE id = ?1",
+        [order_id],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn print_chit_rejects_bogus_and_blank_tokens() {
+    let (state, _dir) = kds_state();
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    for token in ["bad-token", "", "   "] {
+        let result = print_kds_chit_scoped(token.into(), order_id.clone(), app.state()).await;
+        assert!(
+            matches!(result, Err(AppError::InvalidSession)),
+            "{token:?}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_count(&st), 1);
+    assert_eq!(ticket_status(&st, &order_id), "pending");
+}
+
+#[tokio::test]
+async fn print_chit_requires_update_not_view() {
+    // kds:view reads the queue but must not fire a kitchen chit;
+    // that is kds:update work. A gate swap fails the denial below.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "tok", "user-viewer", "role-view");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    let listed = list_kds_orders_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1, "the viewer really can read the queue");
+
+    let result = print_kds_chit_scoped("tok".into(), order_id.clone(), app.state()).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_status(&st, &order_id), "pending");
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_print_a_chit() {
+    // Both holders carry the owner role, so the denial must come from
+    // holder liveness, not grants. The trashed holder is still
+    // is_active = 1: an is_active-only gate would let a removed holder
+    // keep firing kitchen chits.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let (order_id, _line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let result = print_kds_chit_scoped(token.into(), order_id.clone(), app.state()).await;
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{token}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_status(&st, &order_id), "pending");
+}
+
+#[tokio::test]
+async fn print_chit_unknown_blank_and_other_instance_are_false() {
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    // A real ticket targeted at a DIFFERENT display: printing it must
+    // answer the same honest `Ok(false)` as an id that does not exist
+    // at all (no existence oracle, ADR #7) — never an error that
+    // distinguishes the two, and never a chit for another display.
+    let other_order_id = {
+        let store_db = state.db_manager.open_store("store-a").unwrap();
+        let db = store_db.lock().unwrap();
+        let s = Store::new(&db);
+        s.create_kds_order_routed(
+            kasirmu_core::CreateKdsOrderInput {
+                sale_id: "sale-kds-t1".into(),
+                store_id: Some("store-a".into()),
+                items_summary: "Burger".into(),
+                item_count: 1,
+                kitchen_zone: Some("grill".into()),
+                notes: String::default(),
+                table_number: None,
+                priority: false,
+            },
+            Some("kds-other"),
+        )
+        .unwrap()
+        .id
+    };
+    let app = mock_app(state);
+
+    for order_id in ["order-nope", "", "   ", other_order_id.as_str()] {
+        let result = print_kds_chit_scoped("tok".into(), order_id.into(), app.state()).await;
+        assert!(!result.unwrap(), "{order_id:?} must print nothing");
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_status(&st, &other_order_id),
+        "pending",
+        "another display's ticket must not move"
+    );
+}
+
+#[tokio::test]
+async fn owner_print_chit_without_a_printer_is_an_honest_false() {
+    // Authorized holder, visible ticket, empty driver registry, no
+    // runtime plan: the door reaches the print step and reports the
+    // no-printer skip as `Ok(false)` instead of erroring or claiming
+    // a print that never happened. The ticket is not consumed.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let (order_id, line_id) = seed_ticket_with_line(&state);
+    let app = mock_app(state);
+
+    let printed = print_kds_chit_scoped("tok".into(), order_id.clone(), app.state())
+        .await
+        .unwrap();
+    assert!(!printed, "no printer registered: nothing printed");
+
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_status(&st, &order_id), "pending");
+    assert_eq!(line_status(&st, &line_id), "pending");
+    let queue = get_kds_queue_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "the ticket stays on the queue");
+    assert_eq!(queue[0].id, order_id);
+}
+
+// ── queue / get-order / update-status doors ─────────────────────────
+//
+// The read doors (get_kds_queue_scoped, get_kds_order_scoped) delegate
+// to the bridge behind kds:view, and update_kds_status_scoped behind
+// kds:update, with the tablet wrapper firing the LAN uplink after a
+// successful status change. Until now the queue was only ever read by
+// an authorized owner, get-order only for another instance's ticket,
+// and update-status only by an owner and a permission-less role — so a
+// swapped view/update gate, or a trashed holder keeping a live session,
+// would have passed this file.
+
+fn create_other_instance_order(state: &AppState) -> String {
+    let store_db = state.db_manager.open_store("store-a").unwrap();
+    let db = store_db.lock().unwrap();
+    let s = Store::new(&db);
+    s.create_kds_order_routed(
+        kasirmu_core::CreateKdsOrderInput {
+            sale_id: "sale-kds-t1".into(),
+            store_id: Some("store-a".into()),
+            items_summary: "Burger".into(),
+            item_count: 1,
+            kitchen_zone: Some("fryer".into()),
+            notes: String::default(),
+            table_number: None,
+            priority: false,
+        },
+        Some("kds-other"),
+    )
+    .unwrap()
+    .id
+}
+
+#[tokio::test]
+async fn queue_and_get_order_reject_bogus_and_blank_tokens() {
+    let (state, _dir) = kds_state();
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    for token in ["bad-token", "", "   "] {
+        let queue = get_kds_queue_scoped(token.into(), None, app.state()).await;
+        assert!(
+            matches!(queue, Err(AppError::InvalidSession)),
+            "queue {token:?}: {queue:?}"
+        );
+        let order = get_kds_order_scoped(token.into(), created.id.clone(), app.state()).await;
+        assert!(
+            matches!(order, Err(AppError::InvalidSession)),
+            "get {token:?}: {order:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn queue_and_get_order_require_view_not_update() {
+    // Distinct permissions: kds:update alone must not read the queue or
+    // a ticket — reading is kds:view work. A gate swap to KDS_UPDATE
+    // fails both denials below (and the viewer's reads).
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('role-update', 'Update', 'KDS update only', '[\"kds:update\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+                ('user-updater', 'updater', 'hash', 'Updater', 'role-update', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "view-tok", "user-viewer", "role-view");
+    mint_session(&mut state, "update-tok", "user-updater", "role-update");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    let queue = get_kds_queue_scoped("view-tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "the viewer really can read the queue");
+    assert_eq!(queue[0].id, created.id);
+    let order = get_kds_order_scoped("view-tok".into(), created.id.clone(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(order.map(|o| o.id), Some(created.id.clone()));
+
+    let queue = get_kds_queue_scoped("update-tok".into(), None, app.state()).await;
+    assert!(
+        matches!(queue, Err(AppError::PermissionDenied(_))),
+        "update-only queue: {queue:?}"
+    );
+    let order = get_kds_order_scoped("update-tok".into(), created.id.clone(), app.state()).await;
+    assert!(
+        matches!(order, Err(AppError::PermissionDenied(_))),
+        "update-only get: {order:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_read_the_queue_or_an_order() {
+    // Both holders carry the owner role, so the denial must come from
+    // holder liveness, not grants. The trashed holder is still
+    // is_active = 1: an is_active-only gate would let a removed holder
+    // keep watching the kitchen queue.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let queue = get_kds_queue_scoped(token.into(), None, app.state()).await;
+        assert!(
+            matches!(queue, Err(AppError::PermissionDenied(_))),
+            "queue {token}: {queue:?}"
+        );
+        let order = get_kds_order_scoped(token.into(), created.id.clone(), app.state()).await;
+        assert!(
+            matches!(order, Err(AppError::PermissionDenied(_))),
+            "get {token}: {order:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn get_order_unknown_blank_and_other_instance_are_none() {
+    // No existence oracle (ADR #7): an id that does not exist, a blank
+    // id, and a real ticket targeted at a DIFFERENT display must all
+    // answer the same Ok(None) — while this display's own ticket reads
+    // back, and the queue carries only the visible ticket.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let created = create_order_in_store(&state, "o1");
+    let other_id = create_other_instance_order(&state);
+    let app = mock_app(state);
+
+    let own = get_kds_order_scoped("tok".into(), created.id.clone(), app.state())
+        .await
+        .unwrap();
+    assert_eq!(own.map(|o| o.id), Some(created.id.clone()));
+
+    for order_id in ["order-nope", "", "   ", other_id.as_str()] {
+        let result = get_kds_order_scoped("tok".into(), order_id.into(), app.state())
+            .await
+            .unwrap();
+        assert!(result.is_none(), "{order_id:?} must read as absent");
+    }
+
+    let queue = get_kds_queue_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(
+        queue.len(),
+        1,
+        "another display's ticket stays off the queue"
+    );
+    assert_eq!(queue[0].id, created.id);
+}
+
+#[tokio::test]
+async fn update_kds_status_requires_update_not_view() {
+    // kds:view reads the queue but must not advance a ticket; that is
+    // kds:update work. A gate swap fails the denial below.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at)
+         VALUES ('role-view', 'View', 'KDS view only', '[\"kds:view\"]',
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at)
+         VALUES ('user-viewer', 'viewer', 'hash', 'Viewer', 'role-view', 1,
+                 '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "tok", "user-viewer", "role-view");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    let queue = get_kds_queue_scoped("tok".into(), None, app.state())
+        .await
+        .unwrap();
+    assert_eq!(queue.len(), 1, "the viewer really can read the queue");
+
+    let result = update_kds_status_scoped(
+        "tok".into(),
+        created.id.clone(),
+        "preparing".into(),
+        app.state(),
+    )
+    .await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "{result:?}"
+    );
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_status(&st, &created.id),
+        "pending",
+        "a refused status change writes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_trashed_or_deactivated_holder_cannot_update_kds_status() {
+    // Both holders carry the owner role, so the denial must come from
+    // holder liveness, not grants. The trashed holder is still
+    // is_active = 1: an is_active-only gate would let a removed holder
+    // keep bumping tickets.
+    let (mut state, _dir) = kds_state_with(
+        "INSERT INTO users
+            (id, username, pin_hash, display_name, role_id, is_active, deleted_at, created_at, updated_at)
+         VALUES
+            ('user-trashed', 'trashed', 'hash', 'Trashed', 'role-owner', 1,
+             '2026-07-31T01:00:00.000Z',
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-off', 'off', 'hash', 'Off', 'role-owner', 0, NULL,
+             '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    );
+    mint_session(&mut state, "trashed-tok", "user-trashed", "role-owner");
+    mint_session(&mut state, "off-tok", "user-off", "role-owner");
+    let created = create_order_in_store(&state, "o1");
+    let app = mock_app(state);
+
+    for token in ["trashed-tok", "off-tok"] {
+        let result = update_kds_status_scoped(
+            token.into(),
+            created.id.clone(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(AppError::PermissionDenied(_))),
+            "{token}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(ticket_status(&st, &created.id), "pending");
+}
+
+#[tokio::test]
+async fn update_kds_status_unknown_and_other_instance_are_not_found() {
+    // No existence oracle on the write door either: an unknown id and
+    // another display's real ticket refuse identically, and the other
+    // display's ticket does not move.
+    let (mut state, _dir) = kds_state();
+    mint_session(&mut state, "tok", "user-owner", "role-owner");
+    let other_id = create_other_instance_order(&state);
+    let app = mock_app(state);
+
+    for order_id in ["order-nope", other_id.as_str()] {
+        let result = update_kds_status_scoped(
+            "tok".into(),
+            order_id.into(),
+            "preparing".into(),
+            app.state(),
+        )
+        .await;
+        assert!(
+            matches!(
+                result,
+                Err(AppError::Core {
+                    sub_kind: kasirmu_core::CoreErrorKind::NotFound,
+                    ..
+                })
+            ),
+            "{order_id:?}: {result:?}"
+        );
+    }
+    let st = app.state::<AppState>();
+    assert_eq!(
+        ticket_status(&st, &other_id),
+        "pending",
+        "another display's ticket must not move"
+    );
 }

@@ -201,6 +201,8 @@ Reversals against a `revenue_events` row — refunds and chargebacks kept in the
 
 Created programmatically at boot (`ensureTrialFraudHashes`, `trial_fraud.go`), not in `pb_schema.json`. Fraud-prevention retention across tenant erasure: salted HMAC-SHA-256 hashes of an erased tenant's email, claimed device fingerprints, and pairs, so erasure cannot reset the one-trial-per-device lock. No readable PII. Superuser-only rules.
 
+The salt is a singleton: a partial unique index (`idx_trial_fraud_salt_singleton` on `kind` where `kind = 'salt'`) allows at most one salt row. Boot adds the index to pre-existing collections after deduping any duplicate salts to the earliest (`retained_at`, then `id`) with a loud warning, and a dedupe or index failure aborts boot rather than reopening the competing-salts race. Minting a fresh salt over already-retained rows — the previous salt was lost — logs a warning with the orphaned count; those hashes no longer match.
+
 | Field Name | Type | Requirement | Description |
 |---|---|---|---|
 | `hash` | Text | **Mandatory** | 64-char hex HMAC (unique index); the `kind=salt` row holds the per-install salt. |

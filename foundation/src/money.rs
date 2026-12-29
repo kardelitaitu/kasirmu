@@ -37,6 +37,38 @@ pub fn minor_within_ceiling(minor_units: i64) -> bool {
     (-MAX_MINOR_UNITS..=MAX_MINOR_UNITS).contains(&minor_units)
 }
 
+/// The most minor units one refund may claim against a sale line
+/// that booked `booked` over `sold_qty` units, when `refund_qty`
+/// units are being refunded and `prior_claimed` was already claimed
+/// by earlier refunds of the same line. Two bounds, one ceiling:
+///
+/// - PER REFUND — the pro-rata share `booked * refund_qty /
+///   sold_qty`, plus ONE minor unit of tolerance for a refund UI
+///   that derives a unit price by division and multiplies back.
+/// - CUMULATIVE — `booked + 1 - prior_claimed`: the tolerance
+///   belongs to the whole sequence, not to each split refund.
+///   Granting it per refund lets many small refunds book multiples
+///   of the booked value (a line booked at 10 over 10 units refunds
+///   2 per unit in ten one-unit refunds, booking 20); the final
+///   refund absorbs the residual instead.
+///
+/// A negative booked value (legacy/corrupt row) conserves against
+/// zero. The result may be negative when prior claims already
+/// exceed the booked value; callers compare against `max(0)` so a
+/// zero claim, which worsens nothing, is never refused. Exact in
+/// `i128` (an `i64 * i64` product cannot overflow it); no float.
+#[must_use]
+pub fn refund_line_claim_ceiling(
+    booked: i64,
+    sold_qty: i64,
+    refund_qty: i64,
+    prior_claimed: i64,
+) -> i128 {
+    let booked = i128::from(booked);
+    let per_refund = (booked * i128::from(refund_qty) / i128::from(sold_qty).max(1)).max(0) + 1;
+    per_refund.min(booked.max(0) + 1 - i128::from(prior_claimed))
+}
+
 /// A monetary amount in the smallest unit of a currency.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct Money {

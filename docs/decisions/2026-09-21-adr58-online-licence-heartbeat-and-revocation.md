@@ -66,6 +66,8 @@ for a password (at least 8 characters, confirmed; short or mismatched input
 refuses before the save picker opens) and encrypts the package with it —
 the merchant needs that password to import the package later.
 
+**Amendment 2026-12-29 — the server status verdict is read spelling-insensitively.** The stored `status` is written verbatim from the server response, so the grace, lifecycle, and revoked checks now match its trimmed, case-insensitive form: a verdict spelled `Expired`, `Canceled`, ` Paused `, or `REVOKED` narrows the grant exactly like its lowercase spelling (never within grace, no paid tier, `Revoked` still locked), instead of the grace/lifecycle engines keeping the paid tier for a verdict the revoked check already honoured. An unrecognised status still resolves to `Unavailable`.
+
 **Amendment 2026-12-28 — the cached CRL is monotonic.** A signed CRL stays
 signature-valid forever, so `apply_crl_to_cache` refuses an incoming list
 whose `issued_at` instant is older than the cached one (compared as

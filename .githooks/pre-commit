@@ -553,14 +553,16 @@ fi
 
 
 # ── Drift gates: cheap census checks ─────────────────────────────────────
-# Six census gates that kept going red only at certify/CI time because
+# Seven census gates that kept going red only at certify/CI time because
 # nothing in the commit path ran them: shell/core size ratchets drift by
 # a few lines per slice, identity helpers regrow outside the seam,
 # write-transaction baseline rows go stale on line drift, outbound
-# clients lose redirect hardening, and holder doors drop back to
-# session-only. Each is a whole-tree census measured
-# at 0.9-2.0s on 2026-12-28 (holder liveness 1.4s on 2026-12-29), so
-# the six together stay inside the
+# clients lose redirect hardening, holder doors drop back to
+# session-only, and boolean projections regrow outside the exact
+# helper. Each is a whole-tree census measured
+# at 0.9-2.0s on 2026-12-28 (holder liveness 1.4s on 2026-12-29,
+# boolean reads 0.6s), so
+# the seven together stay inside the
 # pre-commit budget; they grade the materialized COMMIT tree (never the
 # working tree, so another lane's dirt cannot false-red this commit)
 # and fire only when the commit stages Rust/Go/worker code or the
@@ -570,12 +572,14 @@ fi
 # Write transactions (folded into the drift-gates section above)
 # Redirect policy (folded into the drift-gates section above)
 # Holder liveness (folded into the drift-gates section above)
+# Boolean reads (folded into the drift-gates section above)
 DRIFT_TRIGGER=""
 if [ -n "$COMMIT_FILES" ]; then
     while IFS= read -r commit_file; do
         case "$commit_file" in
             *.rs|apps/license-server/*.go|website/src/*.ts) DRIFT_TRIGGER=1 ;;
             scripts/gates.json|scripts/*baseline*.json|scripts/db/*baseline*.json) DRIFT_TRIGGER=1 ;;
+            crates/kasirmu-core/migrations/*.sql) DRIFT_TRIGGER=1 ;;
         esac
     done <<< "$COMMIT_FILES"
 fi
@@ -587,7 +591,8 @@ if [ -n "$DRIFT_TRIGGER" ]; then
         "scripts/verify/verify-identity-helpers.py" \
         "scripts/db/check-write-transactions.py" \
         "scripts/verify/verify-redirect-policy.py" \
-        "scripts/verify/verify-holder-liveness.py"; do
+        "scripts/verify/verify-holder-liveness.py" \
+        "scripts/verify/verify-boolean-reads.py"; do
         # check-write-transactions.py censuses HEAD git blobs by default;
         # in this section HEAD is the parent commit, so it would grade the
         # parent census against the commit baseline and false-red every

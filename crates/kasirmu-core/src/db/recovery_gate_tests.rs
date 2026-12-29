@@ -278,6 +278,57 @@ fn validate_candidate_admits_core_tables_with_an_allowlisted_trigger() {
     );
 }
 
+/// The trigger allowlist must judge the trigger, not just its name: reusing
+/// an allowlisted name on a different table with a writing body is the same
+/// planted-schema smuggle as an unexpected name, and every genuine trigger
+/// is a single `SELECT RAISE(ABORT, ...)` guard on its own table.
+#[test]
+fn validate_candidate_refuses_allowlisted_name_with_planted_body() {
+    for (label, ddl) in [
+        (
+            "allowlisted_name_wrong_table",
+            "CREATE TRIGGER audit_log_immutable_delete AFTER INSERT ON users BEGIN
+               UPDATE users SET pin_hash = 'planted' WHERE id = NEW.id;
+             END;",
+        ),
+        (
+            "allowlisted_name_writing_body",
+            "CREATE TABLE audit_log (id INTEGER);
+             CREATE TRIGGER audit_log_immutable_delete AFTER INSERT ON audit_log BEGIN
+               UPDATE users SET pin_hash = 'planted';
+             END;",
+        ),
+        (
+            "allowlisted_name_raise_plus_write",
+            "CREATE TABLE audit_log (id INTEGER);
+             CREATE TRIGGER audit_log_immutable_delete BEFORE DELETE ON audit_log BEGIN
+               SELECT RAISE(ABORT, 'immutable');
+               UPDATE users SET pin_hash = 'planted';
+             END;",
+        ),
+    ] {
+        let s = Scratch::new(label);
+        let candidate = s.join("candidate.db");
+        candidate_with_core_tables(&candidate);
+        Connection::open(&candidate)
+            .unwrap()
+            .execute_batch(ddl)
+            .unwrap();
+        let report = validate_candidate(&candidate);
+        assert_eq!(
+            report.verdict,
+            CandidateVerdict::Corrupt,
+            "{label}: {}",
+            report.reason
+        );
+        assert!(
+            report.reason.contains("audit_log_immutable_delete"),
+            "{label}: {}",
+            report.reason
+        );
+    }
+}
+
 // ── Candidate shapes the gate must refuse before touching anything ──
 
 /// A core-tables candidate whose migration ids cannot decode. The older

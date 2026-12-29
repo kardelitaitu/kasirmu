@@ -61,6 +61,7 @@ For kitchen staff:
    urgent at 900 s). These are **defaults**: both thresholds are configurable per board
    from the KDS settings panel, so a kitchen that has changed them will not match the
    numbers above.
+- If the board restarts offline, it restores the last synced tickets only while that snapshot is provably fresh: synced within the last 24 hours, and not stamped more than 5 minutes in the future. A snapshot with an unreadable or far-future sync time is discarded rather than shown as current — that usually means the device clock was wrong when it was saved; fix the date/time and let the board sync again. Small clock differences (under 5 minutes) are tolerated.
 
 ## Tables and reservations
 
@@ -90,6 +91,13 @@ The selected language is remembered on the device when storage is available. If 
 - The screen locks after 5 minutes of inactivity
 - Enter your PIN to unlock and resume where you left off
 - Lock screen shows your name and workspace
+
+## Terminal status
+
+- A terminal counts as **online** when its last heartbeat is within 5 minutes of the current time, in either direction. The multi-store dashboard counter and the terminal status panel use the same window, so they never disagree.
+- Small clock differences between devices are tolerated: a heartbeat dated slightly ahead of this device still counts as online and reads "Just now".
+- A heartbeat dated more than 5 minutes in the future does **not** count as online, and the panel shows that future date instead of "Just now". That usually means the sending device's clock is wrong — fix its date/time, then let it report in again rather than deleting and re-registering the terminal.
+- A terminal with no heartbeat, or an unreadable one, counts as offline.
 
 ---
 

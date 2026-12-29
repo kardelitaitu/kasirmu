@@ -24,6 +24,7 @@
 //! exempt pending the cloud-sync decision. Covering them later is a
 //! list-move in the generator, not a migration.
 
+use super::exact_stored_is_active;
 use crate::error::CoreError;
 use rusqlite::OptionalExtension;
 use rusqlite::params;
@@ -359,19 +360,20 @@ impl crate::db::Store<'_> {
              ORDER BY legal_entity_id, scheme_code",
         )?;
         let rows = stmt.query_map([], |row| {
-            Ok(FiscalScheme {
+            let is_active: i64 = row.get(5)?;
+            let scheme = FiscalScheme {
                 id: row.get(0)?,
                 legal_entity_id: row.get(1)?,
                 scheme_code: row.get(2)?,
                 name: row.get(3)?,
                 parameters: row.get(4)?,
-                is_active: row.get::<_, i64>(5)? != 0,
+                is_active: is_active == 1,
                 created_at: row.get(6)?,
                 updated_at: row.get(7)?,
-            })
+            };
+            Ok((scheme, is_active))
         })?;
-        rows.collect::<Result<Vec<_>, rusqlite::Error>>()
-            .map_err(CoreError::from)
+        rows.map(|r| exact_stored_is_active(r?)).collect()
     }
 
     /// Issue the next statutory number for one entity/kind and stamp it onto

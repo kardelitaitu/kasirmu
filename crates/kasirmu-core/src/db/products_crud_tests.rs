@@ -1049,3 +1049,194 @@ fn wave2_delete_unknown_and_versioned_delete() {
     assert_eq!(count("SELECT COUNT(*) FROM stock_movements"), 0);
     assert_eq!(count("SELECT COUNT(*) FROM stock_movements_archive"), 1);
 }
+
+/// A stored product `is_active` outside {0, 1} must refuse on every
+/// projection door, never read as sellable: the column has no schema
+/// CHECK, so a legacy/imported/sync-mirrored 2 / -1 row used to project
+/// as `is_active: true` through `row_to_product`'s `!= 0` while any
+/// `is_active = 1` gate considered it inactive.
+#[test]
+fn non_boolean_product_is_active_refuses_on_projection_doors() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute(
+        "UPDATE products SET barcode = '5901234123457' WHERE sku = 'DRINK-001'",
+        [],
+    )
+    .unwrap();
+    let s = Store::new(&conn);
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE products SET is_active = ?1 WHERE sku = 'DRINK-001'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        for (door, err) in [
+            ("list_products", s.list_products().unwrap_err()),
+            (
+                "list_products_for_store",
+                s.list_products_for_store("store-1").unwrap_err(),
+            ),
+            (
+                "list_warehouse_products",
+                s.list_warehouse_products().unwrap_err(),
+            ),
+            (
+                "list_warehouse_products_at_location",
+                s.list_warehouse_products_at_location("loc-1").unwrap_err(),
+            ),
+            ("get_product", s.get_product("DRINK-001").unwrap_err()),
+            (
+                "lookup_product_with_details_by_barcode",
+                s.lookup_product_with_details_by_barcode("5901234123457")
+                    .unwrap_err(),
+            ),
+            (
+                "get_product_by_barcode",
+                s.get_product_by_barcode("5901234123457").unwrap_err(),
+            ),
+        ] {
+            assert!(
+                matches!(&err, CoreError::Validation { field, .. } if *field == "is_active"),
+                "stored is_active={bad} {door} must refuse, got {err:?}"
+            );
+        }
+        let stored: i64 = conn
+            .query_row(
+                "SELECT is_active FROM products WHERE sku = 'DRINK-001'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refusal must not rewrite the row");
+    }
+    // Exact booleans still project, both ways.
+    for (stored, active) in [(1_i64, true), (0, false)] {
+        conn.execute(
+            "UPDATE products SET is_active = ?1 WHERE sku = 'DRINK-001'",
+            rusqlite::params![stored],
+        )
+        .unwrap();
+        assert_eq!(
+            s.get_product("DRINK-001")
+                .unwrap()
+                .unwrap()
+                .product
+                .is_active,
+            active
+        );
+    }
+}
+
+/// Stored `track_serial` outside {0, 1} (no schema CHECK) must refuse
+/// on the single/batch lookups checkout uses to demand serial capture,
+/// never read as tracking via `!= 0`.
+#[test]
+fn non_boolean_track_serial_refuses_on_lookups() {
+    let conn = fresh();
+    seed(&conn);
+    let s = Store::new(&conn);
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE products SET track_serial = ?1",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        for err in [
+            s.get_product_track_serial("DRINK-001").unwrap_err(),
+            s.get_products_track_serial_batch(&["DRINK-001".to_string()])
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(&err, CoreError::Validation { field, .. } if *field == "track_serial"),
+                "stored track_serial={bad} must refuse, got {err:?}"
+            );
+        }
+    }
+    conn.execute("UPDATE products SET track_serial = 1", [])
+        .unwrap();
+    assert_eq!(s.get_product_track_serial("DRINK-001").unwrap(), Some(true));
+    conn.execute("UPDATE products SET track_serial = 0", [])
+        .unwrap();
+    assert_eq!(
+        s.get_product_track_serial("DRINK-001").unwrap(),
+        Some(false)
+    );
+}
+
+/// Stored `track_serial` outside {0, 1} (no schema CHECK) must refuse on
+/// every product projection door, never project as serial-tracking:
+/// checkout's single/batch lookups already refuse it (exact_bool), so a
+/// listing projecting `true` via `!= 0` disagreed with the door that
+/// demands serial capture.
+#[test]
+fn non_boolean_track_serial_refuses_on_projection_doors() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute(
+        "UPDATE products SET barcode = '5901234123457' WHERE sku = 'DRINK-001'",
+        [],
+    )
+    .unwrap();
+    let s = Store::new(&conn);
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE products SET track_serial = ?1 WHERE sku = 'DRINK-001'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        for (door, err) in [
+            ("list_products", s.list_products().unwrap_err()),
+            (
+                "list_products_for_store",
+                s.list_products_for_store("store-1").unwrap_err(),
+            ),
+            (
+                "list_warehouse_products",
+                s.list_warehouse_products().unwrap_err(),
+            ),
+            (
+                "list_warehouse_products_at_location",
+                s.list_warehouse_products_at_location("loc-1").unwrap_err(),
+            ),
+            ("get_product", s.get_product("DRINK-001").unwrap_err()),
+            (
+                "lookup_product_with_details_by_barcode",
+                s.lookup_product_with_details_by_barcode("5901234123457")
+                    .unwrap_err(),
+            ),
+            (
+                "get_product_by_barcode",
+                s.get_product_by_barcode("5901234123457").unwrap_err(),
+            ),
+        ] {
+            assert!(
+                matches!(&err, CoreError::Validation { field, .. } if *field == "track_serial"),
+                "stored track_serial={bad} {door} must refuse, got {err:?}"
+            );
+        }
+        let stored: i64 = conn
+            .query_row(
+                "SELECT track_serial FROM products WHERE sku = 'DRINK-001'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, bad, "refusal must not rewrite the row");
+    }
+    for (stored, tracking) in [(1_i64, true), (0, false)] {
+        conn.execute(
+            "UPDATE products SET track_serial = ?1 WHERE sku = 'DRINK-001'",
+            rusqlite::params![stored],
+        )
+        .unwrap();
+        assert_eq!(
+            s.get_product("DRINK-001")
+                .unwrap()
+                .unwrap()
+                .product
+                .track_serial,
+            tracking
+        );
+    }
+}

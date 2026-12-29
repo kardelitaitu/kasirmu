@@ -1080,7 +1080,7 @@ so erasure cannot reset the one-trial-per-device lock — a re-claim with the
 same email or device is refused (device spellings are canonicalized
 before hashing, bare 64-hex and `hw_`-prefixed alike; hashes retained
 by earlier erasures under the bare spelling alone do not match). A tenant who never claimed a trial retains
-no hashes. Two further classes are **retained but anonymized** under the
+no hashes. Operator signals: `WARNING trial fraud: …` log lines name the degraded shapes — absent collection/salt at claim or erasure time (claim allowed / retention skipped, lock dropped for that erasure), duplicate salts removed at boot, and a re-minted salt orphaning retained hashes. A database error in the retained-hash check instead answers the claim/activation with a generic 500 and mints nothing; retry after the database recovers. Two further classes are **retained but anonymized** under the
 retention policy (`docs/security/data-residency-and-retention.md` §4; website
 privacy policy §7): license keys (financial audit trail — `activated_by`
 cleared, the row revoked (`status=revoked`, `revoked_at` set, so the public
