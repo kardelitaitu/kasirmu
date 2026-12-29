@@ -262,17 +262,23 @@ pub fn select_platform_asset(
 /// Parse a version string into its numeric components.
 ///
 /// One parser for both rules below, so "is there an update" and "is this build
-/// still supported" cannot disagree about what `0.0.42` means.
+/// still supported" cannot disagree about what `0.0.42` means. Trailing zero
+/// components are dropped before the comparison: `0.0.42.0` names the same
+/// release as `0.0.42`, but the parsed vectors would rank the longer one
+/// above its prefix, offering the installed build as its own update (and
+/// reading the same spelling as a floor the current build sits below). The
+/// sign filter keeps a signed component (`+42`, which `u32` parsing alone
+/// accepts) unparseable, as before; parsing itself rejects the rest.
 fn parse_version(v: &str) -> Option<Vec<u32>> {
-    let v = v.trim();
-    let v = v.strip_prefix('v').unwrap_or(v);
-    v.split('.')
-        .map(|part| {
-            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| part.parse::<u32>().ok())
-                .flatten()
-        })
-        .collect()
+    let v = v.trim().strip_prefix('v').unwrap_or(v.trim());
+    let mut parts: Vec<u32> = Vec::new();
+    for p in v.split('.') {
+        parts.push(p.parse().ok().filter(|_| !p.starts_with('+'))?);
+    }
+    while parts.len() > 1 && parts.last() == Some(&0) {
+        parts.pop();
+    }
+    Some(parts)
 }
 
 /// Compare two semver version strings (e.g. "0.0.41" and "0.0.42").

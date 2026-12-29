@@ -2124,6 +2124,33 @@ fn a_partially_malformed_version_never_shifts_its_components() {
 }
 
 #[test]
+fn a_trailing_zero_component_does_not_make_a_version_newer() {
+    // Vec ordering ranks a longer prefix above its prefix, so comparing the
+    // parsed components directly read "0.0.44.0" as newer than the running
+    // "0.0.44": a manifest spelled with a trailing zero offered the build
+    // already installed, and installing it could never clear the offer.
+    // The same spelling as a floor flagged the current build below-minimum.
+    // Trailing zero components name the same version, whichever side of the
+    // comparison carries them; a trailing non-zero component is still newer.
+    assert!(!is_version_newer("0.0.44", "0.0.44.0"));
+    assert!(!is_version_newer("0.0.44.0", "0.0.44"));
+    assert!(!is_version_newer("1", "1.0.0"));
+    assert!(!is_version_newer("1.0.0", "1"));
+    assert!(is_version_newer("0.0.44", "0.0.44.1"));
+    assert!(!is_below_min_supported("0.0.44", Some("0.0.44.0")));
+    assert!(is_below_min_supported("0.0.44", Some("0.0.44.1")));
+    // And the decision the renderer acts on: the same release spelled with a
+    // trailing zero is not an available update.
+    let result = decide_update(
+        manifest_at("0.0.44.0", None, Some("https://example.com/a.apk")),
+        "0.0.44",
+        "android-arm64-v8a",
+    );
+    assert!(!result.update_available);
+    assert!(!result.release_without_asset);
+}
+
+#[test]
 fn update_clients_do_not_honour_env_proxy() {
     // Both update URLs are validated before the fetch (HTTPS, or loopback
     // HTTP for a dev server), but reqwest's default client also honours
